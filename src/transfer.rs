@@ -41,6 +41,29 @@ pub(crate) fn fetch(
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
 ) -> io::Result<File> {
     let identity = TransferIdentity::from_source(source)?.with_manifest(manifest)?;
+    fetch_file(
+        identity,
+        cache,
+        stopped,
+        before_request,
+        progress,
+        request_file,
+    )
+}
+
+fn fetch_file(
+    identity: TransferIdentity,
+    cache: &DirectoryAnchor,
+    stopped: &AtomicBool,
+    before_request: impl FnOnce() -> io::Result<()>,
+    progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
+    request: impl FnOnce(
+        &TransferIdentity,
+        u64,
+        Option<&ResumeState>,
+        &AtomicBool,
+    ) -> io::Result<(Response<ureq::Body>, Uri)>,
+) -> io::Result<File> {
     cache.verify_current()?;
     check_stopped(stopped)?;
     let paths = CachePaths::new(cache.path(), &identity.key);
@@ -76,6 +99,7 @@ pub(crate) fn fetch(
     progress(offset, identity.size)?;
     check_stopped(stopped)?;
 
+    let mut restarting = false;
     let mut pending_download = if prior_length == Some(identity.size) {
         None
     } else {
@@ -83,15 +107,15 @@ pub(crate) fn fetch(
         // A marker can survive alone if the first checkpoint could not be published.
         // Require its original ETag before pairing it with any bytes from a full request.
         let prior_state = resume.as_ref().map(|(state, _)| state);
-        let (mut download, resource_uri) = request_file(&identity, offset, prior_state, stopped)?;
+        let (mut download, resource_uri) = request(&identity, offset, prior_state, stopped)?;
         let resource_sha256 = resume_resource(&resource_uri);
         let is_github = identity.provider == TransferCapability::GithubReleaseAsset;
-        let restart = can_refresh_resource(identity.provider)
+        restarting = can_refresh_resource(identity.provider)
             && prior_state.is_some_and(|state| {
                 state.resource_sha256 != resource_sha256
                     || (offset != 0 && download.status().as_u16() == 200)
             });
-        let (response_offset, expected_state) = if restart {
+        let (response_offset, expected_state) = if restarting {
             (0, None)
         } else {
             (offset, prior_state)
@@ -156,13 +180,7 @@ pub(crate) fn fetch(
         if !can_refresh_resource(identity.provider) {
             check_resume_resource(identity.provider, &resource_sha256, expected_state)?;
         }
-        if restart {
-            discard_checkpoint(
-                &paths,
-                partial.take(),
-                resume.take().map(|(_, held)| held),
-                cache,
-            )?;
+        if restarting {
             offset = 0;
             progress(offset, identity.size)?;
         }
@@ -177,7 +195,7 @@ pub(crate) fn fetch(
     // A fresh file keeps the previous checkpoint intact during a failed continuation.
     cache.verify_current()?;
     let mut payload = Payload::new(NamedTempFile::new_in(cache.path())?);
-    if let Some(held) = &partial {
+    if !restarting && let Some(held) = &partial {
         payload
             .read_from(held.as_file(), offset, stopped, |_| Ok(()))
             .map_err(checkpoint_verification_error)?;
@@ -194,7 +212,7 @@ pub(crate) fn fetch(
         }
         payload.output.as_file().sync_all()?;
         verify_file(payload.output.as_file_mut(), &identity, stopped).map_err(|error| {
-            if partial.is_some() {
+            if !restarting && partial.is_some() {
                 checkpoint_verification_error(error)
             } else {
                 error
@@ -207,6 +225,18 @@ pub(crate) fn fetch(
             && payload.bytes > offset
             && let Some((_, Some(state))) = pending_download
         {
+            // A failed write may have left bytes beyond the acknowledged prefix.
+            payload.output.as_file().set_len(payload.bytes)?;
+            payload.output.as_file().sync_all()?;
+            if restarting {
+                // Keep the old prefix until there is a durable replacement to save.
+                discard_checkpoint(
+                    &paths,
+                    partial.take(),
+                    resume.take().map(|(_, held)| held),
+                    cache,
+                )?;
+            }
             save_checkpoint(
                 payload,
                 &paths,
@@ -634,9 +664,6 @@ fn save_checkpoint(
     offset: u64,
 ) -> io::Result<()> {
     let mut file = payload.output;
-    // A failed write may have left part of a chunk beyond the acknowledged count.
-    file.as_file().set_len(payload.bytes)?;
-    file.as_file().sync_all()?;
     let created_marker;
     let held_marker = if let Some(held) = prior_state {
         held
@@ -1966,6 +1993,102 @@ mod tests {
         let marker = serde_json::to_string(&state).map_err(io::Error::other)?;
         assert!(!marker.contains("sig="));
         assert!(!marker.contains("assets.example"));
+        Ok(())
+    }
+
+    #[test]
+    fn renewed_link_only_replaces_a_checkpoint_with_recoverable_bytes() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let cache = DirectoryAnchor::open(directory.path())?;
+        let stopped = AtomicBool::new(false);
+        let asset = manifest_asset();
+        let scope = manifest_scope_fixture(directory.path(), &asset)?;
+        let source = ProviderLocator::HttpsManifest(asset.clone());
+        let original = TransferIdentity::from_source(&source)?;
+        let paths = CachePaths::new(cache.path(), &original.key);
+        fs::write(&paths.partial, b"ab")?;
+        let old_uri = "https://assets.example/previous?sig=expired"
+            .parse()
+            .unwrap();
+        let marker = ResumeState {
+            key: original.key,
+            etag: "\"previous\"".into(),
+            resource_sha256: resume_resource(&old_uri),
+        };
+        serde_json::to_writer(File::create(&paths.state)?, &marker).map_err(io::Error::other)?;
+        let original_marker = fs::read(&paths.state)?;
+
+        let refreshed = || {
+            TransferIdentity::from_source(&source)?
+                .with_manifest(Some(ManifestTarget::resolve(&scope, &asset)?))
+        };
+        let renewed = |bytes: &[u8]| {
+            let response = Response::builder()
+                .status(200)
+                .header("content-length", "3")
+                .header("etag", "\"renewed\"")
+                .body(ureq::Body::builder().data(bytes))
+                .map_err(io::Error::other)?;
+            Ok((response, refreshed()?.location.uri()?.clone()))
+        };
+        for bytes in [b"".as_slice(), b"bad"] {
+            let result = fetch_file(
+                refreshed()?,
+                &cache,
+                &stopped,
+                || Ok(()),
+                &mut |_, _| Ok(()),
+                |_, offset, state, _| {
+                    assert_eq!(offset, 2);
+                    assert!(state.is_some());
+                    renewed(bytes)
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(fs::read(&paths.partial)?, b"ab");
+            assert_eq!(fs::read(&paths.state)?, original_marker);
+            assert!(!paths.complete.exists());
+        }
+
+        let error = fetch_file(
+            refreshed()?,
+            &cache,
+            &stopped,
+            || Ok(()),
+            &mut |_, _| Ok(()),
+            |_, _, _, _| renewed(b"a"),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(fs::read(&paths.partial)?, b"a");
+        let next = refreshed()?;
+        let new_uri = next.location.uri()?.clone();
+        let mut verified = fetch_file(
+            next,
+            &cache,
+            &stopped,
+            || Ok(()),
+            &mut |_, _| Ok(()),
+            |_, offset, state, _| {
+                assert_eq!(offset, 1);
+                let state = state.expect("renewed checkpoint marker");
+                assert_eq!(state.etag, "\"renewed\"");
+                assert_eq!(state.resource_sha256, resume_resource(&new_uri));
+                let response = Response::builder()
+                    .status(206)
+                    .header("content-length", "2")
+                    .header("content-range", "bytes 1-2/3")
+                    .header("etag", "\"renewed\"")
+                    .body(ureq::Body::builder().data(b"bc".as_slice()))
+                    .map_err(io::Error::other)?;
+                Ok((response, new_uri))
+            },
+        )?;
+        let mut bytes = Vec::new();
+        verified.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, b"abc");
+        assert!(!paths.partial.exists());
+        assert!(!paths.state.exists());
         Ok(())
     }
 
