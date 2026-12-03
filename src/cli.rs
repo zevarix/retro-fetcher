@@ -5,9 +5,10 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::application::{Session, internet_archive_item_id};
-use crate::plan::{Plan, PlanKind, ProviderLocator};
+use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
 use crate::source_suggestions::{self, AlreadySelected};
 use crate::sources::{GithubReleaseScope, SourceId, SourcePreferences, SourceReview};
 use crate::{discover_command, path_error, safe_diagnostic};
@@ -32,6 +33,7 @@ Usage:
   retro-fetcher workspace-status <plan.json> --workspace <folder>
   retro-fetcher download <plan.json> --workspace <folder> --approve <plan-sha256>
                          [--retry-row <row> | --restart-row <row>]
+  retro-fetcher handoff <plan.json> --workspace <folder>
   retro-fetcher --version";
 
 pub fn run_cli() -> ExitCode {
@@ -177,6 +179,12 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 writeln!(output)?;
             }
             Ok(())
+        }
+        [command, input, flag, workspace] if command == "handoff" && flag == "--workspace" => {
+            let path = Path::new(input);
+            let (plan, fingerprint) = Plan::open_with_fingerprint(path)
+                .map_err(|error| path_error("read plan", path, error))?;
+            report_handoff(&plan, &fingerprint, Path::new(workspace), output)
         }
         [
             command,
@@ -383,6 +391,64 @@ fn invalid_usage() -> io::Error {
     )
 }
 
+fn report_handoff(
+    plan: &Plan,
+    fingerprint: &str,
+    workspace: &Path,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    writeln!(output, "Checking current files against the reviewed DAT")?;
+    output.flush()?;
+    let mut last_progress = None::<Instant>;
+    let handoff = crate::download::verified_handoff(plan, fingerprint, workspace, |path| {
+        if last_progress.is_none_or(|last| last.elapsed() >= Duration::from_secs(1)) {
+            writeln!(output, "Checking {path:?}")?;
+            output.flush()?;
+            last_progress = Some(Instant::now());
+        }
+        Ok(())
+    })?;
+    let name = handoff.catalog_name.as_deref().unwrap_or("Unnamed DAT");
+    writeln!(output, "Catalog {name:?}")?;
+    if let Some(version) = handoff.catalog_version {
+        writeln!(output, "Version {version:?}")?;
+    }
+    writeln!(output, "DAT SHA-256 {}", handoff.catalog_sha256)?;
+    writeln!(output, "Plan SHA-256 {fingerprint}")?;
+    let mut verified = handoff.verified_row_indices.into_iter().peekable();
+    let mut row = 0;
+    for set in plan.sets() {
+        for rom in &set.roms {
+            row += 1;
+            let status = if verified.next_if_eq(&row).is_some() {
+                "Verified"
+            } else {
+                "Remaining"
+            };
+            write!(
+                output,
+                "Row {row} — {status}, set {:?}, ROM {:?}",
+                set.name, rom.name
+            )?;
+            write_rom_evidence(rom, output)?;
+            write_source_evidence(rom, true, output)?;
+            if let Some(reason) = rom.review_reason() {
+                writeln!(output, "    {reason}")?;
+            }
+        }
+    }
+    writeln!(
+        output,
+        "{} verified, {} remaining",
+        handoff.verified_rows, handoff.remaining_rows
+    )?;
+    writeln!(output, "Verified source folder {:?}", handoff.folder)?;
+    writeln!(
+        output,
+        "Scan this folder as a source in Retro Distro and review the collection import."
+    )
+}
+
 pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
     let catalog = plan.catalog();
     let name = catalog.header.name.as_deref().unwrap_or("Unnamed DAT");
@@ -445,13 +511,7 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
             row += 1;
             let label = if ordinary { "File" } else { "ROM" };
             write!(output, "  {label} {:?}, row {row}", rom.name)?;
-            if let Some(size) = rom.size {
-                write!(output, ", {size} bytes")?;
-            }
-            for (label, value, _) in rom.hashes.digests() {
-                write!(output, ", {label} {value}")?;
-            }
-            writeln!(output)?;
+            write_rom_evidence(rom, output)?;
             if rom.skipped {
                 writeln!(output, "    Skipped by review")?;
                 if !ordinary {
@@ -461,40 +521,7 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
             if let Some(merge) = &rom.merge {
                 writeln!(output, "    Merges from {merge:?}")?;
             }
-            if let Some(source) = &rom.source {
-                match source {
-                    ProviderLocator::InternetArchive {
-                        item_id, file_path, ..
-                    } => {
-                        writeln!(
-                            output,
-                            "    Internet Archive item {item_id:?}, file {file_path:?}"
-                        )?;
-                    }
-                    ProviderLocator::GithubRelease(asset) => {
-                        writeln!(
-                            output,
-                            "    GitHub release {:?}, release ID {}, asset {:?} (ID {}, {} bytes)",
-                            asset.scope.to_string(),
-                            asset.release_id,
-                            asset.name,
-                            asset.asset_id,
-                            asset.size
-                        )?;
-                        if let Some(sha256) = &asset.sha256 {
-                            writeln!(output, "    GitHub listed SHA-256 {sha256}")?;
-                        }
-                    }
-                }
-                if ordinary && let Some(md5) = source.listing_md5() {
-                    writeln!(output, "    Internet Archive listed MD5 {md5}")?;
-                }
-                if let Some(evidence) = rom.evidence {
-                    writeln!(output, "    Listing evidence — {}", evidence.label())?;
-                }
-            } else {
-                writeln!(output, "    Source unresolved")?;
-            }
+            write_source_evidence(rom, ordinary, output)?;
             if let Some(reason) = plan.kind().review_reason(rom) {
                 writeln!(output, "    Needs review — {reason}")?;
             } else if !rom.skipped && rom.source.is_some() {
@@ -504,6 +531,54 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
                 )?;
             }
         }
+    }
+    Ok(())
+}
+
+fn write_rom_evidence(rom: &Rom, output: &mut impl Write) -> io::Result<()> {
+    if let Some(size) = rom.size {
+        write!(output, ", {size} bytes")?;
+    }
+    for (label, value, _) in rom.hashes.digests() {
+        write!(output, ", {label} {value}")?;
+    }
+    writeln!(output)
+}
+
+fn write_source_evidence(rom: &Rom, show_listing: bool, output: &mut impl Write) -> io::Result<()> {
+    match &rom.source {
+        Some(ProviderLocator::InternetArchive {
+            item_id,
+            file_path,
+            file_md5,
+            ..
+        }) => {
+            writeln!(
+                output,
+                "    Internet Archive item {item_id:?}, file {file_path:?}"
+            )?;
+            if show_listing && let Some(md5) = file_md5 {
+                writeln!(output, "    Internet Archive listed MD5 {md5}")?;
+            }
+        }
+        Some(ProviderLocator::GithubRelease(asset)) => {
+            writeln!(
+                output,
+                "    GitHub release {:?}, release ID {}, asset {:?} (ID {}, {} bytes)",
+                asset.scope.to_string(),
+                asset.release_id,
+                asset.name,
+                asset.asset_id,
+                asset.size
+            )?;
+            if let Some(sha256) = &asset.sha256 {
+                writeln!(output, "    GitHub listed SHA-256 {sha256}")?;
+            }
+        }
+        None => writeln!(output, "    Source unresolved")?,
+    }
+    if let Some(evidence) = rom.evidence {
+        writeln!(output, "    Listing evidence — {}", evidence.label())?;
     }
     Ok(())
 }
