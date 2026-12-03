@@ -58,8 +58,17 @@ impl InputKind {
     }
 }
 
+enum OpenInput {
+    File(PathBuf, InputKind),
+    ArchiveUrl {
+        url: String,
+        preferences: SourcePreferences,
+    },
+}
+
 enum Work {
     Open,
+    OpenArchiveUrl,
     Suggest,
     Search,
     Compare,
@@ -75,13 +84,16 @@ enum Work {
 }
 
 impl Work {
-    fn label(&self) -> &'static str {
+    fn label(&self, archive_review: bool) -> &'static str {
         match self {
             Self::Open => "Opening file",
+            Self::OpenArchiveUrl => "Reading Internet Archive listing",
             Self::Suggest => "Checking Internet Archive items",
             Self::Search => "Finding candidates",
             Self::Compare => "Comparing candidates",
             Self::Choose => "Selecting candidate",
+            Self::Skip(true) if archive_review => "Excluding file",
+            Self::Skip(false) if archive_review => "Including file",
             Self::Skip(true) => "Skipping row",
             Self::Skip(false) => "Restoring row",
             Self::CheckSources => "Checking saved sources",
@@ -95,7 +107,8 @@ impl Work {
     fn reports_activity(&self) -> bool {
         matches!(
             self,
-            Self::Suggest
+            Self::OpenArchiveUrl
+                | Self::Suggest
                 | Self::Search
                 | Self::Compare
                 | Self::CheckSources
@@ -108,6 +121,7 @@ pub(crate) struct FetcherWindow {
     section: Section,
     window: AnyWindowHandle,
     document: Entity<InputState>,
+    archive_url: Entity<InputState>,
     workspace: Entity<InputState>,
     new_source: Entity<InputState>,
     catalog_item: Entity<InputState>,
@@ -150,6 +164,9 @@ impl FetcherWindow {
         window.set_window_title("Retro Fetcher");
         let document =
             cx.new(|cx| InputState::new(window, cx).placeholder("DAT, FixDAT, or plan path"));
+        let archive_url = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Paste an Internet Archive item or file URL")
+        });
         let workspace =
             cx.new(|cx| InputState::new(window, cx).placeholder("Download workspace folder"));
         let new_source = cx
@@ -188,6 +205,7 @@ impl FetcherWindow {
             section: Section::Plan,
             window: window.window_handle(),
             document,
+            archive_url,
             workspace,
             new_source,
             catalog_item,
@@ -232,6 +250,18 @@ impl FetcherWindow {
         self.work.is_some() || self.picker_open
     }
 
+    fn is_archive_review(&self, cx: &App) -> bool {
+        self.table.read(cx).delegate().archive_download
+    }
+
+    fn archive_selection_empty(&self, cx: &App) -> bool {
+        self.is_archive_review(cx)
+            && self
+                .estimate
+                .as_ref()
+                .is_some_and(|estimate| estimate.selected == 0)
+    }
+
     fn browse_document(&mut self, cx: &mut Context<Self>) {
         if self.busy() {
             return;
@@ -261,7 +291,7 @@ impl FetcherWindow {
                                 });
                             });
                             let kind = InputKind::from_path(&path);
-                            this.open_document(path, kind, cx);
+                            this.open_input(OpenInput::File(path, kind), cx);
                         }
                     }
                     Ok(Err(error)) => this.error = Some(error.to_string()),
@@ -275,40 +305,91 @@ impl FetcherWindow {
 
     fn open_typed_document(&mut self, kind: InputKind, cx: &mut Context<Self>) {
         if let Some(path) = input_path(&self.document, cx) {
-            self.open_document(path, kind, cx);
+            self.open_input(OpenInput::File(path, kind), cx);
         } else {
             self.error = Some("Enter a file path or choose Browse.".into());
             cx.notify();
         }
     }
 
-    fn open_document(&mut self, path: PathBuf, kind: InputKind, cx: &mut Context<Self>) {
+    fn open_typed_archive_url(&mut self, cx: &mut Context<Self>) {
+        if self.busy() || !self.preferences_ready() {
+            return;
+        }
+        let value = self.archive_url.read(cx).value();
+        let url = value.trim();
+        if url.is_empty() {
+            self.error = Some("Paste an Internet Archive item or file URL.".into());
+            cx.notify();
+            return;
+        }
+        if !self.preferences.internet_archive_enabled() {
+            self.error = Some("Enable Internet Archive in Sources to open a URL.".into());
+            self.open_source_settings(cx);
+            return;
+        }
+        self.open_input(
+            OpenInput::ArchiveUrl {
+                url: url.to_owned(),
+                preferences: self.preferences.clone(),
+            },
+            cx,
+        );
+    }
+
+    fn open_input(&mut self, input: OpenInput, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
-        self.begin(Work::Open, cx);
-        self.observe_activity(None, cx);
+        let work = match input {
+            OpenInput::File(..) => Work::Open,
+            OpenInput::ArchiveUrl { .. } => Work::OpenArchiveUrl,
+        };
+        let activity = self.begin(work, cx);
+        let mut writer = activity.clone();
         let job = cx.background_spawn(async move {
-            let result = kind.open(&path).map(|session| {
+            let (path, result) = match input {
+                OpenInput::File(path, kind) => {
+                    let result = kind.open(&path);
+                    (Some(path), result)
+                }
+                OpenInput::ArchiveUrl { url, preferences } => (
+                    None,
+                    Session::open_archive_url(&url, &preferences, &mut writer),
+                ),
+            };
+            let result = result.map(|session| {
                 let estimate = session.estimate();
-                (session, estimate)
+                let row_count = session.review_rows().count();
+                (session, estimate, row_count)
             });
             (path, result)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
             let (path, result) = job.await;
             let _ = this.update(cx, |this, cx| {
-                let _ = this.finish();
+                let _ = this.finish(&activity);
                 match result {
-                    Ok((session, estimate)) => {
+                    Ok((session, estimate, row_count)) => {
+                        this.status = if session.is_archive_download() {
+                            "Internet Archive file review ready"
+                        } else {
+                            "File opened"
+                        }
+                        .into();
                         this.session = Some(session);
                         this.estimate = Some(estimate);
                         this.catalog_selection.clear();
-                        this.document_path = Some(path);
+                        this.document_path = path;
                         this.resume_workspace = None;
                         this.section = Section::Plan;
-                        this.reset_review(cx);
-                        this.status = "File opened".into();
+                        this.page = 0;
+                        this.row_count = row_count;
+                        this.refresh_page(cx);
+                        if this.is_archive_review(cx) && row_count == 1 {
+                            this.table
+                                .update(cx, |table, cx| table.set_selected_row(0, cx));
+                        }
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -318,7 +399,7 @@ impl FetcherWindow {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
-        if !self.preferences_ready() {
+        if self.is_archive_review(cx) || !self.preferences_ready() {
             return;
         }
         if !self.preferences.has_configured_discovery() {
@@ -420,17 +501,29 @@ impl FetcherWindow {
         }
     }
 
-    fn begin(&mut self, work: Work, cx: &mut Context<Self>) {
+    fn begin(&mut self, work: Work, cx: &mut Context<Self>) -> ActivityWriter {
+        let reports_activity = work.reports_activity();
+        let output = ActivityWriter::default();
+        if reports_activity {
+            self.activity.clear();
+            self.activity_revision = 0;
+        }
         self.error = None;
         self.work = Some(work);
         self.started = Some(Instant::now());
         self.elapsed = 0;
+        self.observe_activity(reports_activity.then(|| output.clone()), cx);
         cx.notify();
+        output
     }
 
-    fn finish(&mut self) -> Option<Work> {
+    fn finish(&mut self, output: &ActivityWriter) -> Option<Work> {
         self.started = None;
-        self.work.take()
+        let work = self.work.take();
+        if work.as_ref().is_some_and(Work::reports_activity) {
+            self.update_activity(output);
+        }
+        work
     }
 
     fn run_session(
@@ -446,17 +539,10 @@ impl FetcherWindow {
             return;
         };
         let changes_selection = matches!(work, Work::Search | Work::Choose | Work::Skip(_));
-        let reports_activity = work.reports_activity();
         if let Work::Download { folder, .. } = &work {
             self.last_download_workspace = Some(folder.clone());
         }
-        self.begin(work, cx);
-        let output = ActivityWriter::default();
-        if reports_activity {
-            self.activity.clear();
-            self.activity_revision = 0;
-        }
-        self.observe_activity(reports_activity.then(|| output.clone()), cx);
+        let output = self.begin(work, cx);
         let mut writer = output.clone();
         let task = cx.background_spawn(async move {
             let result = run(&mut session, &mut writer);
@@ -466,9 +552,7 @@ impl FetcherWindow {
         self._task = Some(cx.spawn(async move |this, cx| {
             let (session, result, estimate) = task.await;
             let _ = this.update(cx, |this, cx| {
-                if reports_activity {
-                    this.update_activity(&output);
-                }
+                let archive_download = session.is_archive_download();
                 if let Some(estimate) = estimate {
                     this.estimate = Some(estimate);
                     if !session.can_download() {
@@ -476,7 +560,7 @@ impl FetcherWindow {
                     }
                 }
                 this.session = Some(session);
-                let work = this.finish();
+                let work = this.finish(&output);
                 if matches!(work, Some(Work::Search)) {
                     this.reset_review(cx);
                 } else {
@@ -495,10 +579,13 @@ impl FetcherWindow {
                     }
                     (Some(Work::Skip(skipped)), Ok(())) => {
                         this.comparison_open = false;
-                        this.status = if skipped {
-                            "Row skipped"
-                        } else {
-                            "Row restored to review. Compare candidates to select a source."
+                        this.status = match (archive_download, skipped) {
+                            (true, true) => "File excluded",
+                            (true, false) => "File included",
+                            (false, true) => "Row skipped",
+                            (false, false) => {
+                                "Row restored to review. Compare candidates to select a source."
+                            }
                         }
                         .into();
                     }
@@ -596,6 +683,7 @@ impl FetcherWindow {
         let Some(session) = &self.session else {
             return;
         };
+        let archive_download = session.is_archive_download();
         let rows = session
             .review_rows_with_preferences(Some(&self.preferences))
             .skip(self.page * PAGE_SIZE)
@@ -603,7 +691,13 @@ impl FetcherWindow {
             .map(Into::into)
             .collect();
         self.table.update(cx, |table, cx| {
+            let columns_changed = table.delegate().archive_download != archive_download;
+            table.delegate_mut().archive_download = archive_download;
             table.delegate_mut().rows = rows;
+            if columns_changed {
+                table.refresh(cx);
+                table.scroll_to_col(0, cx);
+            }
             cx.notify();
         });
         cx.notify();
@@ -642,9 +736,30 @@ impl FetcherWindow {
             )
     }
 
+    fn render_archive_url_input(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.busy();
+        h_flex()
+            .gap_2()
+            .child(
+                div().min_w_0().flex_1().child(
+                    Input::new(&self.archive_url)
+                        .aria_label("Internet Archive item or file URL")
+                        .disabled(busy),
+                ),
+            )
+            .child(
+                Button::new("open-archive-url")
+                    .label("Review URL")
+                    .disabled(busy || !self.preferences_ready())
+                    .on_click(cx.listener(|this, _, _, cx| this.open_typed_archive_url(cx))),
+            )
+    }
+
     fn render_plan(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy();
         let has_plan = self.session.is_some();
+        let archive_download = self.is_archive_review(cx);
+        let selection_empty = self.archive_selection_empty(cx);
         let can_download = self.session.as_ref().is_some_and(Session::can_download);
         let has_saved_sources = self
             .session
@@ -660,10 +775,16 @@ impl FetcherWindow {
             if has_plan {
                 "No review rows in this file".into()
             } else {
-                "Open a DAT, FixDAT, or saved plan to begin.".into()
+                "Open a DAT, FixDAT, saved plan, or Internet Archive URL.".into()
             }
         } else {
-            format!("{}–{} of {} rows", page_start + 1, page_end, self.row_count)
+            let records = if archive_download { "files" } else { "rows" };
+            format!(
+                "{}–{} of {} {records}",
+                page_start + 1,
+                page_end,
+                self.row_count
+            )
         };
         let resume = self.resume_workspace.as_ref().filter(|folder| {
             let value = self.workspace.read(cx).value();
@@ -674,7 +795,11 @@ impl FetcherWindow {
             .min_h_0()
             .gap_3()
             .p_4()
-            .child(div().text_xl().font_bold().child("Plan"))
+            .child(div().text_xl().font_bold().child(if archive_download {
+                "Internet Archive download"
+            } else {
+                "Plan"
+            }))
             .child(
                 h_flex()
                     .gap_2()
@@ -706,6 +831,7 @@ impl FetcherWindow {
                             })),
                     ),
             )
+            .child(self.render_archive_url_input(cx))
             .when_some(self.document_path.as_ref(), |view, path| {
                 view.child(
                     div()
@@ -718,22 +844,30 @@ impl FetcherWindow {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        Button::new("suggest-catalog-items")
-                            .label("Suggest items")
-                            .disabled(busy || !has_plan || !self.preferences_ready())
-                            .on_click(cx.listener(|this, _, _, cx| this.suggest_items(None, cx))),
-                    )
-                    .child(
-                        Button::new("find-candidates")
-                            .label("Find candidates")
-                            .disabled(busy || !has_plan || !self.preferences_ready())
-                            .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
-                    )
+                    .when(!archive_download, |view| {
+                        view.child(
+                            Button::new("suggest-catalog-items")
+                                .label("Suggest items")
+                                .disabled(busy || !has_plan || !self.preferences_ready())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.suggest_items(None, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("find-candidates")
+                                .label("Find candidates")
+                                .disabled(busy || !has_plan || !self.preferences_ready())
+                                .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
+                        )
+                    })
                     .when(has_saved_sources, |view| {
                         view.child(
                             Button::new("check-saved-sources")
-                                .label(self.saved_sources_check_label("Check saved sources"))
+                                .label(self.saved_sources_check_label(if archive_download {
+                                    "Recheck listing"
+                                } else {
+                                    "Check saved sources"
+                                }))
                                 .disabled(
                                     busy || !self.preferences_ready() || source_review.is_some(),
                                 )
@@ -775,12 +909,16 @@ impl FetcherWindow {
             .child(
                 div().flex_1().min_h_0().min_w_0().child(
                     DataTable::new(&self.table)
-                        .accessibility_label("Plan ROM candidates")
+                        .accessibility_label(if archive_download {
+                            "Internet Archive file review"
+                        } else {
+                            "Plan ROM candidates"
+                        })
                         .stripe(true),
                 ),
             )
             .child(self.render_details(cx))
-            .when(self.document_path.is_some(), |view| {
+            .when(self.document_path.is_some() || archive_download, |view| {
                 view.child(
                     h_flex()
                         .gap_2()
@@ -796,7 +934,7 @@ impl FetcherWindow {
                         .child(
                             Button::new("save-plan")
                                 .label("Approve & save plan…")
-                                .disabled(busy || !has_plan)
+                                .disabled(busy || !has_plan || selection_empty)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.save_review(ReviewExport::Plan, cx);
                                 })),
@@ -858,12 +996,17 @@ impl FetcherWindow {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Approve and save the current selection before downloading."),
+                        .child(if selection_empty {
+                            "Include at least one file to approve this plan."
+                        } else {
+                            "Approve and save the current selection before downloading."
+                        }),
                 )
             })
     }
 
     fn render_details(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let archive_download = self.is_archive_review(cx);
         let selected = self
             .selected_row
             .and_then(|index| self.table.read(cx).delegate().rows.get(index).cloned());
@@ -877,13 +1020,19 @@ impl FetcherWindow {
         let Some(row) = selected else {
             return panel
                 .text_color(cx.theme().muted_foreground)
-                .child("Select a ROM to review its source and expected hashes.");
+                .child(if archive_download {
+                    "Select a file to review its listing and choose whether to include it."
+                } else {
+                    "Select a ROM to review its source and expected hashes."
+                });
         };
         let comparison = self
             .session
             .as_ref()
             .and_then(Session::comparison)
-            .filter(|comparison| self.comparison_open && Some(comparison.row) == row.index);
+            .filter(|comparison| {
+                !archive_download && self.comparison_open && Some(comparison.row) == row.index
+            });
         if let Some(comparison) = comparison {
             return panel.child(self.render_comparison(&row, comparison, cx));
         }
@@ -891,23 +1040,32 @@ impl FetcherWindow {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        div()
-                            .font_bold()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(row.rom.clone()),
-                    )
-                    .when_some(row.index, |title, index| {
-                        title.child(self.render_row_actions(index, row.skipped, cx))
-                    }),
+                    .child(div().font_bold().flex_1().min_w_0().truncate().child(
+                        if archive_download {
+                            row.item_id.as_ref().map_or_else(
+                                || row.rom.clone(),
+                                |item| format!("Internet Archive item {item}").into(),
+                            )
+                        } else {
+                            row.rom.clone()
+                        },
+                    ))
+                    .when_some(
+                        row.index.filter(|_| {
+                            !archive_download || (row.file_path.is_some() && row.reason.is_none())
+                        }),
+                        |title, index| title.child(self.render_row_actions(index, row.skipped, cx)),
+                    ),
             )
-            .when(row.skipped, |panel| {
+            .when(row.skipped && !archive_download, |panel| {
                 panel.child("Skipped in this plan. Restore the row to select a source.")
             })
             .when_some(row.evidence.clone(), |panel, evidence| {
-                panel.child(div().child(format!("{evidence} · Tentative until byte verification")))
+                panel.child(div().child(if archive_download {
+                    evidence
+                } else {
+                    format!("{evidence} · Tentative until byte verification").into()
+                }))
             })
             .when_some(row.reason.clone(), |panel, reason| {
                 panel.child(div().child(reason))
@@ -963,12 +1121,15 @@ impl FetcherWindow {
                     },
                 ))
             })
-            .when_some(row.item_id.clone(), |panel, item| {
-                panel.child(div().truncate().child(format!(
-                    "{} item {item}",
-                    row.provider.as_deref().unwrap_or("Source"),
-                )))
-            })
+            .when_some(
+                row.item_id.clone().filter(|_| !archive_download),
+                |panel, item| {
+                    panel.child(div().truncate().child(format!(
+                        "{} item {item}",
+                        row.provider.as_deref().unwrap_or("Source"),
+                    )))
+                },
+            )
             .when_some(row.file_path.clone(), |panel, file| {
                 panel.child(
                     h_flex()
@@ -985,20 +1146,32 @@ impl FetcherWindow {
                         ),
                 )
             })
-            .when_some(row.size, |panel, bytes| {
-                panel.child(div().child(format!("{bytes} expected bytes")))
+            .when(archive_download, |panel| {
+                panel
+                    .when_some(row.transfer_size, |panel, bytes| {
+                        panel.child(div().child(format!("{bytes} listed transfer bytes")))
+                    })
+                    .when_some(row.transfer_md5.as_ref(), |panel, md5| {
+                        panel.child(div().truncate().child(format!("Listing MD5 {md5}")))
+                    })
             })
-            .children(
-                [
-                    ("MD5", row.md5.as_ref()),
-                    ("SHA-1", row.sha1.as_ref()),
-                    ("SHA-256", row.sha256.as_ref()),
-                ]
-                .into_iter()
-                .filter_map(|(label, hash)| {
-                    hash.map(|hash| div().truncate().child(format!("{label} {}", hash.as_ref())))
-                }),
-            )
+            .when(!archive_download, |panel| {
+                panel
+                    .when_some(row.size, |panel, bytes| {
+                        panel.child(div().child(format!("{bytes} expected bytes")))
+                    })
+                    .children(
+                        [
+                            ("MD5", row.md5.as_ref()),
+                            ("SHA-1", row.sha1.as_ref()),
+                            ("SHA-256", row.sha256.as_ref()),
+                        ]
+                        .into_iter()
+                        .filter_map(|(label, hash)| {
+                            hash.map(|hash| div().truncate().child(format!("{label} {hash}")))
+                        }),
+                    )
+            })
     }
 
     fn render_activity(&self, cx: &App) -> impl IntoElement {
@@ -1029,7 +1202,7 @@ impl FetcherWindow {
                     .text_sm()
                     .when(self.activity.is_empty(), |body| {
                         body.text_color(cx.theme().muted_foreground)
-                            .child("Search progress and download outcomes appear here.")
+                            .child("Listing, search, and download progress appear here.")
                     })
                     .children(self.activity.iter().cloned().map(|line| div().child(line))),
             )
@@ -1039,7 +1212,13 @@ impl FetcherWindow {
         let active = self.work.as_ref();
         let status = active.map_or_else(
             || self.error.clone().unwrap_or_else(|| self.status.clone()),
-            |work| format!("{} · {}s", work.label(), self.elapsed),
+            |work| {
+                format!(
+                    "{} · {}s",
+                    work.label(self.is_archive_review(cx)),
+                    self.elapsed
+                )
+            },
         );
         v_flex()
             .px_4()
