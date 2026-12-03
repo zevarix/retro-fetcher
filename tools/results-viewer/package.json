@@ -13,7 +13,7 @@
     "@perspective-dev/server": "5.10.0",
     "@perspective-dev/viewer": "5.10.0",
     "@perspective-dev/viewer-datagrid": "5.10.0",
-    "csv-parse": "6.2.1"
+    "csv-parse": "7.0.3"
   },
   "devDependencies": {
     "esbuild": "0.28.2"
