@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use ureq::http::{HeaderMap, Response, Uri};
+use ureq::typestate::WithoutBody;
 
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::github_releases::github_status_error;
@@ -20,6 +21,9 @@ use crate::plan::{
     ProviderLocator, validate_internet_archive_file_path, validate_internet_archive_item_id,
 };
 use crate::sources::TransferCapability;
+
+mod zip_preview;
+pub(crate) use zip_preview::preview_zip;
 
 const MAX_REDIRECTS: usize = 5;
 const MAX_ETAG_BYTES: usize = 1024;
@@ -735,6 +739,25 @@ fn request_file(
     prior: Option<&ResumeState>,
     stopped: &AtomicBool,
 ) -> io::Result<(Response<ureq::Body>, Uri)> {
+    let agent = transfer_agent(Duration::from_secs(60 * 60));
+    request_resource(&agent, identity, stopped, |mut request, uri| {
+        if offset != 0 {
+            let state = prior.ok_or_else(|| invalid_data("Partial transfer has no strong ETag"))?;
+            // For GitHub, request a full body if a new signed location breaks the
+            // exact resource match. The caller can use it to restart immediately.
+            if identity.provider != TransferCapability::GithubReleaseAsset
+                || state.resource_sha256 == resume_resource(uri)
+            {
+                request = request
+                    .header("Range", format!("bytes={offset}-"))
+                    .header("If-Range", state.etag.as_str());
+            }
+        }
+        Ok(request)
+    })
+}
+
+fn transfer_agent(timeout: Duration) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(0)
@@ -742,10 +765,21 @@ fn request_file(
         .timeout_connect(Some(Duration::from_secs(8)))
         .timeout_recv_response(Some(Duration::from_secs(20)))
         .timeout_per_read(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(60 * 60)))
+        .timeout_global(Some(timeout))
         .user_agent(concat!("retro-fetcher/", env!("CARGO_PKG_VERSION")))
         .build();
-    let agent = ureq::Agent::new_with_config(config);
+    ureq::Agent::new_with_config(config)
+}
+
+fn request_resource(
+    agent: &ureq::Agent,
+    identity: &TransferIdentity,
+    stopped: &AtomicBool,
+    configure: impl Fn(
+        ureq::RequestBuilder<WithoutBody>,
+        &Uri,
+    ) -> io::Result<ureq::RequestBuilder<WithoutBody>>,
+) -> io::Result<(Response<ureq::Body>, Uri)> {
     let mut uri = identity.uri.clone();
     let is_github = identity.provider == TransferCapability::GithubReleaseAsset;
     for redirects in 0..=MAX_REDIRECTS {
@@ -756,17 +790,7 @@ fn request_file(
                 .header("Accept", "application/octet-stream")
                 .header("X-GitHub-Api-Version", "2022-11-28");
         }
-        if offset != 0 {
-            let state = prior.ok_or_else(|| invalid_data("Partial transfer has no strong ETag"))?;
-            // For GitHub, request a full body if a new signed location breaks the
-            // exact resource match. The caller can use it to restart immediately.
-            if !is_github || state.resource_sha256 == resume_resource(&uri) {
-                request = request
-                    .header("Range", format!("bytes={offset}-"))
-                    .header("If-Range", state.etag.as_str());
-            }
-        }
-        let response = request
+        let response = configure(request, &uri)?
             .call()
             .map_err(|error| network_error(identity.provider, "transfer request", error))?;
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
@@ -837,20 +861,10 @@ fn validate_response(
     let expected_status = if offset == 0 { 200 } else { 206 };
     if status != expected_status {
         let message = format!("{name} returned HTTP {status} for the selected file");
-        let asks_to_wait = headers.contains_key("retry-after");
-        return Err(match status {
-            200 | 416 if offset != 0 => restart_required(message),
-            429 => io::Error::new(io::ErrorKind::WouldBlock, retry_message(message, headers)),
-            403 if asks_to_wait => {
-                io::Error::new(io::ErrorKind::WouldBlock, retry_message(message, headers))
-            }
-            401 | 403 | 451 => io::Error::new(io::ErrorKind::PermissionDenied, message),
-            404 | 410 => io::Error::new(io::ErrorKind::NotFound, message),
-            408 | 500..=599 => io::Error::new(
-                temporary_http_failure(status, asks_to_wait),
-                retry_message(message, headers),
-            ),
-            _ => io::Error::other(message),
+        return Err(if offset != 0 && matches!(status, 200 | 416) {
+            restart_required(message)
+        } else {
+            response_status_error(status, headers, message)
         });
     }
     if one_header(headers, "content-encoding", provider)?
@@ -888,6 +902,23 @@ fn validate_response(
         return Err(restart_required(format!("{name} ETag changed")));
     }
     Ok(etag.map(str::to_owned))
+}
+
+fn response_status_error(status: u16, headers: &HeaderMap, message: String) -> io::Error {
+    let asks_to_wait = headers.contains_key("retry-after");
+    match status {
+        429 => io::Error::new(io::ErrorKind::WouldBlock, retry_message(message, headers)),
+        403 if asks_to_wait => {
+            io::Error::new(io::ErrorKind::WouldBlock, retry_message(message, headers))
+        }
+        401 | 403 | 451 => io::Error::new(io::ErrorKind::PermissionDenied, message),
+        404 | 410 => io::Error::new(io::ErrorKind::NotFound, message),
+        408 | 500..=599 => io::Error::new(
+            temporary_http_failure(status, asks_to_wait),
+            retry_message(message, headers),
+        ),
+        _ => io::Error::other(message),
+    }
 }
 
 fn retry_message(message: String, headers: &HeaderMap) -> String {

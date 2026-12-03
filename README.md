@@ -62,7 +62,7 @@ cargo run --locked -- preview candidates.json
 
 The CLI also reads the earlier Internet Archive settings format. Discovery checks source scopes in priority order and stops at the first listing with a match or a tie that needs review. Saved plans retain the exact source and filename for each selection. Changing search scopes affects new candidates. Existing selections stay in place and can be reviewed for disabled sources or listing changes. The files still need byte verification.
 
-Set `RETRO_FETCHER_SOURCE_PREFERENCES` to the path of this file to also use it for local source enablement in `compare`, `select`, and `download`.
+Set `RETRO_FETCHER_SOURCE_PREFERENCES` to the path of this file to also use it for local source enablement in `compare`, `select`, `preview-zip`, and `download`.
 
 Discovery supports up to 16 Archive items, 16 GitHub releases, and 100,000 listed files in one search. GitHub Releases is disabled by default and uses explicitly selected public repository and tag pairs. It matches standalone files with a DAT size and independent digest, and honors GitHub's public API rate limits. [Source coverage](docs/source-catalog.md)
 
@@ -81,6 +81,16 @@ Use `--keep 1,3,8` to skip all other ROM rows in the new plan. `--restore 2` ret
 For a GitHub release, enable GitHub Releases in local preferences, then use `compare … --release owner/repo@tag` and `select … --choose-release 1 owner/repo@tag exact-file.gb`.
 
 The review shows known transfer and verified-output bytes for a new workspace. It counts shared transfers with the same item, file, size, and digest once and reports unknown sizes separately. Share the reviewed JSON to carry exact selections, skipped rows, and unresolved rows to another installation. Version 1 plans remain readable. Version 2 can save explicit skips and matching evidence. Download approval uses the fingerprint of the exact file being run. A replacement or skip changes that fingerprint when saved. Recipients choose their own workspace.
+
+### Inspect a ZIP candidate
+
+Use a row with an Internet Archive ZIP candidate to check the directory before approving a download. The preview covers every active DAT member row using the same saved ZIP.
+
+```sh
+cargo run --locked -- preview-zip reviewed.json 1
+```
+
+Retro Fetcher reads up to 1 MiB in HTTPS ranges over 30 seconds. It checks the listed file size and requires one file resource with a strong ETag and an explicit length on each range response. The preview reports listed, missing, and ambiguous names and flags size differences. Run `preview` for the regular download review when a server ignores ranges or the ZIP directory cannot be read within the preview limits. DAT digests are checked during the approved transfer before any verified files are handed off.
 
 ## Download a reviewed plan
 

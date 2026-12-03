@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
@@ -148,9 +149,16 @@ impl PreparedDownload {
 }
 
 #[derive(Default)]
-struct ZipMembers {
+pub(crate) struct ZipMembers {
     entries: Vec<OwnedZipFileEntry>,
     names: MemberNames,
+}
+
+pub(crate) enum ZipMemberListing<'a> {
+    Listed { path: Cow<'a, str>, size: u64 },
+    Missing,
+    Ambiguous,
+    Unsupported,
 }
 
 #[derive(Default)]
@@ -165,9 +173,9 @@ enum MemberMatch {
 }
 
 impl ZipMembers {
-    fn read(file: &mut File, stopped: &AtomicBool) -> io::Result<Self> {
+    pub(crate) fn read(reader: impl Read + Seek, stopped: &AtomicBool) -> io::Result<Self> {
         // Stream the central directory and check its size before retaining each record.
-        let mut archive = ZipIterable::try_new(file, Config::default()).map_err(zip_failure)?;
+        let mut archive = ZipIterable::try_new(reader, Config::default()).map_err(zip_failure)?;
         if archive.len() > MAX_ZIP_ENTRIES {
             return Err(invalid_data(format!(
                 "The ZIP package exceeds {MAX_ZIP_ENTRIES} entries"
@@ -203,6 +211,26 @@ impl ZipMembers {
         }
         Ok(members)
     }
+
+    pub(crate) fn listing(&self, requested: &str) -> io::Result<ZipMemberListing<'_>> {
+        if !is_safe_member_name(requested) {
+            return Ok(ZipMemberListing::Unsupported);
+        }
+        match self.names.find(requested) {
+            Some(MemberMatch::Unique(index)) => {
+                let entry = &self.entries[*index];
+                if !entry.is_file() || entry.encrypted() {
+                    return Ok(ZipMemberListing::Unsupported);
+                }
+                Ok(ZipMemberListing::Listed {
+                    path: entry.name().map_err(zip_failure)?,
+                    size: entry.size(),
+                })
+            }
+            Some(MemberMatch::Ambiguous) => Ok(ZipMemberListing::Ambiguous),
+            None => Ok(ZipMemberListing::Missing),
+        }
+    }
 }
 
 impl MemberNames {
@@ -213,6 +241,12 @@ impl MemberNames {
         record_match(&mut self.exact_paths, name, index);
     }
 
+    fn find(&self, requested: &str) -> Option<&MemberMatch> {
+        self.exact_paths
+            .get(requested)
+            .or_else(|| self.basenames.get(requested))
+    }
+
     fn lookup(&self, format: ArchiveFormat, requested: &str) -> io::Result<usize> {
         let label = format.label();
         if !is_safe_member_name(requested) {
@@ -220,17 +254,13 @@ impl MemberNames {
                 "The DAT names an invalid {label} member path"
             )));
         }
-        match self.exact_paths.get(requested) {
-            Some(MemberMatch::Unique(index)) => return Ok(*index),
-            Some(MemberMatch::Ambiguous) => {
-                return Err(invalid_data(format!(
-                    "The {label} package contains duplicate entries named {requested:?}"
-                )));
-            }
-            None => {}
-        }
-        match self.basenames.get(requested) {
+        match self.find(requested) {
             Some(MemberMatch::Unique(index)) => Ok(*index),
+            Some(MemberMatch::Ambiguous) if self.exact_paths.contains_key(requested) => {
+                Err(invalid_data(format!(
+                    "The {label} package contains duplicate entries named {requested:?}"
+                )))
+            }
             Some(MemberMatch::Ambiguous) => Err(invalid_data(format!(
                 "More than one {label} member has the filename {requested:?}"
             ))),
@@ -474,6 +504,30 @@ mod tests {
             .expect_err("a basename match must be unique");
         assert!(error.to_string().contains("More than one ZIP member"));
         assert!(output.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn zip_listing_reports_the_same_safe_paths_as_the_verifier() -> io::Result<()> {
+        use ZipMemberListing::{Ambiguous, Listed, Missing, Unsupported};
+
+        let file = zip_file(&[
+            ("first/requested.rom", ROM_BYTES),
+            ("second/requested.rom", ROM_BYTES),
+            ("third/unique.rom", ROM_BYTES),
+            ("../excluded.rom", ROM_BYTES),
+        ])?;
+        let members = ZipMembers::read(file.reopen()?, &AtomicBool::new(false))?;
+        assert!(matches!(members.listing("requested.rom")?, Ambiguous));
+        assert!(matches!(members.listing("excluded.rom")?, Missing));
+        assert!(matches!(members.listing("../excluded.rom")?, Unsupported));
+        for (requested, expected) in [
+            ("second/requested.rom", "second/requested.rom"),
+            ("unique.rom", "third/unique.rom"),
+        ] {
+            assert!(matches!(members.listing(requested)?, Listed { path, size }
+                if path == expected && size == ROM_BYTES.len() as u64));
+        }
         Ok(())
     }
 

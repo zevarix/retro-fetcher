@@ -8,9 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::application::{Session, internet_archive_item_id};
+use crate::package::ArchiveFormat;
 use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
 use crate::source_suggestions::{self, AlreadySelected};
 use crate::sources::{GithubReleaseScope, SourceId, SourcePreferences, SourceReview};
+use crate::verification::ZipMemberListing;
 use crate::{discover_command, path_error, safe_diagnostic};
 
 const APP_VERSION: &str = concat!("Retro Fetcher ", env!("CARGO_PKG_VERSION"));
@@ -26,6 +28,7 @@ Usage:
                              [--choose <candidate-key> <new-plan.json>]
   retro-fetcher plan-url <archive-url> <new-plan.json>
   retro-fetcher preview <plan.json>
+  retro-fetcher preview-zip <plan.json> <row>
   retro-fetcher compare <plan.json> <row> [--item <item-id-or-link> | --release <owner/repo@tag>]
   retro-fetcher select <plan.json> <new-plan.json> [--skip <row>] [--restore <row>]
                        [--keep <row,row,...>] [--choose <row> <item> <exact-file-path>]
@@ -140,6 +143,9 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 .map_err(|error| path_error("read plan", path, error))?;
             preview(&plan, output)?;
             writeln!(output, "Plan SHA-256 {fingerprint}")
+        }
+        [command, input, row] if command == "preview-zip" => {
+            preview_zip_members(Path::new(input), review_row(row)?, output)
         }
         [command, input, row, scope @ ..] if command == "compare" => {
             let mut session = Session::open_plan(Path::new(input))?;
@@ -423,6 +429,85 @@ fn review_row(value: &OsStr) -> io::Result<usize> {
         .and_then(|value| value.parse::<usize>().ok())
         .and_then(|row| row.checked_sub(1))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "ROM row numbers start at 1"))
+}
+
+fn preview_zip_members(path: &Path, row: usize, output: &mut impl Write) -> io::Result<()> {
+    let (plan, fingerprint) =
+        Plan::open_with_fingerprint(path).map_err(|error| path_error("read plan", path, error))?;
+    let rows = || plan.sets().iter().flat_map(|set| &set.roms);
+    let selected = rows().nth(row).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The ROM row is not in the plan",
+        )
+    })?;
+    let source = selected.source.as_ref().filter(|source| {
+        plan.kind() == PlanKind::Dat
+            && !selected.skipped
+            && matches!(source, ProviderLocator::InternetArchive { .. })
+            && ArchiveFormat::for_member(source.file_path(), &selected.name)
+                == Some(ArchiveFormat::Zip)
+    });
+    let Some(source) = source else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Select a DAT member row with an Internet Archive ZIP candidate first",
+        ));
+    };
+    if !SourcePreferences::open_local()?.is_enabled(source.source_id()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            SourceReview::Disabled.reason(),
+        ));
+    }
+
+    let stopped = stop_signal()?;
+    writeln!(
+        output,
+        "Checking ZIP directory for item {:?}, file {:?}",
+        source.scope_label(),
+        source.file_path()
+    )?;
+    output.flush()?;
+    let members = crate::transfer::preview_zip(source, &stopped).map_err(|error| {
+        let kind = error.kind();
+        if matches!(
+            kind,
+            io::ErrorKind::Unsupported | io::ErrorKind::InvalidData
+        ) {
+            io::Error::new(
+                kind,
+                format!("{error}. Use preview to review the regular download plan."),
+            )
+        } else {
+            error
+        }
+    })?;
+    writeln!(
+        output,
+        "ZIP listing evidence only. The DAT hashes still need verification."
+    )?;
+    writeln!(output, "Plan SHA-256 {fingerprint}")?;
+    for (index, rom) in rows().enumerate().filter(|(_, rom)| {
+        !rom.skipped
+            && rom.source.as_ref() == Some(source)
+            && ArchiveFormat::for_member(source.file_path(), &rom.name) == Some(ArchiveFormat::Zip)
+    }) {
+        write!(output, "  Row {}, {:?} — ", index + 1, rom.name)?;
+        match members.listing(&rom.name)? {
+            ZipMemberListing::Listed { path, size } => {
+                write!(output, "Listed as {path:?} ({size} bytes)")?;
+                if rom.size.is_some_and(|expected| expected != size) {
+                    write!(output, ", size differs from DAT")?;
+                }
+                writeln!(output)?;
+            }
+            ZipMemberListing::Missing => writeln!(output, "Missing")?,
+            ZipMemberListing::Ambiguous => writeln!(output, "Ambiguous")?,
+            ZipMemberListing::Unsupported => writeln!(output, "Unsupported member")?,
+        }
+    }
+    Ok(())
 }
 
 fn edit_selection(
