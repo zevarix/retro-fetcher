@@ -33,6 +33,20 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def linux_glibc_minimum(binary):
+    output = command_output(
+        ["readelf", "--wide", "--version-info", str(binary)],
+        binary.parent,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    # Only imported symbol versions constrain the executable's runtime.
+    requirements = output.partition("Version needs section ")[2]
+    versions = re.findall(r"\bName:\s+GLIBC_(\d+(?:\.\d+)+)\b", requirements)
+    if not versions:
+        raise ValueError("Could not determine the Linux executable's glibc symbol requirement")
+    return max(versions, key=lambda version: tuple(map(int, version.split("."))))
+
+
 def dependency_notices(metadata, root_names):
     dependencies = {node["id"]: node["deps"] for node in metadata["resolve"]["nodes"]}
     packages = {package["id"]: package for package in metadata["packages"]}
@@ -163,6 +177,7 @@ def build_candidate(repository, scratch, revision, toolchain):
         "binaries_sha256": {name: sha256(path) for name, path in binaries.items()},
     }
     if not windows:
+        manifest["glibc_minimum"] = linux_glibc_minimum(binaries["retro-fetcher"])
         manifest["zlib"] = zlib.ZLIB_RUNTIME_VERSION
     entries = {name: path.read_bytes() for name, path in binaries.items()}
     entries["INSTALL.md"] = (source / "docs/install.md").read_bytes()
