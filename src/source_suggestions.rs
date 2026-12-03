@@ -133,7 +133,7 @@ fn suggest_with(
     search: impl FnOnce(&str) -> io::Result<Vec<ItemIdentity>>,
     inspect: impl Fn(&str) -> io::Result<InspectedItem>,
 ) -> io::Result<ItemSuggestions> {
-    let catalog_terms = scope_terms(&plan.catalog().header);
+    let scopes = catalog_scopes(&plan.catalog().header);
     let identities = if let Some(item) = item {
         let item_id = internet_archive_item_id(item)?.to_owned();
         vec![ItemIdentity {
@@ -143,20 +143,30 @@ fn suggest_with(
             subject: Default::default(),
         }]
     } else {
-        if catalog_terms.is_empty() {
+        if scopes.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "This DAT has no usable catalog or system terms. Enter an Internet Archive item ID or link.",
             ));
         }
+        let scope = scopes
+            .iter()
+            .map(|terms| terms.join(" "))
+            .collect::<Vec<_>>()
+            .join(" or ");
         writeln!(
             output,
-            "Searching Internet Archive software items for {} (up to {MAX_SEARCH_ITEMS} items)",
-            catalog_terms.join(" ")
+            "Searching Internet Archive software items for {scope} (up to {MAX_SEARCH_ITEMS} items)",
         )?;
         output.flush()?;
-        search(&search_query(&catalog_terms))?
+        search(&search_query(&scopes))?
     };
+    let mut catalog_terms = Vec::new();
+    for term in scopes.into_iter().flatten() {
+        if !catalog_terms.contains(&term) {
+            catalog_terms.push(term);
+        }
+    }
 
     let mut sample = Vec::new();
     let mut searchable_rows = 0;
@@ -204,54 +214,62 @@ fn suggest_with(
     })
 }
 
-fn scope_terms(header: &CatalogHeader) -> Vec<String> {
+fn catalog_scopes(header: &CatalogHeader) -> Vec<Vec<String>> {
     // Only catalog descriptors participate. Set names, ROM names and digests remain local.
-    [
-        retro_distro_system(header),
-        header.name.as_deref(),
-        header.description.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|text| {
-        let primary = text.split('(').next().unwrap_or(text);
-        let mut terms = Vec::new();
-        for term in words(primary) {
-            if term.len() > MAX_TERM_BYTES
-                || matches!(
-                    term.as_str(),
-                    "the"
-                        | "and"
-                        | "or"
-                        | "for"
-                        | "of"
-                        | "no"
-                        | "intro"
-                        | "redump"
-                        | "tosec"
-                        | "fixdat"
-                        | "dat"
-                        | "missing"
-                        | "roms"
-                        | "rom"
-                        | "catalog"
-                        | "collection"
-                        | "retro"
-                        | "distro"
-                )
-                || terms.contains(&term)
-            {
-                continue;
-            }
-            terms.push(term);
-            if terms.len() == MAX_SCOPE_TERMS {
-                break;
-            }
+    let mut scopes = [retro_distro_system(header), header.name.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(scope_terms)
+        .filter(|terms| !terms.is_empty())
+        .collect::<Vec<_>>();
+    scopes.dedup();
+    if scopes.is_empty()
+        && let Some(description) = header.description.as_deref()
+    {
+        let terms = scope_terms(description);
+        if !terms.is_empty() {
+            scopes.push(terms);
         }
-        terms
-    })
-    .find(|terms| !terms.is_empty())
-    .unwrap_or_default()
+    }
+    scopes
+}
+
+fn scope_terms(text: &str) -> Vec<String> {
+    let primary = text.split('(').next().unwrap_or(text);
+    let mut terms = Vec::new();
+    for term in words(primary) {
+        if term.len() > MAX_TERM_BYTES
+            || matches!(
+                term.as_str(),
+                "the"
+                    | "and"
+                    | "or"
+                    | "for"
+                    | "of"
+                    | "no"
+                    | "intro"
+                    | "redump"
+                    | "tosec"
+                    | "fixdat"
+                    | "dat"
+                    | "missing"
+                    | "roms"
+                    | "rom"
+                    | "catalog"
+                    | "collection"
+                    | "retro"
+                    | "distro"
+            )
+            || terms.contains(&term)
+        {
+            continue;
+        }
+        terms.push(term);
+        if terms.len() == MAX_SCOPE_TERMS {
+            break;
+        }
+    }
+    terms
 }
 
 fn retro_distro_system(header: &CatalogHeader) -> Option<&str> {
@@ -270,13 +288,25 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_lowercase)
 }
 
-fn search_query(terms: &[String]) -> String {
-    let clauses = terms
+fn search_query(scopes: &[Vec<String>]) -> String {
+    let clauses = |terms: &[String]| {
+        terms
+            .iter()
+            .map(|term| {
+                format!("(title:\"{term}\" OR subject:\"{term}\" OR collection:\"{term}\")")
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    };
+    if let [terms] = scopes {
+        return format!("mediatype:software AND {}", clauses(terms));
+    }
+    let alternatives = scopes
         .iter()
-        .map(|term| format!("(title:\"{term}\" OR subject:\"{term}\" OR collection:\"{term}\")"))
+        .map(|terms| format!("({})", clauses(terms)))
         .collect::<Vec<_>>()
-        .join(" AND ");
-    format!("mediatype:software AND {clauses}")
+        .join(" OR ");
+    format!("mediatype:software AND ({alternatives})")
 }
 
 fn item_suggestion(
@@ -426,16 +456,26 @@ mod tests {
     use crate::plan::ProviderLocator;
 
     #[test]
-    fn uses_the_retro_distro_fixdat_system_instead_of_a_generic_catalog_title() {
+    fn searches_the_exported_system_or_the_retro_distro_catalog_title_in_one_request() {
         let mut header = CatalogHeader {
-            name: Some("Published catalog FixDAT".to_owned()),
-            description: Some("No-Intro 2026.1 · nintendo.nes".to_owned()),
+            name: Some("Nintendo Entertainment System FixDAT".to_owned()),
+            description: Some("No-Intro 2026.1 · owned.nes".to_owned()),
             version: Some("2026.1".to_owned()),
             author: Some("Retro Distro".to_owned()),
         };
-        assert_eq!(scope_terms(&header), ["nintendo", "nes"]);
+        let scopes = catalog_scopes(&header);
+        assert_eq!(scopes[0], ["owned", "nes"]);
+        assert_eq!(scopes[1], ["nintendo", "entertainment", "system"]);
+        let query = search_query(&scopes);
+        assert!(query.starts_with("mediatype:software AND (((title:\"owned\""));
+        assert!(query.contains("collection:\"nes\")) OR ((title:\"nintendo\""));
+        assert!(!query.contains("2026"));
+
+        header.name = Some("Missing ROM Catalog FixDAT".to_owned());
+        assert_eq!(catalog_scopes(&header), [vec!["owned", "nes"]]);
+        header.name = Some("Published catalog FixDAT".to_owned());
         header.author = None;
-        assert_eq!(scope_terms(&header), ["published"]);
+        assert_eq!(catalog_scopes(&header), [vec!["published"]]);
     }
 
     #[test]
