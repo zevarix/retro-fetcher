@@ -1,0 +1,21 @@
+license: Apache-2.0
+
+repository:
+  description: Find, download, and verify missing files in retro game collections.
+  has_issues: true
+  has_wiki: false
+  allow_merge_commit: false
+  allow_squash_merge: true
+  allow_rebase_merge: false
+  delete_branch_on_merge: true
+  private_vulnerability_reporting_enabled: true
+
+swatches:
+  - path: .gitignore
+    alteration: first-fit
+  - path: SECURITY.md
+    alteration: first-fit
+  - path: CONTRIBUTING.md
+    alteration: never
+  - path: .github/pull_request_template.md
+    alteration: never
