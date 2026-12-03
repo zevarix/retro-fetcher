@@ -66,6 +66,7 @@ pub enum DiscoveryCapability {
     InternetArchiveItems,
     GithubReleases,
     Minerva,
+    EdgeEmu,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -295,9 +296,9 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         id: SourceId::EdgeEmu,
         provider: ProviderId::EdgeEmu,
         name: "EdgeEmu",
-        coverage: "Public ZIP matches for an explicitly reviewed DAT row",
+        coverage: "Public ZIP listings with individual DAT row review",
         availability: SourceAvailability::Available,
-        discovery: None,
+        discovery: Some(DiscoveryCapability::EdgeEmu),
         transfer: Some(TransferCapability::EdgeEmuZip),
     },
     catalog_entry(

@@ -25,6 +25,8 @@ const MAX_GITHUB_RELEASES: usize = 16;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SourcePreferences {
     sources: Vec<SourceSetting>,
+    // A one-off discovery scope must not change saved-source eligibility.
+    archive_search_only: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -48,6 +50,7 @@ pub(crate) enum DiscoveryRoute<'a> {
     InternetArchive(&'a [String]),
     GithubReleases(&'a [GithubReleaseScope]),
     Minerva(SourceId, &'a str),
+    EdgeEmu,
 }
 
 impl SourceSetting {
@@ -102,6 +105,7 @@ impl Default for SourcePreferences {
     fn default() -> Self {
         Self {
             sources: SOURCE_CATALOG.iter().map(default_setting).collect(),
+            archive_search_only: false,
         }
     }
 }
@@ -202,6 +206,7 @@ impl SourcePreferences {
                 source.enabled = false;
             }
         }
+        preferences.archive_search_only = true;
         Ok(preferences)
     }
 
@@ -246,7 +251,10 @@ impl SourcePreferences {
                 .filter(|source| !seen.contains(&source.id))
                 .map(default_setting),
         );
-        Ok(Self { sources })
+        Ok(Self {
+            sources,
+            archive_search_only: false,
+        })
     }
 
     /// The complete catalog in locally configured priority order.
@@ -298,7 +306,10 @@ impl SourcePreferences {
     pub(crate) fn discovery_routes(&self) -> impl Iterator<Item = DiscoveryRoute<'_>> {
         self.sources
             .iter()
-            .filter(|source| source.enabled)
+            .filter(|source| {
+                source.enabled
+                    && (!self.archive_search_only || source.id == SourceId::InternetArchiveItems)
+            })
             .filter_map(|source| match &source.scope {
                 Some(SourceScope::InternetArchiveItems(items)) if !items.is_empty() => {
                     Some(DiscoveryRoute::InternetArchive(items))
@@ -306,6 +317,7 @@ impl SourcePreferences {
                 Some(SourceScope::GithubReleases(releases)) if !releases.is_empty() => {
                     Some(DiscoveryRoute::GithubReleases(releases))
                 }
+                None if source.id == SourceId::EdgeEmu => Some(DiscoveryRoute::EdgeEmu),
                 _ => source
                     .minerva_scope()
                     .map(|scope| DiscoveryRoute::Minerva(source.id, scope)),
@@ -718,6 +730,12 @@ mod tests {
         );
         assert_eq!(preferences.discovery_routes().count(), 3);
         assert!(preferences.has_configured_discovery());
+        assert!(preferences.set_enabled(SourceId::EdgeEmu, true));
+        assert!(preferences.move_source(SourceId::EdgeEmu, SourceId::MinervaCustom));
+        assert!(matches!(
+            preferences.discovery_routes().next(),
+            Some(DiscoveryRoute::EdgeEmu)
+        ));
         let archive_only = preferences.for_internet_archive_search(vec!["public-item".into()])?;
         assert!(matches!(
             archive_only
@@ -726,6 +744,8 @@ mod tests {
                 .as_slice(),
             [DiscoveryRoute::InternetArchive(_)]
         ));
+        assert!(archive_only.is_enabled(SourceId::EdgeEmu));
+        assert!(preferences.is_enabled(SourceId::EdgeEmu));
         Ok(())
     }
 

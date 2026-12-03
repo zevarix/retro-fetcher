@@ -21,7 +21,7 @@ pub use crate::download::{
     PartialRestartReview, RecoveryFailure, RowOutcome, VerifiedHandoff, WorkspaceRow,
     WorkspaceStatus,
 };
-use crate::edgeemu::{EdgeEmu, EdgeEmuCandidate};
+use crate::edgeemu::{self, EdgeEmu, EdgeEmuAsset, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::minerva;
@@ -117,8 +117,7 @@ impl Session {
         provider: &EdgeEmu,
     ) -> io::Result<Vec<EdgeEmuCandidate>> {
         let (rom, set) = self.reviewable_dat_names(row)?;
-        let title = set.split_once(" (").map_or(set, |(title, _)| title).trim();
-        let mut candidates = provider.search(title)?;
+        let mut candidates = provider.search(edgeemu::search_title(set))?;
         candidates.retain(|candidate| candidate.matches_component(set, rom));
         Ok(candidates)
     }
@@ -128,6 +127,15 @@ impl Session {
         row: usize,
         candidate: &EdgeEmuCandidate,
         provider: &EdgeEmu,
+    ) -> io::Result<()> {
+        self.choose_edge_emu_with(row, candidate, |candidate| provider.inspect(candidate))
+    }
+
+    fn choose_edge_emu_with(
+        &mut self,
+        row: usize,
+        candidate: &EdgeEmuCandidate,
+        inspect: impl FnOnce(&EdgeEmuCandidate) -> io::Result<EdgeEmuAsset>,
     ) -> io::Result<()> {
         let (rom, set) = self.reviewable_dat_names(row)?;
         if !candidate.matches_component(set, rom) {
@@ -146,7 +154,14 @@ impl Session {
         if let Some(reason) = rom.edge_emu_review_reason(candidate) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
         }
-        let asset = provider.inspect(candidate)?;
+        let asset = inspect(candidate)?;
+        if asset.candidate != *candidate {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "ZIP metadata does not match the selected EdgeEmu file",
+            ));
+        }
+        asset.validate()?;
         rom.source = Some(ProviderLocator::EdgeEmu(asset));
         rom.evidence = None;
         self.plan.upgrade();
@@ -636,6 +651,7 @@ pub struct ReviewRow<'a> {
     pub evidence: Option<&'a str>,
     pub ambiguity: Option<&'a ItemAmbiguity>,
     pub has_minerva_candidates: bool,
+    pub has_edge_emu_candidates: bool,
     pub warning: bool,
 }
 
@@ -670,6 +686,7 @@ impl<'a> ReviewRow<'a> {
                 (None, Some(AMBIGUOUS_REVIEW), Some(ambiguity.as_ref()))
             }
             Some(SearchNote::Minerva(_)) => (None, Some("MiNERVA candidates await review"), None),
+            Some(SearchNote::EdgeEmu(_)) => (None, Some("EdgeEmu candidates await review"), None),
             Some(SearchNote::SavedSourceCheck(Ok(()))) => {
                 (Some("Saved source retained"), None, None)
             }
@@ -702,6 +719,7 @@ impl<'a> ReviewRow<'a> {
             },
             ambiguity,
             has_minerva_candidates: matches!(note, Some(SearchNote::Minerva(_))),
+            has_edge_emu_candidates: matches!(note, Some(SearchNote::EdgeEmu(_))),
             warning: !rom.skipped && intrinsic_review.is_some(),
         }
     }
@@ -727,6 +745,7 @@ impl<'a> ReviewRow<'a> {
             evidence: None,
             ambiguity: None,
             has_minerva_candidates: false,
+            has_edge_emu_candidates: false,
             warning: true,
         }
     }
