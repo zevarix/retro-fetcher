@@ -18,9 +18,11 @@ repository = "https://github.com/zevarix/retro-fetcher"
 publish = false
 
 [dependencies]
+anyhow = "1"
 crc32fast = "1.5"
 ctrlc = "3.5"
 hex = "0.4.3"
+librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls", "disable-upload"] }
 md-5 = "0.11"
 quick-xml = { version = "0.42.0", default-features = false }
 same-file = "1"
@@ -30,8 +32,13 @@ sevenz-turbo = { version = "0.31.1", default-features = false }
 sha1 = "0.11"
 sha2 = "0.11.0"
 tempfile = "3.27.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+url = "2.5"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

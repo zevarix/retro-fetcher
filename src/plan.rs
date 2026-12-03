@@ -17,9 +17,11 @@ use crate::github_releases::GithubReleaseAsset;
 use crate::internet_archive::ItemListing;
 use crate::package::ArchiveFormat;
 use crate::sources::SourceId;
+use crate::torrent::TorrentFile;
 
 pub(crate) const PLAN_VERSION: u32 = 2;
 const ARCHIVE_PLAN_VERSION: u32 = 3;
+const TORRENT_PLAN_VERSION: u32 = 4;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 
@@ -140,6 +142,7 @@ pub(crate) enum ProviderLocator {
         file_md5: Option<String>,
     },
     GithubRelease(GithubReleaseAsset),
+    BitTorrent(TorrentFile),
 }
 
 fn read_file_md5<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -297,14 +300,24 @@ impl Plan {
 
     pub(crate) fn upgrade(&mut self) {
         if self.kind == PlanKind::Dat {
-            self.schema_version = PLAN_VERSION;
+            self.schema_version = if self
+                .sets
+                .iter()
+                .flat_map(|set| &set.roms)
+                .any(|rom| matches!(rom.source, Some(ProviderLocator::BitTorrent(_))))
+            {
+                TORRENT_PLAN_VERSION
+            } else {
+                PLAN_VERSION
+            };
         }
     }
 
     fn validate(&self) -> io::Result<()> {
         if !matches!(
             (self.kind, self.schema_version),
-            (PlanKind::Dat, 1 | PLAN_VERSION) | (PlanKind::ArchiveFiles, ARCHIVE_PLAN_VERSION)
+            (PlanKind::Dat, 1 | PLAN_VERSION | TORRENT_PLAN_VERSION)
+                | (PlanKind::ArchiveFiles, ARCHIVE_PLAN_VERSION)
         ) {
             return Err(invalid_data(format!(
                 "Unsupported plan version {} for {:?}.",
@@ -333,6 +346,13 @@ impl Plan {
                 {
                     return Err(invalid_data(
                         "Version 1 plans cannot contain GitHub releases",
+                    ));
+                }
+                if self.schema_version != TORRENT_PLAN_VERSION
+                    && matches!(rom.source, Some(ProviderLocator::BitTorrent(_)))
+                {
+                    return Err(invalid_data(
+                        "BitTorrent locators require a version 4 DAT plan",
                     ));
                 }
                 rom.validate().map_err(|error| {
@@ -484,6 +504,11 @@ impl Rom {
         {
             return Err(invalid_data(reason));
         }
+        if let Some(ProviderLocator::BitTorrent(file)) = &self.source
+            && let Some(reason) = self.torrent_review_reason(file)
+        {
+            return Err(invalid_data(reason));
+        }
         Ok(())
     }
 
@@ -551,6 +576,27 @@ impl Rom {
         }
         None
     }
+
+    pub(crate) fn torrent_review_reason(&self, file: &TorrentFile) -> Option<&'static str> {
+        if let Some(reason) = self.review_reason() {
+            return Some(reason);
+        }
+        if file.size > crate::download::MAX_FILE_BYTES
+            || self
+                .size
+                .is_some_and(|size| size > crate::download::MAX_FILE_BYTES)
+        {
+            return Some("A download or verified member may be up to 8 GiB");
+        }
+        if ArchiveFormat::for_member(&file.path, &self.name).is_none() {
+            let listed_name = file.path.rsplit('/').next().unwrap_or_default();
+            let expected_name = self.name.rsplit('/').next().unwrap_or_default();
+            if !listed_name.eq_ignore_ascii_case(expected_name) || Some(file.size) != self.size {
+                return Some("The torrent file needs the DAT filename and exact size");
+            }
+        }
+        None
+    }
 }
 
 impl Hashes {
@@ -577,6 +623,7 @@ impl ProviderLocator {
         match self {
             Self::InternetArchive { .. } => SourceId::InternetArchiveItems,
             Self::GithubRelease(_) => SourceId::GithubReleases,
+            Self::BitTorrent(_) => SourceId::BitTorrentMagnet,
         }
     }
 
@@ -584,6 +631,7 @@ impl ProviderLocator {
         match self {
             Self::InternetArchive { .. } => "Internet Archive",
             Self::GithubRelease(_) => "GitHub Releases",
+            Self::BitTorrent(_) => "BitTorrent",
         }
     }
 
@@ -591,6 +639,7 @@ impl ProviderLocator {
         match self {
             Self::InternetArchive { item_id, .. } => Cow::Borrowed(item_id),
             Self::GithubRelease(asset) => Cow::Owned(asset.scope.to_string()),
+            Self::BitTorrent(file) => Cow::Borrowed(&file.info_hash),
         }
     }
 
@@ -598,6 +647,7 @@ impl ProviderLocator {
         match self {
             Self::InternetArchive { file_path, .. } => file_path,
             Self::GithubRelease(asset) => &asset.name,
+            Self::BitTorrent(file) => &file.path,
         }
     }
 
@@ -605,19 +655,20 @@ impl ProviderLocator {
         match self {
             Self::InternetArchive { file_size, .. } => *file_size,
             Self::GithubRelease(asset) => Some(asset.size),
+            Self::BitTorrent(file) => Some(file.size),
         }
     }
 
     pub(crate) fn listing_md5(&self) -> Option<&str> {
         match self {
             Self::InternetArchive { file_md5, .. } => file_md5.as_deref(),
-            Self::GithubRelease(_) => None,
+            Self::GithubRelease(_) | Self::BitTorrent(_) => None,
         }
     }
 
     pub(crate) fn listing_sha256(&self) -> Option<&str> {
         match self {
-            Self::InternetArchive { .. } => None,
+            Self::InternetArchive { .. } | Self::BitTorrent(_) => None,
             Self::GithubRelease(asset) => asset.sha256.as_deref(),
         }
     }
@@ -634,7 +685,7 @@ impl ProviderLocator {
                         md5.is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
                     })
             }
-            Self::GithubRelease(_) => false,
+            Self::GithubRelease(_) | Self::BitTorrent(_) => false,
         }
     }
 
@@ -653,6 +704,8 @@ impl ProviderLocator {
             }
         } else if let Self::GithubRelease(asset) = self {
             asset.validate()?;
+        } else if let Self::BitTorrent(file) = self {
+            file.validate()?;
         }
         Ok(())
     }
@@ -742,6 +795,46 @@ mod tests {
     <rom name="part2.bin" size="23" sha1="0123456789abcdef0123456789abcdef01234567"/>
   </game>
 </datafile>"#;
+
+    #[test]
+    fn torrent_plan_preserves_the_approved_index_and_rejects_a_mismatched_file() -> io::Result<()> {
+        let mut plan = Plan::from_dat(DAT)?;
+        let mut file = TorrentFile {
+            info_hash: "a".repeat(40),
+            index: 7,
+            path: "collection/part2.bin".into(),
+            size: 23,
+        };
+        plan.sets[0].roms[0].source = Some(ProviderLocator::BitTorrent(file.clone()));
+        assert!(plan.validate().is_err());
+        plan.upgrade();
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("torrent.json");
+        plan.save(&path)?;
+        assert_eq!(Plan::open(&path)?, plan);
+        assert_eq!(plan.schema_version, TORRENT_PLAN_VERSION);
+
+        let workspace = directory.path().join("workspace");
+        let session = crate::application::Session::open_plan(&path)?;
+        let error = session
+            .download(
+                &workspace,
+                &crate::sources::SourcePreferences::default(),
+                &std::sync::atomic::AtomicBool::new(false),
+                &mut io::sink(),
+            )
+            .expect_err("BitTorrent sources require an opt-in before opening the workspace");
+        assert_eq!(
+            error.to_string(),
+            crate::sources::SourceReview::Disabled.reason()
+        );
+        assert!(!workspace.exists());
+
+        file.path = "collection/other.bin".into();
+        plan.sets[0].roms[0].source = Some(ProviderLocator::BitTorrent(file));
+        assert!(plan.validate().is_err());
+        Ok(())
+    }
 
     #[test]
     fn plan_round_trip_preserves_catalog_identity_and_exact_source() -> io::Result<()> {

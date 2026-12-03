@@ -20,6 +20,8 @@ Find, download, and verify files from a portable plan.
 Usage:
   retro-fetcher preview-dat <dat>
   retro-fetcher plan <dat> <new-plan.json>
+  retro-fetcher plan-torrent (--dat <dat> | --plan <plan.json>) <row> <magnet>
+                             <new-plan.json> [--file-index <index>]
   retro-fetcher plan-url <archive-url> <new-plan.json>
   retro-fetcher preview <plan.json>
   retro-fetcher compare <plan.json> <row> [--item <item-id-or-link> | --release <owner/repo@tag>]
@@ -32,7 +34,7 @@ Usage:
   retro-fetcher discover (--dat <dat> | --plan <plan.json>) --sources <sources.json> [--save <new-plan.json>]
   retro-fetcher workspace-status <plan.json> --workspace <folder>
   retro-fetcher download <plan.json> --workspace <folder> --approve <plan-sha256>
-                         [--retry-row <row> | --restart-row <row>]
+                         [--allow-peers] [--retry-row <row> | --restart-row <row>]
   retro-fetcher handoff <plan.json> --workspace <folder>
   retro-fetcher --version";
 
@@ -83,6 +85,42 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 output,
                 "Saved Archive file review to {path:?}. Run preview to review and select files."
             )
+        }
+        [
+            command,
+            input_kind,
+            input,
+            row,
+            magnet,
+            destination,
+            selection @ ..,
+        ] if command == "plan-torrent" => {
+            let row = review_row(row)?;
+            let magnet = magnet.to_str().ok_or_else(invalid_usage)?;
+            let index = match selection {
+                [] => None,
+                [flag, index] if flag == "--file-index" => Some(
+                    index
+                        .to_str()
+                        .and_then(|index| index.parse::<usize>().ok())
+                        .ok_or_else(invalid_usage)?,
+                ),
+                _ => return Err(invalid_usage()),
+            };
+            let mut session = match input_kind.to_str() {
+                Some("--dat") => Session::open_dat(Path::new(input))?,
+                Some("--plan") => Session::open_plan(Path::new(input))?,
+                _ => return Err(invalid_usage()),
+            };
+            let stopped = stop_signal()?;
+            writeln!(output, "Contacting BitTorrent peers for file metadata.")?;
+            output.flush()?;
+            session.choose_torrent(row, magnet, index, &stopped)?;
+            let path = Path::new(destination);
+            session
+                .save(path)
+                .map_err(|error| path_error("save plan", path, error))?;
+            writeln!(output, "Saved BitTorrent file review to {path:?}.")
         }
         [command, input] if command == "preview" => {
             let path = Path::new(input);
@@ -211,7 +249,14 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                     "Plan SHA-256 differs from the approval. Preview this plan again before downloading.",
                 ));
             }
-            let preferences = SourcePreferences::open_local()?;
+            let mut preferences = SourcePreferences::open_local()?;
+            let recovery = match recovery {
+                [flag, rest @ ..] if flag == "--allow-peers" => {
+                    preferences.set_enabled(SourceId::BitTorrentMagnet, true);
+                    rest
+                }
+                _ => recovery,
+            };
             let retry = match recovery {
                 [] => None,
                 [flag, row] if flag == "--retry-row" || flag == "--restart-row" => {
@@ -219,10 +264,7 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 }
                 _ => return Err(invalid_usage()),
             };
-            let stopped = Arc::new(AtomicBool::new(false));
-            let signal = Arc::clone(&stopped);
-            ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
-                .map_err(io::Error::other)?;
+            let stopped = stop_signal()?;
             let result = if let Some((row, restart_partial)) = retry {
                 session.retry_row(
                     Path::new(workspace),
@@ -247,6 +289,13 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
         }
         _ => Err(invalid_usage()),
     }
+}
+
+fn stop_signal() -> io::Result<Arc<AtomicBool>> {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&stopped);
+    ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed)).map_err(io::Error::other)?;
+    Ok(stopped)
 }
 
 fn open_discovery_input(kind: &OsString, path: &Path) -> io::Result<Plan> {
@@ -574,6 +623,13 @@ fn write_source_evidence(rom: &Rom, show_listing: bool, output: &mut impl Write)
             if let Some(sha256) = &asset.sha256 {
                 writeln!(output, "    GitHub listed SHA-256 {sha256}")?;
             }
+        }
+        Some(ProviderLocator::BitTorrent(file)) => {
+            writeln!(
+                output,
+                "    BitTorrent v1 {}, file #{} {:?} ({} bytes)",
+                file.info_hash, file.index, file.path, file.size
+            )?;
         }
         None => writeln!(output, "    Source unresolved")?,
     }

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub enum ProviderId {
     InternetArchive,
     Github,
+    BitTorrent,
     PlanetEmu,
     RomHustler,
     CoolRom,
@@ -36,6 +37,7 @@ pub enum SourceId {
     InternetArchiveSearch,
     InternetArchiveTargeted,
     GithubReleases,
+    BitTorrentMagnet,
     PlanetEmu,
     RomHustler,
     CoolRom,
@@ -69,6 +71,7 @@ pub enum DiscoveryCapability {
 pub enum TransferCapability {
     InternetArchiveFile,
     GithubReleaseAsset,
+    BitTorrentFile,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -177,6 +180,15 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         availability: SourceAvailability::Available,
         discovery: Some(DiscoveryCapability::GithubReleases),
         transfer: Some(TransferCapability::GithubReleaseAsset),
+    },
+    SourceDefinition {
+        id: SourceId::BitTorrentMagnet,
+        provider: ProviderId::BitTorrent,
+        name: "BitTorrent magnet links",
+        coverage: "Approved v1 torrent files. Contacts peers with upload disabled.",
+        availability: SourceAvailability::Available,
+        discovery: None,
+        transfer: Some(TransferCapability::BitTorrentFile),
     },
     catalog_entry(
         SourceId::PlanetEmu,

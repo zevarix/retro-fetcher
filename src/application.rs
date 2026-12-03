@@ -89,6 +89,38 @@ impl Session {
         self.plan.kind() == PlanKind::ArchiveFiles
     }
 
+    pub(crate) fn choose_torrent(
+        &mut self,
+        row: usize,
+        magnet: &str,
+        index: Option<usize>,
+        stopped: &AtomicBool,
+    ) -> io::Result<()> {
+        self.require_dat()?;
+        let rom = self
+            .plan
+            .sets_mut()
+            .iter_mut()
+            .flat_map(|set| &mut set.roms)
+            .nth(row)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Choose a row in the DAT")
+            })?;
+        if let Some(reason) = rom.review_reason() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
+        }
+        let file = crate::torrent::inspect(magnet, index, stopped)?;
+        if let Some(reason) = rom.torrent_review_reason(&file) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
+        rom.source = Some(ProviderLocator::BitTorrent(file));
+        rom.evidence = None;
+        self.plan.upgrade();
+        self.fingerprint = None;
+        self.checked_sources = CheckedSources::default();
+        Ok(())
+    }
+
     fn new(plan: Plan, fingerprint: Option<String>) -> Self {
         let (saved_sources, saved_source_ids) = source_rows(&plan);
         Self {
@@ -516,7 +548,7 @@ impl<'a> ReviewRow<'a> {
                 ..
             }) => (file_size.is_none() || file_md5.is_none())
                 .then_some("The source listing omits the expected size or MD5"),
-            Some(ProviderLocator::GithubRelease(_)) => None,
+            Some(ProviderLocator::GithubRelease(_) | ProviderLocator::BitTorrent(_)) => None,
             None => Some("No source selected"),
         };
         let (evidence, listing_review, ambiguity) = match note {
