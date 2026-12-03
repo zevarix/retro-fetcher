@@ -43,7 +43,15 @@ impl PreparedDownload {
         if !fs::symlink_metadata(path)?.is_file() {
             return Err(invalid_data("The downloaded file must be a regular file"));
         }
-        let mut file = File::open(path)?;
+        Self::from_file(File::open(path)?, zip_container, stopped)
+    }
+
+    pub(crate) fn from_file(
+        mut file: File,
+        zip_container: bool,
+        stopped: &AtomicBool,
+    ) -> io::Result<Self> {
+        check_stopped(stopped)?;
         if !file.metadata()?.is_file() {
             return Err(invalid_data("The downloaded file must be a regular file"));
         }
@@ -336,10 +344,15 @@ mod tests {
         let file = tempfile::NamedTempFile::new()?;
         fs::write(file.path(), ROM_BYTES)?;
         let mut rom = test_rom("requested.rom");
-        let mut output = Vec::new();
         let stopped = AtomicBool::new(false);
-        write_verified(file.path(), false, &rom, &mut output, &stopped)?;
-        assert_eq!(output, ROM_BYTES);
+        let mut downloaded = file.reopen()?;
+        downloaded.seek(io::SeekFrom::End(0))?;
+        let mut prepared = PreparedDownload::from_file(downloaded, false, &stopped)?;
+        for _ in 0..2 {
+            let mut output = Vec::new();
+            prepared.write_verified(&rom, &mut output, &stopped)?;
+            assert_eq!(output, ROM_BYTES);
+        }
 
         rom.hashes.sha256 = Some("0".repeat(64));
         let error = write_verified(file.path(), false, &rom, &mut io::sink(), &stopped)

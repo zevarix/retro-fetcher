@@ -77,7 +77,7 @@ pub(crate) struct Hashes {
     pub sha256: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ProviderLocator {
     InternetArchive {

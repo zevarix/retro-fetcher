@@ -7,12 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use md5::Md5;
+use same_file::Handle;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use ureq::http::{HeaderMap, Response, Uri};
 
-use crate::directory::DirectoryAnchor;
+use crate::directory::{DirectoryAnchor, is_link};
 use crate::plan::{
     ProviderLocator, validate_internet_archive_file_path, validate_internet_archive_item_id,
 };
@@ -27,24 +28,30 @@ pub(crate) fn fetch(
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
-) -> io::Result<PathBuf> {
+) -> io::Result<File> {
     let identity = TransferIdentity::from_source(source)?;
     cache.verify_current()?;
     check_stopped(stopped)?;
     let paths = CachePaths::new(cache.path(), &identity.key);
-    if let Some(length) = existing_file_length(&paths.complete)? {
-        if length != identity.size {
+    if let Some(mut completed) = open_existing_file(&paths.complete)? {
+        if completed.metadata()?.len() != identity.size {
             return Err(restart_required(
                 "Cached transfer size disagrees with the plan",
             ));
         }
-        verify_file(&mut File::open(&paths.complete)?, &identity, stopped)?;
+        verify_file(&mut completed, &identity, stopped)?;
         progress(identity.size, identity.size)?;
         cache.verify_current()?;
-        return Ok(paths.complete);
+        return Ok(completed);
     }
 
-    let prior_length = existing_file_length(&paths.partial)?;
+    let partial = open_existing_file(&paths.partial)?
+        .map(Handle::from_file)
+        .transpose()?;
+    let prior_length = partial
+        .as_ref()
+        .map(|held| held.as_file().metadata().map(|metadata| metadata.len()))
+        .transpose()?;
     let resume = read_resume(&paths.state, &identity.key)?;
     if prior_length.is_some_and(|length| length > identity.size) {
         return Err(restart_required(
@@ -63,9 +70,10 @@ pub(crate) fn fetch(
     } else {
         // A marker can survive alone if the first checkpoint could not be published.
         // Require its original ETag before pairing it with any bytes from a full request.
-        let etag = resume.as_ref().map(|state| state.etag.as_str());
+        let prior_state = resume.as_ref().map(|(state, _)| state);
+        let etag = prior_state.map(|state| state.etag.as_str());
         let (download, resource_uri) = request_file(&identity.uri, offset, etag, stopped)?;
-        let resource_sha256 = checked_resume_resource(&resource_uri, resume.as_ref())?;
+        let resource_sha256 = checked_resume_resource(&resource_uri, prior_state)?;
         let response_etag = validate_response(
             download.status().as_u16(),
             download.headers(),
@@ -84,8 +92,8 @@ pub(crate) fn fetch(
     // A fresh file keeps the previous checkpoint intact during a failed continuation.
     cache.verify_current()?;
     let mut payload = Payload::new(NamedTempFile::new_in(cache.path())?);
-    if prior_length.is_some() {
-        payload.read_from(File::open(&paths.partial)?, offset, stopped, |_| Ok(()))?;
+    if let Some(held) = &partial {
+        payload.read_from(held.as_file(), offset, stopped, |_| Ok(()))?;
     }
     let result = (|| {
         if let Some((response, _)) = &mut pending_download {
@@ -107,8 +115,8 @@ pub(crate) fn fetch(
                 payload,
                 &paths,
                 &state,
-                resume.is_some(),
-                prior_length.is_some(),
+                resume.as_ref().map(|(_, held)| held),
+                partial.as_ref(),
                 cache,
             )?;
         }
@@ -126,22 +134,22 @@ pub(crate) fn fetch(
     }
 
     cache.verify_current()?;
-    payload
+    let completed = payload
         .output
         .persist_noclobber(&paths.complete)
         .map_err(|error| error.error)?;
 
     // The verified file is authoritative even if a separate checkpoint cleanup fails.
-    if prior_length.is_some() {
+    if let Some(held) = &partial {
         cache.verify_current()?;
-        let _ = fs::remove_file(&paths.partial);
+        remove_checkpoint(&paths.partial, held);
     }
-    if resume.is_some() {
+    if let Some((_, held)) = &resume {
         cache.verify_current()?;
-        let _ = fs::remove_file(&paths.state);
+        remove_checkpoint(&paths.state, held);
     }
     cache.verify_current()?;
-    Ok(paths.complete)
+    Ok(completed)
 }
 
 struct TransferIdentity {
@@ -210,17 +218,15 @@ struct ResumeState {
     resource_sha256: String,
 }
 
-fn read_resume(path: &Path, key: &str) -> io::Result<Option<ResumeState>> {
-    let Some(length) = existing_file_length(path)? else {
+fn read_resume(path: &Path, key: &str) -> io::Result<Option<(ResumeState, Handle)>> {
+    let Some(file) = open_existing_file(path)? else {
         return Ok(None);
     };
-    if length > MAX_RESUME_BYTES {
+    if file.metadata()?.len() > MAX_RESUME_BYTES {
         return Err(invalid_data("Transfer resume state exceeds its size limit"));
     }
     let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_RESUME_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    (&file).take(MAX_RESUME_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_RESUME_BYTES {
         return Err(invalid_data("Transfer resume state exceeds its size limit"));
     }
@@ -238,33 +244,40 @@ fn read_resume(path: &Path, key: &str) -> io::Result<Option<ResumeState>> {
             "Transfer resume state disagrees with the plan",
         ));
     }
-    Ok(Some(state))
+    Ok(Some((state, Handle::from_file(file)?)))
 }
 
 fn save_checkpoint(
     payload: Payload<NamedTempFile>,
     paths: &CachePaths,
     state: &ResumeState,
-    state_exists: bool,
-    partial_exists: bool,
+    prior_state: Option<&Handle>,
+    prior_partial: Option<&Handle>,
     cache: &DirectoryAnchor,
 ) -> io::Result<()> {
     let file = payload.output;
     // A failed write may have left part of a chunk beyond the acknowledged count.
     file.as_file().set_len(payload.bytes)?;
     file.as_file().sync_all()?;
-    if !state_exists {
+    let created_marker;
+    let held_marker = if let Some(held) = prior_state {
+        held
+    } else {
         cache.verify_current()?;
         let mut marker = NamedTempFile::new_in(cache.path())?;
         serde_json::to_writer(&mut marker, state).map_err(io::Error::other)?;
         marker.as_file().sync_all()?;
         cache.verify_current()?;
-        marker
+        let marker = marker
             .persist_noclobber(&paths.state)
             .map_err(|error| error.error)?;
-    }
+        created_marker = Handle::from_file(marker)?;
+        &created_marker
+    };
     cache.verify_current()?;
-    if partial_exists {
+    verify_checkpoint(&paths.state, held_marker)?;
+    if let Some(held) = prior_partial {
+        verify_checkpoint(&paths.partial, held)?;
         // The exclusive run lock protects this known checkpoint, and rename never writes through links.
         file.persist(&paths.partial).map_err(|error| error.error)?;
     } else {
@@ -334,13 +347,13 @@ fn verify_file(
 ) -> io::Result<()> {
     file.rewind()?;
     let mut verification = Payload::new(Checksum(Md5::new()));
-    verification.read_from(file, identity.size, stopped, |_| Ok(()))?;
+    verification.read_from(&mut *file, identity.size, stopped, |_| Ok(()))?;
     if hex::encode(verification.output.0.finalize()) != identity.md5 {
         return Err(invalid_data(
             "Transfer MD5 disagrees with the Internet Archive listing",
         ));
     }
-    Ok(())
+    file.rewind()
 }
 
 fn request_file(
@@ -537,28 +550,43 @@ fn encode_file_path(path: &str) -> String {
     encoded
 }
 
-fn existing_file_length(path: &Path) -> io::Result<Option<u64>> {
+fn open_existing_file(path: &Path) -> io::Result<Option<File>> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() && !is_redirected(&metadata) => Ok(Some(metadata.len())),
-        Ok(_) => Err(invalid_data(format!(
-            "Transfer cache entry {path:?} must be a regular file"
-        ))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+        Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {}
+        Ok(_) => {
+            return Err(invalid_data(format!(
+                "Transfer cache entry {path:?} must be a regular file"
+            )));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     }
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(invalid_data(format!(
+            "Transfer cache entry {path:?} must be a regular file"
+        )));
+    }
+    Ok(Some(file))
 }
 
-#[cfg(windows)]
-fn is_redirected(metadata: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+fn verify_checkpoint(path: &Path, held: &Handle) -> io::Result<()> {
+    let current = open_existing_file(path)?
+        .map(Handle::from_file)
+        .transpose()?;
+    if current.as_ref() != Some(held) {
+        return Err(restart_required(format!(
+            "Transfer checkpoint {path:?} changed during the operation"
+        )));
+    }
+    Ok(())
 }
 
-#[cfg(not(windows))]
-fn is_redirected(metadata: &fs::Metadata) -> bool {
-    metadata.file_type().is_symlink()
+fn remove_checkpoint(path: &Path, held: &Handle) {
+    if verify_checkpoint(path, held).is_ok() {
+        let _ = fs::remove_file(path);
+    }
 }
 
 fn check_stopped(stopped: &AtomicBool) -> io::Result<()> {
@@ -616,7 +644,7 @@ mod tests {
 
         stopped.store(false, Ordering::Relaxed);
         let mut resumed_at = None;
-        let completed = fetch(
+        let mut completed = fetch(
             &source,
             &cache_directory,
             &stopped,
@@ -626,8 +654,10 @@ mod tests {
             },
         )?;
         assert_eq!(resumed_at, Some(checkpoint));
+        let mut bytes = Vec::new();
+        completed.read_to_end(&mut bytes)?;
         assert_eq!(
-            hex::encode(Sha256::digest(fs::read(completed)?)),
+            hex::encode(Sha256::digest(bytes)),
             "63f64dcd61bd35d277f9164d17563afc2de8e1adcd316a8e0a45ea753bfbf542"
         );
         Ok(())

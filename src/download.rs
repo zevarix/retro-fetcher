@@ -1,6 +1,6 @@
 //! Runs a reviewed plan in a dedicated workspace and publishes verified files.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -30,8 +30,12 @@ pub(crate) fn run(
         .tempfile_in(folder)?;
     let mut outcomes = BufWriter::new(report.as_file_mut());
     let mut counts = RunCounts::default();
-    let mut qualified_paths = HashSet::new();
-    let mut active = None;
+    let mut qualified_paths = HashMap::new();
+    let mut active = ActiveTransfers {
+        current: [None, None],
+        prepared_archives: HashSet::new(),
+        repeat_bytes_left: MAX_FILE_BYTES,
+    };
 
     'sets: for (index, set) in plan.sets().iter().enumerate() {
         writeln!(output, "Set {:?}", set.name)?;
@@ -61,7 +65,9 @@ pub(crate) fn run(
                         match stage_rom(rom, source, path, &workspace, &mut active, stopped, output)
                         {
                             Ok(outcome) => {
-                                qualified_paths.insert(path.to_owned());
+                                let published =
+                                    workspace.verified.path().join(path).canonicalize()?;
+                                qualified_paths.insert(published, rom);
                                 (outcome, None)
                             }
                             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
@@ -114,7 +120,7 @@ pub(crate) fn run(
     report.as_file().sync_all()?;
     workspace.root.verify_current()?;
     let (_, report_path) = report.keep().map_err(|error| error.error)?;
-    let handoff = check_handoff(&workspace.verified, &qualified_paths);
+    let handoff = check_handoff(&workspace.verified, &qualified_paths, stopped);
     if handoff.is_ok() && !qualified_paths.is_empty() {
         writeln!(output, "Verified files in {:?}", workspace.verified.path())?;
     }
@@ -144,7 +150,7 @@ fn stage_rom<'a>(
     source: &'a ProviderLocator,
     relative: &Path,
     workspace: &Workspace,
-    active: &mut Option<ActiveTransfer<'a>>,
+    active: &mut ActiveTransfers<'a>,
     stopped: &AtomicBool,
     output: &mut impl Write,
 ) -> io::Result<Outcome> {
@@ -176,37 +182,38 @@ fn stage_rom<'a>(
     }
 
     let zip_container = has_zip_extension(file_path) && !has_zip_extension(&rom.name);
-    if active
-        .as_ref()
-        .is_none_or(|active| active.source != source || active.zip != zip_container)
-    {
-        *active = None;
+    // A raw file between two members of one ZIP does not evict the prepared archive.
+    let slot = &mut active.current[usize::from(zip_container)];
+    if slot.as_ref().is_none_or(|active| active.source != source) {
+        if zip_container && !active.prepared_archives.insert(source) {
+            active.repeat_bytes_left = active.repeat_bytes_left
+                .checked_sub(file_size.unwrap_or(0))
+                .ok_or_else(|| io::Error::other("Repeated ZIP preparation exceeds 8 GiB. Group rows by package or split the plan."))?;
+        }
         let mut last_report = None;
-        let download =
-            transfer::fetch(source, &workspace.cache, stopped, &mut |written, total| {
-                if written == total
-                    || (last_report == Some(0) && written > 0)
-                    || last_report.is_none_or(|last| written.saturating_sub(last) >= 1024 * 1024)
-                {
-                    writeln!(
-                        output,
-                        "    Downloading {file_path:?} — {written}/{total} bytes"
-                    )?;
-                    output.flush()?;
-                    last_report = Some(written);
-                }
-                Ok(())
-            })?;
-        *active = Some(ActiveTransfer {
-            source,
-            zip: zip_container,
-            package: PreparedDownload::open(&download, zip_container, stopped)?,
-        });
+        let package = transfer::fetch(source, &workspace.cache, stopped, &mut |written, total| {
+            if written == total
+                || (last_report == Some(0) && written > 0)
+                || last_report.is_none_or(|last| written.saturating_sub(last) >= 1024 * 1024)
+            {
+                writeln!(
+                    output,
+                    "    Downloading {file_path:?} — {written}/{total} bytes"
+                )?;
+                output.flush()?;
+                last_report = Some(written);
+            }
+            Ok(())
+        })
+        .and_then(|file| PreparedDownload::from_file(file, zip_container, stopped));
+        *slot = Some(ActiveTransfer { source, package });
     }
-    let package = &mut active
+    let package = slot
         .as_mut()
         .ok_or_else(|| io::Error::other("No prepared download"))?
-        .package;
+        .package
+        .as_mut()
+        .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
     workspace.cache.verify_current()?;
     let mut temporary = tempfile::NamedTempFile::new_in(workspace.cache.path())?;
     package.write_verified(rom, temporary.as_file_mut(), stopped)?;
@@ -229,10 +236,15 @@ fn stage_rom<'a>(
     Ok(Outcome::Verified)
 }
 
+struct ActiveTransfers<'a> {
+    current: [Option<ActiveTransfer<'a>>; 2],
+    prepared_archives: HashSet<&'a ProviderLocator>,
+    repeat_bytes_left: u64,
+}
+
 struct ActiveTransfer<'a> {
     source: &'a ProviderLocator,
-    zip: bool,
-    package: PreparedDownload,
+    package: io::Result<PreparedDownload>,
 }
 
 #[derive(Default)]
@@ -378,7 +390,11 @@ fn ensure_directory(path: &Path) -> io::Result<DirectoryAnchor> {
     DirectoryAnchor::open(path)
 }
 
-fn check_handoff(verified: &DirectoryAnchor, qualified: &HashSet<PathBuf>) -> io::Result<()> {
+fn check_handoff(
+    verified: &DirectoryAnchor,
+    qualified: &HashMap<PathBuf, &Rom>,
+    stopped: &AtomicBool,
+) -> io::Result<()> {
     verified.verify_current()?;
     let mut directories = vec![PathBuf::new()];
     let mut encountered = 0;
@@ -398,7 +414,18 @@ fn check_handoff(verified: &DirectoryAnchor, qualified: &HashSet<PathBuf>) -> io
             }
             if metadata.is_dir() && relative.components().count() <= 17 {
                 directories.push(relative);
-            } else if metadata.is_file() && qualified.contains(&relative) {
+            } else if metadata.is_file()
+                && let Some(rom) = qualified.get(&entry.path().canonicalize()?)
+            {
+                verification::write_verified(&entry.path(), false, rom, &mut io::sink(), stopped)
+                    .map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!(
+                            "The current file at {relative:?} failed import qualification. {error}"
+                        ),
+                    )
+                })?;
                 encountered += 1;
             } else {
                 return Err(io::Error::other(format!(
@@ -491,4 +518,37 @@ fn portable_component(name: &str) -> bool {
 fn has_zip_extension(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("zip"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::Hashes;
+
+    #[test]
+    fn handoff_checks_the_current_contents_of_a_qualified_path() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let verified = DirectoryAnchor::open(directory.path())?;
+        let file = directory.path().join("game.bin");
+        fs::write(&file, b"abc")?;
+        let rom = Rom {
+            name: "game.bin".into(),
+            size: Some(3),
+            hashes: Hashes {
+                sha1: Some("a9993e364706816aba3e25717850c26c9cd0d89d".into()),
+                ..Hashes::default()
+            },
+            merge: None,
+            status: None,
+            source: None,
+        };
+        let qualified = HashMap::from([(file.canonicalize()?, &rom)]);
+        let stopped = AtomicBool::new(false);
+        check_handoff(&verified, &qualified, &stopped)?;
+        fs::write(&file, b"changed")?;
+        let error = check_handoff(&verified, &qualified, &stopped).unwrap_err();
+        assert!(error.to_string().contains("failed import qualification"));
+        assert_eq!(fs::read(&file)?, b"changed");
+        Ok(())
+    }
 }
