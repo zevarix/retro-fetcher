@@ -375,6 +375,12 @@ impl FetcherWindow {
                     .min_w_0()
                     .child(div().line_clamp(2).child(file.clone()))
                     .child(div().truncate().child(format!("{provider} · {scope}")))
+                    .when_some(candidate.manifest_asset_id(), |entry, id| {
+                        entry.child(div().truncate().child(format!("Manifest asset {id}")))
+                    })
+                    .when_some(candidate.local_transfer_host(), |entry, host| {
+                        entry.child(div().truncate().child(format!("Transfer host {host}")))
+                    })
                     .child(
                         div()
                             .truncate()

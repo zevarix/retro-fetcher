@@ -69,6 +69,7 @@ pub struct CandidateChoice {
     pub size: Option<u64>,
     pub evidence: &'static str,
     pub(crate) source: CandidateSource,
+    local_transfer_host: Option<String>,
 }
 
 pub(crate) enum CandidateSource {
@@ -87,6 +88,7 @@ impl CandidateChoice {
             size: source.file_size(),
             evidence: method.label(),
             source: CandidateSource::Listed(source, method),
+            local_transfer_host: file.manifest_origin().map(|(_, host)| host.to_owned()),
         }
     }
 
@@ -102,6 +104,7 @@ impl CandidateChoice {
             size: None,
             evidence: "Catalog filename match",
             source: CandidateSource::Minerva(source.id, candidate),
+            local_transfer_host: None,
         }
     }
 
@@ -118,6 +121,7 @@ impl CandidateChoice {
             size: None,
             evidence: "Catalog filename match",
             source: CandidateSource::EdgeEmu(candidate),
+            local_transfer_host: None,
         }
     }
 
@@ -130,6 +134,20 @@ impl CandidateChoice {
             CandidateSource::Listed(source, _) => source.listing_sha256(),
             CandidateSource::Minerva(..) | CandidateSource::EdgeEmu(_) => None,
         }
+    }
+
+    pub fn manifest_asset_id(&self) -> Option<&str> {
+        match &self.source {
+            CandidateSource::Listed(ProviderLocator::HttpsManifest(asset), _) => {
+                Some(&asset.asset_id)
+            }
+            _ => None,
+        }
+    }
+
+    /// The approved host at discovery time. The current link is resolved again for transfer.
+    pub fn local_transfer_host(&self) -> Option<&str> {
+        self.local_transfer_host.as_deref()
     }
 }
 
@@ -148,7 +166,7 @@ pub(crate) fn compare(
     loaded.write_unavailable(output)?;
     if loaded.listings.is_empty() {
         return Err(io::Error::other(
-            "Choose a reachable public source scope to compare candidates",
+            "Choose a source scope that can be read to compare candidates",
         ));
     }
 

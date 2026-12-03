@@ -15,6 +15,7 @@ use crate::dat;
 use crate::discovery::Evidence;
 use crate::edgeemu::{EdgeEmuAsset, EdgeEmuCandidate};
 use crate::github_releases::GithubReleaseAsset;
+use crate::https_manifest::HttpsManifestAsset;
 use crate::internet_archive::ItemListing;
 use crate::package::ArchiveFormat;
 use crate::sources::SourceId;
@@ -24,6 +25,7 @@ pub(crate) const PLAN_VERSION: u32 = 2;
 const ARCHIVE_PLAN_VERSION: u32 = 3;
 const TORRENT_PLAN_VERSION: u32 = 4;
 const EDGE_EMU_PLAN_VERSION: u32 = 5;
+const HTTPS_MANIFEST_PLAN_VERSION: u32 = 6;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 
@@ -146,6 +148,7 @@ pub(crate) enum ProviderLocator {
     GithubRelease(GithubReleaseAsset),
     BitTorrent(TorrentFile),
     EdgeEmu(EdgeEmuAsset),
+    HttpsManifest(HttpsManifestAsset),
 }
 
 fn read_file_md5<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -308,6 +311,7 @@ impl Plan {
                 .iter()
                 .flat_map(|set| &set.roms)
                 .filter_map(|rom| match rom.source {
+                    Some(ProviderLocator::HttpsManifest(_)) => Some(HTTPS_MANIFEST_PLAN_VERSION),
                     Some(ProviderLocator::EdgeEmu(_)) => Some(EDGE_EMU_PLAN_VERSION),
                     Some(ProviderLocator::BitTorrent(_)) => Some(TORRENT_PLAN_VERSION),
                     _ => None,
@@ -322,7 +326,10 @@ impl Plan {
             (self.kind, self.schema_version),
             (
                 PlanKind::Dat,
-                1 | PLAN_VERSION | TORRENT_PLAN_VERSION | EDGE_EMU_PLAN_VERSION
+                1 | PLAN_VERSION
+                    | TORRENT_PLAN_VERSION
+                    | EDGE_EMU_PLAN_VERSION
+                    | HTTPS_MANIFEST_PLAN_VERSION
             ) | (PlanKind::ArchiveFiles, ARCHIVE_PLAN_VERSION)
         ) {
             return Err(invalid_data(format!(
@@ -361,11 +368,18 @@ impl Plan {
                         "BitTorrent locators require a version 4 DAT plan",
                     ));
                 }
-                if self.schema_version != EDGE_EMU_PLAN_VERSION
+                if self.schema_version < EDGE_EMU_PLAN_VERSION
                     && matches!(rom.source, Some(ProviderLocator::EdgeEmu(_)))
                 {
                     return Err(invalid_data(
                         "EdgeEmu locators require a version 5 DAT plan",
+                    ));
+                }
+                if self.schema_version != HTTPS_MANIFEST_PLAN_VERSION
+                    && matches!(rom.source, Some(ProviderLocator::HttpsManifest(_)))
+                {
+                    return Err(invalid_data(
+                        "HTTPS manifest locators require a version 6 DAT plan",
                     ));
                 }
                 if let Some(ProviderLocator::EdgeEmu(asset)) = &rom.source
@@ -534,6 +548,11 @@ impl Rom {
         {
             return Err(invalid_data(reason));
         }
+        if let Some(ProviderLocator::HttpsManifest(asset)) = &self.source
+            && let Some(reason) = self.https_manifest_review_reason(asset)
+        {
+            return Err(invalid_data(reason));
+        }
         Ok(())
     }
 
@@ -623,6 +642,34 @@ impl Rom {
         None
     }
 
+    pub(crate) fn https_manifest_review_reason(
+        &self,
+        asset: &HttpsManifestAsset,
+    ) -> Option<&'static str> {
+        if let Some(reason) = self.review_reason() {
+            return Some(reason);
+        }
+        if self
+            .size
+            .is_some_and(|size| size > crate::download::MAX_FILE_BYTES)
+        {
+            return Some("A verified member may be up to 8 GiB");
+        }
+        if ArchiveFormat::for_member(&asset.name, &self.name).is_some() {
+            return None;
+        }
+        if Some(asset.size) != self.size {
+            return Some("The HTTPS manifest file needs the exact DAT size");
+        }
+        if let Some(digest) = &self.hashes.sha256 {
+            return (!digest.eq_ignore_ascii_case(&asset.sha256))
+                .then_some("The HTTPS manifest SHA-256 disagrees with the DAT");
+        }
+        let basename = self.name.rsplit('/').next().unwrap_or_default();
+        (!basename.eq_ignore_ascii_case(&asset.name))
+            .then_some("The HTTPS manifest file needs the DAT filename or matching SHA-256")
+    }
+
     pub(crate) fn edge_emu_review_reason(
         &self,
         candidate: &EdgeEmuCandidate,
@@ -670,6 +717,7 @@ impl ProviderLocator {
             Self::GithubRelease(_) => SourceId::GithubReleases,
             Self::BitTorrent(_) => SourceId::BitTorrentMagnet,
             Self::EdgeEmu(_) => SourceId::EdgeEmu,
+            Self::HttpsManifest(_) => SourceId::CustomHttps,
         }
     }
 
@@ -679,6 +727,7 @@ impl ProviderLocator {
             Self::GithubRelease(_) => "GitHub Releases",
             Self::BitTorrent(_) => "BitTorrent",
             Self::EdgeEmu(_) => "EdgeEmu",
+            Self::HttpsManifest(_) => "Custom HTTPS",
         }
     }
 
@@ -688,6 +737,7 @@ impl ProviderLocator {
             Self::GithubRelease(asset) => Cow::Owned(asset.scope.to_string()),
             Self::BitTorrent(file) => Cow::Borrowed(&file.info_hash),
             Self::EdgeEmu(asset) => Cow::Borrowed(&asset.candidate.system),
+            Self::HttpsManifest(asset) => Cow::Borrowed(&asset.manifest_id),
         }
     }
 
@@ -697,6 +747,7 @@ impl ProviderLocator {
             Self::GithubRelease(asset) => &asset.name,
             Self::BitTorrent(file) => &file.path,
             Self::EdgeEmu(asset) => &asset.candidate.name,
+            Self::HttpsManifest(asset) => &asset.name,
         }
     }
 
@@ -706,13 +757,17 @@ impl ProviderLocator {
             Self::GithubRelease(asset) => Some(asset.size),
             Self::BitTorrent(file) => Some(file.size),
             Self::EdgeEmu(asset) => Some(asset.size),
+            Self::HttpsManifest(asset) => Some(asset.size),
         }
     }
 
     pub(crate) fn listing_md5(&self) -> Option<&str> {
         match self {
             Self::InternetArchive { file_md5, .. } => file_md5.as_deref(),
-            Self::GithubRelease(_) | Self::BitTorrent(_) | Self::EdgeEmu(_) => None,
+            Self::GithubRelease(_)
+            | Self::BitTorrent(_)
+            | Self::EdgeEmu(_)
+            | Self::HttpsManifest(_) => None,
         }
     }
 
@@ -720,6 +775,7 @@ impl ProviderLocator {
         match self {
             Self::InternetArchive { .. } | Self::BitTorrent(_) | Self::EdgeEmu(_) => None,
             Self::GithubRelease(asset) => asset.sha256.as_deref(),
+            Self::HttpsManifest(asset) => Some(&asset.sha256),
         }
     }
 
@@ -735,7 +791,10 @@ impl ProviderLocator {
                         md5.is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
                     })
             }
-            Self::GithubRelease(_) | Self::BitTorrent(_) | Self::EdgeEmu(_) => false,
+            Self::GithubRelease(_)
+            | Self::BitTorrent(_)
+            | Self::EdgeEmu(_)
+            | Self::HttpsManifest(_) => false,
         }
     }
 
@@ -757,6 +816,8 @@ impl ProviderLocator {
         } else if let Self::BitTorrent(file) = self {
             file.validate()?;
         } else if let Self::EdgeEmu(asset) = self {
+            asset.validate()?;
+        } else if let Self::HttpsManifest(asset) = self {
             asset.validate()?;
         }
         Ok(())

@@ -19,6 +19,7 @@ pub enum SourceReview {
     Unavailable,
     NeedsAccess,
     Changed,
+    MissingManifest,
     CouldNotCheck,
     CheckPending,
 }
@@ -35,15 +36,14 @@ impl SourceReview {
     pub fn reason(self) -> &'static str {
         match self {
             Self::Disabled => "The saved source is disabled in Sources.",
-            Self::Unavailable => {
-                "The saved file is missing from the public listing or requires access."
-            }
+            Self::Unavailable => "The saved file is missing from the listing or requires access.",
             Self::NeedsAccess => {
                 "The saved source requires access. This adapter uses public files."
             }
             Self::Changed => "The current listing does not confirm the saved file identity.",
+            Self::MissingManifest => "Configure the local HTTPS manifest for this saved file.",
             Self::CouldNotCheck => {
-                "The current public listing could not be checked. See Activity for details."
+                "The current listing could not be checked. See Activity for details."
             }
             Self::CheckPending => {
                 "This saved file has not been checked yet. Check the next saved sources."

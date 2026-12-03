@@ -14,9 +14,11 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use ureq::http::{HeaderMap, Response, Uri};
 use ureq::typestate::WithoutBody;
+use url::Url;
 
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::github_releases::github_status_error;
+use crate::https_manifest::{HttpsManifestAsset, HttpsManifestScope, approved_url};
 use crate::plan::{
     ProviderLocator, validate_internet_archive_file_path, validate_internet_archive_item_id,
 };
@@ -34,10 +36,11 @@ pub(crate) fn fetch(
     source: &ProviderLocator,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
+    manifest: Option<ManifestTarget>,
     before_request: impl FnOnce() -> io::Result<()>,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
 ) -> io::Result<File> {
-    let identity = TransferIdentity::from_source(source)?;
+    let identity = TransferIdentity::from_source(source)?.with_manifest(manifest)?;
     cache.verify_current()?;
     check_stopped(stopped)?;
     let paths = CachePaths::new(cache.path(), &identity.key);
@@ -83,7 +86,7 @@ pub(crate) fn fetch(
         let (mut download, resource_uri) = request_file(&identity, offset, prior_state, stopped)?;
         let resource_sha256 = resume_resource(&resource_uri);
         let is_github = identity.provider == TransferCapability::GithubReleaseAsset;
-        let restart = is_github
+        let restart = can_refresh_resource(identity.provider)
             && prior_state.is_some_and(|state| {
                 state.resource_sha256 != resource_sha256
                     || (offset != 0 && download.status().as_u16() == 200)
@@ -134,19 +137,23 @@ pub(crate) fn fetch(
             response_offset,
             expected_state.map(|state| state.etag.as_str()),
         )?;
-        if let Some(expected) = &identity.edge_emu_etag {
-            if response_etag.as_ref() != Some(expected) {
-                return Err(edge_emu_changed());
-            }
-            // Transparent decoding removes the length header. Require the
-            // exact identity representation approved in the plan.
-            if one_header(download.headers(), "content-length", identity.provider)?.is_none() {
-                return Err(invalid_data(
-                    "EdgeEmu did not return an exact transfer length",
-                ));
-            }
+        if let Some(expected) = &identity.edge_emu_etag
+            && response_etag.as_ref() != Some(expected)
+        {
+            return Err(edge_emu_changed());
         }
-        if !is_github {
+        if matches!(
+            identity.provider,
+            TransferCapability::EdgeEmuZip | TransferCapability::CustomHttpsFile
+        ) && one_header(download.headers(), "content-length", identity.provider)?.is_none()
+        {
+            // ureq removes the length header when it decompresses the representation.
+            return Err(invalid_data(format!(
+                "{} did not return an exact transfer length",
+                provider_name(identity.provider)
+            )));
+        }
+        if !can_refresh_resource(identity.provider) {
             check_resume_resource(identity.provider, &resource_sha256, expected_state)?;
         }
         if restart {
@@ -331,7 +338,7 @@ pub(crate) fn checkpoint_fixture(
     let marker = serde_json::to_vec(&ResumeState {
         key: identity.key,
         etag: "\"fixture\"".to_owned(),
-        resource_sha256: resume_resource(&identity.uri),
+        resource_sha256: resume_resource(identity.location.uri()?),
     })
     .map_err(io::Error::other)?;
     fs::write(paths.state, marker)
@@ -340,7 +347,7 @@ pub(crate) fn checkpoint_fixture(
 struct TransferIdentity {
     provider: TransferCapability,
     key: String,
-    uri: Uri,
+    location: TransferLocation,
     size: u64,
     digest: Option<TransferDigest>,
     edge_emu_etag: Option<String>,
@@ -349,6 +356,72 @@ struct TransferIdentity {
 enum TransferDigest {
     ArchiveMd5(String),
     GithubSha256(String),
+    ManifestSha256(String),
+}
+
+enum TransferLocation {
+    Standard(Uri),
+    Manifest(Option<ManifestTarget>),
+}
+
+impl TransferLocation {
+    fn uri(&self) -> io::Result<&Uri> {
+        match self {
+            Self::Standard(uri) => Ok(uri),
+            Self::Manifest(Some(target)) => Ok(&target.uri),
+            Self::Manifest(None) => Err(missing_manifest()),
+        }
+    }
+
+    fn redirect(
+        &self,
+        current: &Uri,
+        location: &str,
+        provider: TransferCapability,
+    ) -> io::Result<Uri> {
+        match self {
+            Self::Standard(_) => redirect_uri(current, location, provider),
+            Self::Manifest(Some(target)) => {
+                let next = Url::parse(&current.to_string())
+                    .and_then(|url| url.join(location))
+                    .map_err(|_| invalid_data("Invalid custom HTTPS manifest redirect"))?;
+                manifest_uri(&next, &target.hosts)
+            }
+            Self::Manifest(None) => Err(missing_manifest()),
+        }
+    }
+}
+
+pub(crate) struct ManifestTarget {
+    uri: Uri,
+    hosts: Vec<String>,
+}
+
+impl ManifestTarget {
+    pub(crate) fn resolve(
+        scope: &HttpsManifestScope,
+        asset: &HttpsManifestAsset,
+    ) -> io::Result<Self> {
+        let url = scope.resolve(asset)?;
+        Ok(Self {
+            uri: manifest_uri(&url, &scope.hosts)?,
+            hosts: scope.hosts.clone(),
+        })
+    }
+}
+
+fn manifest_uri(url: &Url, hosts: &[String]) -> io::Result<Uri> {
+    approved_url(url, hosts)?;
+    url.as_str()
+        .parse()
+        .map_err(|_| invalid_data("Invalid custom HTTPS manifest transfer URL"))
+}
+
+pub(crate) fn missing_manifest() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "Configure the approved local HTTPS manifest before downloading its file",
+    )
 }
 
 impl TransferIdentity {
@@ -374,7 +447,7 @@ impl TransferIdentity {
             return Ok(Self {
                 provider,
                 key: hex::encode(Sha256::digest(locator)),
-                uri,
+                location: TransferLocation::Standard(uri),
                 size: asset.size,
                 digest: asset.sha256.clone().map(TransferDigest::GithubSha256),
                 edge_emu_etag: None,
@@ -388,10 +461,23 @@ impl TransferIdentity {
             return Ok(Self {
                 provider,
                 key: hex::encode(Sha256::digest(locator)),
-                uri,
+                location: TransferLocation::Standard(uri),
                 size: asset.size,
                 digest: None,
                 edge_emu_etag: Some(asset.etag.clone()),
+            });
+        }
+        if let ProviderLocator::HttpsManifest(asset) = source {
+            asset.validate()?;
+            let locator =
+                serde_json::to_vec(&("https_manifest_file_v1", asset)).map_err(io::Error::other)?;
+            return Ok(Self {
+                provider,
+                key: hex::encode(Sha256::digest(locator)),
+                location: TransferLocation::Manifest(None),
+                size: asset.size,
+                digest: Some(TransferDigest::ManifestSha256(asset.sha256.clone())),
+                edge_emu_etag: None,
             });
         }
         let ProviderLocator::InternetArchive {
@@ -427,11 +513,25 @@ impl TransferIdentity {
         Ok(Self {
             provider,
             key,
-            uri,
+            location: TransferLocation::Standard(uri),
             size,
             digest: Some(TransferDigest::ArchiveMd5(md5)),
             edge_emu_etag: None,
         })
+    }
+
+    fn with_manifest(mut self, manifest: Option<ManifestTarget>) -> io::Result<Self> {
+        match (&mut self.location, manifest) {
+            (TransferLocation::Standard(_), None) => Ok(self),
+            (TransferLocation::Manifest(target), Some(manifest)) => {
+                *target = Some(manifest);
+                Ok(self)
+            }
+            (TransferLocation::Manifest(_), None) => Err(missing_manifest()),
+            (TransferLocation::Standard(_), Some(_)) => Err(invalid_data(
+                "Unexpected custom HTTPS manifest transfer target",
+            )),
+        }
     }
 }
 
@@ -690,6 +790,13 @@ fn verify_file(
             "Transfer SHA-256 disagrees with the GitHub release listing",
             stopped,
         ),
+        Some(TransferDigest::ManifestSha256(expected)) => verify_checksum::<Sha256>(
+            file,
+            identity.size,
+            expected,
+            "Transfer SHA-256 disagrees with the local HTTPS manifest",
+            stopped,
+        ),
         None => {
             if file.metadata()?.len() != identity.size {
                 return Err(invalid_data(
@@ -778,9 +885,9 @@ fn request_file(
         }
         if offset != 0 {
             let state = prior.ok_or_else(|| invalid_data("Partial transfer has no strong ETag"))?;
-            // For GitHub, request a full body if a new signed location breaks the
-            // exact resource match. The caller can use it to restart immediately.
-            if identity.provider != TransferCapability::GithubReleaseAsset
+            // A new signed location cannot reuse another resource's ETag or bytes.
+            // Request a full body that the caller can use to restart immediately.
+            if !can_refresh_resource(identity.provider)
                 || state.resource_sha256 == resume_resource(uri)
             {
                 request = request
@@ -815,7 +922,7 @@ fn request_resource(
         &Uri,
     ) -> io::Result<ureq::RequestBuilder<WithoutBody>>,
 ) -> io::Result<(Response<ureq::Body>, Uri)> {
-    let mut uri = identity.uri.clone();
+    let mut uri = identity.location.uri()?.clone();
     let is_github = identity.provider == TransferCapability::GithubReleaseAsset;
     for redirects in 0..=MAX_REDIRECTS {
         check_stopped(stopped)?;
@@ -846,12 +953,21 @@ fn request_resource(
                     provider_name(identity.provider)
                 ))
             })?;
-        uri = redirect_uri(&uri, location, identity.provider)?;
+        uri = identity
+            .location
+            .redirect(&uri, location, identity.provider)?;
     }
     Err(invalid_data(format!(
         "{} transfer exceeded the redirect limit",
         provider_name(identity.provider)
     )))
+}
+
+fn can_refresh_resource(provider: TransferCapability) -> bool {
+    matches!(
+        provider,
+        TransferCapability::GithubReleaseAsset | TransferCapability::CustomHttpsFile
+    )
 }
 
 fn resume_resource(uri: &Uri) -> String {
@@ -1001,6 +1117,7 @@ fn provider_name(provider: TransferCapability) -> &'static str {
         TransferCapability::GithubReleaseAsset => "GitHub",
         TransferCapability::BitTorrentFile => "BitTorrent",
         TransferCapability::EdgeEmuZip => "EdgeEmu",
+        TransferCapability::CustomHttpsFile => "Custom HTTPS manifest",
     }
 }
 
@@ -1062,7 +1179,7 @@ fn checked_uri(value: &str, provider: TransferCapability) -> io::Result<Uri> {
                 "release-assets.githubusercontent.com" | "objects.githubusercontent.com"
             ) && !value.contains('#')
         }
-        TransferCapability::BitTorrentFile => false,
+        TransferCapability::BitTorrentFile | TransferCapability::CustomHttpsFile => false,
         TransferCapability::EdgeEmuZip => {
             host == "edgeemu.net" && uri.path().starts_with("/download/") && uri.query().is_none()
         }
@@ -1079,6 +1196,7 @@ fn checked_uri(value: &str, provider: TransferCapability) -> io::Result<Uri> {
                 "BitTorrent sources do not use HTTP transfer URLs"
             }
             TransferCapability::EdgeEmuZip => "EdgeEmu must use an exact HTTPS file at edgeemu.net",
+            TransferCapability::CustomHttpsFile => "Custom HTTPS requires an approved local host",
         }));
     }
     Ok(uri)
@@ -1311,6 +1429,7 @@ mod tests {
             &source,
             &cache_directory,
             &stopped,
+            None,
             || Ok(()),
             &mut |written, total| {
                 if (1..total).contains(&written) {
@@ -1330,6 +1449,7 @@ mod tests {
             &source,
             &cache_directory,
             &stopped,
+            None,
             || Ok(()),
             &mut |written, _total| {
                 resumed_at.get_or_insert(written);
@@ -1441,7 +1561,7 @@ mod tests {
         let state = ResumeState {
             key: identity.key,
             etag: "\"revision\"".into(),
-            resource_sha256: resume_resource(&identity.uri),
+            resource_sha256: resume_resource(identity.location.uri()?),
         };
         let marker = serde_json::to_vec(&state).map_err(io::Error::other)?;
         fs::write(&paths.state, &marker)?;
@@ -1450,6 +1570,7 @@ mod tests {
             &source,
             &directory,
             &AtomicBool::new(false),
+            None,
             || Ok(()),
             &mut |_, _| Ok(()),
         )
@@ -1498,7 +1619,7 @@ mod tests {
                 serde_json::json!({
                     "key": identity.key,
                     "etag": "W/\"revision\"",
-                    "resource_sha256": resume_resource(&identity.uri),
+                    "resource_sha256": resume_resource(identity.location.uri()?),
                 }),
             ),
             (
@@ -1516,6 +1637,7 @@ mod tests {
                 &source,
                 &cache,
                 &AtomicBool::new(false),
+                None,
                 || panic!("An invalid marker must be detected before requesting bytes"),
                 &mut |_, _| Ok(()),
             )
@@ -1720,6 +1842,7 @@ mod tests {
             &source,
             &directory,
             &stopped,
+            None,
             || Err(io::Error::other("About to use the network")),
             &mut |_, _| Ok(()),
         )
@@ -1733,6 +1856,7 @@ mod tests {
             &source,
             &directory,
             &stopped,
+            None,
             || panic!("A digest-backed cache is verified before the network"),
             &mut |_, _| Ok(()),
         )
@@ -1745,6 +1869,7 @@ mod tests {
             &source,
             &directory,
             &stopped,
+            None,
             || panic!("A verified digest-backed cache can be used directly"),
             &mut |_, _| Ok(()),
         )?;
@@ -1752,6 +1877,130 @@ mod tests {
         verified.read_to_end(&mut bytes)?;
         assert_eq!(bytes, b"abc");
         Ok(())
+    }
+
+    #[test]
+    fn manifest_requires_local_authorization_and_exact_cached_bytes() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let cache = DirectoryAnchor::open(directory.path())?;
+        let stopped = AtomicBool::new(false);
+        let asset = manifest_asset();
+        let source = ProviderLocator::HttpsManifest(asset.clone());
+        cache_fixture(&source, &cache, b"abc")?;
+
+        let error = fetch(
+            &source,
+            &cache,
+            &stopped,
+            None,
+            || panic!("An imported locator cannot authorize a request"),
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+        let scope = manifest_scope_fixture(directory.path(), &asset)?;
+        let authorized = ManifestTarget::resolve(&scope, &asset)?;
+        let mut completed = fetch(
+            &source,
+            &cache,
+            &stopped,
+            Some(authorized),
+            || panic!("An authorized and verified cache can be used directly"),
+            &mut |_, _| Ok(()),
+        )?;
+        let mut bytes = Vec::new();
+        completed.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, b"abc");
+
+        cache_fixture(&source, &cache, b"bad")?;
+        let error = fetch(
+            &source,
+            &cache,
+            &stopped,
+            Some(ManifestTarget::resolve(&scope, &asset)?),
+            || panic!("The verified cache is checked before requesting bytes"),
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Transfer SHA-256 disagrees"));
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_redirects_gate_each_destination_and_keep_secrets_out_of_state() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let asset = manifest_asset();
+        let source = ProviderLocator::HttpsManifest(asset.clone());
+        let scope = manifest_scope_fixture(directory.path(), &asset)?;
+        let identity = TransferIdentity::from_source(&source)?
+            .with_manifest(Some(ManifestTarget::resolve(&scope, &asset)?))?;
+        let initial = identity.location.uri()?;
+        let current =
+            identity
+                .location
+                .redirect(initial, "../file?sig=renewed", identity.provider)?;
+        assert_eq!(current.host(), Some("assets.example"));
+        let mirror =
+            identity
+                .location
+                .redirect(&current, "//mirror.example/file", identity.provider)?;
+        assert_eq!(mirror.host(), Some("mirror.example"));
+        for target in [
+            "http://mirror.example/file?sig=renewed",
+            "https://unapproved.example/file?sig=renewed",
+            "https://account@mirror.example/file?sig=renewed",
+        ] {
+            let error = identity
+                .location
+                .redirect(&current, target, identity.provider)
+                .unwrap_err();
+            assert!(!error.to_string().contains("sig=renewed"));
+        }
+        let state = ResumeState {
+            key: identity.key,
+            etag: "\"revision\"".into(),
+            resource_sha256: resume_resource(initial),
+        };
+        assert_ne!(state.resource_sha256, resume_resource(&current));
+        let marker = serde_json::to_string(&state).map_err(io::Error::other)?;
+        assert!(!marker.contains("sig="));
+        assert!(!marker.contains("assets.example"));
+        Ok(())
+    }
+
+    fn manifest_asset() -> HttpsManifestAsset {
+        HttpsManifestAsset {
+            manifest_id: "public-fixtures".into(),
+            asset_id: "sample".into(),
+            name: "sample.gb".into(),
+            size: 3,
+            sha256: hex::encode(Sha256::digest(b"abc")),
+        }
+    }
+
+    fn manifest_scope_fixture(
+        path: &Path,
+        asset: &HttpsManifestAsset,
+    ) -> io::Result<HttpsManifestScope> {
+        let scope = HttpsManifestScope {
+            id: asset.manifest_id.clone(),
+            path: path.join("manifest.json"),
+            hosts: vec!["assets.example".into(), "mirror.example".into()],
+        };
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "id": scope.id,
+            "files": [{
+                "id": asset.asset_id,
+                "name": asset.name,
+                "size": asset.size,
+                "sha256": asset.sha256,
+                "url": "https://assets.example/samples/file?sig=current",
+            }],
+        });
+        fs::write(&scope.path, manifest.to_string())?;
+        Ok(scope)
     }
 
     #[test]

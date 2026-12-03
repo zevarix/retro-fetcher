@@ -8,6 +8,7 @@ use std::io;
 use serde::{Deserialize, Serialize};
 
 use crate::github_releases::{GithubReleaseAsset, GithubReleaseListing};
+use crate::https_manifest::HttpsManifestAsset;
 use crate::internet_archive::{ItemListing, ListedFile};
 use crate::package::ArchiveFormat;
 use crate::plan::{ProviderLocator, Rom};
@@ -24,11 +25,21 @@ pub(crate) struct CatalogMatches<'a> {
 pub(crate) enum ListedScope {
     InternetArchive(ItemListing),
     GithubRelease(GithubReleaseListing),
+    HttpsManifest {
+        id: String,
+        files: Vec<ListedManifestAsset>,
+    },
+}
+
+pub(crate) struct ListedManifestAsset {
+    pub(crate) asset: HttpsManifestAsset,
+    pub(crate) host: String,
 }
 
 enum ScopeIndex<'a> {
     InternetArchive(ItemIndex<'a>),
     GithubRelease(ReleaseIndex<'a>),
+    HttpsManifest(ManifestIndex<'a>),
 }
 
 #[derive(Clone, Copy)]
@@ -38,6 +49,7 @@ pub(crate) enum ListedCandidate<'a> {
         file: &'a ListedFile,
     },
     GithubRelease(&'a GithubReleaseAsset),
+    HttpsManifest(&'a ListedManifestAsset),
 }
 
 impl<'a> ListedCandidate<'a> {
@@ -45,6 +57,7 @@ impl<'a> ListedCandidate<'a> {
         match self {
             Self::InternetArchive { .. } => "Internet Archive",
             Self::GithubRelease(_) => "GitHub Releases",
+            Self::HttpsManifest(_) => "Custom HTTPS",
         }
     }
 
@@ -52,6 +65,7 @@ impl<'a> ListedCandidate<'a> {
         match self {
             Self::InternetArchive { item_id, .. } => Cow::Borrowed(item_id),
             Self::GithubRelease(asset) => Cow::Owned(asset.scope.to_string()),
+            Self::HttpsManifest(file) => Cow::Borrowed(&file.asset.manifest_id),
         }
     }
 
@@ -59,13 +73,17 @@ impl<'a> ListedCandidate<'a> {
         match self {
             Self::InternetArchive { file, .. } => &file.path,
             Self::GithubRelease(asset) => &asset.name,
+            Self::HttpsManifest(file) => &file.asset.name,
         }
     }
 
-    pub(crate) fn digest(self) -> Option<&'a str> {
+    pub(crate) fn extra_review_bytes(self) -> usize {
         match self {
-            Self::InternetArchive { file, .. } => file.md5.as_deref(),
-            Self::GithubRelease(asset) => asset.sha256.as_deref(),
+            Self::InternetArchive { file, .. } => file.md5.as_ref().map_or(0, String::len),
+            Self::GithubRelease(asset) => asset.sha256.as_ref().map_or(0, String::len),
+            Self::HttpsManifest(file) => {
+                file.asset.asset_id.len() + file.asset.sha256.len() + file.host.len()
+            }
         }
     }
 
@@ -78,6 +96,14 @@ impl<'a> ListedCandidate<'a> {
                 file_md5: file.md5.clone(),
             },
             Self::GithubRelease(asset) => ProviderLocator::GithubRelease(asset.clone()),
+            Self::HttpsManifest(file) => ProviderLocator::HttpsManifest(file.asset.clone()),
+        }
+    }
+
+    pub(crate) fn manifest_origin(self) -> Option<(&'a str, &'a str)> {
+        match self {
+            Self::HttpsManifest(file) => Some((&file.asset.asset_id, &file.host)),
+            _ => None,
         }
     }
 }
@@ -142,6 +168,9 @@ impl<'a> CatalogMatches<'a> {
                     ListedScope::GithubRelease(release) => {
                         ScopeIndex::GithubRelease(ReleaseIndex::new(release))
                     }
+                    ListedScope::HttpsManifest { id, files } => {
+                        ScopeIndex::HttpsManifest(ManifestIndex::new(id, files))
+                    }
                 })
                 .collect(),
             remaining_raw_comparisons: MAX_RAW_COMPARISONS,
@@ -184,11 +213,24 @@ impl<'a> CatalogMatches<'a> {
             ScopeIndex::InternetArchive(item) => {
                 let raw = item.find_raw(rom, &name, sha1.as_deref(), md5.as_deref(), remaining)?;
                 Ok(raw
-                    .or_else(|| item.find_package(&set_packages, &rom_packages))
+                    .or_else(|| {
+                        find_package(&item.names, &set_packages, &rom_packages, |file| {
+                            item.candidate(file)
+                        })
+                    })
                     .unwrap_or(Match::Unresolved))
             }
             ScopeIndex::GithubRelease(release) => {
                 release.find_raw(rom, &name, sha256.as_deref(), remaining)
+            }
+            ScopeIndex::HttpsManifest(manifest) => {
+                let raw = manifest.find_raw(rom, &name, sha256.as_deref(), remaining)?;
+                if matches!(raw, Match::Review(_) | Match::Unresolved)
+                    && let Some(package) = manifest.find_package(rom, &set_packages, &rom_packages)
+                {
+                    return Ok(package);
+                }
+                Ok(raw)
             }
         })
     }
@@ -214,6 +256,22 @@ impl<'a> CatalogMatches<'a> {
             {
                 Some(release.check_selection(asset, rom))
             }
+            (ScopeIndex::HttpsManifest(manifest), ProviderLocator::HttpsManifest(asset))
+                if manifest.id == asset.manifest_id =>
+            {
+                Some(manifest.check_selection(asset, rom))
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) fn manifest_origin(&self, saved: &HttpsManifestAsset) -> Option<(&str, &str)> {
+        self.scopes.iter().find_map(|scope| match scope {
+            ScopeIndex::HttpsManifest(manifest) if manifest.id == saved.manifest_id => manifest
+                .ids
+                .get(saved.asset_id.as_str())
+                .filter(|file| file.asset == *saved)
+                .and_then(|file| ListedCandidate::HttpsManifest(file).manifest_origin()),
             _ => None,
         })
     }
@@ -302,43 +360,44 @@ impl<'a> ItemIndex<'a> {
             });
         Ok(best_match(candidates))
     }
+}
 
-    fn find_package(
-        &self,
-        set_packages: &[Option<String>; ArchiveFormat::ALL.len()],
-        rom_packages: &[Option<String>; ArchiveFormat::ALL.len()],
-    ) -> Option<Match<'a>> {
-        // The listing describes the package, so its size and hashes do not describe the ROM.
-        for (names, evidence) in [
-            (set_packages, Evidence::SetPackage),
-            (rom_packages, Evidence::RomPackage),
-        ] {
-            let files = names.each_ref().map(|name| {
-                name.as_ref()
-                    .and_then(|name| self.names.get(name))
-                    .map_or(&[][..], Vec::as_slice)
-            });
-            let total = files.iter().map(|files| files.len()).sum::<usize>();
-            let mut candidates = files.into_iter().flatten().map(|file| self.candidate(file));
-            if let Some(file) = candidates.next() {
-                return if total == 1 {
-                    Some(Match::Candidate { file, evidence })
-                } else {
-                    let examples = std::iter::once(file)
-                        .chain(candidates)
-                        .take(MAX_AMBIGUITY_EXAMPLES)
-                        .collect();
-                    Some(Match::Ambiguous {
-                        first: file,
-                        evidence,
-                        total,
-                        examples,
-                    })
-                };
-            }
+fn find_package<'a, File>(
+    files_by_name: &HashMap<String, Vec<&'a File>>,
+    set_packages: &[Option<String>; ArchiveFormat::ALL.len()],
+    rom_packages: &[Option<String>; ArchiveFormat::ALL.len()],
+    candidate: impl Fn(&'a File) -> ListedCandidate<'a>,
+) -> Option<Match<'a>> {
+    // Package metadata describes the container. The DAT describes the member.
+    for (names, evidence) in [
+        (set_packages, Evidence::SetPackage),
+        (rom_packages, Evidence::RomPackage),
+    ] {
+        let files = names.each_ref().map(|name| {
+            name.as_ref()
+                .and_then(|name| files_by_name.get(name))
+                .map_or(&[][..], Vec::as_slice)
+        });
+        let total = files.iter().map(|files| files.len()).sum::<usize>();
+        let mut candidates = files.into_iter().flatten().copied().map(&candidate);
+        if let Some(file) = candidates.next() {
+            return if total == 1 {
+                Some(Match::Candidate { file, evidence })
+            } else {
+                let examples = std::iter::once(file)
+                    .chain(candidates)
+                    .take(MAX_AMBIGUITY_EXAMPLES)
+                    .collect();
+                Some(Match::Ambiguous {
+                    first: file,
+                    evidence,
+                    total,
+                    examples,
+                })
+            };
         }
-        None
     }
+    None
 }
 
 struct ReleaseIndex<'a> {
@@ -417,6 +476,108 @@ impl<'a> ReleaseIndex<'a> {
             }
             Some(_) => Err(SourceReview::Changed),
             None if self.exact_names.contains(saved.name.as_str()) => Err(SourceReview::Changed),
+            None => Err(SourceReview::Unavailable),
+        }
+    }
+}
+
+struct ManifestIndex<'a> {
+    id: &'a str,
+    ids: HashMap<&'a str, &'a ListedManifestAsset>,
+    names: HashMap<String, Vec<&'a ListedManifestAsset>>,
+    sha256: HashMap<&'a str, Vec<&'a ListedManifestAsset>>,
+}
+
+impl<'a> ManifestIndex<'a> {
+    fn new(id: &'a str, files: &'a [ListedManifestAsset]) -> Self {
+        let mut index = Self {
+            id,
+            ids: HashMap::with_capacity(files.len()),
+            names: HashMap::new(),
+            sha256: HashMap::new(),
+        };
+        for file in files {
+            index.ids.insert(&file.asset.asset_id, file);
+            index
+                .names
+                .entry(file.asset.name.to_ascii_lowercase())
+                .or_default()
+                .push(file);
+            index
+                .sha256
+                .entry(&file.asset.sha256)
+                .or_default()
+                .push(file);
+        }
+        index
+    }
+
+    fn find_raw(
+        &self,
+        rom: &Rom,
+        name: &str,
+        sha256: Option<&str>,
+        remaining: &mut usize,
+    ) -> io::Result<Match<'a>> {
+        let mut review = None;
+        for (files, evidence) in [
+            (
+                sha256.and_then(|digest| self.sha256.get(digest)),
+                Evidence::Sha256,
+            ),
+            (self.names.get(name), Evidence::NameAndSize),
+        ] {
+            let Some(files) = files else { continue };
+            charge_raw_comparisons(remaining, files.len())?;
+            let candidates = files
+                .iter()
+                .copied()
+                .filter(|file| ArchiveFormat::for_member(&file.asset.name, name).is_none())
+                .filter_map(|file| {
+                    if let Some(reason) = rom.https_manifest_review_reason(&file.asset) {
+                        review.get_or_insert(reason);
+                        None
+                    } else {
+                        Some((ListedCandidate::HttpsManifest(file), evidence))
+                    }
+                });
+            if let Some(found) = best_match(candidates) {
+                return Ok(found);
+            }
+        }
+        Ok(review.map_or(Match::Unresolved, Match::Review))
+    }
+
+    fn find_package(
+        &self,
+        rom: &Rom,
+        set_packages: &[Option<String>; ArchiveFormat::ALL.len()],
+        rom_packages: &[Option<String>; ArchiveFormat::ALL.len()],
+    ) -> Option<Match<'a>> {
+        if rom.review_reason().is_some()
+            || rom
+                .size
+                .is_some_and(|size| size > crate::download::MAX_FILE_BYTES)
+        {
+            return None;
+        }
+        find_package(
+            &self.names,
+            set_packages,
+            rom_packages,
+            ListedCandidate::HttpsManifest,
+        )
+    }
+
+    fn check_selection(&self, saved: &HttpsManifestAsset, rom: &Rom) -> Result<(), SourceReview> {
+        match self.ids.get(saved.asset_id.as_str()) {
+            Some(current)
+                if *saved == current.asset
+                    && rom.https_manifest_review_reason(&current.asset).is_none() =>
+            {
+                Ok(())
+            }
+            Some(_) => Err(SourceReview::Changed),
             None => Err(SourceReview::Unavailable),
         }
     }
@@ -535,6 +696,69 @@ mod tests {
             md5: None,
             sha1: None,
             crc32: None,
+        }
+    }
+
+    fn manifest_file(id: &str, name: &str, size: u64, digest: &str) -> ListedManifestAsset {
+        ListedManifestAsset {
+            asset: HttpsManifestAsset {
+                manifest_id: "example".into(),
+                asset_id: id.into(),
+                name: name.into(),
+                size,
+                sha256: digest.to_owned(),
+            },
+            host: "files.example.test".into(),
+        }
+    }
+
+    #[test]
+    fn manifest_matches_keep_package_evidence_separate_from_raw_sha256() -> io::Result<()> {
+        let digest = "a".repeat(64);
+        let mut rom = rom();
+        rom.hashes.sha256 = Some(digest.to_ascii_uppercase());
+        let listings = [ListedScope::HttpsManifest {
+            id: "example".into(),
+            files: vec![
+                manifest_file("wrong-digest", "game.rom", 8, &"b".repeat(64)),
+                manifest_file("wrong-size", "renamed.rom", 9, &digest),
+                manifest_file("zip", "Collection.zip", 72, &digest),
+                manifest_file("sevenzip", "game.7z", 128, &digest),
+            ],
+        }];
+        let mut matches = CatalogMatches::new(&listings);
+        assert!(matches!(
+            matches.find("Collection", &rom)?,
+            Match::Candidate { file, evidence: Evidence::SetPackage } if file.file_path() == "Collection.zip"
+        ));
+        assert!(matches!(
+            matches.find("Other", &rom)?,
+            Match::Candidate { file, evidence: Evidence::RomPackage } if file.file_path() == "game.7z"
+        ));
+        matches.remaining_raw_comparisons = 0;
+        assert!(matches.find("Collection", &rom).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_saved_selection_requires_the_same_asset_identity() {
+        let mut rom = rom();
+        let digest = "a".repeat(64);
+        rom.hashes.sha256 = Some(digest.clone());
+        let file = manifest_file("raw", "game.rom", 8, &digest);
+        let saved = ProviderLocator::HttpsManifest(file.asset.clone());
+        let changed = manifest_file("raw", "game.rom", 9, &digest);
+        for (files, expected) in [
+            (vec![file], Ok(())),
+            (vec![changed], Err(SourceReview::Changed)),
+            (vec![], Err(SourceReview::Unavailable)),
+        ] {
+            let listings = [ListedScope::HttpsManifest {
+                id: "example".into(),
+                files,
+            }];
+            let matches = CatalogMatches::new(&listings);
+            assert_eq!(matches.check_selection(&saved, &rom), Some(expected));
         }
     }
 

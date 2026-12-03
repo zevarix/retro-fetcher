@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use crate::discover_command::{DiscoveryProviders, MAX_LISTED_FILES};
 use crate::edgeemu::{EdgeEmu, EdgeEmuAsset};
 use crate::github_releases::{GithubReleaseAsset, GithubReleaseScope, GithubReleases};
+use crate::https_manifest::HttpsManifestAsset;
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::plan::{Plan, ProviderLocator, Rom};
 use crate::safe_diagnostic;
@@ -25,6 +26,23 @@ pub(super) fn local_review(id: SourceId, preferences: &SourcePreferences) -> Opt
     }
 }
 
+pub(super) fn local_locator_review(
+    source: &ProviderLocator,
+    preferences: &SourcePreferences,
+) -> Option<SourceReview> {
+    local_review(source.source_id(), preferences).or_else(|| match source {
+        ProviderLocator::HttpsManifest(asset)
+            if !preferences
+                .https_manifests()
+                .iter()
+                .any(|manifest| manifest.id == asset.manifest_id) =>
+        {
+            Some(SourceReview::MissingManifest)
+        }
+        _ => None,
+    })
+}
+
 #[derive(Default)]
 pub(super) struct CheckedSources {
     rows: Vec<Option<Result<(), SourceReview>>>,
@@ -37,6 +55,7 @@ enum CheckedScope<'a> {
     Github(&'a GithubReleaseScope),
     BitTorrent(&'a TorrentFile),
     EdgeEmu(&'a EdgeEmuAsset),
+    HttpsManifest(&'a str),
 }
 
 impl<'a> From<&'a ProviderLocator> for CheckedScope<'a> {
@@ -46,6 +65,7 @@ impl<'a> From<&'a ProviderLocator> for CheckedScope<'a> {
             ProviderLocator::GithubRelease(asset) => Self::Github(&asset.scope),
             ProviderLocator::BitTorrent(file) => Self::BitTorrent(file),
             ProviderLocator::EdgeEmu(asset) => Self::EdgeEmu(asset),
+            ProviderLocator::HttpsManifest(asset) => Self::HttpsManifest(&asset.manifest_id),
         }
     }
 }
@@ -59,6 +79,7 @@ enum ScopeCheck {
     },
     BitTorrent,
     EdgeEmu(EdgeEmuAsset),
+    HttpsManifest(HashMap<String, HttpsManifestAsset>),
     NeedsReview(SourceReview),
 }
 
@@ -72,6 +93,13 @@ impl ScopeCheck {
         match (self, source) {
             (Self::NeedsReview(issue), _) => Err(*issue),
             (Self::BitTorrent, ProviderLocator::BitTorrent(_)) => Ok(()),
+            (Self::HttpsManifest(files), ProviderLocator::HttpsManifest(saved)) => {
+                match files.get(&saved.asset_id) {
+                    Some(current) if current == saved => Ok(()),
+                    Some(_) => Err(SourceReview::Changed),
+                    None => Err(SourceReview::Unavailable),
+                }
+            }
             (Self::EdgeEmu(current), ProviderLocator::EdgeEmu(saved)) => {
                 if current == saved {
                     Ok(())
@@ -208,7 +236,7 @@ impl CheckedSources {
         let edge_emu = EdgeEmu::new();
         for (index, _, source) in saved_locators(plan, saved_sources) {
             if checked.review(index).is_some()
-                || local_review(source.source_id(), preferences).is_some()
+                || local_locator_review(source, preferences).is_some()
             {
                 continue;
             }
@@ -281,6 +309,21 @@ impl CheckedSources {
                 CheckedScope::EdgeEmu(saved) => edge_emu
                     .inspect(&saved.candidate)
                     .map(|current| (1, ScopeCheck::EdgeEmu(current))),
+                CheckedScope::HttpsManifest(id) => preferences
+                    .https_manifests()
+                    .iter()
+                    .find(|manifest| manifest.id == id)
+                    .ok_or_else(|| io::Error::other(SourceReview::MissingManifest.reason()))
+                    .and_then(|manifest| manifest.load())
+                    .map(|listing| {
+                        let count = listing.files.len();
+                        let files = listing
+                            .files
+                            .into_iter()
+                            .map(|entry| (entry.asset.asset_id.clone(), entry.asset))
+                            .collect();
+                        (count, ScopeCheck::HttpsManifest(files))
+                    }),
             };
             let check = match listing {
                 Ok((count, listing)) => {

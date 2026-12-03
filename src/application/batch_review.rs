@@ -78,6 +78,7 @@ impl Session {
         self.comparison = None;
         if !preferences.internet_archive_enabled()
             && !preferences.is_enabled(SourceId::GithubReleases)
+            && !preferences.is_enabled(SourceId::CustomHttps)
         {
             return Err(io::Error::other(SourceReview::Disabled.reason()));
         }

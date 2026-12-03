@@ -67,6 +67,7 @@ pub enum DiscoveryCapability {
     GithubReleases,
     Minerva,
     EdgeEmu,
+    HttpsManifests,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,6 +76,7 @@ pub enum TransferCapability {
     GithubReleaseAsset,
     BitTorrentFile,
     EdgeEmuZip,
+    CustomHttpsFile,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -319,15 +321,15 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
             "These account-backed transfer services fall outside the supported public routes.",
         ),
     ),
-    catalog_entry(
-        SourceId::CustomHttps,
-        ProviderId::Custom,
-        "Custom HTTPS sources",
-        "Systems depend on the catalog you supply",
-        Deferred(
-            "Arbitrary HTTP catalogs, credentials, and transfer endpoints have yet to qualify.",
-        ),
-    ),
+    SourceDefinition {
+        id: SourceId::CustomHttps,
+        provider: ProviderId::Custom,
+        name: "Custom HTTPS manifests",
+        coverage: "Locally configured manifests with approved HTTPS hosts",
+        availability: SourceAvailability::Available,
+        discovery: Some(DiscoveryCapability::HttpsManifests),
+        transfer: Some(TransferCapability::CustomHttpsFile),
+    },
     catalog_entry(
         SourceId::LocalChecksum,
         ProviderId::LocalChecksum,

@@ -304,7 +304,14 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
     });
 
     let stopped = AtomicBool::new(false);
-    let result = download::run(&plan, &fingerprint, workspace, &stopped, &mut io::sink());
+    let result = download::run(
+        &plan,
+        &fingerprint,
+        workspace,
+        &[],
+        &stopped,
+        &mut io::sink(),
+    );
     let status = download::workspace_status(&plan, &fingerprint, workspace)?;
     let row = &status.rows[0];
     let size = plan.sets()[0].roms[0].size.unwrap();
