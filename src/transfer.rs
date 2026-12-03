@@ -188,6 +188,7 @@ pub(crate) fn fetch(
                 resume.as_ref().map(|(_, held)| held),
                 partial.as_ref(),
                 cache,
+                offset,
             )?;
         }
         return Err(error);
@@ -219,35 +220,74 @@ pub(crate) fn fetch(
     Ok(completed)
 }
 
-/// Discard the checkpoint for one reviewed locator while holding the workspace run lock.
-pub(crate) fn restart_partial(source: &ProviderLocator, cache: &DirectoryAnchor) -> io::Result<()> {
+pub(crate) struct CheckpointReview {
+    partial: Option<(Handle, u64, std::time::SystemTime)>,
+    marker: Handle,
+    marker_bytes: Vec<u8>,
+}
+
+impl CheckpointReview {
+    pub(crate) fn bytes(&self) -> u64 {
+        self.partial.as_ref().map_or(0, |(_, bytes, _)| *bytes)
+    }
+}
+
+pub(crate) fn review_checkpoint(
+    source: &ProviderLocator,
+    cache: &DirectoryAnchor,
+) -> io::Result<CheckpointReview> {
     let identity = TransferIdentity::from_source(source)?;
     let paths = CachePaths::new(cache.path(), &identity.key);
     cache.verify_current()?;
     let partial = open_existing_file(&paths.partial)?
         .map(Handle::from_file)
         .transpose()?;
-    let Some((_, marker)) = read_resume_marker(&paths.state, &identity.key)? else {
-        // A completed earlier restart can be retried. A lone payload cannot prove its owner.
-        cache.verify_current()?;
-        return if partial.is_none() {
-            Ok(())
-        } else {
-            Err(unknown_checkpoint_owner())
-        };
-    };
+    let (marker_bytes, marker) =
+        read_resume_marker(&paths.state, &identity.key)?.ok_or_else(unknown_checkpoint_owner)?;
     if partial.as_ref() == Some(&marker) {
         return Err(unknown_checkpoint_owner());
     }
-    #[cfg(unix)]
     for held in partial.iter().chain(std::iter::once(&marker)) {
-        use std::os::unix::fs::MetadataExt;
-
-        if held.as_file().metadata()?.nlink() != 1 {
-            return Err(unknown_checkpoint_owner());
-        }
+        require_single_link(held.as_file())?;
     }
-    discard_checkpoint(&paths, partial, Some(marker), cache)
+    let partial = partial
+        .map(|held| {
+            let metadata = held.as_file().metadata()?;
+            Ok::<_, io::Error>((held, metadata.len(), metadata.modified()?))
+        })
+        .transpose()?;
+    cache.verify_current()?;
+    Ok(CheckpointReview {
+        partial,
+        marker,
+        marker_bytes,
+    })
+}
+
+/// Discard only the checkpoint captured by the review, under the workspace run lock.
+pub(crate) fn restart_partial(
+    source: &ProviderLocator,
+    cache: &DirectoryAnchor,
+    reviewed: CheckpointReview,
+) -> io::Result<()> {
+    let current = review_checkpoint(source, cache)?;
+    if current.marker != reviewed.marker
+        || current.marker_bytes != reviewed.marker_bytes
+        || current.partial != reviewed.partial
+    {
+        return Err(invalid_data(
+            "The partial transfer changed. Review it again before restarting.",
+        ));
+    }
+    drop(reviewed);
+    let identity = TransferIdentity::from_source(source)?;
+    let paths = CachePaths::new(cache.path(), &identity.key);
+    discard_checkpoint(
+        &paths,
+        current.partial.map(|(held, _, _)| held),
+        Some(current.marker),
+        cache,
+    )
 }
 
 #[cfg(test)]
@@ -449,8 +489,9 @@ fn save_checkpoint(
     prior_state: Option<&Handle>,
     prior_partial: Option<&Handle>,
     cache: &DirectoryAnchor,
+    offset: u64,
 ) -> io::Result<()> {
-    let file = payload.output;
+    let mut file = payload.output;
     // A failed write may have left part of a chunk beyond the acknowledged count.
     file.as_file().set_len(payload.bytes)?;
     file.as_file().sync_all()?;
@@ -472,12 +513,64 @@ fn save_checkpoint(
     cache.verify_current()?;
     verify_checkpoint(&paths.state, held_marker)?;
     if let Some(held) = prior_partial {
+        let partial = open_cache_entry(&paths.partial, true)?
+            .ok_or_else(|| invalid_data("Transfer checkpoint is missing"))?;
+        let mut partial = Handle::from_file(partial)?;
+        if &partial != held || partial.as_file().metadata()?.len() != offset {
+            return Err(invalid_data(
+                "Transfer checkpoint changed before saving new bytes",
+            ));
+        }
+        cache.verify_current()?;
         verify_checkpoint(&paths.partial, held)?;
-        // The exclusive run lock protects this known checkpoint, and rename never writes through links.
-        file.persist(&paths.partial).map_err(|error| error.error)?;
+        require_single_link(partial.as_file())?;
+        // A Windows file cannot be replaced while its identity handle is held.
+        // Append only bytes confirmed for the same resource after the old prefix.
+        file.as_file_mut().seek(io::SeekFrom::Start(offset))?;
+        let appended = payload.bytes - offset;
+        let copied = io::copy(
+            &mut file.as_file_mut().take(appended),
+            partial.as_file_mut(),
+        )?;
+        if copied != appended {
+            return Err(invalid_data(
+                "Could not save the entire transfer checkpoint",
+            ));
+        }
+        partial.as_file().sync_all()?;
     } else {
         file.persist_noclobber(&paths.partial)
             .map_err(|error| error.error)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn require_single_link(file: &File) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    if file.metadata()?.nlink() != 1 {
+        return Err(unknown_checkpoint_owner());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn require_single_link(file: &File) -> io::Result<()> {
+    use std::mem::MaybeUninit;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // The borrowed file owns a live handle, and the output buffer is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // A successful call initializes the entire output structure.
+    if unsafe { info.assume_init() }.nNumberOfLinks != 1 {
+        return Err(unknown_checkpoint_owner());
     }
     Ok(())
 }
@@ -595,7 +688,11 @@ impl<R: Read> Read for TransferReader<R> {
     }
 }
 
-fn network_error(provider: TransferCapability, step: &str, error: ureq::Error) -> io::Error {
+pub(crate) fn network_error(
+    provider: TransferCapability,
+    step: &str,
+    error: ureq::Error,
+) -> io::Error {
     use io::ErrorKind;
 
     let (kind, detail) = match error {
@@ -773,9 +870,12 @@ fn validate_response(
     if let Some(length) = one_header(headers, "content-length", provider)?
         && length.parse::<u64>().ok() != Some(remaining)
     {
-        return Err(invalid_data(format!(
-            "{name} response length disagrees with the listing"
-        )));
+        let message = format!("{name} response length disagrees with the listing");
+        return Err(if offset == 0 {
+            invalid_data(message)
+        } else {
+            restart_required(message)
+        });
     }
     let etag = one_header(headers, "etag", provider)?.filter(|etag| is_strong_etag(etag));
     if prior_etag.is_some() && etag != prior_etag {
@@ -916,6 +1016,10 @@ fn encode_file_path(path: &str) -> String {
 }
 
 fn open_existing_file(path: &Path) -> io::Result<Option<File>> {
+    open_cache_entry(path, false)
+}
+
+fn open_cache_entry(path: &Path, append: bool) -> io::Result<Option<File>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {}
         Ok(_) => {
@@ -926,18 +1030,16 @@ fn open_existing_file(path: &Path) -> io::Result<Option<File>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     }
+    let mut options = fs::OpenOptions::new();
+    options.read(true).append(append);
     #[cfg(windows)]
-    let file = {
+    {
         use std::os::windows::fs::OpenOptionsExt;
 
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?
-    };
-    #[cfg(not(windows))]
-    let file = File::open(path)?;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || is_link(&metadata) {
         return Err(invalid_data(format!(
@@ -1031,6 +1133,42 @@ mod tests {
 
     const ARCHIVE: TransferCapability = TransferCapability::InternetArchiveFile;
     const GITHUB: TransferCapability = TransferCapability::GithubReleaseAsset;
+
+    fn restart_partial(source: &ProviderLocator, cache: &DirectoryAnchor) -> io::Result<()> {
+        super::restart_partial(source, cache, review_checkpoint(source, cache)?)
+    }
+
+    #[test]
+    fn a_later_interruption_extends_only_the_original_confirmed_checkpoint() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let cache = DirectoryAnchor::open(directory.path())?;
+        let source = archive_source("selected.gb");
+        let identity = TransferIdentity::from_source(&source)?;
+        let paths = CachePaths::new(cache.path(), &identity.key);
+        checkpoint_fixture(&source, &cache, b"a")?;
+        let original = Handle::from_file(open_existing_file(&paths.partial)?.unwrap())?;
+        let (state, marker) = read_resume(&paths.state, &identity.key)?.unwrap();
+        let review = review_checkpoint(&source, &cache)?;
+        let mut staged = NamedTempFile::new_in(cache.path())?;
+        staged.write_all(b"ab")?;
+
+        save_checkpoint(
+            Payload {
+                output: staged,
+                bytes: 2,
+            },
+            &paths,
+            &state,
+            Some(&marker),
+            Some(&original),
+            &cache,
+            1,
+        )?;
+        assert_eq!(fs::read(&paths.partial)?, b"ab");
+        assert!(super::restart_partial(&source, &cache, review).is_err());
+        assert_eq!(fs::read(&paths.partial)?, b"ab");
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires the public Internet Archive 240p Test Suite fixture"]
@@ -1261,7 +1399,6 @@ mod tests {
             assert!(needs_restart(&error), "{name}: {error}");
 
             cache_fixture(&source, &cache, b"abc")?;
-            restart_partial(&source, &cache)?;
             restart_partial(&source, &cache)?;
             assert!(!paths.partial.exists(), "{name}");
             assert!(!paths.state.exists(), "{name}");

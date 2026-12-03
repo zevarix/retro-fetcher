@@ -102,6 +102,7 @@ struct RecordedRow {
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 struct ReportFile {
+    attempt: Option<u64>,
     modified: SystemTime,
     created: Option<SystemTime>,
     path: PathBuf,
@@ -132,6 +133,7 @@ pub(super) fn inspect(
         .filter(|row| row.outcome == RowOutcome::Pending)
         .count();
     let mut newest_report = vec![None; rows.len()];
+    let mut awaiting_bytes = 0;
     let mut legacy_rows = None;
     let mut bytes_left = MAX_REPORT_HISTORY_BYTES;
     for (report_index, ReportFile { path, .. }) in reports(&root)?.into_iter().rev().enumerate() {
@@ -142,9 +144,15 @@ pub(super) fn inspect(
             Err(error) => return Err(error),
         };
         let length = file.metadata()?.len();
-        bytes_left = bytes_left
-            .checked_sub(length)
-            .ok_or_else(|| invalid_data("The workspace has too much result history to inspect"))?;
+        let Some(remaining) = bytes_left.checked_sub(length) else {
+            if pending == 0 {
+                break;
+            }
+            return Err(invalid_data(
+                "The workspace has too much result history to inspect",
+            ));
+        };
+        bytes_left = remaining;
         read_report(&path, file, length, |record| {
             match record.plan_sha256.as_deref() {
                 Some(digest) if digest != fingerprint => {
@@ -183,7 +191,18 @@ pub(super) fn inspect(
                 return Err(invalid_data("Result row does not match the reviewed plan"));
             }
             match newest_report[index] {
-                Some(newer) if newer != report_index => return Ok(()),
+                Some(newer) if newer != report_index => {
+                    let newest = &mut rows[index];
+                    if newest.outcome == RowOutcome::AlreadyVerified
+                        && newest.bytes_downloaded.is_none()
+                        && let Some(bytes) = record.bytes_downloaded
+                    {
+                        newest.bytes_downloaded = Some(bytes);
+                        newest.total_bytes = record.total_bytes.or(newest.total_bytes);
+                        awaiting_bytes -= 1;
+                    }
+                    return Ok(());
+                }
                 Some(_) => {}
                 None => {
                     newest_report[index] = Some(report_index);
@@ -191,6 +210,9 @@ pub(super) fn inspect(
                         pending -= 1;
                     }
                 }
+            }
+            if record.outcome == RowOutcome::AlreadyVerified && record.bytes_downloaded.is_none() {
+                awaiting_bytes += 1;
             }
             rows[index] = WorkspaceRow {
                 row,
@@ -204,7 +226,7 @@ pub(super) fn inspect(
         })?;
         // The plan already supplies the status of ineligible rows. After the
         // newest attempts cover all downloadable rows, older reports add no work.
-        if pending == 0 {
+        if pending == 0 && awaiting_bytes == 0 {
             break;
         }
     }
@@ -309,15 +331,46 @@ fn reports(root: &DirectoryAnchor) -> io::Result<Vec<ReportFile>> {
         let path = entry.path();
         require_regular(&metadata, &path)?;
         reports.push(ReportFile {
+            attempt: report_attempt(&path),
             modified: metadata.modified()?,
             created: metadata.created().ok(),
             path,
         });
     }
-    // Older workspaces have random report names. Use the file timestamps, with
-    // a stable filename order if the filesystem cannot distinguish them.
+    // New reports have a workspace-local sequence. Use timestamps for legacy names.
     reports.sort_unstable();
     Ok(reports)
+}
+
+fn report_attempt(path: &Path) -> Option<u64> {
+    let name = path
+        .file_name()?
+        .to_str()?
+        .strip_prefix("results-")?
+        .strip_suffix(".jsonl")?;
+    let (sequence, _) = name.split_once('-')?;
+    if sequence.len() != 20 || !sequence.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    sequence.parse().ok()
+}
+
+pub(super) fn next_report_prefix(root: &DirectoryAnchor) -> io::Result<String> {
+    let mut largest = 0;
+    for (index, entry) in fs::read_dir(root.path())?.enumerate() {
+        if index == MAX_PLAN_RECORDS {
+            return Err(invalid_data(
+                "The workspace has too many entries to record another attempt",
+            ));
+        }
+        if let Some(attempt) = report_attempt(&entry?.path()) {
+            largest = largest.max(attempt);
+        }
+    }
+    let next = largest
+        .checked_add(1)
+        .ok_or_else(|| invalid_data("The workspace attempt limit was reached"))?;
+    Ok(format!("results-{next:020}-"))
 }
 
 fn open_regular(path: &Path) -> io::Result<File> {

@@ -17,7 +17,9 @@ use crate::discover_command::{
     AMBIGUOUS_REVIEW, DiscoveryProviders, SearchNote, search_with_providers,
 };
 use crate::download;
-pub use crate::download::{RecoveryFailure, RowOutcome, WorkspaceRow, WorkspaceStatus};
+pub use crate::download::{
+    PartialRestartReview, RecoveryFailure, RowOutcome, WorkspaceRow, WorkspaceStatus,
+};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
@@ -286,7 +288,46 @@ impl Session {
         stopped: &AtomicBool,
         output: &mut impl Write,
     ) -> io::Result<()> {
-        let fingerprint = self.reviewed_fingerprint()?;
+        let restart = if restart_partial {
+            Some(self.review_partial_restart(workspace, row)?)
+        } else {
+            None
+        };
+        self.submit_row(workspace, preferences, row, restart, stopped, output)
+    }
+
+    pub fn review_partial_restart(
+        &self,
+        workspace: &Path,
+        row: usize,
+    ) -> io::Result<PartialRestartReview> {
+        download::review_partial_restart(
+            workspace,
+            self.reviewed_fingerprint()?,
+            row,
+            self.reviewed_source(row)?,
+        )
+    }
+
+    pub fn restart_reviewed_partial(
+        &self,
+        workspace: &Path,
+        preferences: &SourcePreferences,
+        review: PartialRestartReview,
+        stopped: &AtomicBool,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        self.submit_row(
+            workspace,
+            preferences,
+            review.row,
+            Some(review),
+            stopped,
+            output,
+        )
+    }
+
+    fn reviewed_source(&self, row: usize) -> io::Result<&ProviderLocator> {
         let rom = row
             .checked_sub(1)
             .and_then(|index| self.plan.sets().iter().flat_map(|set| &set.roms).nth(index))
@@ -299,10 +340,22 @@ impl Session {
         if let Some(reason) = self.plan.kind().review_reason(rom) {
             return Err(io::Error::other(reason));
         }
-        let source = rom
-            .source
+        rom.source
             .as_ref()
-            .ok_or_else(|| io::Error::other("Choose and approve a source for this row"))?;
+            .ok_or_else(|| io::Error::other("Choose and approve a source for this row"))
+    }
+
+    fn submit_row(
+        &self,
+        workspace: &Path,
+        preferences: &SourcePreferences,
+        row: usize,
+        restart: Option<PartialRestartReview>,
+        stopped: &AtomicBool,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        let fingerprint = self.reviewed_fingerprint()?;
+        let source = self.reviewed_source(row)?;
         if let Some(review) = local_review(source.source_id(), preferences) {
             return Err(io::Error::other(review.reason()));
         }
@@ -312,7 +365,7 @@ impl Session {
             workspace,
             download::RunSelection::Row {
                 number: row,
-                restart_partial,
+                restart,
             },
             stopped,
             output,

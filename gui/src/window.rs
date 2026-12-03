@@ -153,7 +153,7 @@ pub(crate) struct FetcherWindow {
     resume_workspace: Option<PathBuf>,
     last_download_workspace: Option<PathBuf>,
     workspace_review: Option<WorkspaceReview>,
-    restart_review_row: Option<usize>,
+    restart_review: Option<retro_fetcher::application::PartialRestartReview>,
     activity: Vec<String>,
     activity_revision: u64,
     status: String,
@@ -192,7 +192,7 @@ impl FetcherWindow {
             if this.selected_row != selected {
                 this.selected_row = selected;
                 this.comparison_open = false;
-                this.restart_review_row = None;
+                this.restart_review = None;
             }
             cx.notify();
         });
@@ -248,7 +248,7 @@ impl FetcherWindow {
             resume_workspace: None,
             last_download_workspace: None,
             workspace_review: None,
-            restart_review_row: None,
+            restart_review: None,
             activity: Vec::new(),
             activity_revision: 0,
             status: "Ready".into(),
@@ -519,7 +519,7 @@ impl FetcherWindow {
             self.activity_revision = 0;
         }
         self.error = None;
-        self.restart_review_row = None;
+        self.restart_review = None;
         self.work = Some(work);
         self.started = Some(Instant::now());
         self.elapsed = 0;
@@ -700,7 +700,7 @@ impl FetcherWindow {
         self.update_review_rows(cx);
         self.selected_row = None;
         self.comparison_open = false;
-        self.restart_review_row = None;
+        self.restart_review = None;
         self.table.update(cx, |table, cx| {
             table.clear_selection(cx);
             if !table.delegate().rows.is_empty() {
@@ -774,7 +774,7 @@ impl FetcherWindow {
                             .active(self.section == section)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.section = section;
-                                this.restart_review_row = None;
+                                this.restart_review = None;
                                 cx.notify();
                             }))
                     }),

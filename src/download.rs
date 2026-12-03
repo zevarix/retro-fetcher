@@ -51,13 +51,48 @@ pub(crate) fn workspace_status(
     recovery::inspect(plan, fingerprint, folder)
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum RunSelection {
     All,
     Row {
         number: usize,
-        restart_partial: bool,
+        restart: Option<PartialRestartReview>,
     },
+}
+
+pub struct PartialRestartReview {
+    workspace: DirectoryAnchor,
+    fingerprint: String,
+    pub(crate) row: usize,
+    checkpoint: transfer::CheckpointReview,
+}
+
+impl PartialRestartReview {
+    pub fn row(&self) -> usize {
+        self.row
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.checkpoint.bytes()
+    }
+}
+
+pub(crate) fn review_partial_restart(
+    folder: &Path,
+    fingerprint: &str,
+    row: usize,
+    source: &ProviderLocator,
+) -> io::Result<PartialRestartReview> {
+    let folder: PathBuf = folder.components().collect();
+    let workspace = DirectoryAnchor::open(&folder)?;
+    recovery::verify_plan(&workspace, fingerprint)?;
+    let cache = DirectoryAnchor::open(&folder.join("downloads"))?;
+    let checkpoint = transfer::review_checkpoint(source, &cache)?;
+    Ok(PartialRestartReview {
+        workspace,
+        fingerprint: fingerprint.into(),
+        row,
+        checkpoint,
+    })
 }
 
 pub(crate) fn run_selection(
@@ -71,6 +106,10 @@ pub(crate) fn run_selection(
     // A trailing slash or dot can hide a directory link from symlink_metadata.
     let workspace_path: PathBuf = folder.components().collect();
     let folder = workspace_path.as_path();
+    let (only_row, restart) = match selection {
+        RunSelection::All => (None, None),
+        RunSelection::Row { number, restart } => (Some(number), restart),
+    };
     let kind = plan.kind();
     let ordinary = kind == PlanKind::ArchiveFiles;
     if ordinary
@@ -83,16 +122,41 @@ pub(crate) fn run_selection(
             "Include at least one listed file with transport evidence before starting the download",
         ));
     }
-    if matches!(selection, RunSelection::Row { .. }) && !folder.try_exists()? {
+    if only_row.is_some() && !folder.try_exists()? {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "Choose an existing workspace to retry a row",
         ));
     }
     let workspace = Workspace::open_for(folder, fingerprint, kind)?;
+    let restart = if let Some(review) = restart {
+        if review.workspace.path() != folder
+            || review.fingerprint != fingerprint
+            || Some(review.row) != only_row
+        {
+            return Err(io::Error::other(
+                "The reviewed workspace or row changed. Review the partial transfer again.",
+            ));
+        }
+        review.workspace.verify_current()?;
+        let status = recovery::inspect(plan, fingerprint, folder)?;
+        if !status
+            .rows
+            .get(review.row - 1)
+            .is_some_and(|row| row.failure_kind == Some(RecoveryFailure::RestartPartial))
+        {
+            return Err(io::Error::other(
+                "The latest outcome does not require a partial restart",
+            ));
+        }
+        Some(review.checkpoint)
+    } else {
+        None
+    };
     workspace.root.verify_current()?;
+    let report_prefix = recovery::next_report_prefix(&workspace.root)?;
     let (mut report, report_path) = tempfile::Builder::new()
-        .prefix("results-")
+        .prefix(&report_prefix)
         .suffix(".jsonl")
         .tempfile_in(folder)?
         .keep()
@@ -109,6 +173,7 @@ pub(crate) fn run_selection(
         github: GithubTransfers::default(),
         archive_rate_limit: None,
         progress: TransferProgress::default(),
+        restart,
     };
     let mut row_index = 0;
 
@@ -118,7 +183,7 @@ pub(crate) fn run_selection(
         } else {
             "Set"
         };
-        if matches!(selection, RunSelection::All) {
+        if only_row.is_none() {
             writeln!(output, "{group_label} {:?}", set.name)?;
         }
         let directory = if ordinary {
@@ -138,9 +203,7 @@ pub(crate) fn run_selection(
                 && reason.is_none()
                 && rom.source.is_some()
                 && !filenames.insert(rom.name.to_lowercase());
-            if let RunSelection::Row { number, .. } = selection
-                && number != row_index
-            {
+            if only_row.is_some_and(|number| number != row_index) {
                 if !ordinary
                     && !duplicate
                     && reason.is_none()
@@ -157,7 +220,7 @@ pub(crate) fn run_selection(
                 }
                 continue;
             }
-            if matches!(selection, RunSelection::Row { .. }) {
+            if only_row.is_some() {
                 writeln!(output, "{group_label} {:?}", set.name)?;
             }
             let row_label = if ordinary { "File" } else { "ROM" };
@@ -165,13 +228,6 @@ pub(crate) fn run_selection(
             let mut failure = None;
             active.progress = TransferProgress {
                 total: rom.source.as_ref().and_then(ProviderLocator::file_size),
-                restart_partial: matches!(
-                    selection,
-                    RunSelection::Row {
-                        restart_partial: true,
-                        ..
-                    }
-                ),
                 ..TransferProgress::default()
             };
             let (outcome, detail) = match reason {
@@ -452,8 +508,8 @@ fn stage_rom<'a>(
         )?;
         return Ok(Outcome::AlreadyVerified);
     }
-    if active.progress.restart_partial {
-        transfer::restart_partial(source, &workspace.cache)?;
+    if let Some(reviewed) = active.restart.take() {
+        transfer::restart_partial(source, &workspace.cache, reviewed)?;
     }
 
     // A standalone file between two package members does not evict the archive.
@@ -560,6 +616,7 @@ struct ActiveTransfers<'a> {
     github: GithubTransfers<'a>,
     archive_rate_limit: Option<String>,
     progress: TransferProgress,
+    restart: Option<transfer::CheckpointReview>,
 }
 
 #[derive(Default)]
@@ -567,7 +624,6 @@ struct TransferProgress {
     downloaded: Option<u64>,
     total: Option<u64>,
     failure: Option<RecoveryFailure>,
-    restart_partial: bool,
 }
 #[derive(Default)]
 struct GithubTransfers<'a> {
@@ -1061,7 +1117,7 @@ mod tests {
                 &folder,
                 RunSelection::Row {
                     number,
-                    restart_partial: false,
+                    restart: None,
                 },
                 &stopped,
                 &mut io::sink(),

@@ -104,7 +104,7 @@ cargo run --locked -- workspace-status reviewed.json --workspace collection-down
 cargo run --locked -- download reviewed.json --workspace collection-download --approve <plan-sha256> --retry-row 4
 ```
 
-Use `--restart-row 4` to discard the selected transfer's partial checkpoint and retry it. A package checkpoint can be shared by multiple members. Completed transfers and verified outputs stay in the workspace. For an unavailable source or a checksum mismatch, compare alternatives and save a new approved plan to a new workspace.
+Use `--restart-row 4` after a row reports that its partial needs a restart. A package checkpoint can be shared by multiple members. Completed transfers and verified outputs stay in the workspace. For an unavailable source or a checksum mismatch, compare alternatives and approve a replacement. Keep just that row in a new plan with `select … --keep 4` or skip the other rows in the desktop. Download it in a new workspace and keep the original workspace for the verified files you already have.
 
 ## Windows desktop
 

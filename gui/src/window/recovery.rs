@@ -77,7 +77,7 @@ impl FetcherWindow {
 
     pub(super) fn clear_workspace_review(&mut self) {
         self.workspace_review = None;
-        self.restart_review_row = None;
+        self.restart_review = None;
     }
 
     pub(super) fn set_workspace_review(&mut self, review: io::Result<WorkspaceReview>, cx: &App) {
@@ -103,6 +103,7 @@ impl FetcherWindow {
         let download_folder = folder.clone();
         let download_stop = Arc::clone(&stop);
         let preferences = self.preferences.clone();
+        let restart = self.restart_review.take();
         self.run_session(
             Work::Download {
                 folder,
@@ -114,15 +115,23 @@ impl FetcherWindow {
                 DownloadAction::Batch => {
                     session.download(&download_folder, &preferences, &download_stop, output)
                 }
-                DownloadAction::RetryRow(row) | DownloadAction::RestartPartial(row) => session
-                    .retry_row(
-                        &download_folder,
-                        &preferences,
-                        row,
-                        matches!(action, DownloadAction::RestartPartial(_)),
-                        &download_stop,
-                        output,
-                    ),
+                DownloadAction::RetryRow(row) => session.retry_row(
+                    &download_folder,
+                    &preferences,
+                    row,
+                    false,
+                    &download_stop,
+                    output,
+                ),
+                DownloadAction::RestartPartial(_) => session.restart_reviewed_partial(
+                    &download_folder,
+                    &preferences,
+                    restart.ok_or_else(|| {
+                        io::Error::other("Review the partial transfer before restarting")
+                    })?,
+                    &download_stop,
+                    output,
+                ),
             },
         );
     }
@@ -148,13 +157,20 @@ impl FetcherWindow {
     }
 
     fn review_partial_restart(&mut self, row: usize, cx: &mut Context<Self>) {
-        if self
-            .selected_recovery_action(cx)
-            .is_some_and(|(_, action)| action == DownloadAction::RestartPartial(row))
-        {
-            self.restart_review_row = Some(row);
-            cx.notify();
+        let Some((review, DownloadAction::RestartPartial(selected))) =
+            self.selected_recovery_action(cx)
+        else {
+            return;
+        };
+        if selected != row {
+            return;
         }
+        let Some(session) = &self.session else { return };
+        match session.review_partial_restart(&review.folder, row) {
+            Ok(approval) => self.restart_review = Some(approval),
+            Err(error) => self.error = Some(error.to_string()),
+        }
+        cx.notify();
     }
 
     fn run_row_recovery(&mut self, requested: DownloadAction, cx: &mut Context<Self>) {
@@ -162,7 +178,7 @@ impl FetcherWindow {
             return;
         };
         if current_action != requested
-            || matches!(requested, DownloadAction::RestartPartial(row) if self.restart_review_row != Some(row))
+            || matches!(requested, DownloadAction::RestartPartial(row) if self.restart_review.as_ref().is_none_or(|review| review.row() != row))
         {
             return;
         }
@@ -176,8 +192,13 @@ impl FetcherWindow {
     ) -> impl IntoElement {
         let number = row.row;
         let action = self.selected_recovery_action(cx).map(|(_, action)| action);
-        let reviewing_restart = action == Some(DownloadAction::RestartPartial(number))
-            && self.restart_review_row == Some(number);
+        let reviewed_bytes = self
+            .restart_review
+            .as_ref()
+            .filter(|review| review.row() == number)
+            .map(|review| review.bytes());
+        let reviewing_restart =
+            action == Some(DownloadAction::RestartPartial(number)) && reviewed_bytes.is_some();
         let recovery_button = match action {
             Some(DownloadAction::RetryRow(number)) => Some(
                 Button::new("retry-selected-row")
@@ -216,23 +237,36 @@ impl FetcherWindow {
                     )))
                     .when_some(recovery_button, |line, button| line.child(button)),
             )
-            .when_some(transfer_bytes(row), |view, bytes| view.child(div().child(bytes)))
+            .when_some(transfer_bytes(row), |view, bytes| {
+                view.child(div().child(bytes))
+            })
             .when_some(row.failure_kind, |view, failure| {
                 view.child(div().font_bold().child(failure.label()))
             })
             .when_some(row.detail.as_deref(), |view, detail| {
                 view.child(div().line_clamp(3).child(display_text(detail)))
             })
-            .when(row.failure_kind == Some(RecoveryFailure::RateLimited), |view| {
-                view.child(div().child("Wait for the server’s suggested retry time before retrying."))
-            })
             .when(
-                matches!(row.failure_kind, Some(RecoveryFailure::Unavailable | RecoveryFailure::Verification)),
+                row.failure_kind == Some(RecoveryFailure::RateLimited),
+                |view| {
+                    view.child(
+                        div().child("Wait for the server’s suggested retry time before retrying."),
+                    )
+                },
+            )
+            .when(
+                matches!(
+                    row.failure_kind,
+                    Some(RecoveryFailure::Unavailable | RecoveryFailure::Verification)
+                ),
                 |view| view.child(div().child(replacement_hint)),
             )
             .when(reviewing_restart, |view| {
-                let notice = "Discard this row’s invalid partial and download from the approved source. \
-                    Other rows may share the staged transfer. Verified output is preserved.";
+                let notice = format!(
+                    "Discard the {}-byte partial and download from the approved source. \
+                    Other rows may share the staged transfer. Verified output is preserved.",
+                    reviewed_bytes.unwrap_or_default()
+                );
                 view.child(div().child(notice)).child(
                     h_flex()
                         .gap_2()
@@ -241,7 +275,7 @@ impl FetcherWindow {
                                 .small()
                                 .label("Cancel")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.restart_review_row = None;
+                                    this.restart_review = None;
                                     cx.notify();
                                 })),
                         )
@@ -251,7 +285,10 @@ impl FetcherWindow {
                                 .danger()
                                 .label("Discard partial & restart")
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.run_row_recovery(DownloadAction::RestartPartial(number), cx);
+                                    this.run_row_recovery(
+                                        DownloadAction::RestartPartial(number),
+                                        cx,
+                                    );
                                 })),
                         ),
                 )
