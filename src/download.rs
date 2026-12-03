@@ -55,7 +55,7 @@ pub(crate) enum RunSelection {
     All,
     Row {
         number: usize,
-        restart: Option<PartialRestartReview>,
+        restart: Option<Box<PartialRestartReview>>,
     },
 }
 

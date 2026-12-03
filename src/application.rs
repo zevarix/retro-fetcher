@@ -365,7 +365,7 @@ impl Session {
             workspace,
             download::RunSelection::Row {
                 number: row,
-                restart,
+                restart: restart.map(Box::new),
             },
             stopped,
             output,
