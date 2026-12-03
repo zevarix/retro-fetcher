@@ -31,17 +31,33 @@ pub(crate) fn validate_settings(items: &[String]) -> io::Result<()> {
 }
 
 pub(crate) fn run(
-    mut plan: Plan,
+    plan: Plan,
     preferences_path: &Path,
     save_to: Option<&Path>,
     output: &mut impl Write,
 ) -> io::Result<()> {
     let preferences = SourcePreferences::open(preferences_path)
         .map_err(|error| path_error("read source preferences", preferences_path, error))?;
-    let review = search(
-        &mut plan,
+    run_items(
+        plan,
         preferences.enabled,
         &preferences.items,
+        save_to,
+        output,
+    )
+}
+
+pub(crate) fn run_items(
+    mut plan: Plan,
+    enabled: bool,
+    items: &[String],
+    save_to: Option<&Path>,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let review = search(
+        &mut plan,
+        enabled,
+        items,
         save_to.is_some(),
         &mut |_, _| {},
         output,
@@ -74,66 +90,67 @@ pub(crate) fn search(
         enabled,
         items: items.to_vec(),
     };
-    let listings = load_listings(&preferences, output)?;
-    review_candidates(
-        plan,
-        &preferences,
-        &listings,
-        save_candidates,
-        record,
-        output,
-    )?;
+    let archive = InternetArchive::new();
+    let loaded = load_listings(&preferences, |item| archive.list_item(item), output)?;
+    review_candidates(plan, &preferences, &loaded, save_candidates, record, output)?;
     output.flush()?;
-    if enabled && !items.is_empty() && listings.is_empty() {
+    if enabled && !items.is_empty() && loaded.listings.is_empty() {
         return Err(invalid_data(
-            "No selected Internet Archive item could be read",
+            "No selected Internet Archive item could be read. Retry or choose another public item.",
         ));
     }
     Ok(())
 }
 
+#[derive(Default)]
+struct LoadedListings {
+    listings: Vec<ItemListing>,
+    unavailable: Vec<(String, String)>,
+}
+
 fn load_listings(
     preferences: &SourcePreferences,
+    list_item: impl Fn(&str) -> io::Result<ItemListing>,
     output: &mut impl Write,
-) -> io::Result<Vec<ItemListing>> {
+) -> io::Result<LoadedListings> {
     if !preferences.enabled {
         writeln!(
             output,
             "Internet Archive is disabled in source preferences."
         )?;
-        return Ok(Vec::new());
+        return Ok(LoadedListings::default());
     }
     if preferences.items.is_empty() {
         writeln!(
             output,
             "Choose Internet Archive items in source preferences to find candidates."
         )?;
-        return Ok(Vec::new());
+        return Ok(LoadedListings::default());
     }
 
-    let archive = InternetArchive::new();
-    let mut available = Vec::new();
+    let mut loaded = LoadedListings::default();
     let mut files_left = MAX_LISTED_FILES;
-    for item in &preferences.items {
-        writeln!(output, "Reading Internet Archive item {item:?}")?;
+    let total = preferences.items.len();
+    for (index, item) in preferences.items.iter().enumerate() {
+        writeln!(
+            output,
+            "Reading Internet Archive item {}/{total} {item:?}",
+            index + 1
+        )?;
         output.flush()?;
-        match archive.list_item(item) {
+        match list_item(item) {
             Ok(listing) => {
                 files_left = files_left.checked_sub(listing.files.len()).ok_or_else(|| {
                     invalid_data(format!(
                         "Selected items exceed {MAX_LISTED_FILES} listed files. Choose fewer items."
                     ))
                 })?;
-                available.push(listing);
+                loaded.listings.push(listing);
             }
-            Err(error) => writeln!(
-                output,
-                "  Item {item:?} unavailable — {}",
-                safe_diagnostic(&error.to_string())
-            )?,
+            Err(error) => loaded.unavailable.push((item.clone(), error.to_string())),
         }
     }
-    Ok(available)
+    Ok(loaded)
 }
 
 #[derive(Default)]
@@ -147,14 +164,14 @@ struct ReviewCounts {
 fn review_candidates(
     plan: &mut Plan,
     preferences: &SourcePreferences,
-    listings: &[ItemListing],
+    loaded: &LoadedListings,
     save_candidates: bool,
     record: &mut impl FnMut(&'static str, bool),
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let mut matches = CatalogMatches::new(listings);
+    let mut matches = CatalogMatches::new(&loaded.listings);
     let mut listed_files = HashMap::new();
-    for item in listings {
+    for item in &loaded.listings {
         for file in &item.files {
             listed_files.insert((item.item_id.as_str(), file.path.as_str()), file);
         }
@@ -162,9 +179,16 @@ fn review_candidates(
     let mut counts = ReviewCounts::default();
     let mut candidate_bytes_left = MAX_CANDIDATE_BYTES;
     writeln!(output, "DAT SHA-256 {}", plan.catalog().sha256)?;
+    let total: usize = plan.sets().iter().map(|set| set.roms.len()).sum();
+    let mut checked = 0;
     for set in plan.sets_mut() {
         writeln!(output, "\nSet {:?}", set.name)?;
         for rom in &mut set.roms {
+            if checked % 100 == 0 {
+                writeln!(output, "Matching ROM rows {checked}/{total}")?;
+                output.flush()?;
+            }
+            checked += 1;
             writeln!(output, "  ROM {:?}", rom.name)?;
             if let Some(source) = &rom.source {
                 let ProviderLocator::InternetArchive {
@@ -226,7 +250,10 @@ fn review_candidates(
                     examples,
                 } => {
                     counts.needs_review += 1;
-                    record("Multiple equally ranked candidates need review", true);
+                    record(
+                        "Multiple equally ranked candidates. Review the item listing or choose a different item.",
+                        true,
+                    );
                     writeln!(
                         output,
                         "    Source unresolved. {total} equally ranked candidates for {} in item {item_id:?}",
@@ -239,16 +266,30 @@ fn review_candidates(
                 }
                 Match::Unresolved => {
                     counts.unresolved += 1;
-                    record("No compatible source in the selected items", true);
-                    writeln!(output, "    Source unresolved")?;
+                    let reason = if loaded.listings.is_empty() && !loaded.unavailable.is_empty() {
+                        "Selected items are unavailable. Retry or choose another public item."
+                    } else if !loaded.unavailable.is_empty() {
+                        "No candidate in the available listings. Retry unavailable items or choose another item."
+                    } else {
+                        "No compatible source in the current listings. Choose another item."
+                    };
+                    record(reason, true);
+                    writeln!(output, "    Source unresolved. {reason}")?;
                 }
             }
         }
     }
+    for (item, error) in &loaded.unavailable {
+        writeln!(
+            output,
+            "Item {item:?} unavailable. {}",
+            safe_diagnostic(error)
+        )?;
+    }
     writeln!(
         output,
-        "\n{} new candidates, {} retained selections, {} unresolved without candidates, {} rows need review",
-        counts.proposed, counts.retained, counts.unresolved, counts.needs_review,
+        "\nChecked {checked}/{total} ROM rows. {} new candidates, {} retained selections, {} unresolved without candidates, {} rows need review",
+        counts.proposed, counts.retained, counts.unresolved, counts.needs_review
     )
 }
 

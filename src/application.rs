@@ -11,6 +11,11 @@ use crate::directory::{DirectoryAnchor, is_link};
 use crate::discover_command::{search, validate_settings};
 use crate::download;
 use crate::plan::{Plan, ProviderLocator, Rom};
+use crate::source_suggestions;
+
+pub use crate::source_suggestions::{
+    ItemAvailability, ItemSuggestion, ItemSuggestions, ListingCoverage, internet_archive_item_id,
+};
 
 const MAX_PREFERENCES_BYTES: usize = 16 * 1024;
 
@@ -20,6 +25,7 @@ pub struct Session {
     fingerprint: Option<String>,
     saved_sources: Vec<bool>,
     evidence: Vec<(&'static str, bool)>,
+    suggestions: Option<ItemSuggestions>,
 }
 
 impl Session {
@@ -29,6 +35,7 @@ impl Session {
             fingerprint: None,
             saved_sources: Vec::new(),
             evidence: Vec::new(),
+            suggestions: None,
         })
     }
 
@@ -40,6 +47,7 @@ impl Session {
             fingerprint: Some(fingerprint),
             saved_sources,
             evidence: Vec::new(),
+            suggestions: None,
         })
     }
 
@@ -60,7 +68,25 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
     ) -> io::Result<()> {
-        validate_settings(&preferences.items)?;
+        self.search_items(preferences.enabled, &preferences.items, output)
+    }
+
+    /// Search the explicitly reviewed item IDs in selection order.
+    pub fn search_internet_archive(
+        &mut self,
+        items: &[String],
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        self.search_items(true, items, output)
+    }
+
+    fn search_items(
+        &mut self,
+        enabled: bool,
+        items: &[String],
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        validate_settings(items)?;
         for (index, rom) in self
             .plan
             .sets_mut()
@@ -78,12 +104,22 @@ impl Session {
         let evidence = &mut self.evidence;
         search(
             &mut self.plan,
-            preferences.enabled,
-            &preferences.items,
+            enabled,
+            items,
             true,
             &mut |label, needs_review| evidence.push((label, needs_review)),
             output,
         )
+    }
+
+    pub fn suggest_items(&mut self, item: Option<&str>, output: &mut impl Write) -> io::Result<()> {
+        self.suggestions = None;
+        self.suggestions = Some(source_suggestions::suggest(&self.plan, item, output)?);
+        Ok(())
+    }
+
+    pub fn item_suggestions(&self) -> Option<&ItemSuggestions> {
+        self.suggestions.as_ref()
     }
 
     pub fn download(

@@ -1,0 +1,384 @@
+//! Read-only evidence for choosing public Internet Archive item scopes.
+
+use std::io::{self, Write};
+
+use crate::discovery::{CatalogMatches, Evidence, Match};
+use crate::internet_archive::{
+    InspectedItem, InternetArchive, ItemIdentity, ItemListing, MAX_SEARCH_ITEM_ID_BYTES,
+    MAX_SEARCH_ITEMS,
+};
+use crate::plan::{CatalogHeader, Plan, Rom, validate_internet_archive_item_id};
+use crate::safe_diagnostic;
+
+const MAX_SCOPE_TERMS: usize = 8;
+const MAX_TERM_BYTES: usize = 32;
+const MAX_COVERAGE_ROWS: usize = 128;
+
+/// The contents of an Internet Archive listing can still change before transfer.
+pub enum ItemAvailability {
+    Listed {
+        public_files: usize,
+        coverage: Result<ListingCoverage, String>,
+    },
+    Unavailable(String),
+}
+
+/// Listing evidence for a bounded sample of outstanding, searchable DAT rows.
+#[derive(Default)]
+pub struct ListingCoverage {
+    pub digest_matches: usize,
+    pub name_matches: usize,
+    pub ambiguous: usize,
+    pub unresolved: usize,
+}
+
+/// A public item considered for inclusion in candidate discovery.
+pub struct ItemSuggestion {
+    pub item_id: String,
+    pub title: Option<String>,
+    pub collections: Vec<String>,
+    pub matching_terms: Vec<String>,
+    pub availability: ItemAvailability,
+}
+
+impl ItemSuggestion {
+    pub fn is_selectable(&self) -> bool {
+        matches!(
+            self.availability,
+            ItemAvailability::Listed {
+                public_files: 1..,
+                ..
+            }
+        )
+    }
+}
+
+/// Evidence for choosing item scopes. A suggestion never selects a source.
+pub struct ItemSuggestions {
+    pub catalog_terms: Vec<String>,
+    pub searchable_rows: usize,
+    pub sampled_rows: usize,
+    pub items: Vec<ItemSuggestion>,
+}
+
+pub fn internet_archive_item_id(scope: &str) -> io::Result<&str> {
+    let scope = scope.trim();
+    let invalid_scope = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Enter an Internet Archive item ID or item link (archive.org/details/ITEM).",
+        )
+    };
+    let item_id = if let Some((scheme, rest)) = scope.split_once("://") {
+        let path = rest.split(['?', '#']).next().unwrap_or(rest);
+        let (host, path) = path.split_once('/').ok_or_else(invalid_scope)?;
+        if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+            || !(host.eq_ignore_ascii_case("archive.org")
+                || host.eq_ignore_ascii_case("www.archive.org"))
+        {
+            return Err(invalid_scope());
+        }
+        let (endpoint, id) = path.split_once('/').ok_or_else(invalid_scope)?;
+        if !matches!(endpoint, "details" | "download" | "metadata") {
+            return Err(invalid_scope());
+        }
+        id.strip_suffix('/').unwrap_or(id)
+    } else {
+        scope
+    };
+    if item_id.len() > MAX_SEARCH_ITEM_ID_BYTES
+        || validate_internet_archive_item_id(item_id).is_err()
+    {
+        return Err(invalid_scope());
+    }
+    Ok(item_id)
+}
+
+pub(crate) fn suggest(
+    plan: &Plan,
+    item: Option<&str>,
+    output: &mut impl Write,
+) -> io::Result<ItemSuggestions> {
+    let archive = InternetArchive::new();
+    suggest_with(
+        plan,
+        item,
+        output,
+        |query| archive.search_items(query),
+        |item| archive.inspect_item(item),
+    )
+}
+
+fn suggest_with(
+    plan: &Plan,
+    item: Option<&str>,
+    output: &mut impl Write,
+    search: impl FnOnce(&str) -> io::Result<Vec<ItemIdentity>>,
+    inspect: impl Fn(&str) -> io::Result<InspectedItem>,
+) -> io::Result<ItemSuggestions> {
+    let catalog_terms = scope_terms(&plan.catalog().header);
+    let identities = if let Some(item) = item {
+        let item_id = internet_archive_item_id(item)?.to_owned();
+        vec![ItemIdentity {
+            item_id,
+            title: None,
+            collection: Default::default(),
+            subject: Default::default(),
+        }]
+    } else {
+        if catalog_terms.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "This DAT has no usable catalog or system terms. Enter an Internet Archive item ID or link.",
+            ));
+        }
+        writeln!(
+            output,
+            "Searching Internet Archive software items for {} (up to {MAX_SEARCH_ITEMS} items)",
+            catalog_terms.join(" ")
+        )?;
+        output.flush()?;
+        search(&search_query(&catalog_terms))?
+    };
+
+    let mut sample = Vec::new();
+    let mut searchable_rows = 0;
+    for set in plan.sets() {
+        for rom in &set.roms {
+            if rom.source.is_none() && rom.review_reason().is_none() {
+                searchable_rows += 1;
+                if sample.len() < MAX_COVERAGE_ROWS {
+                    sample.push((set.name.as_str(), rom));
+                }
+            }
+        }
+    }
+
+    let mut items = Vec::with_capacity(identities.len());
+    let total = identities.len();
+    for (index, identity) in identities.into_iter().enumerate() {
+        let item_id = &identity.item_id;
+        writeln!(output, "Checking item {}/{total} {item_id:?}", index + 1)?;
+        output.flush()?;
+        let (identity, availability) = match inspect(item_id) {
+            Ok(item) => {
+                let public_files = item.listing.files.len();
+                let coverage =
+                    listing_coverage(&item.listing, &sample).map_err(|error| error.to_string());
+                (
+                    item.identity,
+                    ItemAvailability::Listed {
+                        public_files,
+                        coverage,
+                    },
+                )
+            }
+            Err(error) => (identity, ItemAvailability::Unavailable(error.to_string())),
+        };
+        items.push(item_suggestion(identity, &catalog_terms, availability));
+    }
+    Ok(ItemSuggestions {
+        catalog_terms,
+        searchable_rows,
+        sampled_rows: sample.len(),
+        items,
+    })
+}
+
+fn scope_terms(header: &CatalogHeader) -> Vec<String> {
+    // Only catalog descriptors participate. Set names, ROM names and digests remain local.
+    [header.name.as_deref(), header.description.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(|text| {
+            let primary = text.split('(').next().unwrap_or(text);
+            let mut terms = Vec::new();
+            for term in words(primary) {
+                if term.len() > MAX_TERM_BYTES
+                    || matches!(
+                        term.as_str(),
+                        "the"
+                            | "and"
+                            | "or"
+                            | "for"
+                            | "of"
+                            | "no"
+                            | "intro"
+                            | "redump"
+                            | "tosec"
+                            | "fixdat"
+                            | "dat"
+                            | "missing"
+                            | "roms"
+                            | "rom"
+                            | "catalog"
+                            | "collection"
+                            | "retro"
+                            | "distro"
+                    )
+                    || terms.contains(&term)
+                {
+                    continue;
+                }
+                terms.push(term);
+                if terms.len() == MAX_SCOPE_TERMS {
+                    break;
+                }
+            }
+            terms
+        })
+        .find(|terms| !terms.is_empty())
+        .unwrap_or_default()
+}
+
+fn words(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+}
+
+fn search_query(terms: &[String]) -> String {
+    let clauses = terms
+        .iter()
+        .map(|term| format!("(title:\"{term}\" OR subject:\"{term}\" OR collection:\"{term}\")"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    format!("mediatype:software AND {clauses}")
+}
+
+fn item_suggestion(
+    identity: ItemIdentity,
+    terms: &[String],
+    availability: ItemAvailability,
+) -> ItemSuggestion {
+    let metadata = std::iter::once(identity.item_id.as_str())
+        .chain(identity.title.as_deref())
+        .chain(identity.collection.as_slice().iter().map(String::as_str))
+        .chain(identity.subject.as_slice().iter().map(String::as_str));
+    let mut matching_terms = vec![false; terms.len()];
+    for word in metadata.flat_map(words) {
+        if let Some(index) = terms.iter().position(|term| term == &word) {
+            matching_terms[index] = true;
+        }
+    }
+    ItemSuggestion {
+        item_id: identity.item_id,
+        title: identity
+            .title
+            .as_deref()
+            .map(display_value)
+            .filter(|text| !text.is_empty()),
+        collections: identity
+            .collection
+            .as_slice()
+            .iter()
+            .take(6)
+            .map(|text| display_value(text))
+            .filter(|text| !text.is_empty())
+            .collect(),
+        matching_terms: terms
+            .iter()
+            .zip(matching_terms)
+            .filter(|(_, matched)| *matched)
+            .map(|(term, _)| term.clone())
+            .collect(),
+        availability,
+    }
+}
+
+fn display_value(text: &str) -> String {
+    safe_diagnostic(&text.trim().chars().take(200).collect::<String>())
+}
+
+fn listing_coverage(listing: &ItemListing, rows: &[(&str, &Rom)]) -> io::Result<ListingCoverage> {
+    let mut coverage = ListingCoverage::default();
+    let mut matches = CatalogMatches::new(std::slice::from_ref(listing));
+    for (set, rom) in rows {
+        match matches.find(set, rom)? {
+            Match::Candidate {
+                evidence: Evidence::Sha1 | Evidence::Md5,
+                ..
+            } => {
+                coverage.digest_matches += 1;
+            }
+            Match::Candidate { .. } => coverage.name_matches += 1,
+            Match::Ambiguous { .. } => coverage.ambiguous += 1,
+            Match::Unresolved => coverage.unresolved += 1,
+        }
+    }
+    Ok(coverage)
+}
+
+pub(crate) fn report(suggestions: &ItemSuggestions, output: &mut impl Write) -> io::Result<()> {
+    writeln!(
+        output,
+        "Coverage checked for {} of {} searchable rows.",
+        suggestions.sampled_rows, suggestions.searchable_rows
+    )?;
+    if suggestions.items.is_empty() {
+        return writeln!(
+            output,
+            "No items found. Try a known Internet Archive item ID or link with --item."
+        );
+    }
+    for item in &suggestions.items {
+        writeln!(
+            output,
+            "\nItem https://archive.org/details/{}",
+            item.item_id
+        )?;
+        if let Some(title) = &item.title {
+            writeln!(output, "  Title {title:?}")?;
+        }
+        if !item.collections.is_empty() {
+            writeln!(output, "  Collections {}", item.collections.join(", "))?;
+        }
+        if item.matching_terms.is_empty() {
+            writeln!(
+                output,
+                "  Catalog/system evidence: no DAT terms found in item metadata"
+            )?;
+        } else {
+            writeln!(
+                output,
+                "  Catalog/system terms in item metadata: {}",
+                item.matching_terms.join(", ")
+            )?;
+        }
+        match &item.availability {
+            ItemAvailability::Listed {
+                public_files,
+                coverage,
+            } => {
+                writeln!(output, "  Public listing: {public_files} files")?;
+                match coverage {
+                    Ok(coverage) => writeln!(
+                        output,
+                        "  Catalog coverage: {} digest matches, {} name-based candidates, {} ambiguous, {} unresolved",
+                        coverage.digest_matches,
+                        coverage.name_matches,
+                        coverage.ambiguous,
+                        coverage.unresolved
+                    )?,
+                    Err(error) => {
+                        writeln!(output, "  Coverage unavailable. {}", safe_diagnostic(error))?
+                    }
+                }
+            }
+            ItemAvailability::Unavailable(error) => {
+                writeln!(output, "  Listing unavailable. {}", safe_diagnostic(error))?;
+            }
+        }
+    }
+    if suggestions.items.iter().any(ItemSuggestion::is_selectable) {
+        writeln!(
+            output,
+            "\nChoose reviewed item IDs with discover --item (repeat for multiple items)."
+        )
+    } else {
+        writeln!(
+            output,
+            "\nRetry later or enter a different public item ID or link."
+        )
+    }
+}

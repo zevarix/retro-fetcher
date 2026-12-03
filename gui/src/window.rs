@@ -19,9 +19,12 @@ use retro_fetcher::application::{Session, SourcePreferences};
 use crate::activity::ActivityWriter;
 use crate::review::{PAGE_SIZE, ReviewTable};
 
+mod catalog;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Plan,
+    Catalog,
     Sources,
     Activity,
 }
@@ -54,6 +57,7 @@ impl InputKind {
 
 enum Work {
     Open,
+    Suggest,
     Search,
     Save,
     Download {
@@ -66,6 +70,7 @@ impl Work {
     fn label(&self) -> &'static str {
         match self {
             Self::Open => "Opening file",
+            Self::Suggest => "Checking Internet Archive items",
             Self::Search => "Finding candidates",
             Self::Save => "Saving plan",
             Self::Download { stop, .. } if stop.load(Ordering::Relaxed) => "Stopping",
@@ -97,6 +102,8 @@ pub(crate) struct FetcherWindow {
     document: Entity<InputState>,
     workspace: Entity<InputState>,
     new_source: Entity<InputState>,
+    catalog_item: Entity<InputState>,
+    catalog_selection: Vec<String>,
     session: Option<Session>,
     document_path: Option<PathBuf>,
     table: Entity<TableState<ReviewTable>>,
@@ -136,6 +143,8 @@ impl FetcherWindow {
             cx.new(|cx| InputState::new(window, cx).placeholder("Download workspace folder"));
         let new_source =
             cx.new(|cx| InputState::new(window, cx).placeholder("Internet Archive item ID"));
+        let catalog_item = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Internet Archive item ID or link"));
         let table = cx.new(|cx| TableState::new(ReviewTable::default(), window, cx));
         let table_subscription = cx.subscribe(&table, |this, _, event, cx| {
             match event {
@@ -166,6 +175,8 @@ impl FetcherWindow {
             document,
             workspace,
             new_source,
+            catalog_item,
+            catalog_selection: Vec::new(),
             session: None,
             document_path: None,
             table,
@@ -274,6 +285,7 @@ impl FetcherWindow {
                 match result {
                     Ok(session) => {
                         this.session = Some(session);
+                        this.catalog_selection.clear();
                         this.document_path = Some(path);
                         this.resume_workspace = None;
                         this.section = Section::Plan;
@@ -422,6 +434,7 @@ impl FetcherWindow {
                     this.reset_review(cx);
                 }
                 match (work, result) {
+                    (Some(Work::Suggest), Ok(())) => this.status = "Item review ready".into(),
                     (Some(Work::Search), Ok(())) => this.status = "Candidate review ready".into(),
                     (Some(Work::Save), Ok(())) => this.status = "Plan saved".into(),
                     (Some(Work::Download { .. }), Ok(())) => {
@@ -637,6 +650,7 @@ impl FetcherWindow {
                 SidebarMenu::new().children(
                     [
                         (Section::Plan, "Plan"),
+                        (Section::Catalog, "Internet Archive"),
                         (Section::Sources, "Sources"),
                         (Section::Activity, "Activity"),
                     ]
@@ -721,6 +735,12 @@ impl FetcherWindow {
             .child(
                 h_flex()
                     .gap_2()
+                    .child(
+                        Button::new("suggest-catalog-items")
+                            .label("Suggest items")
+                            .disabled(busy || !has_plan || self.loading_preferences)
+                            .on_click(cx.listener(|this, _, _, cx| this.suggest_items(None, cx))),
+                    )
                     .child(
                         Button::new("find-candidates")
                             .label("Find candidates")
@@ -1103,6 +1123,7 @@ impl Render for FetcherWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.section {
             Section::Plan => self.render_plan(cx).into_any_element(),
+            Section::Catalog => self.render_catalog(cx).into_any_element(),
             Section::Sources => self.render_sources(cx).into_any_element(),
             Section::Activity => self.render_activity(cx).into_any_element(),
         };
