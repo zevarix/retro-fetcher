@@ -1,0 +1,54 @@
+# Build and check a candidate
+
+Build from a clean checkout at the exact commit under review. The packager uses
+Git, Python 3.12 or newer, and an installed, versioned Rust toolchain selected
+through `rustup`. The target is native to the build host. Windows requires the
+MSVC Rust target, the Visual Studio Desktop development with C++ workload, and
+a Windows SDK. Linux uses the GNU Rust target and a C compiler/linker. Use the
+same builder OS, native tools, Rust, and Python when checking reproducibility.
+
+On x64 Windows, with the reviewed commit checked out, run this in the repository
+root. Use the exact Rust toolchain used in the candidate review.
+
+```powershell
+$revision = git rev-parse HEAD
+py -3.12 tools/package-candidate.py --revision $revision --toolchain 1.99.0 --output ../retro-fetcher-windows-candidate
+```
+
+On x86-64 Linux, with the same reviewed commit checked out, run this in the
+repository root.
+
+```sh
+revision=$(git rev-parse HEAD)
+python3 tools/package-candidate.py --revision "$revision" --toolchain 1.100.1 --output ../retro-fetcher-linux-candidate
+```
+
+Use a new output directory outside the checkout for each run. The script builds
+with `Cargo.lock` from a fresh Git archive and a fresh Cargo target directory.
+It remaps source and Cargo paths, strips symbols, and writes ordered archives
+with fixed timestamps. The Windows ZIP contains the desktop app and CLI. The
+Linux tarball contains the CLI with its executable mode set. Both include
+`INSTALL.md`, `LICENSE`, `VERSION.json`, and a dependency license inventory with
+the notices available in the locked Cargo sources. The archive's `.sha256` file
+uses the archive filename. Keep it alongside the archive.
+
+## Qualification evidence
+
+1. Run the [repository checks](../CONTRIBUTING.md) and build the Windows desktop
+   package on the native MSVC target. Record the reviewed Git commit, Rust
+   Coding Standards revision, and commands run.
+2. Package the same commit a second time with the same tools. Compare the
+   archive SHA-256 and `VERSION.json` entries. Record the actual builder OS,
+   native tool versions, and hashes. The Linux archive also uses the host's
+   zlib, whose version is recorded in `VERSION.json`.
+3. Follow [the install instructions](install.md) on a fresh x64 Windows 11
+   system with the documented runtime. Open the extracted desktop binary in an
+   interactive session, record the default Sources state, save updated source
+   preferences, then exit and reopen to confirm they persist. Record Windows
+   build and runtime versions and the package checksum. Use a new profile or a
+   fresh `RETRO_FETCHER_SOURCE_PREFERENCES` filename to isolate an existing
+   system, and record which environment was tested.
+4. On an independent CLI installation, verify and extract its archive, then
+   run `retro-fetcher --version` from the extracted folder. Reopen the exact
+   same reviewed plan and use its SHA-256 to run it in a new workspace. Compare
+   file paths, SHA-256 values, and verification outcomes with the desktop run.
