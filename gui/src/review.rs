@@ -13,8 +13,10 @@ pub(crate) struct ReviewTable {
 
 #[derive(Clone)]
 pub(crate) struct ReviewEntry {
+    pub(crate) index: Option<usize>,
     pub(crate) set: SharedString,
     pub(crate) rom: SharedString,
+    pub(crate) provider: Option<SharedString>,
     pub(crate) item_id: Option<SharedString>,
     pub(crate) file_path: Option<SharedString>,
     pub(crate) size: Option<u64>,
@@ -25,6 +27,7 @@ pub(crate) struct ReviewEntry {
     pub(crate) reason: Option<SharedString>,
     pub(crate) ambiguity: Option<AmbiguityDetails>,
     pub(crate) source_review: Option<SourceReview>,
+    pub(crate) skipped: bool,
     warning: bool,
 }
 
@@ -38,8 +41,10 @@ pub(crate) struct AmbiguityDetails {
 impl From<ReviewRow<'_>> for ReviewEntry {
     fn from(row: ReviewRow<'_>) -> Self {
         Self {
+            index: row.index,
             set: display_text(row.set),
             rom: display_text(row.rom),
+            provider: row.provider.map(display_text),
             item_id: row.item_id.map(display_text),
             file_path: row.file_path.map(display_text),
             size: row.size,
@@ -54,12 +59,13 @@ impl From<ReviewRow<'_>> for ReviewEntry {
                 examples: ambiguity.examples.iter().cloned().map(Into::into).collect(),
             }),
             source_review: row.source_review,
+            skipped: row.skipped,
             warning: row.warning,
         }
     }
 }
 
-fn display_text(value: &str) -> SharedString {
+pub(crate) fn display_text(value: &str) -> SharedString {
     const MAX_DISPLAY_BYTES: usize = 2048;
     if value.len() > MAX_DISPLAY_BYTES {
         format!(
@@ -77,10 +83,13 @@ impl ReviewEntry {
         match column {
             0 => self.set.clone(),
             1 => self.rom.clone(),
-            2 => self.item_id.clone().unwrap_or_default(),
-            3 => self.file_path.clone().unwrap_or_default(),
+            2 => self.provider.clone().unwrap_or_default(),
+            3 => self.item_id.clone().unwrap_or_default(),
+            4 => self.file_path.clone().unwrap_or_default(),
             _ => {
-                if self.ambiguity.is_some() {
+                if self.skipped {
+                    "Skipped".into()
+                } else if self.ambiguity.is_some() {
                     "Ambiguous".into()
                 } else if self.warning
                     || self.source_review.is_some()
@@ -99,7 +108,7 @@ impl ReviewEntry {
 
 impl TableDelegate for ReviewTable {
     fn columns_count(&self, _: &App) -> usize {
-        5
+        6
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -108,11 +117,12 @@ impl TableDelegate for ReviewTable {
 
     fn column(&self, ix: usize, _: &App) -> Column {
         let (id, label, width) = [
-            ("set", "Set", 182.),
-            ("rom", "ROM", 186.),
-            ("item", "Source item", 174.),
-            ("file", "Source file", 206.),
-            ("status", "Status", 116.),
+            ("set", "Set", 150.),
+            ("rom", "ROM", 150.),
+            ("provider", "Provider", 126.),
+            ("item", "Source item", 146.),
+            ("file", "Source file", 156.),
+            ("status", "Status", 108.),
         ][ix];
         Column::new(id, label).width(px(width)).movable(false)
     }

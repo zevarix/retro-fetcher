@@ -367,6 +367,8 @@ mod tests {
             merge: None,
             status: None,
             source: None,
+            skipped: false,
+            evidence: None,
         }
     }
 

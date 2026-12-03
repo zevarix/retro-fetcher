@@ -1,4 +1,5 @@
-use std::ffi::OsString;
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -6,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::application::{Session, internet_archive_item_id};
-use crate::plan::{PLAN_VERSION, Plan, ProviderLocator};
+use crate::plan::{Plan, ProviderLocator};
 use crate::source_suggestions::{self, AlreadySelected};
 use crate::sources::{SourcePreferences, SourceReview};
 use crate::{discover_command, path_error, safe_diagnostic};
@@ -19,6 +20,10 @@ Usage:
   retro-fetcher preview-dat <dat>
   retro-fetcher plan <dat> <new-plan.json>
   retro-fetcher preview <plan.json>
+  retro-fetcher compare <plan.json> <row> [--item <item-id-or-link>]
+  retro-fetcher select <plan.json> <new-plan.json> [--skip <row>] [--restore <row>]
+                       [--keep <row,row,...>] [--choose <row> <item> <exact-file-path>]
+  retro-fetcher export-csv <plan.json> <new-review.csv>
   retro-fetcher suggest (--dat <dat> | --plan <plan.json>) [--item <item-id-or-link>]
   retro-fetcher discover (--dat <dat> | --plan <plan.json>) --item <item-id-or-link> [--item <next-item>] [--save <new-plan.json>]
   retro-fetcher discover (--dat <dat> | --plan <plan.json>) --sources <sources.json> [--save <new-plan.json>]
@@ -66,6 +71,56 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 .map_err(|error| path_error("read plan", path, error))?;
             preview(&plan, output)?;
             writeln!(output, "Plan SHA-256 {fingerprint}")
+        }
+        [command, input, row, scope @ ..] if command == "compare" => {
+            let mut session = Session::open_plan(Path::new(input))?;
+            let row = review_row(row)?;
+            let preferences = match scope {
+                [] => SourcePreferences::open_local()?,
+                [flag, value] if flag == "--item" => comparison_scope(value)?,
+                _ => return Err(invalid_usage()),
+            };
+            session.compare_row(row, &preferences, output)?;
+            if let Some(comparison) = session.comparison() {
+                writeln!(
+                    output,
+                    "Row {} — candidates are unverified",
+                    comparison.row + 1
+                )?;
+                for choice in &comparison.candidates {
+                    let size = choice
+                        .size
+                        .map(|bytes| format!("{bytes} bytes"))
+                        .unwrap_or_else(|| "unknown size".into());
+                    writeln!(
+                        output,
+                        "  Internet Archive {:?}, file {:?}, {size} — {}",
+                        choice.item_id, choice.file_path, choice.evidence
+                    )?;
+                }
+                if comparison.candidates.is_empty() {
+                    writeln!(output, "No compatible candidates in the listed items")?;
+                }
+            }
+            Ok(())
+        }
+        [command, input, destination, edits @ ..] if command == "select" => {
+            let mut session = Session::open_plan(Path::new(input))?;
+            edit_selection(&mut session, edits, output)?;
+            let destination = Path::new(destination);
+            session.save(destination)?;
+            writeln!(output, "Saved reviewed selection to {destination:?}")?;
+            writeln!(
+                output,
+                "Plan SHA-256 {}",
+                session.plan_fingerprint().unwrap_or_default()
+            )
+        }
+        [command, input, destination] if command == "export-csv" => {
+            let session = Session::open_plan(Path::new(input))?;
+            let destination = Path::new(destination);
+            session.export_csv(destination)?;
+            writeln!(output, "Exported review to {destination:?}")
         }
         [command, kind, input, scope @ ..] if command == "suggest" => {
             let item = match scope {
@@ -142,6 +197,69 @@ fn scope_item(value: &OsString) -> io::Result<&str> {
     internet_archive_item_id(value.to_str().ok_or_else(invalid_usage)?)
 }
 
+fn comparison_scope(item: &OsString) -> io::Result<SourcePreferences> {
+    if !SourcePreferences::open_local()?.internet_archive_enabled() {
+        return Err(io::Error::other(SourceReview::Disabled.reason()));
+    }
+    SourcePreferences::from_internet_archive_items(true, vec![scope_item(item)?.to_owned()])
+}
+
+fn review_row(value: &OsStr) -> io::Result<usize> {
+    value
+        .to_str()
+        .and_then(|value| value.parse::<usize>().ok())
+        .and_then(|row| row.checked_sub(1))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "ROM row numbers start at 1"))
+}
+
+fn edit_selection(
+    session: &mut Session,
+    mut edits: &[OsString],
+    output: &mut impl Write,
+) -> io::Result<()> {
+    while !edits.is_empty() {
+        edits = match edits {
+            [flag, row, rest @ ..] if flag == "--skip" || flag == "--restore" => {
+                session.set_skipped(review_row(row)?, flag == "--skip")?;
+                rest
+            }
+            [flag, rows, rest @ ..] if flag == "--keep" => {
+                let keep = rows
+                    .to_str()
+                    .ok_or_else(invalid_usage)?
+                    .split(',')
+                    .map(|row| review_row(OsStr::new(row.trim())))
+                    .collect::<io::Result<HashSet<_>>>()?;
+                session.select_only(&keep)?;
+                rest
+            }
+            [flag, row, item, file, rest @ ..] if flag == "--choose" => {
+                let row = review_row(row)?;
+                let preferences = comparison_scope(item)?;
+                let file = file.to_str().ok_or_else(invalid_usage)?;
+                session.compare_row(row, &preferences, output)?;
+                let index = session
+                    .comparison()
+                    .and_then(|comparison| {
+                        comparison
+                            .candidates
+                            .iter()
+                            .position(|choice| choice.file_path == file)
+                    })
+                    .ok_or_else(|| {
+                        io::Error::other(
+                            "The exact file did not appear among the compatible candidates",
+                        )
+                    })?;
+                session.choose_candidate(row, index)?;
+                rest
+            }
+            _ => return Err(invalid_usage()),
+        };
+    }
+    Ok(())
+}
+
 fn run_discovery(plan: Plan, scope: &[OsString], output: &mut impl Write) -> io::Result<()> {
     let (scope, save_to) = match scope {
         [scope @ .., flag, file] if flag == "--save" => (scope, Some(Path::new(file))),
@@ -193,10 +311,27 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
     let rom_count: usize = sets.iter().map(|set| set.roms.len()).sum();
     writeln!(
         output,
-        "Plan version {PLAN_VERSION}, {} sets, {rom_count} ROMs",
+        "Plan version {}, {} sets, {rom_count} ROMs",
+        plan.version(),
         sets.len()
     )?;
+    let estimate = crate::batch::estimate(plan);
+    writeln!(
+        output,
+        "{} selected, {} skipped, {} unresolved",
+        estimate.selected, estimate.skipped, estimate.unresolved
+    )?;
+    writeln!(
+        output,
+        "New workspace estimate — {} known bytes across {} transfers ({} unknown sizes) plus {} known verified bytes ({} unknown sizes)",
+        estimate.transfer_bytes,
+        estimate.transfer_files,
+        estimate.unknown_transfers,
+        estimate.output_bytes,
+        estimate.unknown_outputs,
+    )?;
 
+    let mut row = 0;
     for set in sets {
         writeln!(output, "\nSet {:?}", set.name)?;
         if let Some(parent) = &set.clone_of {
@@ -215,7 +350,8 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
             writeln!(output, "  Needs review — {entry:?}")?;
         }
         for rom in &set.roms {
-            write!(output, "  ROM {:?}", rom.name)?;
+            row += 1;
+            write!(output, "  ROM {:?}, row {row}", rom.name)?;
             if let Some(size) = rom.size {
                 write!(output, ", {size} bytes")?;
             }
@@ -223,6 +359,10 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
                 write!(output, ", {label} {value}")?;
             }
             writeln!(output)?;
+            if rom.skipped {
+                writeln!(output, "    Skipped by review")?;
+                continue;
+            }
             if let Some(merge) = &rom.merge {
                 writeln!(output, "    Merges from {merge:?}")?;
             }
@@ -234,6 +374,9 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
                     output,
                     "    Internet Archive item {item_id:?}, file {file_path:?}"
                 )?;
+                if let Some(evidence) = rom.evidence {
+                    writeln!(output, "    Listing evidence — {}", evidence.label())?;
+                }
             } else {
                 writeln!(output, "    Source unresolved")?;
             }

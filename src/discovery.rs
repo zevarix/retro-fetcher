@@ -4,6 +4,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io;
 
+use serde::{Deserialize, Serialize};
+
 use crate::internet_archive::{ItemListing, ListedFile};
 use crate::package::ArchiveFormat;
 use crate::plan::Rom;
@@ -31,7 +33,8 @@ pub(crate) enum Match<'a> {
     Unresolved,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Evidence {
     RomPackage,
     SetPackage,
@@ -311,6 +314,8 @@ mod tests {
             merge: None,
             status: None,
             source: None,
+            skipped: false,
+            evidence: None,
         }
     }
 

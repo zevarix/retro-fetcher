@@ -12,14 +12,17 @@ use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{Session, SourcePreferences, SourceReview};
+use retro_fetcher::application::{BatchEstimate, Session, SourcePreferences, SourceReview};
 
 mod sources;
 
 use crate::activity::ActivityWriter;
 use crate::review::{PAGE_SIZE, ReviewTable};
 
+mod batch;
 mod catalog;
+
+use batch::ReviewExport;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -59,8 +62,12 @@ enum Work {
     Open,
     Suggest,
     Search,
+    Compare,
+    Choose,
+    Skip(bool),
     CheckSources,
     Save,
+    ExportCsv,
     Download {
         folder: PathBuf,
         stop: Arc<AtomicBool>,
@@ -73,11 +80,27 @@ impl Work {
             Self::Open => "Opening file",
             Self::Suggest => "Checking Internet Archive items",
             Self::Search => "Finding candidates",
+            Self::Compare => "Comparing candidates",
+            Self::Choose => "Selecting candidate",
+            Self::Skip(true) => "Skipping row",
+            Self::Skip(false) => "Restoring row",
             Self::CheckSources => "Checking saved sources",
             Self::Save => "Saving plan",
+            Self::ExportCsv => "Exporting review CSV",
             Self::Download { stop, .. } if stop.load(Ordering::Relaxed) => "Stopping",
             Self::Download { .. } => "Downloading and verifying",
         }
+    }
+
+    fn reports_activity(&self) -> bool {
+        matches!(
+            self,
+            Self::Suggest
+                | Self::Search
+                | Self::Compare
+                | Self::CheckSources
+                | Self::Download { .. }
+        )
     }
 }
 
@@ -93,6 +116,8 @@ pub(crate) struct FetcherWindow {
     document_path: Option<PathBuf>,
     table: Entity<TableState<ReviewTable>>,
     selected_row: Option<usize>,
+    comparison_open: bool,
+    estimate: Option<BatchEstimate>,
     page: usize,
     row_count: usize,
     preferences: SourcePreferences,
@@ -133,10 +158,14 @@ impl FetcherWindow {
             .new(|cx| InputState::new(window, cx).placeholder("Internet Archive item ID or link"));
         let table = cx.new(|cx| TableState::new(ReviewTable::default(), window, cx));
         let table_subscription = cx.subscribe(&table, |this, _, event, cx| {
-            match event {
-                TableEvent::SelectRow(row) => this.selected_row = Some(*row),
-                TableEvent::ClearSelection => this.selected_row = None,
+            let selected = match event {
+                TableEvent::SelectRow(row) => Some(*row),
+                TableEvent::ClearSelection => None,
                 _ => return,
+            };
+            if this.selected_row != selected {
+                this.selected_row = selected;
+                this.comparison_open = false;
             }
             cx.notify();
         });
@@ -167,6 +196,8 @@ impl FetcherWindow {
             document_path: None,
             table,
             selected_row: None,
+            comparison_open: false,
+            estimate: None,
             page: 0,
             row_count: 0,
             preferences: SourcePreferences::default(),
@@ -258,7 +289,10 @@ impl FetcherWindow {
         self.begin(Work::Open, cx);
         self.observe_activity(None, cx);
         let job = cx.background_spawn(async move {
-            let result = kind.open(&path);
+            let result = kind.open(&path).map(|session| {
+                let estimate = session.estimate();
+                (session, estimate)
+            });
             (path, result)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -266,8 +300,9 @@ impl FetcherWindow {
             let _ = this.update(cx, |this, cx| {
                 let _ = this.finish();
                 match result {
-                    Ok(session) => {
+                    Ok((session, estimate)) => {
                         this.session = Some(session);
+                        this.estimate = Some(estimate);
                         this.catalog_selection.clear();
                         this.document_path = Some(path);
                         this.resume_workspace = None;
@@ -280,34 +315,6 @@ impl FetcherWindow {
                 cx.notify();
             });
         }));
-    }
-
-    fn save_plan(&mut self, cx: &mut Context<Self>) {
-        if self.busy() || self.session.is_none() {
-            return;
-        }
-        let directory = self
-            .document_path
-            .as_deref()
-            .and_then(Path::parent)
-            .unwrap_or_else(|| Path::new("."));
-        self.picker_open = true;
-        let receiver = cx.prompt_for_new_path(directory, Some("retro-fetcher-plan.json"));
-        self._picker_task = Some(cx.spawn(async move |this, cx| {
-            let selection = receiver.await;
-            let _ = this.update(cx, |this, cx| {
-                this.picker_open = false;
-                match selection {
-                    Ok(Ok(Some(path))) => {
-                        this.run_session(Work::Save, cx, move |session, _| session.save(&path));
-                    }
-                    Ok(Err(error)) => this.error = Some(error.to_string()),
-                    _ => {}
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
@@ -401,6 +408,7 @@ impl FetcherWindow {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
+        self.error = None;
         self.status = "Source path copied".into();
         cx.notify();
     }
@@ -437,27 +445,39 @@ impl FetcherWindow {
         let Some(mut session) = self.session.take() else {
             return;
         };
+        let changes_selection = matches!(work, Work::Search | Work::Choose | Work::Skip(_));
+        let reports_activity = work.reports_activity();
         if let Work::Download { folder, .. } = &work {
             self.last_download_workspace = Some(folder.clone());
         }
         self.begin(work, cx);
         let output = ActivityWriter::default();
-        self.activity.clear();
-        self.activity_revision = 0;
-        self.observe_activity(Some(output.clone()), cx);
+        if reports_activity {
+            self.activity.clear();
+            self.activity_revision = 0;
+        }
+        self.observe_activity(reports_activity.then(|| output.clone()), cx);
         let mut writer = output.clone();
         let task = cx.background_spawn(async move {
             let result = run(&mut session, &mut writer);
-            (session, result)
+            let estimate = changes_selection.then(|| session.estimate());
+            (session, result, estimate)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (session, result) = task.await;
+            let (session, result, estimate) = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.update_activity(&output);
+                if reports_activity {
+                    this.update_activity(&output);
+                }
+                if let Some(estimate) = estimate {
+                    this.estimate = Some(estimate);
+                    if !session.can_download() {
+                        this.resume_workspace = None;
+                    }
+                }
                 this.session = Some(session);
                 let work = this.finish();
                 if matches!(work, Some(Work::Search)) {
-                    this.resume_workspace = None;
                     this.reset_review(cx);
                 } else {
                     this.update_review_rows(cx);
@@ -465,10 +485,28 @@ impl FetcherWindow {
                 match (work, result) {
                     (Some(Work::Suggest), Ok(())) => this.status = "Item review ready".into(),
                     (Some(Work::Search), Ok(())) => this.status = "Candidate review ready".into(),
+                    (Some(Work::Compare), Ok(())) => {
+                        this.comparison_open = true;
+                        this.status = "Candidate comparison ready".into();
+                    }
+                    (Some(Work::Choose), Ok(())) => {
+                        this.comparison_open = false;
+                        this.status = "Candidate selected".into();
+                    }
+                    (Some(Work::Skip(skipped)), Ok(())) => {
+                        this.comparison_open = false;
+                        this.status = if skipped {
+                            "Row skipped"
+                        } else {
+                            "Row restored to review. Compare candidates to select a source."
+                        }
+                        .into();
+                    }
                     (Some(Work::CheckSources), Ok(())) => {
                         this.status = "Saved source check finished".into()
                     }
-                    (Some(Work::Save), Ok(())) => this.status = "Plan saved".into(),
+                    (Some(Work::Save), Ok(())) => this.status = "Reviewed plan saved".into(),
+                    (Some(Work::ExportCsv), Ok(())) => this.status = "Review CSV exported".into(),
                     (Some(Work::Download { .. }), Ok(())) => {
                         this.resume_workspace = None;
                         this.status = "Download finished".into();
@@ -541,6 +579,7 @@ impl FetcherWindow {
     fn refresh_page(&mut self, cx: &mut Context<Self>) {
         self.update_review_rows(cx);
         self.selected_row = None;
+        self.comparison_open = false;
         self.table.update(cx, |table, cx| {
             table.clear_selection(cx);
             if !table.delegate().rows.is_empty() {
@@ -691,12 +730,6 @@ impl FetcherWindow {
                             .disabled(busy || !has_plan || !self.preferences_ready())
                             .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
                     )
-                    .child(
-                        Button::new("save-plan")
-                            .label("Save plan…")
-                            .disabled(busy || !has_plan)
-                            .on_click(cx.listener(|this, _, _, cx| this.save_plan(cx))),
-                    )
                     .when(has_saved_sources, |view| {
                         view.child(
                             Button::new("check-saved-sources")
@@ -747,6 +780,29 @@ impl FetcherWindow {
                 ),
             )
             .child(self.render_details(cx))
+            .when(self.document_path.is_some(), |view| {
+                view.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(self.render_estimate(cx)))
+                        .child(
+                            Button::new("export-review-csv")
+                                .label("Export review CSV…")
+                                .disabled(busy || !has_plan)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.save_review(ReviewExport::Csv, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("save-plan")
+                                .label("Approve & save plan…")
+                                .disabled(busy || !has_plan)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.save_review(ReviewExport::Plan, cx);
+                                })),
+                        ),
+                )
+            })
             .child(
                 h_flex()
                     .gap_2()
@@ -802,7 +858,7 @@ impl FetcherWindow {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Save the current plan before downloading."),
+                        .child("Approve and save the current selection before downloading."),
                 )
             })
     }
@@ -823,10 +879,35 @@ impl FetcherWindow {
                 .text_color(cx.theme().muted_foreground)
                 .child("Select a ROM to review its source and expected hashes.");
         };
+        let comparison = self
+            .session
+            .as_ref()
+            .and_then(Session::comparison)
+            .filter(|comparison| self.comparison_open && Some(comparison.row) == row.index);
+        if let Some(comparison) = comparison {
+            return panel.child(self.render_comparison(&row, comparison, cx));
+        }
         panel
-            .child(div().font_bold().truncate().child(row.rom.clone()))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_bold()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(row.rom.clone()),
+                    )
+                    .when_some(row.index, |title, index| {
+                        title.child(self.render_row_actions(index, row.skipped, cx))
+                    }),
+            )
+            .when(row.skipped, |panel| {
+                panel.child("Skipped in this plan. Restore the row to select a source.")
+            })
             .when_some(row.evidence.clone(), |panel, evidence| {
-                panel.child(div().child(evidence))
+                panel.child(div().child(format!("{evidence} · Tentative until byte verification")))
             })
             .when_some(row.reason.clone(), |panel, reason| {
                 panel.child(div().child(reason))
@@ -883,11 +964,10 @@ impl FetcherWindow {
                 ))
             })
             .when_some(row.item_id.clone(), |panel, item| {
-                panel.child(
-                    div()
-                        .truncate()
-                        .child(format!("Internet Archive item {}", item.as_ref())),
-                )
+                panel.child(div().truncate().child(format!(
+                    "{} item {item}",
+                    row.provider.as_deref().unwrap_or("Source"),
+                )))
             })
             .when_some(row.file_path.clone(), |panel, file| {
                 panel.child(
@@ -994,7 +1074,7 @@ impl FetcherWindow {
                         },
                     ),
             )
-            .when(active.is_some(), |footer| {
+            .when(active.is_some_and(Work::reports_activity), |footer| {
                 footer.when_some(self.activity.last().cloned(), |footer, line| {
                     footer.child(
                         div()

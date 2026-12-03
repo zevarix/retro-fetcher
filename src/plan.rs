@@ -10,9 +10,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::dat;
+use crate::discovery::Evidence;
 use crate::sources::SourceId;
 
-pub(crate) const PLAN_VERSION: u32 = 1;
+pub(crate) const PLAN_VERSION: u32 = 2;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 
@@ -63,6 +64,10 @@ pub(crate) struct Rom {
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<ProviderLocator>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,7 +83,7 @@ pub(crate) struct Hashes {
     pub sha256: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ProviderLocator {
     InternetArchive {
@@ -179,10 +184,18 @@ impl Plan {
         &mut self.sets
     }
 
+    pub(crate) fn version(&self) -> u32 {
+        self.schema_version
+    }
+
+    pub(crate) fn upgrade(&mut self) {
+        self.schema_version = PLAN_VERSION;
+    }
+
     fn validate(&self) -> io::Result<()> {
-        if self.schema_version != PLAN_VERSION {
+        if !matches!(self.schema_version, 1 | PLAN_VERSION) {
             return Err(invalid_data(format!(
-                "Unsupported plan version {}. This version of Retro Fetcher reads version {PLAN_VERSION}.",
+                "Unsupported plan version {}. This version of Retro Fetcher reads versions 1 through {PLAN_VERSION}.",
                 self.schema_version
             )));
         }
@@ -191,6 +204,11 @@ impl Plan {
         for set in &self.sets {
             require_name("set", &set.name)?;
             for rom in &set.roms {
+                if self.schema_version == 1 && (rom.skipped || rom.evidence.is_some()) {
+                    return Err(invalid_data(
+                        "Version 1 plans cannot contain batch selection fields",
+                    ));
+                }
                 rom.validate().map_err(|error| {
                     invalid_data(format!("Set {:?}, ROM {:?}. {error}", set.name, rom.name))
                 })?;
@@ -279,6 +297,13 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for RecordCounter<T> {
 impl Rom {
     fn validate(&self) -> io::Result<()> {
         require_name("ROM", &self.name)?;
+        if (self.skipped && self.source.is_some())
+            || (self.evidence.is_some() && self.source.is_none())
+        {
+            return Err(invalid_data(
+                "Conflicting row selection and source evidence",
+            ));
+        }
         for (label, digest, width) in self.hashes.digests() {
             validate_hex(label, digest, width)?;
         }
@@ -289,6 +314,9 @@ impl Rom {
     }
 
     pub(crate) fn review_reason(&self) -> Option<&'static str> {
+        if self.skipped {
+            return Some("Skipped by review");
+        }
         if self.merge.is_some() {
             return Some("This ROM uses a merged set relationship");
         }
@@ -508,13 +536,13 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("plan.json");
         let mut plan = Plan::from_dat(DAT)?;
-        plan.schema_version = 2;
+        plan.schema_version = PLAN_VERSION + 1;
         std::fs::write(&path, serde_json::to_vec(&plan).map_err(io::Error::other)?)?;
         assert!(
             Plan::open(&path)
                 .unwrap_err()
                 .to_string()
-                .contains("version 2")
+                .contains(&format!("Unsupported plan version {}", PLAN_VERSION + 1))
         );
 
         plan.schema_version = PLAN_VERSION;

@@ -1,0 +1,271 @@
+use std::path::Path;
+
+use gpui_base::StyledExt;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use retro_fetcher::application::{CandidateChoice, RowComparison, Session};
+
+use crate::review::{ReviewEntry, display_text};
+
+use super::{FetcherWindow, Work};
+
+#[derive(Clone, Copy)]
+pub(super) enum ReviewExport {
+    Plan,
+    Csv,
+}
+
+impl FetcherWindow {
+    pub(super) fn save_review(&mut self, export: ReviewExport, cx: &mut Context<Self>) {
+        if self.busy() || self.session.is_none() {
+            return;
+        }
+        let directory = self
+            .document_path
+            .as_deref()
+            .and_then(Path::parent)
+            .unwrap_or_else(|| Path::new("."));
+        let filename = match export {
+            ReviewExport::Plan => "retro-fetcher-plan.json",
+            ReviewExport::Csv => "retro-fetcher-review.csv",
+        };
+        self.picker_open = true;
+        let receiver = cx.prompt_for_new_path(directory, Some(filename));
+        self._picker_task = Some(cx.spawn(async move |this, cx| {
+            let selection = receiver.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picker_open = false;
+                match selection {
+                    Ok(Ok(Some(path))) => match export {
+                        ReviewExport::Plan => {
+                            this.run_session(Work::Save, cx, move |session, _| session.save(&path));
+                        }
+                        ReviewExport::Csv => {
+                            let preferences = this.preferences.clone();
+                            this.run_session(Work::ExportCsv, cx, move |session, _| {
+                                session.export_csv_with_preferences(&path, Some(&preferences))
+                            });
+                        }
+                    },
+                    Ok(Err(error)) => this.error = Some(error.to_string()),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn compare_candidates(&mut self, row: usize, cx: &mut Context<Self>) {
+        if self.busy() || !self.preferences_ready() {
+            return;
+        }
+        let preferences = self.preferences.clone();
+        self.run_session(Work::Compare, cx, move |session, output| {
+            session.compare_row(row, &preferences, output)
+        });
+    }
+
+    fn choose_candidate(&mut self, row: usize, candidate: usize, cx: &mut Context<Self>) {
+        self.run_session(Work::Choose, cx, move |session, _| {
+            session.choose_candidate(row, candidate)
+        });
+    }
+
+    fn set_skipped(&mut self, row: usize, skipped: bool, cx: &mut Context<Self>) {
+        self.run_session(Work::Skip(skipped), cx, move |session, _| {
+            session.set_skipped(row, skipped)
+        });
+    }
+
+    fn copy_candidate_path(&mut self, row: usize, candidate: usize, cx: &mut Context<Self>) {
+        let Some(candidate) = self
+            .session
+            .as_ref()
+            .and_then(Session::comparison)
+            .filter(|comparison| comparison.row == row)
+            .and_then(|comparison| comparison.candidates.get(candidate))
+        else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(candidate.file_path.clone()));
+        self.error = None;
+        self.status = "Source path copied".into();
+        cx.notify();
+    }
+
+    pub(super) fn render_estimate(&self, cx: &App) -> impl IntoElement {
+        v_flex()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .when_some(self.estimate.as_ref(), |summary, estimate| {
+                let workspace_bytes = estimate.transfer_bytes + estimate.output_bytes;
+                summary
+                    .child(div().child(format!(
+                        "{} selected · {} skipped · {} unresolved",
+                        estimate.selected, estimate.skipped, estimate.unresolved,
+                    )))
+                    .child(div().child(format!(
+                        "Transfer estimate · {} unique files · {}",
+                        estimate.transfer_files,
+                        estimated_bytes(estimate.transfer_bytes, estimate.unknown_transfers),
+                    )))
+                    .child(div().child(format!(
+                        "Workspace estimate · {} (transfers and verified output)",
+                        estimated_bytes(
+                            workspace_bytes,
+                            estimate.unknown_transfers + estimate.unknown_outputs
+                        ),
+                    )))
+            })
+    }
+
+    pub(super) fn render_row_actions(
+        &self,
+        row: usize,
+        skipped: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let busy = self.busy();
+        h_flex()
+            .gap_2()
+            .child(
+                Button::new("compare-row-candidates")
+                    .small()
+                    .label("Compare candidates")
+                    .disabled(busy || skipped || !self.preferences_ready())
+                    .on_click(cx.listener(move |this, _, _, cx| this.compare_candidates(row, cx))),
+            )
+            .child(
+                Button::new("skip-or-restore-row")
+                    .small()
+                    .label(if skipped { "Restore row" } else { "Skip row" })
+                    .disabled(busy)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.set_skipped(row, !skipped, cx)),
+                    ),
+            )
+    }
+
+    pub(super) fn render_comparison(
+        &self,
+        entry: &ReviewEntry,
+        comparison: &RowComparison,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let row = comparison.row;
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_bold()
+                            .truncate()
+                            .child(format!("Internet Archive candidates for {}", entry.rom)),
+                    )
+                    .child(
+                        Button::new("close-candidate-comparison")
+                            .small()
+                            .label("Done")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.comparison_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when_some(
+                entry.item_id.as_ref().zip(entry.file_path.as_ref()),
+                |view, (item, file)| {
+                    view.child(
+                        div()
+                            .truncate()
+                            .child(format!("Current source · {item} · {file}")),
+                    )
+                },
+            )
+            .when(comparison.candidates.is_empty(), |view| {
+                view.child("No compatible candidates. See Activity for listing details.")
+            })
+            .when(!comparison.candidates.is_empty(), |view| {
+                view.child("Listing matches are tentative until the ROM bytes are verified.")
+                    .child(
+                        v_flex()
+                            .id("comparison-candidate-list")
+                            .max_h(px(144.))
+                            .overflow_y_scroll()
+                            .children(comparison.candidates.iter().enumerate().map(
+                                |(index, candidate)| {
+                                    self.render_candidate(row, index, candidate, cx)
+                                },
+                            )),
+                    )
+            })
+    }
+
+    fn render_candidate(
+        &self,
+        row: usize,
+        index: usize,
+        candidate: &CandidateChoice,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let file = display_text(&candidate.file_path);
+        let item = display_text(&candidate.item_id);
+        let size = candidate.size.map_or_else(
+            || "size unknown".to_owned(),
+            |bytes| format!("{bytes} listed bytes"),
+        );
+        h_flex()
+            .flex_shrink_0()
+            .gap_2()
+            .py_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().line_clamp(2).child(file.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .child(format!("{item} · {} · {size}", candidate.evidence,)),
+                    ),
+            )
+            .child(
+                Button::new(("copy-candidate-path", index))
+                    .small()
+                    .label("Copy path")
+                    .accessibility_label(format!("Copy path for {file} in {item}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy_candidate_path(row, index, cx);
+                    })),
+            )
+            .child(
+                Button::new(("choose-candidate", index))
+                    .small()
+                    .primary()
+                    .label("Choose")
+                    .accessibility_label(format!("Choose {file} in {item}"))
+                    .disabled(self.busy() || !self.preferences_ready())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.choose_candidate(row, index, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+fn estimated_bytes(known: u128, unknown: usize) -> String {
+    if unknown == 0 {
+        format!("{known} bytes")
+    } else {
+        format!("{known} known bytes + {unknown} unknown sizes")
+    }
+}
