@@ -275,7 +275,7 @@ pub(crate) fn restart_partial(
         || current.marker_bytes != reviewed.marker_bytes
         || current.partial != reviewed.partial
     {
-        return Err(invalid_data(
+        return Err(restart_required(
             "The partial transfer changed. Review it again before restarting.",
         ));
     }
