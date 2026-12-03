@@ -6,6 +6,8 @@ Retro Fetcher opens Retro Distro FixDAT exports, finds candidates in selected In
 
 ## Development
 
+See [Install Retro Fetcher](docs/install.md) for archived builds and [Build and check a candidate](docs/candidate-build.md) to produce one from a reviewed commit.
+
 Install stable Rust. To preview a UTF-8 Logiqx DAT or Retro Distro FixDAT, save it as a portable plan, and reopen that plan, run these commands from the repository root.
 
 ```sh
