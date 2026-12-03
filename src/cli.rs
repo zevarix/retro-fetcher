@@ -22,6 +22,8 @@ Usage:
   retro-fetcher plan <dat> <new-plan.json>
   retro-fetcher plan-torrent (--dat <dat> | --plan <plan.json>) <row> <magnet>
                              <new-plan.json> [--file-index <index>]
+  retro-fetcher plan-minerva (--dat <dat> | --plan <plan.json>) <row> <scope>
+                             [--choose <candidate-key> <new-plan.json>]
   retro-fetcher plan-url <archive-url> <new-plan.json>
   retro-fetcher preview <plan.json>
   retro-fetcher compare <plan.json> <row> [--item <item-id-or-link> | --release <owner/repo@tag>]
@@ -107,11 +109,7 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 ),
                 _ => return Err(invalid_usage()),
             };
-            let mut session = match input_kind.to_str() {
-                Some("--dat") => Session::open_dat(Path::new(input))?,
-                Some("--plan") => Session::open_plan(Path::new(input))?,
-                _ => return Err(invalid_usage()),
-            };
+            let mut session = open_dat_session(input_kind, Path::new(input))?;
             let stopped = stop_signal()?;
             writeln!(output, "Contacting BitTorrent peers for file metadata.")?;
             output.flush()?;
@@ -121,6 +119,20 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 .save(path)
                 .map_err(|error| path_error("save plan", path, error))?;
             writeln!(output, "Saved BitTorrent file review to {path:?}.")
+        }
+        [command, input_kind, input, row, scope, selection @ ..] if command == "plan-minerva" => {
+            let row = review_row(row)?;
+            let scope = scope.to_str().ok_or_else(invalid_usage)?;
+            let selection = match selection {
+                [] => None,
+                [flag, key, destination] if flag == "--choose" => Some((
+                    key.to_str().ok_or_else(invalid_usage)?,
+                    Path::new(destination),
+                )),
+                _ => return Err(invalid_usage()),
+            };
+            let mut session = open_dat_session(input_kind, Path::new(input))?;
+            plan_minerva(&mut session, row, scope, selection, output)
         }
         [command, input] if command == "preview" => {
             let path = Path::new(input);
@@ -296,6 +308,72 @@ fn stop_signal() -> io::Result<Arc<AtomicBool>> {
     let signal = Arc::clone(&stopped);
     ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed)).map_err(io::Error::other)?;
     Ok(stopped)
+}
+
+fn open_dat_session(kind: &OsStr, path: &Path) -> io::Result<Session> {
+    match kind.to_str() {
+        Some("--dat") => {
+            Session::open_dat(path).map_err(|error| path_error("read DAT", path, error))
+        }
+        Some("--plan") => {
+            Session::open_plan(path).map_err(|error| path_error("read plan", path, error))
+        }
+        _ => Err(invalid_usage()),
+    }
+}
+
+fn plan_minerva(
+    session: &mut Session,
+    row: usize,
+    scope: &str,
+    selection: Option<(&str, &Path)>,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    writeln!(output, "Reading MiNERVA catalog for row {}", row + 1)?;
+    output.flush()?;
+    let results = session.search_minerva(row, scope)?;
+    if let Some((key, destination)) = selection {
+        let candidate = results
+            .candidates
+            .iter()
+            .find(|candidate| candidate.key() == key)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "The selected candidate is no longer in the search results. Search again.",
+                )
+            })?;
+        let stopped = stop_signal()?;
+        writeln!(
+            output,
+            "Contacting BitTorrent peers for metadata for {:?}.",
+            candidate.path
+        )?;
+        output.flush()?;
+        session.choose_minerva(row, candidate, &stopped)?;
+        session
+            .save(destination)
+            .map_err(|error| path_error("save plan", destination, error))?;
+        return writeln!(
+            output,
+            "Saved MiNERVA file review to {destination:?}. Run preview before downloading."
+        );
+    }
+    if results.candidates.is_empty() {
+        writeln!(output, "No compatible file-scoped MiNERVA candidates.")?;
+    }
+    for candidate in results.candidates {
+        writeln!(
+            output,
+            "  {} {:?} (unverified)",
+            candidate.key(),
+            candidate.path,
+        )?;
+    }
+    if results.truncated {
+        writeln!(output, "MiNERVA has more results beyond the search limit.")?;
+    }
+    Ok(())
 }
 
 fn open_discovery_input(kind: &OsString, path: &Path) -> io::Result<Plan> {
