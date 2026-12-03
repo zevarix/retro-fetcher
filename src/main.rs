@@ -1,3 +1,157 @@
-fn main() {
-    println!("Retro Fetcher {}", env!("CARGO_PKG_VERSION"));
+mod dat;
+mod plan;
+
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+use plan::{PLAN_VERSION, Plan, ProviderLocator};
+
+const APP_VERSION: &str = concat!("Retro Fetcher ", env!("CARGO_PKG_VERSION"));
+const HELP: &str = "\
+Read a DAT or FixDAT and review a portable download plan.
+
+Usage:
+  retro-fetcher preview-dat <dat>
+  retro-fetcher plan <dat> <new-plan.json>
+  retro-fetcher preview <plan.json>
+  retro-fetcher --version";
+
+fn main() -> ExitCode {
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    match run(&arguments, &mut io::stdout().lock()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Retro Fetcher: {}", safe_diagnostic(&error.to_string()));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
+    match arguments {
+        [] => writeln!(output, "{APP_VERSION}"),
+        [flag] if flag == "--version" || flag == "-V" => writeln!(output, "{APP_VERSION}"),
+        [flag] if flag == "--help" || flag == "-h" => writeln!(output, "{APP_VERSION}\n\n{HELP}"),
+        [command, input] if command == "preview-dat" => {
+            let path = Path::new(input);
+            let plan = Plan::open_dat(path).map_err(|error| path_error("read DAT", path, error))?;
+            preview(&plan, output)
+        }
+        [command, input, output_path] if command == "plan" => {
+            let input = Path::new(input);
+            let path = Path::new(output_path);
+            let plan =
+                Plan::open_dat(input).map_err(|error| path_error("read DAT", input, error))?;
+            plan.save(path)
+                .map_err(|error| path_error("save plan", path, error))?;
+            writeln!(output, "Saved plan to {path:?}")
+        }
+        [command, input] if command == "preview" => {
+            let path = Path::new(input);
+            let plan = Plan::open(path).map_err(|error| path_error("read plan", path, error))?;
+            preview(&plan, output)
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Choose a command and supply its file paths. Use --help for usage.",
+        )),
+    }
+}
+
+fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
+    let catalog = plan.catalog();
+    let name = catalog.header.name.as_deref().unwrap_or("Unnamed DAT");
+    let sets = plan.sets();
+    writeln!(output, "Catalog {name:?}")?;
+    if let Some(version) = &catalog.header.version {
+        writeln!(output, "Version {version:?}")?;
+    }
+    writeln!(output, "DAT SHA-256 {}", catalog.sha256)?;
+    let rom_count: usize = sets.iter().map(|set| set.roms.len()).sum();
+    writeln!(
+        output,
+        "Plan version {PLAN_VERSION}, {} sets, {rom_count} ROMs",
+        sets.len()
+    )?;
+
+    for set in sets {
+        writeln!(output, "\nSet {:?}", set.name)?;
+        if let Some(parent) = &set.clone_of {
+            writeln!(output, "  Clone of {parent:?}")?;
+        }
+        if let Some(parent) = &set.rom_of {
+            writeln!(output, "  ROM parent {parent:?}")?;
+        }
+        if set.roms.is_empty() {
+            writeln!(output, "  Needs review — set has no explicit ROM entries")?;
+        }
+        for entry in &set.unsupported {
+            writeln!(output, "  Needs review — {entry:?}")?;
+        }
+        for rom in &set.roms {
+            write!(output, "  ROM {:?}", rom.name)?;
+            if let Some(size) = rom.size {
+                write!(output, ", {size} bytes")?;
+            }
+            for (label, value, _) in rom.hashes.digests() {
+                write!(output, ", {label} {value}")?;
+            }
+            writeln!(output)?;
+            if let Some(merge) = &rom.merge {
+                writeln!(output, "    Merges from {merge:?}")?;
+            }
+            if let Some(source) = &rom.source {
+                let ProviderLocator::InternetArchive {
+                    item_id, file_path, ..
+                } = source;
+                writeln!(
+                    output,
+                    "    Internet Archive item {item_id:?}, file {file_path:?}"
+                )?;
+            } else {
+                writeln!(output, "    Source unresolved")?;
+            }
+            if let Some(reason) = rom.review_reason() {
+                writeln!(output, "    Needs review — {reason}")?;
+            } else if rom.source.is_some() {
+                writeln!(
+                    output,
+                    "    Source selected — file contents await verification"
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn path_error(action: &str, path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("Could not {action} at {path:?}. {error}"),
+    )
+}
+
+fn safe_diagnostic(message: &str) -> String {
+    let mut safe = String::new();
+    for character in message.chars() {
+        if character.is_control() {
+            safe.extend(character.escape_default());
+        } else {
+            safe.push(character);
+        }
+    }
+    safe
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_diagnostic;
+
+    #[test]
+    fn diagnostic_text_cannot_send_terminal_controls() {
+        assert_eq!(safe_diagnostic("a\n\u{1b}[2J"), r"a\n\u{1b}[2J");
+    }
 }
