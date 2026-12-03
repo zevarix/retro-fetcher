@@ -205,10 +205,10 @@ impl Session {
         self.choose_torrent_with(row, || {
             let magnet = format!("magnet:?xt=urn:btih:{}", candidate.info_hash);
             let file = inspect(&magnet, candidate.file_index)?;
-            if file.path.rsplit('/').next() != Some(candidate.basename()) {
+            if !candidate.matches_torrent_path(&file.path) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Torrent metadata does not match the MiNERVA filename",
+                    "Torrent metadata does not match the MiNERVA catalog path",
                 ));
             }
             Ok(file)
@@ -760,7 +760,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn minerva_selection_checks_the_catalog_filename_before_updating_the_plan() -> io::Result<()> {
+    fn minerva_selection_requires_exact_catalog_path() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let dat = directory.path().join("catalog.dat");
         std::fs::write(
@@ -778,19 +778,25 @@ mod tests {
             file_index: 7,
         };
 
-        let error = session
-            .choose_minerva_with(0, &candidate, |_, index| {
-                Ok(TorrentFile {
-                    info_hash: candidate.info_hash.clone(),
-                    index,
-                    path: "Example/Wrong.zip".into(),
-                    size: 42,
+        for wrong_path in [
+            "No-Intro/Example/Wrong.zip",
+            "No-Intro/Other/Sample.zip",
+            "Example/Sample.zip",
+        ] {
+            let error = session
+                .choose_minerva_with(0, &candidate, |_, index| {
+                    Ok(TorrentFile {
+                        info_hash: candidate.info_hash.clone(),
+                        index,
+                        path: wrong_path.into(),
+                        size: 42,
+                    })
                 })
-            })
-            .expect_err("a different archive must not replace the current row");
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(session.fingerprint, fingerprint);
-        assert!(session.plan.sets()[0].roms[0].source.is_none());
+                .expect_err(wrong_path);
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(session.fingerprint, fingerprint);
+            assert!(session.plan.sets()[0].roms[0].source.is_none());
+        }
 
         session.choose_minerva_with(0, &candidate, |magnet, index| {
             assert_eq!(
@@ -801,7 +807,7 @@ mod tests {
             Ok(TorrentFile {
                 info_hash: candidate.info_hash.clone(),
                 index,
-                path: "Example/Sample.zip".into(),
+                path: "No-Intro/Example/Sample.zip".into(),
                 size: 42,
             })
         })?;
@@ -814,7 +820,7 @@ mod tests {
             panic!("the reviewed plan must retain the selected torrent file");
         };
         assert_eq!(selected.index, 7);
-        assert_eq!(selected.path, "Example/Sample.zip");
+        assert_eq!(selected.path, "No-Intro/Example/Sample.zip");
         assert_eq!(selected.size, 42);
         assert_eq!(selected.info_hash, candidate.info_hash);
         Ok(())
