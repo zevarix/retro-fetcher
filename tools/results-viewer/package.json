@@ -1,0 +1,21 @@
+{
+  "name": "retro-fetcher-results-viewer",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@perspective-dev/client": "5.10.0",
+    "@perspective-dev/server": "5.10.0",
+    "@perspective-dev/viewer": "5.10.0",
+    "@perspective-dev/viewer-datagrid": "5.10.0",
+    "csv-parse": "6.2.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

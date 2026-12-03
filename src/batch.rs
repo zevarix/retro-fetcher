@@ -1,6 +1,7 @@
 //! Batch estimates, candidate comparisons, and spreadsheet exports.
 
 use std::collections::HashSet;
+use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
@@ -9,6 +10,7 @@ use crate::discover_command::{
     DiscoveryProviders, MAX_CANDIDATE_BYTES, charge_candidate_bytes, load_listings,
 };
 use crate::discovery::{CatalogMatches, Evidence, ListedCandidate, Match};
+use crate::download::WorkspaceStatus;
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope};
 use crate::internet_archive::ItemListing;
 use crate::minerva;
@@ -175,6 +177,44 @@ pub(crate) fn export_csv<'a>(
     rows: impl Iterator<Item = ReviewRow<'a>>,
     path: &Path,
 ) -> io::Result<()> {
+    publish_csv(path, |writer| {
+        for row in rows {
+            csv_review_row(writer, catalog, &row)?;
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn export_workspace_csv(
+    plan: &Plan,
+    status: WorkspaceStatus,
+    path: &Path,
+) -> io::Result<()> {
+    let components = plan
+        .sets()
+        .iter()
+        .flat_map(|set| set.roms.iter().map(|rom| (set.name.as_str(), rom)));
+
+    publish_csv(path, |writer| {
+        for ((set, rom), row) in components.zip(status.rows) {
+            csv_rom(
+                writer,
+                plan.catalog(),
+                set,
+                rom,
+                row.outcome.label(),
+                row.detail.as_deref(),
+                plan.kind(),
+            )?;
+        }
+        Ok(())
+    })
+}
+
+fn publish_csv(
+    path: &Path,
+    write_rows: impl FnOnce(&mut CsvWriter<BufWriter<&mut File>>) -> io::Result<()>,
+) -> io::Result<()> {
     let directory = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -183,9 +223,7 @@ pub(crate) fn export_csv<'a>(
     {
         let mut writer = csv_writer(BufWriter::new(temporary.as_file_mut()));
         csv_header(&mut writer)?;
-        for row in rows {
-            csv_review_row(&mut writer, catalog, &row)?;
-        }
+        write_rows(&mut writer)?;
         writer.flush()?;
     }
     temporary.as_file().sync_all()?;
@@ -327,14 +365,14 @@ pub(crate) fn csv_rom(
 
 /// A saved plan is bounded to 64 MiB. Allow room for CSV escaping, a repeated
 /// catalog hash per row, and diagnostics from completed downloads.
-pub(crate) fn csv_writer<W: Write>(output: W) -> impl Write {
+pub(crate) fn csv_writer<W: Write>(output: W) -> CsvWriter<W> {
     CsvWriter {
         output,
         remaining: 256 * 1024 * 1024,
     }
 }
 
-struct CsvWriter<W> {
+pub(crate) struct CsvWriter<W> {
     output: W,
     remaining: usize,
 }
