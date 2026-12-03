@@ -7,7 +7,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{CandidateChoice, RowComparison, Session, SourceId};
+use retro_fetcher::application::{CandidateChoice, RowComparison, Session};
+use retro_fetcher::sources::SourceId;
 
 use crate::review::{ReviewEntry, display_text};
 
