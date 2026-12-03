@@ -21,6 +21,7 @@ import zlib
 
 WINDOWS = "x86_64-pc-windows-msvc"
 LINUX = "x86_64-unknown-linux-gnu"
+NOTICE_NAME = re.compile(r"(?:licen[cs]es?|copying|copyright|notice|unlicense)(?:[.\-_]|$)", re.I)
 
 
 def command_output(command, directory, env=None):
@@ -35,7 +36,9 @@ def sha256(path):
 def dependency_notices(metadata, root_names):
     dependencies = {node["id"]: node["deps"] for node in metadata["resolve"]["nodes"]}
     packages = {package["id"]: package for package in metadata["packages"]}
-    pending = [package_id for package_id, package in packages.items() if package["name"] in root_names]
+    pending = [
+        package_id for package_id, package in packages.items() if package["name"] in root_names
+    ]
     visited = set()
     notices = {}
     inventory = []
@@ -52,18 +55,19 @@ def dependency_notices(metadata, root_names):
         if package["source"] is None:
             continue
         label = f"{package['name']}-{package['version']}"
-        inventory.append(f"{label}\t{package['license'] or package['license_file'] or 'unspecified'}")
+        declared_license = package["license"] or package["license_file"] or "unspecified"
+        inventory.append(f"{label}\t{declared_license}")
         root = Path(package["manifest_path"]).parent
         paths = {
-            path for path in root.iterdir() if path.is_file()
-            and re.match(r"(?:licen[cs]es?|copying|copyright|notice|unlicense)(?:[.\-_]|$)", path.name, re.I)
+            path for path in root.iterdir() if path.is_file() and NOTICE_NAME.match(path.name)
         }
         if package["license_file"]:
             paths.add(root / package["license_file"])
         for path in paths:
             notices[f"licenses/{label}/{path.name}"] = path.read_bytes()
 
-    notices["licenses/dependencies.tsv"] = ("Dependency\tDeclared license\n" + "\n".join(sorted(inventory)) + "\n").encode("utf-8")
+    inventory_text = "\n".join(["Dependency\tDeclared license", *sorted(inventory), ""])
+    notices["licenses/dependencies.tsv"] = inventory_text.encode("utf-8")
     return notices
 
 
@@ -79,7 +83,7 @@ def write_archive(path, entries, windows):
         return
 
     with path.open("xb") as output:
-        with gzip.GzipFile(filename="", fileobj=output, mtime=0) as compressed:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0) as compressed:
             with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as archive:
                 for name, payload in sorted(entries.items()):
                     info = tarfile.TarInfo(name)
@@ -102,7 +106,7 @@ def build_candidate(repository, scratch, revision, toolchain):
 
     cargo = ["cargo", f"+{toolchain}"]
     rustc = command_output(["rustc", f"+{toolchain}", "-vV"], source)
-    target = next(line.removeprefix("host: ") for line in rustc.splitlines() if line.startswith("host: "))
+    target = next((line[6:] for line in rustc.splitlines() if line.startswith("host: ")), None)
     if target not in (WINDOWS, LINUX):
         raise ValueError(f"Unsupported native build target {target}")
     windows = target == WINDOWS
@@ -111,10 +115,13 @@ def build_candidate(repository, scratch, revision, toolchain):
         [*cargo, "metadata", "--locked", "--no-deps", "--format-version=1"], source,
     ))
     packages = {"retro-fetcher", "retro-fetcher-desktop"} if windows else {"retro-fetcher"}
-    versions = {package["version"] for package in metadata["packages"] if package["name"] in packages}
-    if len(versions) != 1:
+    versions = {
+        package["name"]: package["version"] for package in metadata["packages"]
+        if package["name"] in packages
+    }
+    if versions.keys() != packages or len(set(versions.values())) != 1:
         raise ValueError("The candidate packages must share one version")
-    version = versions.pop()
+    version = versions["retro-fetcher"]
     label = f"retro-fetcher-{version}-{target}-{revision[:12]}"
 
     env = os.environ.copy()
@@ -124,9 +131,13 @@ def build_candidate(repository, scratch, revision, toolchain):
         flags.append("-Clink-arg=/Brepro")
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
     env["CARGO_PROFILE_RELEASE_STRIP"] = "symbols"
-    env["SOURCE_DATE_EPOCH"] = command_output(["git", "show", "-s", "--format=%ct", revision], repository)
+    env["SOURCE_DATE_EPOCH"] = command_output(
+        ["git", "show", "-s", "--format=%ct", revision], repository,
+    )
     target_dir = scratch / "target"
-    build = [*cargo, "build", "--locked", "--release", "--target", target, "--target-dir", str(target_dir)]
+    build = [
+        *cargo, "build", "--locked", "--release", "--target", target, "--target-dir", str(target_dir),
+    ]
     for package in sorted(packages):
         build.extend(["-p", package])
     subprocess.run(build, cwd=source, env=env, check=True)

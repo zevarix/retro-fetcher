@@ -21,6 +21,9 @@ $expected = (Get-Content -LiteralPath "$archive.sha256" -Raw).Split(' ')[0]
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
     throw 'Retro Fetcher archive checksum differs'
 }
+if (Test-Path -LiteralPath .\retro-fetcher-install) {
+    throw 'Choose a new installation folder'
+}
 Expand-Archive -LiteralPath $archive -DestinationPath .\retro-fetcher-install
 ```
 
@@ -29,13 +32,14 @@ CLI, open PowerShell in the same folder and run `./retro-fetcher.exe --help`.
 
 ## Linux on x86-64
 
-Use the `x86_64-unknown-linux-gnu` archive on a compatible glibc-based distribution.
-The archive contains the CLI. Replace `retro-fetcher-candidate.tar.gz` with the
-actual filename.
+Use the `x86_64-unknown-linux-gnu` archive on a distribution with glibc 2.34 or
+newer and `libgcc_s.so.1`. The archive contains the CLI. Replace
+`retro-fetcher-candidate.tar.gz` with the actual filename.
 
 ```sh
 archive=retro-fetcher-candidate.tar.gz
-sha256sum --check "$archive.sha256" && tar -xzf "$archive"
+sha256sum --check "$archive.sha256" && mkdir retro-fetcher-install && \
+  tar -xzf "$archive" -C retro-fetcher-install
 ```
 
 From the extracted folder run `./retro-fetcher --help`.
