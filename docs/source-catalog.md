@@ -41,21 +41,42 @@ The names and candidate methods below follow the [registry][registry] and [scrap
 
 | Source | Availability and coverage | Discovery, transfer, access, and formats | Sources screen |
 | --- | --- | --- | --- |
-| [PlanetEmu][planetemu] | Home and FAQ returned 200. The comparator's bare `/roms/` path returned 404. Lists console, handheld, arcade, and home computer systems, including NES, MAME, and Amiga. | System/category pages. Comparator reports a browser-style form POST for transfers. The provider [FAQ][planetemu-faq] describes download restrictions and challenges. ZIP is the comparator's expected package, with no authorized transfer sample. | **Deferred** — Provider download controls and an authorized package still need qualification. |
-| [RomHustler][romhustler] | Public index returned 200. Covers consoles and handhelds across Nintendo, Sega, Sony and others, plus MAME, Neo Geo and TeknoParrot. | Paginated system lists and title pages, then a site download link. The comparator reports limited guest access. The provider exposes account options. ZIP is the comparator's expected package, with guest limits and actual packaging unverified. | **Deferred** — Guest transfer and an authorized ZIP still need qualification. |
-| [CoolROM][coolrom] | The registry's Australian domain redirected to `coolrom.com`. Its ROM index returned 200 and listed Atari, arcade, Sega, Sony and Xbox systems. | System and game pages, then comparator-reported tokenized HTTPS downloads. The site also offers account options. ZIP is the comparator's expected package. Token and other access requirements need verification with an authorized file. | **Deferred** — Provider tokens and an authorized download still need qualification. |
+| [PlanetEmu][planetemu] | Home and FAQ returned 200. Lists console, handheld, arcade, and home computer systems. | The [provider FAQ][planetemu-faq] supports downloads through a regular browser. It documents temporary personalized links, IP-based request limits, browser resume, and verification challenges. | **Deferred** — The provider currently supports browser downloads only. |
+| [RomHustler][romhustler] | Public index returned 200. Search returned no results for Tobu Tobu Girl. | System and title pages. The [provider][romhustler-access] documents one connection and limits on downloads and speed for normal members. Premium offers direct downloading. | **Deferred** — An authorized sample and supported transfer path still need qualification. |
+| [CoolROM][coolrom] | The ROM index returned 200. Search returned no results for 240p Test Suite or Tobu Tobu Girl. | The [provider][coolrom-access] describes one simultaneous guest transfer at up to 1 MB/s and direct premium downloads. Exact packaging and transfer identity remain unverified. | **Deferred** — An authorized sample and supported transfer path still need qualification. |
 | [RomsXISOs][romsxisos] | GitHub Pages index returned 200. Covers Atari, arcade, Nintendo, Sega, and other cartridge, disc and computer systems. Availability depends on the linked host. | Comparator parses per-system JavaScript listings and follows third-party or direct HTTPS links. File sharing permissions and quotas can vary by host, including Google Drive. Listed items are ROMs or disc images. ZIP is a comparator fallback name and the actual wrapper depends on the link. | **Deferred** — Linked hosts, packaging, and an authorized download still need qualification. |
 | [NoPayStation][nopaystation] | Provider FAQ returned 200. It documents Vita, PlayStation Mobile, PSP, PSX, and PS3. The site also advertises PS2 package links. | Public TSV indexes point to PlayStation-hosted PKG packages. The provider documents system-specific licensing and unpacking requirements, including zRIF and RAP. A listing or title download URL does not establish the user's entitlement. | **Unsupported** — The catalog requires a PlayStation package and entitlement workflow outside the supported DAT path. |
 | [hShop][hshop] | Provider documentation returned 200. Covers 3DS-family software, including games, updates, DLC, and other categories. | Browse or search the catalog. Provider documents direct CIA links, QR codes, and its 3hs installation client. Direct links may expire and on-device installation has separate requirements. CIA packages require a distinct format and an authorized sample. | **Unsupported** — 3DS CIA packages and the provider's installation workflow fall outside the supported DAT path. |
-| [Vimm's Lair][vimm] | The Vault returned 200 and listed Atari, Nintendo, Sega, Sony and Xbox systems among others. Availability is title-specific. | System/title search and a media selection form. Comparator submits the form and honors the returned filename. Access and package format depend on the title and media variant, and neither was verified for an authorized sample. | **Deferred** — Selectable media and an authorized transfer still need qualification. |
-| [LoLROMs][lolroms] | Direct catalog request returned 403. The indexed upstream catalog shows computers, arcade, consoles and handhelds. | Directory search/listing and HTTPS transfer are reported by the comparator. The direct check was blocked. The comparator documents GBA deliveries in 7z. Retro Fetcher can verify members using the supported 7z codecs, while this provider's packages and transfer route still need qualification. Other formats vary by system. | **Unavailable in our check** — Access to the catalog was blocked. |
+| [Vimm's Lair][vimm] | The Vault returned 200. The tested Genesis and Game Boy family searches found neither 240p Test Suite nor Tobu Tobu Girl in their respective systems. | System and title search with media selection. Exact packaging and transfer requirements vary with the media offered. | **Deferred** — Selectable media and an authorized transfer still need qualification. |
+| [LoLROMs][lolroms] | The home page and public Dreamcast Aftermarket catalog both returned 403 from the test host. The indexed catalog shows computers, arcade, consoles and handhelds. | The comparator reports directory listings and HTTPS delivery. Package format and transfer access remain unverified. | **Unavailable in our check** — Access to the catalog was blocked. |
 | [RetroGameSets][retrogamesets] | Catalog returned 200 and listed many arcade, computer and console collections, including Nintendo, Sega and Sony. | Search packs or use the comparator's parsed JSON metadata. The provider advertises 1fichier and other hosts. Pack formats vary and actual packaging is unverified. HTTPS transfer access follows the selected host's policy. | **Deferred** — This catalog needs a qualified file host route and an authorized pack. |
 | [StartGame][startgame] | Direct request returned 503. The indexed upstream catalog describes No-Intro and Redump sets for multiple systems. | Comparator follows system pages to 1fichier and skips listings that redirect to sign-in. ZIP is an inferred comparator package name. Current catalog access, hosted transfer, and actual packaging are unverified. | **Unavailable in our check** — The catalog returned a service error. Hosted transfer also needs qualification. |
-| [EdgeEmu][edgeemu] | Site returned 200. Provider describes cartridge sets and one-game-one-ROM subsets for disc systems. | System browse and site search, then comparator-reported direct HTTPS. The provider describes download limits. ZIP or other system-dependent archives/images are candidate formats. Guest access and exact packaging of an authorized sample are unverified. | **Deferred** — Provider limits and an authorized file transfer still need qualification. |
+| [EdgeEmu][edgeemu] | The site and system lists returned 200. Public search returned distinct Game Boy and Game Boy Color ZIPs for the two Tobu Tobu Girl variants. | Both public ZIPs transferred directly on Windows. Independently verified DAT members and strong-validator range checks are recorded below. Other systems and provider-wide limits still need qualification. | **Deferred** — Two public ZIPs passed standalone checks. The in-app adapter is pending. |
+
+### EdgeEmu transfer evidence
+
+On Windows, the public EdgeEmu search for Tobu Tobu Girl returned ZIPs for the [original][tobu-original] and [Deluxe][tobu-deluxe] publisher-provided releases. Both HTTPS transfers returned HTTP 200 without an account, redirects, or cookies. Each archive contained one 262,144-byte member. Its MD5 and SHA-1 matched the separate Game Boy and Game Boy Color rows in the [pinned Libretro No-Intro DATs][tobu-dats].
+
+| Release | ZIP bytes | DAT member MD5 | DAT member SHA-1 |
+| --- | ---: | --- | --- |
+| Tobu Tobu Girl | 59,038 | `48ea776eace6f2582b70dc965cf2df1f` | `8a8f3c1f21f903ea5a7df8fc8b0a6aa5a602e150` |
+| Tobu Tobu Girl Deluxe | 94,387 | `c48f26f5079ad1b411c78fbcb2738d67` | `fe6eef70d48dda741f7ad3b6cc5e753e8cd13239` |
+
+Each response had a strong ETag. Using its own validator on a 256-byte range returned 206 and the exact prefix of the corresponding ZIP. Sending the Deluxe validator to the original ZIP returned 412 with `If-Match` and a full 200 response with `If-Range`. The adapter must distinguish that full response from a resumable partial. These standalone checks qualify the two assets for adapter development in [#34](https://github.com/zevarix/retro-fetcher/issues/34).
 
 ## MiNERVA, Myrient, and hosted transfer gateways
 
 [MiNERVA's FAQ][minerva-faq] documents public browse and search followed by torrents. Retro Fetcher uses the catalog for single-row or batch discovery. After you review a specific file, its embedded BitTorrent engine resolves the torrent metadata and verifies the downloaded content against the DAT. This requires peer opt-in and reachable peers.
+
+An HTTPS metainfo check sampled the catalog's No-Intro, Redump, and TOSEC routes. Each `.torrent` had a v1 piece list and a SHA-1 info hash matching its official detail and directory magnets. Detail magnets selected an exact archive index. Directory magnets for the same collections omitted the selection. All three manifests advertised trackers, set private to 0, and contained no v2 metadata.
+
+| Catalog sample | Collection files | Selected index | Selected archive bytes |
+| --- | ---: | ---: | ---: |
+| No-Intro 240p Test Suite | 4,233 | 11 | 80,208 |
+| Redump Yellow Dog Linux Source DVD | 309 | 58 | 2,798,244,241 |
+| TOSEC 240p Test Suite | 10,818 | 3,239 | 80,204 |
+
+The check used HTTPS metadata only. Windows transfer evidence appears in the table below. Separate-process interruption and recovery, torrent queue failure outcomes, and a larger selected transfer remain open in [#35](https://github.com/zevarix/retro-fetcher/issues/35).
 
 | Source | Availability and coverage | Discovery, transfer, access, and formats | Sources screen |
 | --- | --- | --- | --- |
@@ -147,6 +168,11 @@ printf '%s  %s\n' "$expected_sha256" "$sample_dir/dmg-acid2.gb" | sha256sum --ch
 [retrogamesets]: https://retrogamesets.fr/
 [startgame]: https://startgame.world/
 [edgeemu]: https://edgeemu.net/
+[romhustler-access]: https://romhustler.org/buy/premium
+[coolrom-access]: https://coolrom.com/premium
+[tobu-original]: https://tangramgames.dk/tobutobugirl/
+[tobu-deluxe]: https://tangramgames.dk/tobutobugirldx/
+[tobu-dats]: https://github.com/libretro/libretro-database/tree/ede7f0e392cc58af98e9755363bafa3e0bc6bc01/metadat/no-intro
 [minerva]: https://minerva-archive.org/browse/
 [minerva-faq]: https://minerva-archive.org/faq/
 [minerva-nointro]: https://minerva-archive.org/browse/No-Intro/
