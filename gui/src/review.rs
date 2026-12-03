@@ -2,7 +2,7 @@ use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::{
     App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px,
 };
-use retro_fetcher::application::{ReviewRow, SourceReview};
+use retro_fetcher::application::{ReviewRow, RowOutcome, SourceReview};
 
 pub(crate) const PAGE_SIZE: usize = 200;
 
@@ -10,6 +10,7 @@ pub(crate) const PAGE_SIZE: usize = 200;
 pub(crate) struct ReviewTable {
     pub(crate) rows: Vec<ReviewEntry>,
     pub(crate) archive_download: bool,
+    pub(crate) workspace_checked: bool,
 }
 
 #[derive(Clone)]
@@ -32,6 +33,7 @@ pub(crate) struct ReviewEntry {
     pub(crate) ambiguity: Option<AmbiguityDetails>,
     pub(crate) source_review: Option<SourceReview>,
     pub(crate) skipped: bool,
+    pub(crate) last_outcome: Option<RowOutcome>,
     warning: bool,
 }
 
@@ -69,6 +71,7 @@ impl From<ReviewRow<'_>> for ReviewEntry {
             }),
             source_review: row.source_review,
             skipped: row.skipped,
+            last_outcome: None,
             warning: row.warning,
         }
     }
@@ -129,7 +132,7 @@ impl ReviewEntry {
 
 impl TableDelegate for ReviewTable {
     fn columns_count(&self, _: &App) -> usize {
-        self.columns().len()
+        self.columns().len() + usize::from(self.workspace_checked)
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -137,7 +140,11 @@ impl TableDelegate for ReviewTable {
     }
 
     fn column(&self, ix: usize, _: &App) -> Column {
-        let (id, label, width) = self.columns()[ix];
+        let (id, label, width) = if self.workspace_checked && ix == self.columns().len() {
+            ("last-outcome", "Last outcome", 146.)
+        } else {
+            self.columns()[ix]
+        };
         Column::new(id, label).width(px(width)).movable(false)
     }
 
@@ -148,22 +155,25 @@ impl TableDelegate for ReviewTable {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        div().truncate().child(
-            self.rows
-                .get(row)
-                .map(|entry| entry.cell(column, self.archive_download))
-                .unwrap_or_default(),
-        )
+        div()
+            .truncate()
+            .child(self.cell(row, column).unwrap_or_default())
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        self.rows
-            .get(row)
-            .map(|entry| entry.cell(column, self.archive_download))
+        self.cell(row, column)
     }
 }
 
 impl ReviewTable {
+    fn cell(&self, row: usize, column: usize) -> Option<SharedString> {
+        let entry = self.rows.get(row)?;
+        if self.workspace_checked && column == self.columns().len() {
+            return entry.last_outcome.map(|outcome| outcome.label().into());
+        }
+        Some(entry.cell(column, self.archive_download))
+    }
+
     fn columns(&self) -> &'static [(&'static str, &'static str, f32)] {
         if self.archive_download {
             &[

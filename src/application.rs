@@ -17,6 +17,7 @@ use crate::discover_command::{
     AMBIGUOUS_REVIEW, DiscoveryProviders, SearchNote, search_with_providers,
 };
 use crate::download;
+pub use crate::download::{RecoveryFailure, RowOutcome, WorkspaceRow, WorkspaceStatus};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
@@ -263,13 +264,65 @@ impl Session {
         stopped: &AtomicBool,
         output: &mut impl Write,
     ) -> io::Result<()> {
-        let fingerprint = self.fingerprint.as_deref().ok_or_else(|| {
-            io::Error::other("Save and review the current plan before downloading")
-        })?;
+        let fingerprint = self.reviewed_fingerprint()?;
         if let Some(review) = self.saved_source_review(preferences) {
             return Err(io::Error::other(review.reason()));
         }
         download::run(&self.plan, fingerprint, workspace, stopped, output)
+    }
+
+    /// Recover the most recent recorded outcome for each row of this reviewed plan.
+    pub fn workspace_status(&self, workspace: &Path) -> io::Result<WorkspaceStatus> {
+        download::workspace_status(&self.plan, self.reviewed_fingerprint()?, workspace)
+    }
+
+    /// Retry one one-based row of the exact approved plan in an existing workspace.
+    pub fn retry_row(
+        &self,
+        workspace: &Path,
+        preferences: &SourcePreferences,
+        row: usize,
+        restart_partial: bool,
+        stopped: &AtomicBool,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        let fingerprint = self.reviewed_fingerprint()?;
+        let rom = row
+            .checked_sub(1)
+            .and_then(|index| self.plan.sets().iter().flat_map(|set| &set.roms).nth(index))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Choose a row in the reviewed plan",
+                )
+            })?;
+        if let Some(reason) = self.plan.kind().review_reason(rom) {
+            return Err(io::Error::other(reason));
+        }
+        let source = rom
+            .source
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Choose and approve a source for this row"))?;
+        if let Some(review) = local_review(source.source_id(), preferences) {
+            return Err(io::Error::other(review.reason()));
+        }
+        download::run_selection(
+            &self.plan,
+            fingerprint,
+            workspace,
+            download::RunSelection::Row {
+                number: row,
+                restart_partial,
+            },
+            stopped,
+            output,
+        )
+    }
+
+    fn reviewed_fingerprint(&self) -> io::Result<&str> {
+        self.fingerprint.as_deref().ok_or_else(|| {
+            io::Error::other("Save and review the current plan to use a download workspace")
+        })
     }
 
     pub(crate) fn plan_fingerprint(&self) -> Option<&str> {

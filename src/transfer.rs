@@ -1,5 +1,6 @@
 //! Retrieve an exact provider file before verifying its DAT contents.
 
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -40,9 +41,7 @@ pub(crate) fn fetch(
         && let Some(mut completed) = open_existing_file(&paths.complete)?
     {
         if completed.metadata()?.len() != identity.size {
-            return Err(restart_required(
-                "Cached transfer size disagrees with the plan",
-            ));
+            return Err(invalid_data("Cached transfer size disagrees with the plan"));
         }
         verify_file(&mut completed, &identity, stopped)?;
         progress(identity.size, identity.size)?;
@@ -58,13 +57,13 @@ pub(crate) fn fetch(
         .map(|held| held.as_file().metadata().map(|metadata| metadata.len()))
         .transpose()?;
     let mut resume = read_resume(&paths.state, &identity.key)?;
+    if prior_length.is_some() && resume.is_none() {
+        return Err(unknown_checkpoint_owner());
+    }
     if prior_length.is_some_and(|length| length > identity.size) {
         return Err(restart_required(
             "Partial transfer is larger than the listed file",
         ));
-    }
-    if prior_length.is_some() && resume.is_none() {
-        return Err(invalid_data("Partial transfer is missing its resume state"));
     }
     let mut offset = prior_length.unwrap_or(0);
     progress(offset, identity.size)?;
@@ -90,12 +89,18 @@ pub(crate) fn fetch(
         } else {
             (offset, prior_state)
         };
-        if !is_github {
-            check_archive_resume_resource(&resource_sha256, expected_state)?;
-        }
         let from_github_api = is_github && resource_uri.host() == Some("api.github.com");
-        if is_github && !matches!(download.status().as_u16(), 200 | 206) {
+        let status = download.status().as_u16();
+        let rejected_range = status == 416 && response_offset != 0;
+        if is_github && !matches!(status, 200 | 206) && !rejected_range {
+            let asks_to_wait = download.headers().contains_key("retry-after");
             let error = github_status_error("release asset download", &mut download);
+            if matches!(status, 408 | 500..=599) {
+                return Err(io::Error::new(
+                    temporary_http_failure(status, asks_to_wait),
+                    error,
+                ));
+            }
             if !from_github_api
                 && matches!(
                     error.kind(),
@@ -103,7 +108,7 @@ pub(crate) fn fetch(
                 )
             {
                 return Err(io::Error::new(
-                    error.kind(),
+                    io::ErrorKind::ConnectionAborted,
                     format!(
                         "{error} The temporary download link may have expired. Resume to request a fresh link."
                     ),
@@ -116,14 +121,22 @@ pub(crate) fn fetch(
         }
         let response_etag = validate_response(
             identity.provider,
-            download.status().as_u16(),
+            status,
             download.headers(),
             identity.size,
             response_offset,
             expected_state.map(|state| state.etag.as_str()),
         )?;
+        if !is_github {
+            check_archive_resume_resource(&resource_sha256, expected_state)?;
+        }
         if restart {
-            discard_checkpoint(&paths, partial.take(), resume.take(), cache)?;
+            discard_checkpoint(
+                &paths,
+                partial.take(),
+                resume.take().map(|(_, held)| held),
+                cache,
+            )?;
             offset = 0;
             progress(offset, identity.size)?;
         }
@@ -139,7 +152,9 @@ pub(crate) fn fetch(
     cache.verify_current()?;
     let mut payload = Payload::new(NamedTempFile::new_in(cache.path())?);
     if let Some(held) = &partial {
-        payload.read_from(held.as_file(), offset, stopped, |_| Ok(()))?;
+        payload
+            .read_from(held.as_file(), offset, stopped, |_| Ok(()))
+            .map_err(checkpoint_verification_error)?;
     }
     let result = (|| {
         if let Some((response, _)) = &mut pending_download {
@@ -152,7 +167,13 @@ pub(crate) fn fetch(
             })?;
         }
         payload.output.as_file().sync_all()?;
-        verify_file(payload.output.as_file_mut(), &identity, stopped)?;
+        verify_file(payload.output.as_file_mut(), &identity, stopped).map_err(|error| {
+            if partial.is_some() {
+                checkpoint_verification_error(error)
+            } else {
+                error
+            }
+        })?;
         check_stopped(stopped)
     })();
     if let Err(error) = result {
@@ -169,23 +190,13 @@ pub(crate) fn fetch(
                 cache,
             )?;
         }
-        if prior_length == Some(identity.size)
-            && matches!(
-                error.kind(),
-                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-            )
-        {
-            return Err(restart_required(format!(
-                "Full-size checkpoint could not be verified. {error}"
-            )));
-        }
         return Err(error);
     }
 
     if identity.digest.is_none() {
         // The existing DAT verifier will check these bytes before staging them.
         // A disposable file leaves future retries free to attempt a new transfer.
-        discard_checkpoint(&paths, partial, resume, cache)?;
+        discard_checkpoint(&paths, partial, resume.map(|(_, held)| held), cache)?;
         cache.verify_current()?;
         return Ok(payload.output.into_file());
     }
@@ -206,6 +217,37 @@ pub(crate) fn fetch(
     }
     cache.verify_current()?;
     Ok(completed)
+}
+
+/// Discard the checkpoint for one reviewed locator while holding the workspace run lock.
+pub(crate) fn restart_partial(source: &ProviderLocator, cache: &DirectoryAnchor) -> io::Result<()> {
+    let identity = TransferIdentity::from_source(source)?;
+    let paths = CachePaths::new(cache.path(), &identity.key);
+    cache.verify_current()?;
+    let partial = open_existing_file(&paths.partial)?
+        .map(Handle::from_file)
+        .transpose()?;
+    let Some((_, marker)) = read_resume_marker(&paths.state, &identity.key)? else {
+        // A completed earlier restart can be retried. A lone payload cannot prove its owner.
+        cache.verify_current()?;
+        return if partial.is_none() {
+            Ok(())
+        } else {
+            Err(unknown_checkpoint_owner())
+        };
+    };
+    if partial.as_ref() == Some(&marker) {
+        return Err(unknown_checkpoint_owner());
+    }
+    #[cfg(unix)]
+    for held in partial.iter().chain(std::iter::once(&marker)) {
+        use std::os::unix::fs::MetadataExt;
+
+        if held.as_file().metadata()?.nlink() != 1 {
+            return Err(unknown_checkpoint_owner());
+        }
+    }
+    discard_checkpoint(&paths, partial, Some(marker), cache)
 }
 
 #[cfg(test)]
@@ -336,6 +378,29 @@ struct ResumeState {
 }
 
 fn read_resume(path: &Path, key: &str) -> io::Result<Option<(ResumeState, Handle)>> {
+    let Some((bytes, held)) = read_resume_marker(path, key)? else {
+        return Ok(None);
+    };
+    let state: ResumeState = serde_json::from_slice(&bytes)
+        .map_err(|_| restart_required("Transfer resume state is invalid"))?;
+    if !is_strong_etag(&state.etag)
+        || state.resource_sha256.len() != 64
+        || !state
+            .resource_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(restart_required("Transfer resume state is invalid"));
+    }
+    Ok(Some((state, held)))
+}
+
+fn read_resume_marker(path: &Path, key: &str) -> io::Result<Option<(Vec<u8>, Handle)>> {
+    #[derive(Deserialize)]
+    struct Owner {
+        key: String,
+    }
+
     let Some(file) = open_existing_file(path)? else {
         return Ok(None);
     };
@@ -347,39 +412,32 @@ fn read_resume(path: &Path, key: &str) -> io::Result<Option<(ResumeState, Handle
     if bytes.len() as u64 > MAX_RESUME_BYTES {
         return Err(invalid_data("Transfer resume state exceeds its size limit"));
     }
-    let state: ResumeState = serde_json::from_slice(&bytes)
-        .map_err(|error| invalid_data(format!("Could not read transfer resume state. {error}")))?;
-    if state.key != key
-        || !is_strong_etag(&state.etag)
-        || state.resource_sha256.len() != 64
-        || !state
-            .resource_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+    // The locator key can still establish ownership if the validator fields are corrupt.
+    if !bytes.trim_ascii_start().starts_with(b"{")
+        || !serde_json::from_slice::<Owner>(&bytes).is_ok_and(|owner| owner.key == key)
     {
-        return Err(invalid_data(
-            "Transfer resume state disagrees with the plan",
-        ));
+        return Err(unknown_checkpoint_owner());
     }
-    Ok(Some((state, Handle::from_file(file)?)))
+    Ok(Some((bytes, Handle::from_file(file)?)))
 }
 
 fn discard_checkpoint(
     paths: &CachePaths,
     partial: Option<Handle>,
-    resume: Option<(ResumeState, Handle)>,
+    marker: Option<Handle>,
     cache: &DirectoryAnchor,
 ) -> io::Result<()> {
-    // Removing the partial first leaves a valid orphan marker if interrupted.
-    if let Some(held) = partial {
-        cache.verify_current()?;
-        verify_checkpoint(&paths.partial, &held)?;
-        fs::remove_file(&paths.partial)?;
+    cache.verify_current()?;
+    if let Some(held) = &marker {
+        verify_checkpoint(&paths.state, held)?;
     }
-    if let Some((_, held)) = resume {
-        cache.verify_current()?;
-        verify_checkpoint(&paths.state, &held)?;
-        fs::remove_file(&paths.state)?;
+    // Removing the partial first keeps the ownership marker available after an interruption.
+    for (path, held) in [(&paths.partial, partial), (&paths.state, marker)] {
+        if let Some(held) = held {
+            verify_checkpoint(path, &held)?;
+            cache.verify_current()?;
+            fs::remove_file(path)?;
+        }
     }
     Ok(())
 }
@@ -531,13 +589,41 @@ struct TransferReader<R> {
 
 impl<R: Read> Read for TransferReader<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.body.read(buffer).map_err(|error| match self.provider {
-            TransferCapability::InternetArchiveFile => error,
-            TransferCapability::GithubReleaseAsset => {
-                io::Error::new(error.kind(), "Could not read the GitHub release asset body")
-            }
-        })
+        self.body
+            .read(buffer)
+            .map_err(|error| network_error(self.provider, "response body", error.into()))
     }
+}
+
+fn network_error(provider: TransferCapability, step: &str, error: ureq::Error) -> io::Error {
+    use io::ErrorKind;
+
+    let (kind, detail) = match error {
+        ureq::Error::Timeout(_) => (ErrorKind::TimedOut, "timed out"),
+        ureq::Error::HostNotFound => (ErrorKind::HostUnreachable, "could not resolve the host"),
+        ureq::Error::ConnectionFailed => (ErrorKind::ConnectionAborted, "could not connect"),
+        ureq::Error::Protocol(_) => (ErrorKind::InvalidData, "received invalid HTTP data"),
+        ureq::Error::Io(error) => match error.kind() {
+            ErrorKind::WouldBlock | ErrorKind::TimedOut => (ErrorKind::TimedOut, "timed out"),
+            ErrorKind::Interrupted => (ErrorKind::ConnectionAborted, "connection interrupted"),
+            kind @ (ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::ConnectionReset
+            | ErrorKind::BrokenPipe
+            | ErrorKind::NotConnected
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::NetworkDown
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::HostUnreachable) => (kind, "connection failed"),
+            _ => (ErrorKind::Other, "network I/O failed"),
+        },
+        _ => (ErrorKind::Other, "network request failed"),
+    };
+    // Library diagnostics may include the redirect URL or temporary credentials.
+    io::Error::new(
+        kind,
+        format!("{} {step}: {detail}", provider_name(provider)),
+    )
 }
 
 fn request_file(
@@ -577,14 +663,9 @@ fn request_file(
                     .header("If-Range", state.etag.as_str());
             }
         }
-        let response = request.call().map_err(|error| match identity.provider {
-            TransferCapability::InternetArchiveFile => {
-                io::Error::other(format!("Internet Archive transfer request failed. {error}"))
-            }
-            TransferCapability::GithubReleaseAsset => {
-                io::Error::other("GitHub release asset transfer request failed")
-            }
-        })?;
+        let response = request
+            .call()
+            .map_err(|error| network_error(identity.provider, "transfer request", error))?;
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok((response, uri));
         }
@@ -650,15 +731,24 @@ fn validate_response(
     if offset != 0 && remaining == 0 {
         return Err(invalid_data("Resume offset leaves no bytes to retrieve"));
     }
-    if offset == 0 && status != 200 {
-        return Err(io::Error::other(format!(
-            "{name} returned HTTP {status} for the selected file"
-        )));
-    }
-    if offset != 0 && status != 206 {
-        return Err(restart_required(format!(
-            "{name} returned HTTP {status} for a resume"
-        )));
+    let expected_status = if offset == 0 { 200 } else { 206 };
+    if status != expected_status {
+        let message = format!("{name} returned HTTP {status} for the selected file");
+        let asks_to_wait = headers.contains_key("retry-after");
+        return Err(match status {
+            200 | 416 if offset != 0 => restart_required(message),
+            429 => io::Error::new(io::ErrorKind::WouldBlock, retry_message(message, headers)),
+            403 if asks_to_wait => {
+                io::Error::new(io::ErrorKind::WouldBlock, retry_message(message, headers))
+            }
+            401 | 403 | 451 => io::Error::new(io::ErrorKind::PermissionDenied, message),
+            404 | 410 => io::Error::new(io::ErrorKind::NotFound, message),
+            408 | 500..=599 => io::Error::new(
+                temporary_http_failure(status, asks_to_wait),
+                retry_message(message, headers),
+            ),
+            _ => io::Error::other(message),
+        });
     }
     if one_header(headers, "content-encoding", provider)?
         .is_some_and(|coding| !coding.eq_ignore_ascii_case("identity"))
@@ -692,6 +782,27 @@ fn validate_response(
         return Err(restart_required(format!("{name} ETag changed")));
     }
     Ok(etag.map(str::to_owned))
+}
+
+fn retry_message(message: String, headers: &HeaderMap) -> String {
+    if let Some(seconds) = headers
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+    {
+        format!("{message}. Retry-After is {seconds} seconds.")
+    } else {
+        message
+    }
+}
+
+fn temporary_http_failure(status: u16, asks_to_wait: bool) -> io::ErrorKind {
+    if asks_to_wait {
+        io::ErrorKind::WouldBlock
+    } else if status == 408 {
+        io::ErrorKind::TimedOut
+    } else {
+        io::ErrorKind::ConnectionAborted
+    }
 }
 
 fn provider_name(provider: TransferCapability) -> &'static str {
@@ -815,6 +926,17 @@ fn open_existing_file(path: &Path) -> io::Result<Option<File>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     }
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?
+    };
+    #[cfg(not(windows))]
     let file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || is_link(&metadata) {
@@ -830,7 +952,7 @@ fn verify_checkpoint(path: &Path, held: &Handle) -> io::Result<()> {
         .map(Handle::from_file)
         .transpose()?;
     if current.as_ref() != Some(held) {
-        return Err(restart_required(format!(
+        return Err(io::Error::other(format!(
             "Transfer checkpoint {path:?} changed during the operation"
         )));
     }
@@ -857,10 +979,49 @@ fn invalid_data(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-fn restart_required(reason: impl std::fmt::Display) -> io::Error {
-    invalid_data(format!(
-        "{reason}. Review the source and use a new workspace to restart the download."
-    ))
+fn unknown_checkpoint_owner() -> io::Error {
+    io::Error::other("Transfer checkpoint ownership could not be confirmed for the reviewed file")
+}
+
+#[derive(Debug)]
+struct RestartRequired(String);
+
+impl fmt::Display for RestartRequired {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}. Review this row before restarting its partial download.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for RestartRequired {}
+
+pub(crate) fn needs_restart(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<RestartRequired>())
+}
+
+fn restart_required(reason: impl fmt::Display) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        RestartRequired(reason.to_string()),
+    )
+}
+
+fn checkpoint_verification_error(error: io::Error) -> io::Error {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+    ) {
+        restart_required(format!(
+            "Partial transfer did not pass verification. {error}"
+        ))
+    } else {
+        error
+    }
 }
 
 #[cfg(test)]
@@ -977,7 +1138,7 @@ mod tests {
             validate_response(ARCHIVE, 200, &headers, 10, 0, Some("\"orphaned\"")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("ETag changed"));
-        assert!(error.to_string().contains("use a new workspace"));
+        assert!(needs_restart(&error));
     }
 
     #[test]
@@ -998,7 +1159,7 @@ mod tests {
         check_archive_resume_resource(&resume_resource(&original), Some(&state))?;
         let error =
             check_archive_resume_resource(&resume_resource(&moved), Some(&state)).unwrap_err();
-        assert!(error.to_string().contains("use a new workspace"));
+        assert!(needs_restart(&error));
         Ok(())
     }
 
@@ -1031,11 +1192,215 @@ mod tests {
             &mut |_, _| Ok(()),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("use a new workspace"));
-        assert_eq!(fs::read(paths.partial)?, b"bad");
-        assert_eq!(fs::read(paths.state)?, marker);
+        assert!(needs_restart(&error));
+        assert_eq!(fs::read(&paths.partial)?, b"bad");
+        assert_eq!(fs::read(&paths.state)?, marker);
         assert!(!paths.complete.exists());
+
+        restart_partial(&source, &directory)?;
+        assert!(!paths.partial.exists());
+        assert!(!paths.state.exists());
         Ok(())
+    }
+
+    fn archive_source(file_path: &str) -> ProviderLocator {
+        ProviderLocator::InternetArchive {
+            item_id: "example".into(),
+            file_path: file_path.into(),
+            file_size: Some(3),
+            file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+        }
+    }
+
+    #[test]
+    fn restarting_owned_invalid_state_preserves_the_rest_of_the_workspace() -> io::Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let cache_path = workspace.path().join("downloads");
+        fs::create_dir(&cache_path)?;
+        let cache = DirectoryAnchor::open(&cache_path)?;
+        let verified = workspace.path().join("verified.gb");
+        fs::write(&verified, b"verified output")?;
+        let source = archive_source("selected.gb");
+        let identity = TransferIdentity::from_source(&source)?;
+        let paths = CachePaths::new(cache.path(), &identity.key);
+        let other = archive_source("other.gb");
+        let other_paths =
+            CachePaths::new(cache.path(), &TransferIdentity::from_source(&other)?.key);
+        checkpoint_fixture(&other, &cache, b"a")?;
+        cache_fixture(&other, &cache, b"abc")?;
+        let other_marker = fs::read(&other_paths.state)?;
+
+        let invalid_markers = [
+            (
+                "weak ETag",
+                serde_json::json!({
+                    "key": identity.key,
+                    "etag": "W/\"revision\"",
+                    "resource_sha256": resume_resource(&identity.uri),
+                }),
+            ),
+            (
+                "missing validators",
+                serde_json::json!({"key": identity.key}),
+            ),
+        ];
+        for (name, marker) in invalid_markers {
+            if paths.complete.exists() {
+                fs::remove_file(&paths.complete)?;
+            }
+            fs::write(&paths.partial, b"ab")?;
+            fs::write(&paths.state, marker.to_string())?;
+            let error = fetch(
+                &source,
+                &cache,
+                &AtomicBool::new(false),
+                || panic!("An invalid marker must be detected before requesting bytes"),
+                &mut |_, _| Ok(()),
+            )
+            .unwrap_err();
+            assert!(needs_restart(&error), "{name}: {error}");
+
+            cache_fixture(&source, &cache, b"abc")?;
+            restart_partial(&source, &cache)?;
+            restart_partial(&source, &cache)?;
+            assert!(!paths.partial.exists(), "{name}");
+            assert!(!paths.state.exists(), "{name}");
+            assert_eq!(fs::read(&paths.complete)?, b"abc", "{name}");
+            assert_eq!(fs::read(&other_paths.partial)?, b"a", "{name}");
+            assert_eq!(fs::read(&other_paths.state)?, other_marker, "{name}");
+            assert_eq!(fs::read(&other_paths.complete)?, b"abc", "{name}");
+            assert_eq!(fs::read(&verified)?, b"verified output", "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn restart_refuses_a_checkpoint_whose_locator_key_cannot_be_proved() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let cache = DirectoryAnchor::open(directory.path())?;
+        let source = archive_source("selected.gb");
+        let identity = TransferIdentity::from_source(&source)?;
+        let paths = CachePaths::new(cache.path(), &identity.key);
+        fs::write(&paths.partial, b"unknown payload")?;
+        assert!(restart_partial(&source, &cache).is_err());
+        assert_eq!(fs::read(&paths.partial)?, b"unknown payload");
+
+        let markers = [
+            ("wrong key", r#"{"key":"different"}"#.to_owned()),
+            (
+                "damaged JSON",
+                format!(r#"{{"key":"{}","etag":"#, identity.key),
+            ),
+            ("wrong shape", format!(r#"["{}"]"#, identity.key)),
+            (
+                "duplicate key",
+                format!(r#"{{"key":"different","key":"{}"}}"#, identity.key),
+            ),
+        ];
+        for (name, marker) in markers {
+            fs::write(&paths.state, &marker)?;
+            let error = restart_partial(&source, &cache).unwrap_err();
+            assert!(!needs_restart(&error), "{name}: {error}");
+            assert_eq!(fs::read(&paths.partial)?, b"unknown payload", "{name}");
+            assert_eq!(fs::read_to_string(&paths.state)?, marker, "{name}");
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_rejects_redirected_cache_and_linked_checkpoint_entries() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let workspace = tempfile::tempdir()?;
+        let cache_path = workspace.path().join("downloads");
+        fs::create_dir(&cache_path)?;
+        let cache = DirectoryAnchor::open(&cache_path)?;
+        let source = archive_source("selected.gb");
+        let paths = CachePaths::new(cache.path(), &TransferIdentity::from_source(&source)?.key);
+        checkpoint_fixture(&source, &cache, b"ab")?;
+        let other_marker = workspace.path().join("marker.json");
+        fs::rename(&paths.state, &other_marker)?;
+        symlink(&other_marker, &paths.state)?;
+        assert!(restart_partial(&source, &cache).is_err());
+        assert!(fs::symlink_metadata(&paths.state)?.is_symlink());
+        assert_eq!(fs::read(&paths.partial)?, b"ab");
+        fs::remove_file(&paths.state)?;
+        fs::hard_link(&other_marker, &paths.state)?;
+        assert!(restart_partial(&source, &cache).is_err());
+        assert_eq!(fs::read(&paths.partial)?, b"ab");
+        assert_eq!(fs::read(&paths.state)?, fs::read(&other_marker)?);
+        fs::remove_file(&paths.state)?;
+        fs::rename(&other_marker, &paths.state)?;
+
+        let moved = workspace.path().join("old-downloads");
+        fs::rename(&cache_path, &moved)?;
+        fs::create_dir(&cache_path)?;
+        fs::copy(moved.join(paths.state.file_name().unwrap()), &paths.state)?;
+        fs::write(&paths.partial, b"different payload")?;
+        assert!(restart_partial(&source, &cache).is_err());
+        assert_eq!(fs::read(&paths.partial)?, b"different payload");
+        assert_eq!(
+            fs::read(moved.join(paths.partial.file_name().unwrap()))?,
+            b"ab"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_http_requests_do_not_invalidate_a_resumable_prefix() {
+        use io::ErrorKind;
+
+        for (status, retry_after, expected) in [
+            (404, None, ErrorKind::NotFound),
+            (403, None, ErrorKind::PermissionDenied),
+            (403, Some("20"), ErrorKind::WouldBlock),
+            (429, Some("20"), ErrorKind::WouldBlock),
+            (408, None, ErrorKind::TimedOut),
+            (503, None, ErrorKind::ConnectionAborted),
+            (503, Some("20"), ErrorKind::WouldBlock),
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Some(seconds) = retry_after {
+                headers.insert("retry-after", seconds.parse().unwrap());
+            }
+            let error = validate_response(ARCHIVE, status, &headers, 10, 4, Some("\"revision\""))
+                .unwrap_err();
+            assert_eq!(error.kind(), expected, "HTTP {status}: {error}");
+            assert!(!needs_restart(&error), "HTTP {status}: {error}");
+            if retry_after.is_some() {
+                assert!(
+                    error.to_string().contains("20 seconds"),
+                    "HTTP {status}: {error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn network_errors_report_retryable_kinds_without_url_details() {
+        let timeout = network_error(
+            ARCHIVE,
+            "transfer request",
+            ureq::Error::Timeout(ureq::Timeout::RecvResponse),
+        );
+        assert_eq!(timeout.kind(), io::ErrorKind::TimedOut);
+        let signature = "https://release-assets.githubusercontent.com/file?signature=temporary";
+        let inner = io::Error::new(io::ErrorKind::UnexpectedEof, signature);
+        let mut reader = TransferReader {
+            body: ErrorReader(inner),
+            provider: GITHUB,
+        };
+        struct ErrorReader(io::Error);
+        impl Read for ErrorReader {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(self.0.kind(), self.0.to_string()))
+            }
+        }
+        let disconnected = reader.read(&mut [0]).unwrap_err();
+        assert_eq!(disconnected.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(!disconnected.to_string().contains("signature"));
+        assert!(!format!("{disconnected:?}").contains("temporary"));
     }
 
     #[test]
@@ -1112,6 +1477,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("Transfer SHA-256 disagrees"));
+        assert!(!needs_restart(&error));
 
         cache_fixture(&source, &directory, b"abc")?;
         let mut verified = fetch(

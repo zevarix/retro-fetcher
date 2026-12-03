@@ -29,7 +29,9 @@ Usage:
   retro-fetcher suggest (--dat <dat> | --plan <plan.json>) [--item <item-id-or-link>]
   retro-fetcher discover (--dat <dat> | --plan <plan.json>) --item <item-id-or-link> [--item <next-item>] [--save <new-plan.json>]
   retro-fetcher discover (--dat <dat> | --plan <plan.json>) --sources <sources.json> [--save <new-plan.json>]
+  retro-fetcher workspace-status <plan.json> --workspace <folder>
   retro-fetcher download <plan.json> --workspace <folder> --approve <plan-sha256>
+                         [--retry-row <row> | --restart-row <row>]
   retro-fetcher --version";
 
 pub fn run_cli() -> ExitCode {
@@ -156,6 +158,26 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
             let plan = open_discovery_input(kind, Path::new(input))?;
             run_discovery(plan, scope, output)
         }
+        [command, input, flag, workspace]
+            if command == "workspace-status" && flag == "--workspace" =>
+        {
+            let session = Session::open_plan(Path::new(input))?;
+            let status = session.workspace_status(Path::new(workspace))?;
+            for row in status.rows {
+                write!(output, "Row {} — {}", row.row, row.outcome.label())?;
+                if let (Some(bytes), Some(total)) = (row.bytes_downloaded, row.total_bytes) {
+                    write!(output, " — {bytes}/{total} bytes")?;
+                }
+                if let Some(failure) = row.failure_kind {
+                    write!(output, " — {}", failure.label())?;
+                }
+                if let Some(detail) = row.detail {
+                    write!(output, " — {}", safe_diagnostic(&detail))?;
+                }
+                writeln!(output)?;
+            }
+            Ok(())
+        }
         [
             command,
             input,
@@ -163,6 +185,7 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
             workspace,
             approve_flag,
             approval,
+            recovery @ ..,
         ] if command == "download"
             && workspace_flag == "--workspace"
             && approve_flag == "--approve" =>
@@ -181,21 +204,38 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 ));
             }
             let preferences = SourcePreferences::open_local()?;
+            let retry = match recovery {
+                [] => None,
+                [flag, row] if flag == "--retry-row" || flag == "--restart-row" => {
+                    Some((review_row(row)? + 1, flag == "--restart-row"))
+                }
+                _ => return Err(invalid_usage()),
+            };
             let stopped = Arc::new(AtomicBool::new(false));
             let signal = Arc::clone(&stopped);
             ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
                 .map_err(io::Error::other)?;
-            session
-                .download(Path::new(workspace), &preferences, &stopped, output)
-                .map_err(|error| {
-                    if error.kind() == io::ErrorKind::BrokenPipe {
-                        io::Error::other(
-                            "Output closed during download. Reopen the workspace to resume.",
-                        )
-                    } else {
-                        error
-                    }
-                })
+            let result = if let Some((row, restart_partial)) = retry {
+                session.retry_row(
+                    Path::new(workspace),
+                    &preferences,
+                    row,
+                    restart_partial,
+                    &stopped,
+                    output,
+                )
+            } else {
+                session.download(Path::new(workspace), &preferences, &stopped, output)
+            };
+            result.map_err(|error| {
+                if error.kind() == io::ErrorKind::BrokenPipe {
+                    io::Error::other(
+                        "Output closed during download. Reopen the workspace to resume.",
+                    )
+                } else {
+                    error
+                }
+            })
         }
         _ => Err(invalid_usage()),
     }

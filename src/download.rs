@@ -1,8 +1,10 @@
 //! Runs a reviewed plan in a dedicated workspace and publishes verified files.
 
+mod recovery;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -17,6 +19,9 @@ use crate::sources::SourceReview;
 use crate::verification::{self, PreparedDownload, SevenZipBudget};
 use crate::{safe_diagnostic, transfer};
 
+use recovery::RowOutcome as Outcome;
+pub use recovery::{RecoveryFailure, RowOutcome, WorkspaceRow, WorkspaceStatus};
+
 pub(crate) const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_HANDOFF_ENTRIES: usize = 1_000_000;
 const MAX_CACHED_GITHUB_RELEASES: usize = 16;
@@ -28,6 +33,44 @@ pub(crate) fn run(
     stopped: &AtomicBool,
     output: &mut impl Write,
 ) -> io::Result<()> {
+    run_selection(
+        plan,
+        fingerprint,
+        folder,
+        RunSelection::All,
+        stopped,
+        output,
+    )
+}
+
+pub(crate) fn workspace_status(
+    plan: &Plan,
+    fingerprint: &str,
+    folder: &Path,
+) -> io::Result<WorkspaceStatus> {
+    recovery::inspect(plan, fingerprint, folder)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RunSelection {
+    All,
+    Row {
+        number: usize,
+        restart_partial: bool,
+    },
+}
+
+pub(crate) fn run_selection(
+    plan: &Plan,
+    fingerprint: &str,
+    folder: &Path,
+    selection: RunSelection,
+    stopped: &AtomicBool,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    // A trailing slash or dot can hide a directory link from symlink_metadata.
+    let workspace_path: PathBuf = folder.components().collect();
+    let folder = workspace_path.as_path();
     let kind = plan.kind();
     let ordinary = kind == PlanKind::ArchiveFiles;
     if ordinary
@@ -40,12 +83,21 @@ pub(crate) fn run(
             "Include at least one listed file with transport evidence before starting the download",
         ));
     }
+    if matches!(selection, RunSelection::Row { .. }) && !folder.try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Choose an existing workspace to retry a row",
+        ));
+    }
     let workspace = Workspace::open_for(folder, fingerprint, kind)?;
-    let mut report = tempfile::Builder::new()
+    workspace.root.verify_current()?;
+    let (mut report, report_path) = tempfile::Builder::new()
         .prefix("results-")
         .suffix(".jsonl")
-        .tempfile_in(folder)?;
-    let mut outcomes = BufWriter::new(report.as_file_mut());
+        .tempfile_in(folder)?
+        .keep()
+        .map_err(|error| error.error)?;
+    let mut outcomes = BufWriter::new(&mut report);
     let mut csv_report = open_results_csv(folder);
     let mut counts = RunCounts::default();
     let mut qualified_paths = HashMap::new();
@@ -55,7 +107,10 @@ pub(crate) fn run(
         repeat_bytes_left: MAX_FILE_BYTES,
         seven_zip_budget: SevenZipBudget::default(),
         github: GithubTransfers::default(),
+        archive_rate_limit: None,
+        progress: TransferProgress::default(),
     };
+    let mut row_index = 0;
 
     'sets: for (index, set) in plan.sets().iter().enumerate() {
         let group_label = if ordinary {
@@ -63,7 +118,9 @@ pub(crate) fn run(
         } else {
             "Set"
         };
-        writeln!(output, "{group_label} {:?}", set.name)?;
+        if matches!(selection, RunSelection::All) {
+            writeln!(output, "{group_label} {:?}", set.name)?;
+        }
         let directory = if ordinary {
             PathBuf::new()
         } else {
@@ -71,13 +128,53 @@ pub(crate) fn run(
         };
         let mut filenames = HashSet::new();
         for rom in &set.roms {
+            row_index += 1;
             if stopped.load(Ordering::Relaxed) {
                 break 'sets;
             }
+            let relative = portable_relative_path(&rom.name).map(|file| directory.join(file));
+            let reason = kind.review_reason(rom);
+            let duplicate = relative.is_some()
+                && reason.is_none()
+                && rom.source.is_some()
+                && !filenames.insert(rom.name.to_lowercase());
+            if let RunSelection::Row { number, .. } = selection
+                && number != row_index
+            {
+                if !ordinary
+                    && !duplicate
+                    && reason.is_none()
+                    && rom.source.is_some()
+                    && let Some(relative) = &relative
+                    && let Some(present) =
+                        metadata_if_present(&workspace.verified.path().join(relative))?
+                    && present.is_file()
+                    && !is_link(&present)
+                {
+                    // The final handoff rechecks these bytes and rejects unexpected entries.
+                    let published = workspace.verified.path().join(relative).canonicalize()?;
+                    qualified_paths.insert(published, rom);
+                }
+                continue;
+            }
+            if matches!(selection, RunSelection::Row { .. }) {
+                writeln!(output, "{group_label} {:?}", set.name)?;
+            }
             let row_label = if ordinary { "File" } else { "ROM" };
             writeln!(output, "  {row_label} {:?}", rom.name)?;
-            let relative = portable_relative_path(&rom.name).map(|file| directory.join(file));
-            let (outcome, detail) = match kind.review_reason(rom) {
+            let mut failure = None;
+            active.progress = TransferProgress {
+                total: rom.source.as_ref().and_then(ProviderLocator::file_size),
+                restart_partial: matches!(
+                    selection,
+                    RunSelection::Row {
+                        restart_partial: true,
+                        ..
+                    }
+                ),
+                ..TransferProgress::default()
+            };
+            let (outcome, detail) = match reason {
                 _ if rom.skipped => (Outcome::Skipped, Some("Skipped by review".into())),
                 Some(reason) => (Outcome::NeedsReview, Some(reason.into())),
                 None => match &rom.source {
@@ -85,7 +182,7 @@ pub(crate) fn run(
                         Outcome::NeedsReview,
                         Some("The ROM name cannot be used as a portable output path".into()),
                     ),
-                    Some(_) if !filenames.insert(rom.name.to_lowercase()) => (
+                    Some(_) if duplicate => (
                         Outcome::NeedsReview,
                         Some("Another row uses this output filename in the same set".into()),
                     ),
@@ -119,7 +216,15 @@ pub(crate) fn run(
                             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                                 (Outcome::Stopped, Some(error.to_string()))
                             }
-                            Err(error) => (Outcome::Failed, Some(error.to_string())),
+                            Err(error) => {
+                                failure = Some(
+                                    active
+                                        .progress
+                                        .failure
+                                        .unwrap_or_else(|| recovery_failure(&error)),
+                                );
+                                (Outcome::Failed, Some(error.to_string()))
+                            }
                         }
                     }
                     None => (
@@ -137,16 +242,27 @@ pub(crate) fn run(
             serde_json::to_writer(
                 &mut outcomes,
                 &RowResult {
+                    plan_sha256: fingerprint,
+                    row_index,
                     set_index: index + 1,
                     rom: &rom.name,
                     source: rom.source.as_ref(),
                     verification: ordinary.then_some("archive_listing"),
                     outcome: &outcome,
                     detail: detail.as_deref(),
+                    bytes_downloaded: active.progress.downloaded,
+                    total_bytes: active.progress.total,
+                    failure_kind: failure,
                 },
             )
             .map_err(io::Error::other)?;
             writeln!(outcomes)?;
+            if matches!(
+                outcome,
+                Outcome::Verified | Outcome::Failed | Outcome::Stopped
+            ) {
+                outcomes.flush()?;
+            }
             // A spreadsheet export failure must not interrupt the queue or
             // discard the authoritative JSON Lines result.
             if let Ok((csv, _)) = &mut csv_report
@@ -179,9 +295,8 @@ pub(crate) fn run(
     }
     outcomes.flush()?;
     drop(outcomes);
-    report.as_file().sync_all()?;
+    report.sync_all()?;
     workspace.root.verify_current()?;
-    let (_, report_path) = report.keep().map_err(|error| error.error)?;
     let csv_path = csv_report.and_then(|(mut writer, file)| {
         writer.flush()?;
         drop(writer);
@@ -235,6 +350,28 @@ pub(crate) fn run(
         ));
     }
     Ok(())
+}
+
+fn recovery_failure(error: &io::Error) -> RecoveryFailure {
+    if transfer::needs_restart(error) {
+        return RecoveryFailure::RestartPartial;
+    }
+    match error.kind() {
+        io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::ConnectionRefused
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::HostUnreachable
+        | io::ErrorKind::NetworkDown
+        | io::ErrorKind::NetworkUnreachable
+        | io::ErrorKind::NotConnected
+        | io::ErrorKind::BrokenPipe
+        | io::ErrorKind::TimedOut
+        | io::ErrorKind::UnexpectedEof => RecoveryFailure::Retryable,
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => RecoveryFailure::Unavailable,
+        io::ErrorKind::WouldBlock => RecoveryFailure::RateLimited,
+        io::ErrorKind::InvalidData => RecoveryFailure::Verification,
+        _ => RecoveryFailure::Other,
+    }
 }
 
 fn transport_expectation(row: &Rom, source: &ProviderLocator) -> io::Result<Rom> {
@@ -315,6 +452,9 @@ fn stage_rom<'a>(
         )?;
         return Ok(Outcome::AlreadyVerified);
     }
+    if active.progress.restart_partial {
+        transfer::restart_partial(source, &workspace.cache)?;
+    }
 
     // A standalone file between two package members does not evict the archive.
     let slot = &mut active.current[usize::from(format.is_some())];
@@ -325,12 +465,23 @@ fn stage_rom<'a>(
                 .ok_or_else(|| io::Error::other("Repeated archive preparation exceeds 8 GiB. Group rows by package or split the plan."))?;
         }
         let mut last_report = None;
+        let github = matches!(source, ProviderLocator::GithubRelease(_));
         let file = transfer::fetch(
             source,
             &workspace.cache,
             stopped,
-            || active.github.check_listing(source),
+            || {
+                if github {
+                    active.github.check_listing(source)
+                } else if let Some(message) = &active.archive_rate_limit {
+                    Err(io::Error::new(io::ErrorKind::WouldBlock, message.clone()))
+                } else {
+                    Ok(())
+                }
+            },
             &mut |written, total| {
+                active.progress.downloaded = Some(written);
+                active.progress.total = Some(total);
                 if written == total
                     || written == 0
                     || (last_report == Some(0) && written > 0)
@@ -346,11 +497,14 @@ fn stage_rom<'a>(
                 Ok(())
             },
         );
-        if matches!(source, ProviderLocator::GithubRelease(_))
-            && let Err(error) = &file
+        if let Err(error) = &file
             && error.kind() == io::ErrorKind::WouldBlock
         {
-            active.github.rate_limit = Some(error.to_string());
+            if github {
+                active.github.rate_limit = Some(error.to_string());
+            } else {
+                active.archive_rate_limit = Some(error.to_string());
+            }
         }
         let package = file.and_then(|file| PreparedDownload::from_file(file, format, stopped));
         *slot = Some(ActiveTransfer { source, package });
@@ -360,7 +514,13 @@ fn stage_rom<'a>(
         .ok_or_else(|| io::Error::other("No prepared download"))?
         .package
         .as_mut()
-        .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        .map_err(|error| {
+            active.progress.failure = Some(recovery_failure(error));
+            io::Error::new(error.kind(), error.to_string())
+        })?;
+    if active.progress.downloaded.is_none() {
+        active.progress.downloaded = active.progress.total;
+    }
     if format == Some(ArchiveFormat::SevenZip) {
         writeln!(output, "    Verifying 7z member {:?}", rom.name)?;
         output.flush()?;
@@ -398,8 +558,17 @@ struct ActiveTransfers<'a> {
     repeat_bytes_left: u64,
     seven_zip_budget: SevenZipBudget,
     github: GithubTransfers<'a>,
+    archive_rate_limit: Option<String>,
+    progress: TransferProgress,
 }
 
+#[derive(Default)]
+struct TransferProgress {
+    downloaded: Option<u64>,
+    total: Option<u64>,
+    failure: Option<RecoveryFailure>,
+    restart_partial: bool,
+}
 #[derive(Default)]
 struct GithubTransfers<'a> {
     client: Option<GithubReleases>,
@@ -460,33 +629,9 @@ struct RunCounts {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Outcome {
-    Verified,
-    AlreadyVerified,
-    NeedsReview,
-    Skipped,
-    Unresolved,
-    Failed,
-    Stopped,
-}
-
-impl Outcome {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Verified => "Verified",
-            Self::AlreadyVerified => "Already verified",
-            Self::NeedsReview => "Needs review",
-            Self::Skipped => "Skipped",
-            Self::Unresolved => "Unresolved",
-            Self::Failed => "Failed",
-            Self::Stopped => "Stopped",
-        }
-    }
-}
-
-#[derive(Serialize)]
 struct RowResult<'a> {
+    plan_sha256: &'a str,
+    row_index: usize,
     set_index: usize,
     rom: &'a str,
     source: Option<&'a ProviderLocator>,
@@ -494,6 +639,9 @@ struct RowResult<'a> {
     verification: Option<&'static str>,
     outcome: &'a Outcome,
     detail: Option<&'a str>,
+    bytes_downloaded: Option<u64>,
+    total_bytes: Option<u64>,
+    failure_kind: Option<RecoveryFailure>,
 }
 
 struct Workspace {
@@ -518,22 +666,7 @@ impl Workspace {
         let root = DirectoryAnchor::open(folder)?;
         let marker = folder.join("reviewed-plan.sha256");
         if !new {
-            let existing = fs::symlink_metadata(&marker).map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    "Choose a new folder or resume a Retro Fetcher workspace",
-                )
-            })?;
-            require_regular(&existing, &marker)?;
-            let mut identity = String::new();
-            File::open(&marker)?
-                .take(65)
-                .read_to_string(&mut identity)?;
-            if identity != fingerprint {
-                return Err(io::Error::other(
-                    "This workspace belongs to a different reviewed plan",
-                ));
-            }
+            recovery::verify_plan(&root, fingerprint)?;
         }
 
         let lock_path = folder.join("run.lock");
@@ -561,6 +694,8 @@ impl Workspace {
             temporary
                 .persist_noclobber(&marker)
                 .map_err(|error| error.error)?;
+        } else {
+            recovery::verify_plan(&root, fingerprint)?;
         }
         let cache = folder.join("downloads");
         let verified = folder.join(match kind {
@@ -878,6 +1013,74 @@ mod tests {
         assert!(!report.contains("Already verified"));
         assert!(!report.contains("Verified files in"));
         assert_eq!(fs::read(existing)?, existing_bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn a_single_row_retry_keeps_verified_work_and_recovers_previous_outcomes() -> io::Result<()> {
+        use md5::{Digest, Md5};
+
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        let files = [
+            ("first.gb", b"first"),
+            ("second.gb", b"later"),
+            ("pending.gb", b"third"),
+        ];
+        let rows = files
+            .iter()
+            .map(|(name, bytes)| {
+                let md5 = hex::encode(Md5::digest(bytes));
+                format!(r#"<rom name="{name}" size="5" md5="{md5}"/>"#)
+            })
+            .collect::<String>();
+        fs::write(
+            &dat,
+            format!(r#"<datafile><game name="Fixture">{rows}</game></datafile>"#),
+        )?;
+        let mut plan = Plan::open_dat(&dat)?;
+        let fingerprint = "f".repeat(64);
+        let folder = directory.path().join("workspace");
+        let workspace = Workspace::open(&folder, &fingerprint)?;
+        for (rom, (name, bytes)) in plan.sets_mut()[0].roms.iter_mut().zip(files) {
+            let source = ProviderLocator::InternetArchive {
+                item_id: "fixture".into(),
+                file_path: name.into(),
+                file_size: Some(5),
+                file_md5: Some(hex::encode(Md5::digest(bytes))),
+            };
+            transfer::cache_fixture(&source, &workspace.cache, bytes)?;
+            rom.source = Some(source);
+        }
+        drop(workspace);
+        let stopped = AtomicBool::new(false);
+        for number in [1, 2] {
+            run_selection(
+                &plan,
+                &fingerprint,
+                &folder,
+                RunSelection::Row {
+                    number,
+                    restart_partial: false,
+                },
+                &stopped,
+                &mut io::sink(),
+            )?;
+        }
+        let status = workspace_status(&plan, &fingerprint, &folder)?;
+        assert_eq!(
+            status
+                .rows
+                .iter()
+                .map(|row| row.outcome)
+                .collect::<Vec<_>>(),
+            [Outcome::Verified, Outcome::Verified, Outcome::Pending]
+        );
+        assert_eq!(status.rows[1].bytes_downloaded, Some(5));
+        let output = folder.join("verified/000001-Fixture");
+        assert_eq!(fs::read(output.join("first.gb"))?, b"first");
+        assert_eq!(fs::read(output.join("second.gb"))?, b"later");
+        assert!(!output.join("pending.gb").exists());
         Ok(())
     }
 

@@ -1,0 +1,640 @@
+//! Read-only summaries of the attempts recorded for one reviewed plan.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+use super::require_regular;
+use crate::directory::DirectoryAnchor;
+use crate::plan::{MAX_PLAN_RECORDS, Plan, PlanKind, ProviderLocator, Rom};
+
+// A line can contain the plan's full 64 MiB of metadata plus result fields.
+const MAX_REPORT_LINE_BYTES: u64 = 64 * 1024 * 1024 + 4096;
+const MAX_REPORT_HISTORY_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_REPORTS: usize = 4096;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryFailure {
+    Retryable,
+    RestartPartial,
+    Unavailable,
+    RateLimited,
+    Verification,
+    Other,
+}
+
+impl RecoveryFailure {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Retryable => "Retryable",
+            Self::RestartPartial => "Partial needs restart",
+            Self::Unavailable => "Source unavailable",
+            Self::RateLimited => "Source rate limited",
+            Self::Verification => "Verification failed",
+            Self::Other => "Other failure",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowOutcome {
+    Pending,
+    Verified,
+    AlreadyVerified,
+    NeedsReview,
+    Skipped,
+    Unresolved,
+    Failed,
+    Stopped,
+}
+
+impl RowOutcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Verified => "Verified",
+            Self::AlreadyVerified => "Already verified",
+            Self::NeedsReview => "Needs review",
+            Self::Skipped => "Skipped",
+            Self::Unresolved => "Unresolved",
+            Self::Failed => "Failed",
+            Self::Stopped => "Stopped",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct WorkspaceRow {
+    pub row: usize,
+    pub outcome: RowOutcome,
+    pub bytes_downloaded: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub failure_kind: Option<RecoveryFailure>,
+    pub detail: Option<String>,
+}
+
+/// Most recent recorded outcome per plan row, in plan order. Before any reuse,
+/// the download runner verifies the files that are present in the workspace.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct WorkspaceStatus {
+    pub rows: Vec<WorkspaceRow>,
+}
+
+#[derive(Deserialize)]
+struct RecordedRow {
+    row_index: Option<usize>,
+    plan_sha256: Option<String>,
+    set_index: usize,
+    rom: String,
+    source: Option<ProviderLocator>,
+    outcome: RowOutcome,
+    bytes_downloaded: Option<u64>,
+    total_bytes: Option<u64>,
+    failure_kind: Option<RecoveryFailure>,
+    detail: Option<String>,
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct ReportFile {
+    modified: SystemTime,
+    created: Option<SystemTime>,
+    path: PathBuf,
+}
+
+pub(super) fn inspect(
+    plan: &Plan,
+    fingerprint: &str,
+    folder: &Path,
+) -> io::Result<WorkspaceStatus> {
+    // A trailing slash or `/.` can cause a directory symlink leaf to be followed.
+    let folder: PathBuf = folder.components().collect();
+    let root = DirectoryAnchor::open(&folder)?;
+    verify_plan(&root, fingerprint)?;
+    let targets: Vec<_> = plan
+        .sets()
+        .iter()
+        .enumerate()
+        .flat_map(|(index, set)| set.roms.iter().map(move |rom| (index + 1, rom)))
+        .collect();
+    let mut rows: Vec<_> = targets
+        .iter()
+        .enumerate()
+        .map(|(index, (_, rom))| initial_row(index + 1, plan.kind(), rom))
+        .collect();
+    let mut pending = rows
+        .iter()
+        .filter(|row| row.outcome == RowOutcome::Pending)
+        .count();
+    let mut newest_report = vec![None; rows.len()];
+    let mut legacy_rows = None;
+    let mut bytes_left = MAX_REPORT_HISTORY_BYTES;
+    for (report_index, ReportFile { path, .. }) in reports(&root)?.into_iter().rev().enumerate() {
+        root.verify_current()?;
+        let file = match open_regular(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let length = file.metadata()?.len();
+        bytes_left = bytes_left
+            .checked_sub(length)
+            .ok_or_else(|| invalid_data("The workspace has too much result history to inspect"))?;
+        read_report(&path, file, length, |record| {
+            match record.plan_sha256.as_deref() {
+                Some(digest) if digest != fingerprint => {
+                    return Err(invalid_data("Result belongs to a different reviewed plan"));
+                }
+                None if record.row_index.is_some() => {
+                    return Err(invalid_data("Result is missing its reviewed plan identity"));
+                }
+                _ => {}
+            }
+            let row = match record.row_index {
+                Some(row) => row,
+                None => {
+                    let legacy = legacy_rows.get_or_insert_with(|| legacy_index(&targets));
+                    match legacy.get(&(record.set_index, record.rom.as_str())) {
+                        Some(Some(row)) => *row,
+                        Some(None) => return Ok(()),
+                        None => {
+                            return Err(invalid_data(
+                                "Result row does not exist in the reviewed plan",
+                            ));
+                        }
+                    }
+                }
+            };
+            let Some(index) = row.checked_sub(1).filter(|index| *index < targets.len()) else {
+                return Err(invalid_data(
+                    "Result row does not exist in the reviewed plan",
+                ));
+            };
+            let (set_index, rom) = targets[index];
+            if record.set_index != set_index
+                || record.rom != rom.name
+                || record.source != rom.source
+            {
+                return Err(invalid_data("Result row does not match the reviewed plan"));
+            }
+            match newest_report[index] {
+                Some(newer) if newer != report_index => return Ok(()),
+                Some(_) => {}
+                None => {
+                    newest_report[index] = Some(report_index);
+                    if rows[index].outcome == RowOutcome::Pending {
+                        pending -= 1;
+                    }
+                }
+            }
+            rows[index] = WorkspaceRow {
+                row,
+                outcome: record.outcome,
+                bytes_downloaded: record.bytes_downloaded,
+                total_bytes: record.total_bytes.or_else(|| source_size(rom)),
+                failure_kind: record.failure_kind,
+                detail: record.detail,
+            };
+            Ok(())
+        })?;
+        // The plan already supplies the status of ineligible rows. After the
+        // newest attempts cover all downloadable rows, older reports add no work.
+        if pending == 0 {
+            break;
+        }
+    }
+    // The folder must still have the same reviewed identity after the scan.
+    verify_plan(&root, fingerprint)?;
+    Ok(WorkspaceStatus { rows })
+}
+
+fn read_report(
+    path: &Path,
+    file: File,
+    length: u64,
+    mut apply: impl FnMut(RecordedRow) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut reader = BufReader::new(file.take(length));
+    let mut line = Vec::new();
+    let mut line_number = 0;
+    loop {
+        line.clear();
+        (&mut reader)
+            .take(MAX_REPORT_LINE_BYTES + 1)
+            .read_until(b'\n', &mut line)?;
+        if line.is_empty() {
+            break;
+        }
+        line_number += 1;
+        if line.len() as u64 > MAX_REPORT_LINE_BYTES {
+            return Err(invalid_data(format!(
+                "Result record exceeds the size limit in workspace result {path:?}, line {line_number}"
+            )));
+        }
+        // A process interruption can leave an incomplete frame at EOF.
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        serde_json::from_slice(&line)
+            .map_err(|_| invalid_data("Malformed result record"))
+            .and_then(&mut apply)
+            .map_err(|error| {
+                invalid_data(format!(
+                    "{error} in workspace result {path:?}, line {line_number}"
+                ))
+            })?;
+    }
+    if reader.into_inner().limit() != 0 {
+        return Err(invalid_data(format!(
+            "Workspace result {path:?} changed while reading it"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn verify_plan(root: &DirectoryAnchor, fingerprint: &str) -> io::Result<()> {
+    root.verify_current()?;
+    let marker = root.path().join("reviewed-plan.sha256");
+    let file = open_regular(&marker).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            io::Error::new(error.kind(), "Choose a Retro Fetcher workspace")
+        } else {
+            error
+        }
+    })?;
+    let mut identity = Vec::new();
+    file.take(65).read_to_end(&mut identity)?;
+    if identity.len() != 64
+        || !identity.iter().all(u8::is_ascii_hexdigit)
+        || identity != fingerprint.as_bytes()
+    {
+        return Err(invalid_data(
+            "This workspace belongs to a different reviewed plan",
+        ));
+    }
+    root.verify_current()
+}
+
+fn reports(root: &DirectoryAnchor) -> io::Result<Vec<ReportFile>> {
+    let mut reports = Vec::new();
+    for (index, entry) in fs::read_dir(root.path())?.enumerate() {
+        if index == MAX_PLAN_RECORDS {
+            return Err(invalid_data(
+                "The workspace has too many entries to inspect",
+            ));
+        }
+        let entry = entry?;
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("results-") && name.ends_with(".jsonl"))
+        {
+            continue;
+        }
+        if reports.len() == MAX_REPORTS {
+            return Err(invalid_data(
+                "The workspace has too many result files to inspect",
+            ));
+        }
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let path = entry.path();
+        require_regular(&metadata, &path)?;
+        reports.push(ReportFile {
+            modified: metadata.modified()?,
+            created: metadata.created().ok(),
+            path,
+        });
+    }
+    // Older workspaces have random report names. Use the file timestamps, with
+    // a stable filename order if the filesystem cannot distinguish them.
+    reports.sort_unstable();
+    Ok(reports)
+}
+
+fn open_regular(path: &Path) -> io::Result<File> {
+    let before = fs::symlink_metadata(path)?;
+    require_regular(&before, path)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let opened = file.metadata()?;
+    require_regular(&opened, path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        let current = fs::symlink_metadata(path)?;
+        require_regular(&current, path)?;
+        let identity = |metadata: &fs::Metadata| (metadata.dev(), metadata.ino());
+        if identity(&before) != identity(&opened) || identity(&current) != identity(&opened) {
+            return Err(invalid_data(format!(
+                "Workspace file {path:?} changed before it could be read"
+            )));
+        }
+    }
+    Ok(file)
+}
+
+fn legacy_index<'a>(targets: &[(usize, &'a Rom)]) -> HashMap<(usize, &'a str), Option<usize>> {
+    let mut legacy = HashMap::with_capacity(targets.len());
+    for (index, (set, rom)) in targets.iter().enumerate() {
+        legacy
+            .entry((*set, rom.name.as_str()))
+            .and_modify(|row| *row = None)
+            .or_insert(Some(index + 1));
+    }
+    legacy
+}
+
+fn source_size(rom: &Rom) -> Option<u64> {
+    rom.source.as_ref().and_then(ProviderLocator::file_size)
+}
+
+fn initial_row(row: usize, kind: PlanKind, rom: &Rom) -> WorkspaceRow {
+    let (outcome, detail) = match kind.review_reason(rom) {
+        _ if rom.skipped => (RowOutcome::Skipped, Some("Skipped by review")),
+        Some(reason) => (RowOutcome::NeedsReview, Some(reason)),
+        None if rom.source.is_none() => {
+            (RowOutcome::Unresolved, Some("Choose a source for this ROM"))
+        }
+        None => (RowOutcome::Pending, None),
+    };
+    WorkspaceRow {
+        row,
+        outcome,
+        bytes_downloaded: None,
+        total_bytes: source_size(rom),
+        failure_kind: None,
+        detail: detail.map(str::to_owned),
+    }
+}
+
+fn invalid_data(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    const FINGERPRINT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const OTHER_PLAN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn newest_complete_records_restore_the_reviewed_queue() -> io::Result<()> {
+        let (workspace, plan) = fixture()?;
+        let old = report(
+            workspace.path(),
+            "z-old",
+            &[
+                result(None, "first.gb", "verified"),
+                result(None, "second.gb", "already_verified"),
+            ],
+            10,
+        )?;
+        let mut newer_result = result(Some(1), "first.gb", "failed");
+        newer_result["bytes_downloaded"] = serde_json::json!(7);
+        newer_result["total_bytes"] = serde_json::json!(10);
+        newer_result["failure_kind"] = serde_json::json!("retryable");
+        newer_result["detail"] = serde_json::json!("Network connection dropped");
+        let new = report(workspace.path(), "a-new", &[newer_result], 20)?;
+        let incomplete = result(Some(1), "first.gb", "verified");
+        serde_json::to_writer(
+            &mut fs::OpenOptions::new().append(true).open(&new)?,
+            &incomplete,
+        )?;
+
+        let statuses = inspect(&plan, FINGERPRINT, workspace.path())?.rows;
+        assert_eq!(statuses.len(), 6);
+        assert_eq!(statuses[0].row, 1);
+        assert_eq!(statuses[0].outcome, RowOutcome::Failed);
+        assert_eq!(statuses[0].bytes_downloaded, Some(7));
+        assert_eq!(statuses[0].total_bytes, Some(10));
+        assert_eq!(statuses[0].failure_kind, Some(RecoveryFailure::Retryable));
+        assert_eq!(
+            statuses[0].detail.as_deref(),
+            Some("Network connection dropped")
+        );
+        assert_eq!(statuses[1].outcome, RowOutcome::AlreadyVerified);
+        assert_eq!(statuses[2].outcome, RowOutcome::Pending);
+        assert_eq!(statuses[4].outcome, RowOutcome::Skipped);
+        assert_eq!(statuses[5].outcome, RowOutcome::Unresolved);
+        assert!(old.is_file() && new.is_file());
+        assert!(!workspace.path().join("run.lock").exists());
+        assert!(!workspace.path().join("downloads").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_names_require_one_unique_row_in_the_set() -> io::Result<()> {
+        let (workspace, plan) = fixture()?;
+        report(
+            workspace.path(),
+            "legacy",
+            &[
+                result(None, "first.gb", "verified"),
+                result(None, "duplicate.gb", "verified"),
+            ],
+            10,
+        )?;
+        let statuses = inspect(&plan, FINGERPRINT, workspace.path())?.rows;
+        assert_eq!(statuses[0].outcome, RowOutcome::Verified);
+        assert_eq!(statuses[2].outcome, RowOutcome::Pending);
+        assert_eq!(statuses[3].outcome, RowOutcome::Pending);
+        report(
+            workspace.path(),
+            "indexed",
+            &[result(Some(4), "duplicate.gb", "verified")],
+            20,
+        )?;
+        let statuses = inspect(&plan, FINGERPRINT, workspace.path())?.rows;
+        assert_eq!(statuses[2].outcome, RowOutcome::Pending);
+        assert_eq!(statuses[3].outcome, RowOutcome::Verified);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_cross_plan_or_wrong_row_evidence() -> io::Result<()> {
+        let (workspace, plan) = fixture()?;
+        let folder = workspace.path();
+        for (field, value, expected) in [
+            (
+                "plan_sha256",
+                serde_json::json!(OTHER_PLAN),
+                "different reviewed plan",
+            ),
+            ("row_index", serde_json::json!(0), "does not exist"),
+            ("set_index", serde_json::json!(2), "does not match"),
+            ("rom", serde_json::json!("second.gb"), "does not match"),
+            ("source", serde_json::Value::Null, "does not match"),
+            (
+                "plan_sha256",
+                serde_json::Value::Null,
+                "missing its reviewed plan identity",
+            ),
+        ] {
+            let mut wrong = result(Some(1), "first.gb", "verified");
+            wrong[field] = value;
+            report(folder, "invalid", &[wrong], 10)?;
+            let error = inspect(&plan, FINGERPRINT, folder).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains(expected), "{field}: {error}");
+        }
+        let error = inspect(&plan, OTHER_PLAN, folder).unwrap_err();
+        assert!(error.to_string().contains("different reviewed plan"));
+        fs::write(
+            folder.join("reviewed-plan.sha256"),
+            format!("{FINGERPRINT}\n"),
+        )?;
+        let error = inspect(&plan, FINGERPRINT, folder).unwrap_err();
+        assert!(error.to_string().contains("different reviewed plan"));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_corrupt_complete_lines_and_excessive_history() -> io::Result<()> {
+        let (workspace, plan) = fixture()?;
+        let folder = workspace.path();
+        let path = folder.join("results-invalid.jsonl");
+        fs::write(&path, b"{\n")?;
+        let error = inspect(&plan, FINGERPRINT, folder).unwrap_err();
+        assert!(error.to_string().contains("Malformed result record"));
+        File::create(path)?.set_len(MAX_REPORT_HISTORY_BYTES + 1)?;
+        let error = inspect(&plan, FINGERPRINT, folder).unwrap_err();
+        assert!(error.to_string().contains("too much result history"));
+        Ok(())
+    }
+
+    #[test]
+    fn full_recent_set_of_outcomes_avoids_reading_large_older_reports() -> io::Result<()> {
+        let (workspace, plan) = fixture()?;
+        let folder = workspace.path();
+        let old = File::create(folder.join("results-older.jsonl"))?;
+        old.set_len(MAX_REPORT_HISTORY_BYTES + 1)?;
+        old.set_modified(UNIX_EPOCH + Duration::from_secs(10))?;
+        report(
+            folder,
+            "recent",
+            &[
+                result(Some(1), "first.gb", "verified"),
+                result(Some(2), "second.gb", "verified"),
+                result(Some(3), "duplicate.gb", "verified"),
+                result(Some(4), "duplicate.gb", "needs_review"),
+            ],
+            20,
+        )?;
+        let statuses = inspect(&plan, FINGERPRINT, folder)?.rows;
+        assert_eq!(statuses[0].outcome, RowOutcome::Verified);
+        assert_eq!(statuses[3].outcome, RowOutcome::NeedsReview);
+        assert_eq!(statuses[4].outcome, RowOutcome::Skipped);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_links_to_workspace_reports_markers_and_roots() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let (workspace, plan) = fixture()?;
+        let outside = tempfile::tempdir()?;
+        let folder = workspace.path();
+        let raw = outside.path().join("external");
+        fs::write(&raw, FINGERPRINT)?;
+        let linked = outside.path().join("linked");
+        symlink(folder, &linked)?;
+        for path in [&linked, &linked.join(".")] {
+            assert!(inspect(&plan, FINGERPRINT, path).is_err());
+        }
+        let marker = folder.join("reviewed-plan.sha256");
+        fs::remove_file(&marker)?;
+        symlink(&raw, &marker)?;
+        assert!(inspect(&plan, FINGERPRINT, folder).is_err());
+        fs::remove_file(&marker)?;
+        fs::write(&marker, FINGERPRINT)?;
+        symlink(&raw, folder.join("results-linked.jsonl"))?;
+        assert!(inspect(&plan, FINGERPRINT, folder).is_err());
+        assert_eq!(fs::read_to_string(raw)?, FINGERPRINT);
+        Ok(())
+    }
+
+    fn fixture() -> io::Result<(tempfile::TempDir, Plan)> {
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("queue.dat");
+        let names = [
+            "first.gb",
+            "second.gb",
+            "duplicate.gb",
+            "duplicate.gb",
+            "skip.gb",
+            "unresolved.gb",
+        ];
+        let mut xml = String::from("<datafile><game name='Fixture'>");
+        for name in names {
+            xml +=
+                &format!("<rom name='{name}' size='10' md5='00000000000000000000000000000000'/>");
+        }
+        xml += "</game></datafile>";
+        fs::write(&dat, xml)?;
+        let mut plan = Plan::open_dat(&dat)?;
+        let roms = &mut plan.sets_mut()[0].roms;
+        for rom in &mut roms[..4] {
+            rom.source = Some(ProviderLocator::InternetArchive {
+                item_id: "fixture".into(),
+                file_path: "fixture.zip".into(),
+                file_size: Some(10),
+                file_md5: None,
+            });
+        }
+        roms[4].skipped = true;
+        fs::write(directory.path().join("reviewed-plan.sha256"), FINGERPRINT)?;
+        Ok((directory, plan))
+    }
+
+    fn result(row: Option<usize>, rom: &str, outcome: &str) -> serde_json::Value {
+        let mut record = serde_json::json!({
+            "set_index": 1,
+            "rom": rom,
+            "source": {"internet_archive": {"item_id": "fixture", "file_path": "fixture.zip", "file_size": 10}},
+            "outcome": outcome,
+            "detail": null,
+        });
+        if let Some(row) = row {
+            record["row_index"] = serde_json::json!(row);
+            record["plan_sha256"] = serde_json::json!(FINGERPRINT);
+        }
+        record
+    }
+
+    fn report(
+        folder: &Path,
+        name: &str,
+        records: &[serde_json::Value],
+        seconds: u64,
+    ) -> io::Result<PathBuf> {
+        let path = folder.join(format!("results-{name}.jsonl"));
+        let mut file = File::create(&path)?;
+        for record in records {
+            serde_json::to_writer(&mut file, record)?;
+            writeln!(file)?;
+        }
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))?;
+        Ok(path)
+    }
+}

@@ -17,12 +17,14 @@ use retro_fetcher::application::{BatchEstimate, Session, SourcePreferences, Sour
 mod sources;
 
 use crate::activity::ActivityWriter;
-use crate::review::{PAGE_SIZE, ReviewTable};
+use crate::review::{PAGE_SIZE, ReviewEntry, ReviewTable};
 
 mod batch;
 mod catalog;
+mod recovery;
 
 use batch::ReviewExport;
+use recovery::{DownloadAction, WorkspaceReview};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -77,9 +79,11 @@ enum Work {
     CheckSources,
     Save,
     ExportCsv,
+    CheckWorkspace(PathBuf),
     Download {
         folder: PathBuf,
         stop: Arc<AtomicBool>,
+        action: DownloadAction,
     },
 }
 
@@ -99,8 +103,9 @@ impl Work {
             Self::CheckSources => "Checking saved sources",
             Self::Save => "Saving plan",
             Self::ExportCsv => "Exporting review CSV",
+            Self::CheckWorkspace(_) => "Reading workspace outcomes",
             Self::Download { stop, .. } if stop.load(Ordering::Relaxed) => "Stopping",
-            Self::Download { .. } => "Downloading and verifying",
+            Self::Download { action, .. } => action.running_label(),
         }
     }
 
@@ -147,6 +152,8 @@ pub(crate) struct FetcherWindow {
     elapsed: u64,
     resume_workspace: Option<PathBuf>,
     last_download_workspace: Option<PathBuf>,
+    workspace_review: Option<WorkspaceReview>,
+    restart_review_row: Option<usize>,
     activity: Vec<String>,
     activity_revision: u64,
     status: String,
@@ -185,10 +192,17 @@ impl FetcherWindow {
             if this.selected_row != selected {
                 this.selected_row = selected;
                 this.comparison_open = false;
+                this.restart_review_row = None;
             }
             cx.notify();
         });
-        let workspace_subscription = cx.observe(&workspace, |_, _, cx| cx.notify());
+        let workspace_subscription = cx.observe(&workspace, |this, _, cx| {
+            if this.workspace_review.is_some() && this.current_workspace_review(cx).is_none() {
+                this.clear_workspace_review();
+                this.update_review_rows(cx);
+            }
+            cx.notify();
+        });
 
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -233,6 +247,8 @@ impl FetcherWindow {
             elapsed: 0,
             resume_workspace: None,
             last_download_workspace: None,
+            workspace_review: None,
+            restart_review_row: None,
             activity: Vec::new(),
             activity_revision: 0,
             status: "Ready".into(),
@@ -385,6 +401,7 @@ impl FetcherWindow {
                         this.catalog_selection.clear();
                         this.document_path = path;
                         this.resume_workspace = None;
+                        this.clear_workspace_review();
                         this.section = Section::Plan;
                         this.page = 0;
                         this.row_count = row_count;
@@ -467,17 +484,7 @@ impl FetcherWindow {
             cx.notify();
             return;
         };
-        let stop = Arc::new(AtomicBool::new(false));
-        let download_folder = folder.clone();
-        let download_stop = Arc::clone(&stop);
-        let preferences = self.preferences.clone();
-        self.run_session(
-            Work::Download { folder, stop },
-            cx,
-            move |session, output| {
-                session.download(&download_folder, &preferences, &download_stop, output)
-            },
-        );
+        self.start_transfer(folder, DownloadAction::Batch, cx);
     }
 
     fn copy_exact_source_path(&mut self, cx: &mut Context<Self>) {
@@ -512,6 +519,7 @@ impl FetcherWindow {
             self.activity_revision = 0;
         }
         self.error = None;
+        self.restart_review_row = None;
         self.work = Some(work);
         self.started = Some(Instant::now());
         self.elapsed = 0;
@@ -542,33 +550,40 @@ impl FetcherWindow {
             return;
         };
         let changes_selection = matches!(work, Work::Search | Work::Choose | Work::Skip(_));
-        if let Work::Download { folder, .. } = &work {
-            self.last_download_workspace = Some(folder.clone());
-        }
+        let workspace_to_check = match &work {
+            Work::CheckWorkspace(folder) => Some(folder.clone()),
+            Work::Download { folder, .. } => {
+                self.last_download_workspace = Some(folder.clone());
+                Some(folder.clone())
+            }
+            _ => None,
+        };
         let output = self.begin(work, cx);
         let mut writer = output.clone();
         let task = cx.background_spawn(async move {
             let result = run(&mut session, &mut writer);
             let estimate = changes_selection.then(|| session.estimate());
-            (session, result, estimate)
+            let review = workspace_to_check.map(|folder| {
+                let status = session.workspace_status(&folder);
+                status.map(|status| WorkspaceReview { folder, status })
+            });
+            (session, result, estimate, review)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (session, result, estimate) = task.await;
+            let (session, result, estimate, workspace_review) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let archive_download = session.is_archive_download();
                 if let Some(estimate) = estimate {
                     this.estimate = Some(estimate);
+                    this.clear_workspace_review();
                     if !session.can_download() {
                         this.resume_workspace = None;
                     }
                 }
                 this.session = Some(session);
                 let work = this.finish(&output);
-                if matches!(work, Some(Work::Search)) {
-                    this.reset_review(cx);
-                } else {
-                    this.update_review_rows(cx);
-                }
+                let resets_review = matches!(work, Some(Work::Search));
+                let checking_workspace = matches!(work, Some(Work::CheckWorkspace(_)));
                 match (work, result) {
                     (Some(Work::Suggest), Ok(())) => this.status = "Item review ready".into(),
                     (Some(Work::Search), Ok(())) => this.status = "Candidate review ready".into(),
@@ -595,11 +610,15 @@ impl FetcherWindow {
                     (Some(Work::CheckSources), Ok(())) => {
                         this.status = "Saved source check finished".into()
                     }
-                    (Some(Work::Save), Ok(())) => this.status = "Reviewed plan saved".into(),
-                    (Some(Work::ExportCsv), Ok(())) => this.status = "Review CSV exported".into(),
-                    (Some(Work::Download { .. }), Ok(())) => {
+                    (Some(Work::Save), Ok(())) => {
+                        this.clear_workspace_review();
                         this.resume_workspace = None;
-                        this.status = "Download finished".into();
+                        this.status = "Reviewed plan saved".into();
+                    }
+                    (Some(Work::ExportCsv), Ok(())) => this.status = "Review CSV exported".into(),
+                    (Some(Work::Download { action, .. }), Ok(())) => {
+                        this.resume_workspace = None;
+                        this.status = action.finished_label().into();
                     }
                     (Some(Work::Download { folder, .. }), Err(error))
                         if error.kind() == io::ErrorKind::Interrupted =>
@@ -613,6 +632,17 @@ impl FetcherWindow {
                     }
                     (_, Err(error)) => this.error = Some(error.to_string()),
                     _ => {}
+                }
+                if let Some(review) = workspace_review {
+                    this.set_workspace_review(review, cx);
+                    if checking_workspace && this.workspace_review.is_some() {
+                        this.status = "Workspace outcomes loaded".into();
+                    }
+                }
+                if resets_review {
+                    this.reset_review(cx);
+                } else {
+                    this.update_review_rows(cx);
                 }
                 cx.notify();
             });
@@ -670,6 +700,7 @@ impl FetcherWindow {
         self.update_review_rows(cx);
         self.selected_row = None;
         self.comparison_open = false;
+        self.restart_review_row = None;
         self.table.update(cx, |table, cx| {
             table.clear_selection(cx);
             if !table.delegate().rows.is_empty() {
@@ -687,15 +718,26 @@ impl FetcherWindow {
             return;
         };
         let archive_download = session.is_archive_download();
+        let review = self.current_workspace_review(cx);
         let rows = session
             .review_rows_with_preferences(Some(&self.preferences))
             .skip(self.page * PAGE_SIZE)
             .take(PAGE_SIZE)
-            .map(Into::into)
+            .map(|row| {
+                let outcome = review
+                    .zip(row.index)
+                    .and_then(|(review, index)| review.row(index))
+                    .map(|row| row.outcome);
+                let mut entry = ReviewEntry::from(row);
+                entry.last_outcome = outcome;
+                entry
+            })
             .collect();
         self.table.update(cx, |table, cx| {
-            let columns_changed = table.delegate().archive_download != archive_download;
+            let columns_changed = table.delegate().archive_download != archive_download
+                || table.delegate().workspace_checked != review.is_some();
             table.delegate_mut().archive_download = archive_download;
+            table.delegate_mut().workspace_checked = review.is_some();
             table.delegate_mut().rows = rows;
             if columns_changed {
                 table.refresh(cx);
@@ -732,6 +774,7 @@ impl FetcherWindow {
                             .active(self.section == section)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.section = section;
+                                this.restart_review_row = None;
                                 cx.notify();
                             }))
                     }),
@@ -789,10 +832,12 @@ impl FetcherWindow {
                 self.row_count
             )
         };
-        let resume = self.resume_workspace.as_ref().filter(|folder| {
-            let value = self.workspace.read(cx).value();
-            folder.as_path() == Path::new(value.trim())
-        });
+        let workspace = input_path(&self.workspace, cx);
+        let workspace_checked = self.current_workspace_review(cx).is_some();
+        let resume = self
+            .resume_workspace
+            .as_ref()
+            .filter(|folder| Some(*folder) == workspace.as_ref());
         v_flex()
             .size_full()
             .min_h_0()
@@ -950,12 +995,20 @@ impl FetcherWindow {
                     .child(div().text_sm().child("Workspace"))
                     .child(
                         div().min_w_0().flex_1().child(
-                            Input::new(&self.workspace).aria_label("Download workspace folder"),
+                            Input::new(&self.workspace)
+                                .aria_label("Download workspace folder")
+                                .disabled(busy),
                         ),
                     )
                     .child(
+                        Button::new("check-workspace")
+                            .label("Check workspace")
+                            .disabled(busy || !can_download || workspace.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| this.check_workspace(cx))),
+                    )
+                    .child(
                         Button::new("start-download")
-                            .label(if resume.is_some() {
+                            .label(if workspace_checked || resume.is_some() {
                                 "Resume download"
                             } else {
                                 "Start download"
@@ -969,7 +1022,15 @@ impl FetcherWindow {
                             .on_click(cx.listener(|this, _, _, cx| this.start_download(cx))),
                     ),
             )
-            .when_some(resume, |view, folder| {
+            .when(workspace_checked, |view| {
+                view.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Last recorded outcomes. Downloads recheck existing files before reuse."),
+                )
+            })
+            .when_some(resume.filter(|_| !workspace_checked), |view, folder| {
                 view.child(
                     div()
                         .text_sm()
@@ -1014,11 +1075,14 @@ impl FetcherWindow {
             .selected_row
             .and_then(|index| self.table.read(cx).delegate().rows.get(index).cloned());
         let panel = v_flex()
+            .id("plan-row-details")
             .gap_1()
             .p_3()
             .border_1()
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius)
+            .max_h(px(264.))
+            .overflow_y_scroll()
             .text_sm();
         let Some(row) = selected else {
             return panel
@@ -1039,6 +1103,10 @@ impl FetcherWindow {
         if let Some(comparison) = comparison {
             return panel.child(self.render_comparison(&row, comparison, cx));
         }
+        let workspace_row = self
+            .current_workspace_review(cx)
+            .zip(row.index)
+            .and_then(|(review, index)| review.row(index));
         panel
             .child(
                 h_flex()
@@ -1060,6 +1128,9 @@ impl FetcherWindow {
                         |title, index| title.child(self.render_row_actions(index, row.skipped, cx)),
                     ),
             )
+            .when_some(workspace_row, |panel, row| {
+                panel.child(self.render_workspace_row(row, cx))
+            })
             .when(row.skipped && !archive_download, |panel| {
                 panel.child("Skipped in this plan. Restore the row to select a source.")
             })
