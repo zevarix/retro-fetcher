@@ -4,10 +4,9 @@ use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::{BytesDecl, BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
-use crate::plan::{CatalogHeader, GameSet, Hashes, Rom};
+use crate::plan::{CatalogHeader, GameSet, Hashes, MAX_PLAN_RECORDS, Rom};
 
 const MAX_XML_DEPTH: usize = 64;
-const MAX_DAT_RECORDS: usize = 500_000;
 
 #[derive(Default)]
 pub(crate) struct Dat {
@@ -16,7 +15,7 @@ pub(crate) struct Dat {
 }
 
 pub(crate) fn parse(input: &str) -> io::Result<Dat> {
-    parse_with_record_limit(input, MAX_DAT_RECORDS)
+    parse_with_record_limit(input, MAX_PLAN_RECORDS)
 }
 
 fn parse_with_record_limit(input: &str, record_limit: usize) -> io::Result<Dat> {
@@ -299,13 +298,15 @@ fn text_field(field: TextField) -> Element {
 }
 
 fn read_set(tag: &BytesStart<'_>) -> io::Result<GameSet> {
-    let [name, clone_of, rom_of] = read_attributes(tag, ["name", "cloneof", "romof"])?;
+    let [name, clone_of, rom_of, sample_of] =
+        read_attributes(tag, ["name", "cloneof", "romof", "sampleof"])?;
     let name = required_name(name, tag.name().into_inner())?;
     Ok(GameSet {
         name,
         description: None,
         clone_of,
         rom_of,
+        sample_of,
         roms: Vec::new(),
         unsupported: Vec::new(),
     })

@@ -85,6 +85,9 @@ fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
         if let Some(parent) = &set.rom_of {
             writeln!(output, "  ROM parent {parent:?}")?;
         }
+        if let Some(parent) = &set.sample_of {
+            writeln!(output, "  Needs review — inherits samples from {parent:?}")?;
+        }
         if set.roms.is_empty() {
             writeln!(output, "  Needs review — set has no explicit ROM entries")?;
         }

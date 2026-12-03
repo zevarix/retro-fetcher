@@ -1,15 +1,18 @@
 //! Portable metadata for reviewing the same set of ROMs on another installation.
 
+use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::dat;
 
 pub(crate) const PLAN_VERSION: u32 = 1;
+pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +46,7 @@ pub(crate) struct GameSet {
     pub description: Option<String>,
     pub clone_of: Option<String>,
     pub rom_of: Option<String>,
+    pub sample_of: Option<String>,
     pub roms: Vec<Rom>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsupported: Vec<String>,
@@ -74,7 +78,7 @@ pub(crate) struct Hashes {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "provider", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ProviderLocator {
     InternetArchive {
         item_id: String,
@@ -109,7 +113,10 @@ impl Plan {
     }
 
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        let plan: Self = serde_json::from_slice(&read_metadata(path)?)
+        let input = read_metadata(path)?;
+        // Check the cumulative record budget before allocating sets and ROMs.
+        let plan: Self = serde_json::from_slice::<PlanRecordCheck>(&input)
+            .and_then(|_| serde_json::from_slice(&input))
             .map_err(|error| invalid_data(format!("Invalid plan JSON. {error}")))?;
         plan.validate()?;
         Ok(plan)
@@ -183,6 +190,62 @@ impl<W: Write> Write for MetadataWriter<W> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.output.flush()
+    }
+}
+
+#[derive(Deserialize)]
+struct PlanRecordCheck {
+    #[serde(rename = "sets", deserialize_with = "count_sets")]
+    _records: usize,
+}
+
+#[derive(Deserialize)]
+struct SetRecordCount {
+    #[serde(deserialize_with = "count_rows")]
+    roms: usize,
+    #[serde(default, deserialize_with = "count_rows")]
+    unsupported: usize,
+}
+
+fn count_sets<'de, D: Deserializer<'de>>(input: D) -> Result<usize, D::Error> {
+    input.deserialize_seq(RecordCounter {
+        limit: MAX_PLAN_RECORDS,
+        count: count_set_records,
+    })
+}
+
+fn count_rows<'de, D: Deserializer<'de>>(input: D) -> Result<usize, D::Error> {
+    input.deserialize_seq(RecordCounter {
+        limit: MAX_PLAN_RECORDS,
+        count: |_: IgnoredAny| 1,
+    })
+}
+
+fn count_set_records(set: SetRecordCount) -> usize {
+    // A set uses one record plus its ROM and unsupported component records.
+    1 + set.roms + set.unsupported
+}
+
+struct RecordCounter<T> {
+    limit: usize,
+    count: fn(T) -> usize,
+}
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for RecordCounter<T> {
+    type Value = usize;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an array of plan records")
+    }
+
+    fn visit_seq<S: SeqAccess<'de>>(self, mut sequence: S) -> Result<Self::Value, S::Error> {
+        let mut remaining = self.limit;
+        while let Some(record) = sequence.next_element()? {
+            remaining = remaining.checked_sub((self.count)(record)).ok_or_else(|| {
+                S::Error::custom(format!("Plan record limit of {} exceeded", self.limit))
+            })?;
+        }
+        Ok(self.limit - remaining)
     }
 }
 
@@ -341,6 +404,12 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("plan.json");
         plan.save(&path)?;
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path)?).map_err(io::Error::other)?;
+        assert_eq!(
+            json["sets"][0]["roms"][0]["source"]["internet_archive"]["file_path"],
+            "folder name/package.zip"
+        );
         let restored = Plan::open(&path)?;
 
         assert_eq!(restored, plan);
@@ -402,6 +471,45 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("bad.bin"));
         assert!(error.to_string().contains("32 hexadecimal digits"));
+    }
+
+    #[test]
+    fn sample_parent_survives_plan_round_trip_and_needs_review() -> io::Result<()> {
+        let dat = br#"<datafile><game name="Example" sampleof="Shared"><rom name="example.bin"/></game></datafile>"#;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("plan.json");
+        Plan::from_dat(dat)?.save(&path)?;
+        let restored = Plan::open(&path)?;
+        assert_eq!(restored.sets[0].sample_of.as_deref(), Some("Shared"));
+
+        let mut output = Vec::new();
+        crate::preview(&restored, &mut output)?;
+        let output = String::from_utf8_lossy(&output);
+        assert!(output.contains("Needs review — inherits samples from \"Shared\""));
+        assert!(output.contains("Source unresolved"));
+        Ok(())
+    }
+
+    #[test]
+    fn json_set_budget_counts_sets_roms_and_unsupported_rows() -> io::Result<()> {
+        let dat = br#"<datafile><game name="Example"><rom name="example.bin"/><sample name="example.wav"/></game></datafile>"#;
+        let plan = Plan::from_dat(dat)?;
+        let json = serde_json::to_vec(&plan.sets).map_err(io::Error::other)?;
+        let read_sets = |limit| {
+            serde_json::Deserializer::from_slice(&json).deserialize_seq(RecordCounter {
+                limit,
+                count: count_set_records,
+            })
+        };
+
+        let error = read_sets(2).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Plan record limit of 2 exceeded")
+        );
+        assert_eq!(read_sets(3).map_err(io::Error::other)?, 3);
+        Ok(())
     }
 
     #[test]
