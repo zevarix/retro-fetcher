@@ -339,6 +339,7 @@ impl<'a> ReviewRow<'a> {
             }
             None | Some(SearchNote::SavedSourceCheck(Err(_))) => (None, None, None),
         };
+        let intrinsic_review = rom.review_reason();
         Self {
             index: Some(index),
             skipped: rom.skipped,
@@ -352,14 +353,14 @@ impl<'a> ReviewRow<'a> {
             md5: rom.hashes.md5.as_deref(),
             sha1: rom.hashes.sha1.as_deref(),
             sha256: rom.hashes.sha256.as_deref(),
-            review_reason: rom.review_reason().or(listing_review).or(source_issue),
+            review_reason: intrinsic_review.or(listing_review).or(source_issue),
             source_review,
             evidence: rom
                 .evidence
                 .map(crate::discovery::Evidence::label)
                 .or(evidence),
             ambiguity,
-            warning: false,
+            warning: !rom.skipped && intrinsic_review.is_some(),
         }
     }
 

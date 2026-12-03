@@ -63,3 +63,40 @@ fn selected_skipped_and_unresolved_rows_survive_on_another_installation() -> io:
     assert!(report.contains("\"'=Skipped.bin\""));
     Ok(())
 }
+
+#[test]
+fn csv_distinguishes_unverified_dat_rows_from_rows_that_need_a_source() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dat = root.path().join("example.dat");
+    let plan = root.path().join("example.json");
+    let csv = root.path().join("example.csv");
+    fs::write(
+        &dat,
+        r#"<datafile><game name="Example">
+            <rom name="nodump.bin" size="4" md5="098f6bcd4621d373cade4e832627b4f6" status="nodump"/>
+            <rom name="unselected.bin" size="4" md5="098f6bcd4621d373cade4e832627b4f6"/>
+        </game></datafile>"#,
+    )?;
+    let saved = run(&[Path::new("plan"), &dat, &plan], &[])?;
+    assert!(
+        saved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    let exported = run(&[Path::new("export-csv"), &plan, &csv], &[])?;
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let report = fs::read_to_string(csv)?;
+    assert!(
+        report.contains("\"nodump.bin\",\"4\",\"needs_review\""),
+        "{report}"
+    );
+    assert!(
+        report.contains("\"unselected.bin\",\"4\",\"unresolved\""),
+        "{report}"
+    );
+    Ok(())
+}

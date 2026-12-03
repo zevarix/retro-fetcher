@@ -290,8 +290,7 @@ mod tests {
         session.export_csv(&report)?;
         let text = std::fs::read_to_string(report)?;
         assert!(text.contains("\"ambiguous\""));
-        assert!(text.contains("2 equally ranked candidates in"));
-        assert!(text.contains("item"));
+        assert!(text.contains("2 equally ranked candidates in \"\"item\"\""));
         Ok(())
     }
 }
