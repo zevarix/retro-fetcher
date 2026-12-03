@@ -661,12 +661,12 @@ impl FetcherWindow {
         let page_end = (page_start + PAGE_SIZE).min(self.row_count);
         let row_summary = if self.row_count == 0 {
             if has_plan {
-                "No ROM rows in this file".into()
+                "No review rows in this file".into()
             } else {
                 "Open a DAT, FixDAT, or saved plan to begin.".into()
             }
         } else {
-            format!("{}–{} of {} ROMs", page_start + 1, page_end, self.row_count)
+            format!("{}–{} of {} rows", page_start + 1, page_end, self.row_count)
         };
         let resume = self.resume_workspace.as_ref().filter(|folder| {
             let value = self.workspace.read(cx).value();

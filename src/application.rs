@@ -19,7 +19,7 @@ pub struct Session {
     plan: Plan,
     fingerprint: Option<String>,
     saved_sources: Vec<bool>,
-    evidence: Vec<&'static str>,
+    evidence: Vec<(&'static str, bool)>,
 }
 
 impl Session {
@@ -81,7 +81,7 @@ impl Session {
             preferences.enabled,
             &preferences.items,
             true,
-            &mut |label| evidence.push(label),
+            &mut |label, needs_review| evidence.push((label, needs_review)),
             output,
         )
     }
@@ -155,7 +155,7 @@ pub struct ReviewRow<'a> {
 }
 
 impl<'a> ReviewRow<'a> {
-    fn from_rom(set: &'a str, rom: &'a Rom, evidence: Option<&'a str>) -> Self {
+    fn from_rom(set: &'a str, rom: &'a Rom, note: Option<(&'a str, bool)>) -> Self {
         let (item_id, file_path, source_review) = match &rom.source {
             Some(ProviderLocator::InternetArchive {
                 item_id,
@@ -170,6 +170,11 @@ impl<'a> ReviewRow<'a> {
             ),
             None => (None, None, Some("No source selected")),
         };
+        let (evidence, listing_review) = match note {
+            Some((reason, true)) => (None, Some(reason)),
+            Some((evidence, false)) => (Some(evidence), None),
+            None => (None, None),
+        };
         Self {
             set,
             rom: &rom.name,
@@ -179,7 +184,7 @@ impl<'a> ReviewRow<'a> {
             md5: rom.hashes.md5.as_deref(),
             sha1: rom.hashes.sha1.as_deref(),
             sha256: rom.hashes.sha256.as_deref(),
-            review_reason: rom.review_reason().or(source_review),
+            review_reason: rom.review_reason().or(listing_review).or(source_review),
             evidence,
             warning: false,
         }

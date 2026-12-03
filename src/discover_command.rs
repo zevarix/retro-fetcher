@@ -43,7 +43,7 @@ pub(crate) fn run(
         preferences.enabled,
         &preferences.items,
         save_to.is_some(),
-        &mut |_| {},
+        &mut |_, _| {},
         output,
     );
     review.map_err(|error| {
@@ -66,7 +66,7 @@ pub(crate) fn search(
     enabled: bool,
     items: &[String],
     save_candidates: bool,
-    record: &mut impl FnMut(&'static str),
+    record: &mut impl FnMut(&'static str, bool),
     output: &mut impl Write,
 ) -> io::Result<()> {
     validate_settings(items)?;
@@ -149,7 +149,7 @@ fn review_candidates(
     preferences: &SourcePreferences,
     listings: &[ItemListing],
     save_candidates: bool,
-    record: &mut impl FnMut(&'static str),
+    record: &mut impl FnMut(&'static str, bool),
     output: &mut impl Write,
 ) -> io::Result<()> {
     let mut matches = CatalogMatches::new(listings);
@@ -177,11 +177,10 @@ fn review_candidates(
                 )?;
                 let source_issue = selected_source_issue(source, preferences, &listed_files);
                 let rom_issue = rom.review_reason();
-                record(
-                    source_issue
-                        .or(rom_issue)
-                        .unwrap_or("Saved source retained"),
-                );
+                match source_issue.or(rom_issue) {
+                    Some(reason) => record(reason, true),
+                    None => record("Saved source retained", false),
+                }
                 if source_issue.is_some() || rom_issue.is_some() {
                     counts.needs_review += 1;
                 }
@@ -192,7 +191,7 @@ fn review_candidates(
             }
             if let Some(reason) = rom.review_reason() {
                 counts.needs_review += 1;
-                record(reason);
+                record(reason, true);
                 writeln!(output, "    Source unresolved. Needs review — {reason}")?;
                 continue;
             }
@@ -204,7 +203,7 @@ fn review_candidates(
                 } => {
                     charge_candidate_bytes(&mut candidate_bytes_left, item_id, file)?;
                     counts.proposed += 1;
-                    record(evidence.label());
+                    record(evidence.label(), false);
                     writeln!(
                         output,
                         "    Candidate {} — Internet Archive item {item_id:?}, file {:?}",
@@ -227,7 +226,7 @@ fn review_candidates(
                     examples,
                 } => {
                     counts.needs_review += 1;
-                    record("Multiple equally ranked candidates need review");
+                    record("Multiple equally ranked candidates need review", true);
                     writeln!(
                         output,
                         "    Source unresolved. {total} equally ranked candidates for {} in item {item_id:?}",
@@ -240,7 +239,7 @@ fn review_candidates(
                 }
                 Match::Unresolved => {
                     counts.unresolved += 1;
-                    record("No compatible source in the selected items");
+                    record("No compatible source in the selected items", true);
                     writeln!(output, "    Source unresolved")?;
                 }
             }
