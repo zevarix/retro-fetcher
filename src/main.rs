@@ -1,4 +1,7 @@
 mod dat;
+mod discover_command;
+mod discovery;
+mod internet_archive;
 mod plan;
 
 use std::ffi::OsString;
@@ -10,12 +13,14 @@ use plan::{PLAN_VERSION, Plan, ProviderLocator};
 
 const APP_VERSION: &str = concat!("Retro Fetcher ", env!("CARGO_PKG_VERSION"));
 const HELP: &str = "\
-Read a DAT or FixDAT and review a portable download plan.
+Read a DAT or FixDAT, find candidates, and review a portable download plan.
 
 Usage:
   retro-fetcher preview-dat <dat>
   retro-fetcher plan <dat> <new-plan.json>
   retro-fetcher preview <plan.json>
+  retro-fetcher discover --dat <dat> --sources <sources.json> [--save <new-plan.json>]
+  retro-fetcher discover --plan <plan.json> --sources <sources.json> [--save <new-plan.json>]
   retro-fetcher --version";
 
 fn main() -> ExitCode {
@@ -54,11 +59,35 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
             let plan = Plan::open(path).map_err(|error| path_error("read plan", path, error))?;
             preview(&plan, output)
         }
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Choose a command and supply its file paths. Use --help for usage.",
-        )),
+        [command, kind, input, sources_flag, sources, save @ ..]
+            if command == "discover" && sources_flag == "--sources" =>
+        {
+            let path = Path::new(input);
+            let plan = match kind.to_str() {
+                Some("--dat") => {
+                    Plan::open_dat(path).map_err(|error| path_error("read DAT", path, error))?
+                }
+                Some("--plan") => {
+                    Plan::open(path).map_err(|error| path_error("read plan", path, error))?
+                }
+                _ => return Err(invalid_usage()),
+            };
+            let save_to = match save {
+                [] => None,
+                [flag, file] if flag == "--save" => Some(Path::new(file)),
+                _ => return Err(invalid_usage()),
+            };
+            discover_command::run(plan, Path::new(sources), save_to, output)
+        }
+        _ => Err(invalid_usage()),
     }
+}
+
+fn invalid_usage() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "Choose a command and supply its file paths. Use --help for usage.",
+    )
 }
 
 fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {

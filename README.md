@@ -2,7 +2,7 @@
 
 Retro Fetcher is a free, open-source Rust app for finding, downloading, and verifying missing files in retro game collections. It will take a DAT or FixDAT through one reviewable download queue and can share that queue as a portable plan.
 
-Retro Distro users will be able to open a FixDAT export in Retro Fetcher and bring the verified files back for import. Internet Archive is the first planned built-in provider.
+Retro Fetcher opens Retro Distro FixDAT exports and finds candidate files in selected Internet Archive items. The download and verification workflow will prepare files for import back into Retro Distro.
 
 ## Development
 
@@ -15,5 +15,28 @@ cargo run --locked -- preview plan.json
 ```
 
 A plan records the input catalog fingerprint, expected files, and their metadata. Preview shows unresolved sources and entries that need review. Save each plan to a new filename. DAT and plan files can be up to 64 MiB and contain up to 500,000 set and component records in total.
+
+## Find candidates
+
+Create a `sources.json` file listing the Internet Archive items to search, in priority order.
+
+```json
+{
+  "internet_archive": {
+    "enabled": true,
+    "items": ["240p_Test_Suite_v1.07_by_Artemio_Ua_PD"]
+  }
+}
+```
+
+```sh
+cargo run --locked -- discover --dat collection.dat --sources sources.json
+cargo run --locked -- discover --plan plan.json --sources sources.json --save candidates.json
+cargo run --locked -- preview candidates.json
+```
+
+Discovery reads file listings and reports the evidence for each candidate. It searches the first item with a usable match and leaves equally ranked matches unresolved. Saved plans retain the exact item and file for each selected candidate. Existing selections stay in place and are flagged for review if their source is disabled, outside the search scopes, or unavailable. The files still need byte verification.
+
+Discovery supports up to 16 items and 100,000 listed files in one search. Split large catalogs or choose fewer items if candidate matching exceeds its working limits.
 
 See the [design](docs/superpowers/specs/2026-12-02-retro-fetcher-design.md) for the download workflow and [Contributing](CONTRIBUTING.md) for the development checks.
