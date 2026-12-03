@@ -1,11 +1,13 @@
+use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::Path;
 
 use crate::discovery::{CatalogMatches, ListedCandidate, ListedScope, Match};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
+use crate::minerva::{self, BatchSearch};
 use crate::plan::{Plan, ProviderLocator, Rom};
-use crate::sources::{DiscoveryCapability, SourcePreferences, SourceReview, SourceScope};
+use crate::sources::{DiscoveryRoute, SourceId, SourcePreferences, SourceReview};
 use crate::{path_error, safe_diagnostic};
 
 pub(crate) const MAX_LISTED_FILES: usize = 100_000;
@@ -25,6 +27,13 @@ pub(crate) enum SearchNote {
     Review(&'static str),
     SavedSourceCheck(Result<(), SourceReview>),
     Ambiguous(Box<ItemAmbiguity>),
+    Minerva(Box<MinervaListing>),
+}
+
+pub(crate) struct MinervaListing {
+    pub(crate) source: SourceId,
+    pub(crate) scope: String,
+    pub(crate) candidates: Vec<minerva::Candidate>,
 }
 
 pub(crate) fn run(
@@ -146,12 +155,51 @@ pub(crate) fn search_with_providers(
     >,
 ) -> io::Result<()> {
     let loaded = load_listings(preferences, providers, output)?;
+    let mut catalog = BatchSearch::new();
+    review_loaded(
+        plan,
+        preferences,
+        &loaded,
+        save_candidates,
+        record,
+        output,
+        |rom, set, scope| catalog.search(rom, set, scope),
+    )
+}
+
+fn review_loaded(
+    plan: &mut Plan,
+    preferences: &SourcePreferences,
+    loaded: &LoadedListings,
+    save_candidates: bool,
+    record: &mut impl FnMut(SearchNote),
+    output: &mut impl Write,
+    search_minerva: impl FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
+) -> io::Result<()> {
     if save_candidates {
         plan.upgrade();
     }
-    review_candidates(plan, preferences, &loaded, save_candidates, record, output)?;
+    let mut minerva = MinervaPass {
+        search: search_minerva,
+        failed: HashSet::new(),
+        reachable: false,
+        exceeded: false,
+        rate_limited: false,
+    };
+    review_candidates(
+        plan,
+        preferences,
+        loaded,
+        save_candidates,
+        record,
+        output,
+        &mut minerva,
+    )?;
     output.flush()?;
-    if !loaded.unavailable.is_empty() && loaded.listings.is_empty() {
+    if loaded.listings.is_empty()
+        && !minerva.reachable
+        && (!loaded.unavailable.is_empty() || !minerva.failed.is_empty())
+    {
         return Err(invalid_data(
             "No selected source scope could be read. Retry or choose another public source scope.",
         ));
@@ -163,6 +211,12 @@ pub(crate) fn search_with_providers(
 pub(crate) struct LoadedListings {
     pub(crate) listings: Vec<ListedScope>,
     unavailable: Vec<(UnavailableScope, io::Error)>,
+    order: Vec<MatchRoute>,
+}
+
+enum MatchRoute {
+    Listing,
+    Minerva(SourceId, String),
 }
 
 enum UnavailableScope {
@@ -181,12 +235,9 @@ pub(crate) fn load_listings(
     let mut loaded = LoadedListings::default();
     let mut files_left = MAX_LISTED_FILES;
     // Preserve source priority, then scope priority within the source.
-    for (capability, scope) in preferences.discovery_routes() {
-        match (capability, scope) {
-            (
-                DiscoveryCapability::InternetArchiveItems,
-                SourceScope::InternetArchiveItems(items),
-            ) => {
+    for route in preferences.discovery_routes() {
+        match route {
+            DiscoveryRoute::InternetArchive(items) => {
                 for (index, item) in items.iter().enumerate() {
                     writeln!(
                         output,
@@ -198,7 +249,7 @@ pub(crate) fn load_listings(
                     match (providers.list_item)(item) {
                         Ok(listing) => {
                             charge_listed_files(&mut files_left, listing.files.len())?;
-                            loaded.listings.push(ListedScope::InternetArchive(listing));
+                            loaded.push_listing(ListedScope::InternetArchive(listing));
                         }
                         Err(error) => loaded
                             .unavailable
@@ -206,7 +257,7 @@ pub(crate) fn load_listings(
                     }
                 }
             }
-            (DiscoveryCapability::GithubReleases, SourceScope::GithubReleases(releases)) => {
+            DiscoveryRoute::GithubReleases(releases) => {
                 let mut rate_limited = false;
                 for (index, release) in releases.iter().enumerate() {
                     if rate_limited {
@@ -230,7 +281,7 @@ pub(crate) fn load_listings(
                     match (providers.list_release)(release) {
                         Ok(listing) => {
                             charge_listed_files(&mut files_left, listing.assets.len())?;
-                            loaded.listings.push(ListedScope::GithubRelease(listing));
+                            loaded.push_listing(ListedScope::GithubRelease(listing));
                         }
                         Err(error) => {
                             rate_limited = error.kind() == io::ErrorKind::WouldBlock;
@@ -241,14 +292,14 @@ pub(crate) fn load_listings(
                     }
                 }
             }
-            _ => {
-                return Err(invalid_data(
-                    "The configured scope is incompatible with the discovery provider",
-                ));
+            DiscoveryRoute::Minerva(source, scope) => {
+                loaded
+                    .order
+                    .push(MatchRoute::Minerva(source, scope.to_owned()));
             }
         }
     }
-    if loaded.listings.is_empty() && loaded.unavailable.is_empty() {
+    if loaded.order.is_empty() && loaded.unavailable.is_empty() {
         writeln!(
             output,
             "Enable a discovery source and choose its scopes to find candidates."
@@ -267,6 +318,11 @@ fn charge_listed_files(remaining: &mut usize, files: usize) -> io::Result<()> {
 }
 
 impl LoadedListings {
+    fn push_listing(&mut self, listing: ListedScope) {
+        self.listings.push(listing);
+        self.order.push(MatchRoute::Listing);
+    }
+
     pub(crate) fn write_unavailable(&self, output: &mut impl Write) -> io::Result<()> {
         for (scope, error) in &self.unavailable {
             let diagnostic = safe_diagnostic(&error.to_string());
@@ -288,9 +344,100 @@ impl LoadedListings {
 #[derive(Default)]
 struct ReviewCounts {
     proposed: usize,
+    torrent_review: usize,
     retained: usize,
     unresolved: usize,
     needs_review: usize,
+}
+
+struct MinervaPass<F> {
+    search: F,
+    failed: HashSet<SourceId>,
+    reachable: bool,
+    exceeded: bool,
+    rate_limited: bool,
+}
+
+enum BatchMatch<'a> {
+    Listed(Match<'a>),
+    Minerva(SourceId, &'a str, minerva::SearchResults),
+}
+
+impl<F> MinervaPass<F>
+where
+    F: FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
+{
+    fn find<'a>(
+        &mut self,
+        order: &'a [MatchRoute],
+        matches: &mut CatalogMatches<'a>,
+        set: &str,
+        rom: &Rom,
+        output: &mut impl Write,
+    ) -> io::Result<BatchMatch<'a>> {
+        let mut listings = matches.find_each(set, rom);
+        let mut review = None;
+        for route in order {
+            match route {
+                MatchRoute::Listing => {
+                    match listings.next().expect("each listing route has an index")? {
+                        Match::Unresolved => {}
+                        Match::Review(reason) => {
+                            review.get_or_insert(reason);
+                        }
+                        matched => return Ok(BatchMatch::Listed(matched)),
+                    }
+                }
+                MatchRoute::Minerva(source, scope) if !self.rate_limited => {
+                    match (self.search)(&rom.name, set, scope) {
+                        Ok(Some(results)) => {
+                            self.reachable = true;
+                            if results.truncated {
+                                writeln!(
+                                    output,
+                                    "    {} has more catalog results",
+                                    source.definition().name
+                                )?;
+                            }
+                            if !results.candidates.is_empty() {
+                                return Ok(BatchMatch::Minerva(*source, scope, results));
+                            }
+                        }
+                        Ok(None) => {
+                            if !self.exceeded {
+                                writeln!(
+                                    output,
+                                    "    MiNERVA batch search reached its request, time, or comparison limit."
+                                )?;
+                                self.exceeded = true;
+                            }
+                            review.get_or_insert(
+                                "MiNERVA search limit reached. Search this row individually.",
+                            );
+                        }
+                        Err(error) => {
+                            self.rate_limited = error.kind() == io::ErrorKind::WouldBlock;
+                            if self.failed.insert(*source) {
+                                writeln!(
+                                    output,
+                                    "    {} search failed — {}",
+                                    source.definition().name,
+                                    safe_diagnostic(&error.to_string()),
+                                )?;
+                            }
+                            review.get_or_insert("A MiNERVA scope could not be checked.");
+                        }
+                    }
+                }
+                MatchRoute::Minerva(..) => {
+                    review.get_or_insert("MiNERVA rate limited the batch. Retry later.");
+                }
+            }
+        }
+        Ok(BatchMatch::Listed(
+            review.map_or(Match::Unresolved, Match::Review),
+        ))
+    }
 }
 
 fn review_candidates(
@@ -300,6 +447,9 @@ fn review_candidates(
     save_candidates: bool,
     record: &mut impl FnMut(SearchNote),
     output: &mut impl Write,
+    minerva: &mut MinervaPass<
+        impl FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
+    >,
 ) -> io::Result<()> {
     let mut matches = CatalogMatches::new(&loaded.listings);
     let mut counts = ReviewCounts::default();
@@ -355,7 +505,39 @@ fn review_candidates(
                 writeln!(output, "    Source unresolved. Needs review — {reason}")?;
                 continue;
             }
-            match matches.find(&set.name, rom)? {
+            let found = match minerva.find(&loaded.order, &mut matches, &set.name, rom, output)? {
+                BatchMatch::Listed(found) => found,
+                BatchMatch::Minerva(source, scope, results) => {
+                    let candidates = results.candidates;
+                    let bytes = scope.len()
+                        + candidates
+                            .iter()
+                            .map(|candidate| {
+                                std::mem::size_of::<minerva::Candidate>()
+                                    + candidate.path.len()
+                                    + candidate.info_hash.len()
+                            })
+                            .sum::<usize>();
+                    charge_candidate_budget(&mut candidate_bytes_left, bytes)?;
+                    counts.torrent_review += 1;
+                    writeln!(
+                        output,
+                        "    {} {} candidate(s) in scope {scope:?}. Choose a file before contacting peers.",
+                        candidates.len(),
+                        source.definition().name,
+                    )?;
+                    for candidate in &candidates {
+                        writeln!(output, "      {} {:?}", candidate.key(), candidate.path)?;
+                    }
+                    record(SearchNote::Minerva(Box::new(MinervaListing {
+                        source,
+                        scope: scope.to_owned(),
+                        candidates,
+                    })));
+                    continue;
+                }
+            };
+            match found {
                 Match::Candidate { file, evidence } => {
                     let scope = file.scope_label();
                     charge_candidate_bytes(&mut candidate_bytes_left, &scope, file)?;
@@ -430,7 +612,15 @@ fn review_candidates(
         output,
         "\nChecked {checked}/{total} ROM rows. {} new candidates, {} retained selections, {} unresolved without candidates, {} rows need review",
         counts.proposed, counts.retained, counts.unresolved, counts.needs_review
-    )
+    )?;
+    if counts.torrent_review != 0 {
+        writeln!(
+            output,
+            "{} rows have MiNERVA candidates awaiting review. Open the row's results or use plan-minerva to choose a file.",
+            counts.torrent_review,
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn charge_candidate_bytes(
@@ -440,6 +630,10 @@ pub(crate) fn charge_candidate_bytes(
 ) -> io::Result<()> {
     // The same locator can be proposed for many ROMs, even within one set.
     let bytes = scope.len() + file.file_path().len() + file.digest().map_or(0, str::len);
+    charge_candidate_budget(remaining, bytes)
+}
+
+fn charge_candidate_budget(remaining: &mut usize, bytes: usize) -> io::Result<()> {
     *remaining = remaining.checked_sub(bytes).ok_or_else(|| {
         invalid_data(
             "Candidate locators exceed 16 MiB. Choose fewer source scopes or split the DAT.",
@@ -486,6 +680,105 @@ mod tests {
     use crate::github_releases::GithubReleaseAsset;
     use crate::internet_archive::ListedFile;
     use crate::sources::SourceId;
+
+    #[test]
+    fn batch_minerva_respects_mixed_priority_and_never_saves_unreviewed_torrents() -> io::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let dat = root.path().join("sample.dat");
+        fs::write(
+            &dat,
+            r#"<datafile><game name="Sample">
+            <rom name="first.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/>
+            <rom name="second.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/>
+            </game></datafile>"#,
+        )?;
+        let mut preferences =
+            SourcePreferences::from_internet_archive_items(true, vec!["archive-item".into()])?;
+        assert!(preferences.set_enabled(SourceId::MinervaTosec, true));
+        assert!(preferences.move_source(SourceId::MinervaTosec, SourceId::InternetArchiveItems));
+        let load = |preferences: &SourcePreferences| {
+            load_listings(
+                preferences,
+                DiscoveryProviders {
+                    list_item: |item: &str| {
+                        Ok(ItemListing {
+                            item_id: item.into(),
+                            files: ["first.bin", "second.bin"]
+                                .into_iter()
+                                .map(|name| ListedFile {
+                                    path: name.into(),
+                                    size: Some(3),
+                                    md5: None,
+                                    sha1: None,
+                                    crc32: None,
+                                })
+                                .collect(),
+                        })
+                    },
+                    list_release: unexpected_release,
+                },
+                &mut io::sink(),
+            )
+        };
+        let mut plan = Plan::open_dat(&dat)?;
+        let mut requested = Vec::new();
+        let mut notes = Vec::new();
+        let mut output = Vec::new();
+        review_loaded(
+            &mut plan,
+            &preferences,
+            &load(&preferences)?,
+            true,
+            &mut |note| notes.push(note),
+            &mut output,
+            |rom, set, scope| {
+                assert_eq!((set, scope), ("Sample", "tosec"));
+                requested.push(rom.to_owned());
+                if rom == "second.bin" {
+                    return Ok(None);
+                }
+                Ok(Some(minerva::SearchResults {
+                    candidates: vec![minerva::Candidate {
+                        path: "./TOSEC/Demo/first.zip".into(),
+                        info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+                        file_index: 8,
+                        id: 11,
+                    }],
+                    truncated: false,
+                }))
+            },
+        )?;
+        assert_eq!(requested, ["first.bin", "second.bin"]);
+        assert!(matches!(&notes[0], SearchNote::Minerva(listing)
+            if listing.candidates[0].file_index == 8 && listing.scope == "tosec"));
+        assert!(matches!(notes[1], SearchNote::Candidate(_)));
+        assert!(plan.sets()[0].roms[0].source.is_none());
+        assert!(matches!(
+            plan.sets()[0].roms[1].source,
+            Some(ProviderLocator::InternetArchive { .. })
+        ));
+        let portable = root.path().join("review.json");
+        plan.save(&portable)?;
+        assert!(Plan::open(&portable)?.sets()[0].roms[0].source.is_none());
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("11:0123456789abcdef0123456789abcdef01234567:8"));
+        assert!(output.contains("request, time, or comparison limit"));
+
+        assert!(preferences.move_source(SourceId::InternetArchiveItems, SourceId::MinervaTosec));
+        let mut plan = Plan::open_dat(&dat)?;
+        review_loaded(
+            &mut plan,
+            &preferences,
+            &load(&preferences)?,
+            true,
+            &mut |_| {},
+            &mut io::sink(),
+            |_, _, _| panic!("The higher priority archive has exact candidates for both rows"),
+        )?;
+        assert!(plan.sets()[0].roms.iter().all(|rom| rom.source.is_some()));
+        Ok(())
+    }
 
     #[test]
     fn github_rate_limit_skips_later_releases_and_keeps_archive_available() -> io::Result<()> {
@@ -727,13 +1020,14 @@ mod tests {
             assert!(plan.sets()[0].roms.iter().all(|rom| rom.source.is_none()));
             let mut notes = Vec::new();
             output.clear();
-            review_candidates(
+            review_loaded(
                 &mut plan,
                 &preferences,
                 &loaded,
                 true,
                 &mut |note| notes.push(note),
                 &mut output,
+                |_, _, _| panic!("No MiNERVA scope was enabled"),
             )?;
             assert_eq!(count, if tag == "Full" { 130 } else { 3 });
             assert_eq!(notes.len(), count);

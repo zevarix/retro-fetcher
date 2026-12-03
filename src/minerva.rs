@@ -1,9 +1,10 @@
 //! Read-only candidate discovery through the MiNERVA catalog.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fmt;
 use std::io::{self, ErrorKind, Read};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::de::{self, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -16,6 +17,10 @@ const SEARCH_URL: &str = "https://minerva-archive.org/v1/api/rom/search";
 const MAX_QUERY_BYTES: usize = 1024;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const PAGE_SIZE: usize = 100;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_BATCH_REQUESTS: usize = 32;
+const MAX_BATCH_ROW_CHECKS: usize = 500_000;
 
 #[derive(Debug)]
 pub(crate) struct SearchResults {
@@ -53,28 +58,97 @@ pub(crate) fn search(rom_name: &str, set_name: &str, scope: &str) -> io::Result<
     let scope = Scope::parse(scope)?;
     let names = SearchNames::new(rom_name, set_name)?;
     let queries = names.queries()?;
+    let agent = search_agent();
+    let mut matches = SearchMatches::default();
+    for query in queries.into_iter().flatten() {
+        let page = search_page(&agent, &query, scope.group, REQUEST_TIMEOUT)?;
+        matches.add_page(&page, &scope, &names);
+    }
+    Ok(matches.into_results())
+}
+
+/// Reuse catalog pages for one batch across rows and directory scopes.
+pub(crate) struct BatchSearch {
+    agent: ureq::Agent,
+    deadline: Instant,
+    // One entry per attempted request, including failures, with each page limited to 100
+    // rows from at most 2 MiB of JSON. Directory and DAT row filters are applied on lookup.
+    pages: BTreeMap<(&'static str, String), io::Result<CatalogPage>>,
+    remaining_row_checks: usize,
+}
+
+impl BatchSearch {
+    pub(crate) fn new() -> Self {
+        Self {
+            agent: search_agent(),
+            deadline: Instant::now() + BATCH_TIMEOUT,
+            pages: BTreeMap::new(),
+            remaining_row_checks: MAX_BATCH_ROW_CHECKS,
+        }
+    }
+
+    /// Return `None` if a missing page could not be fetched within the batch budgets.
+    pub(crate) fn search(
+        &mut self,
+        rom_name: &str,
+        set_name: &str,
+        scope: &str,
+    ) -> io::Result<Option<SearchResults>> {
+        self.search_with(rom_name, set_name, scope, search_page)
+    }
+
+    fn search_with(
+        &mut self,
+        rom_name: &str,
+        set_name: &str,
+        scope: &str,
+        mut fetch_page: impl FnMut(&ureq::Agent, &str, &str, Duration) -> io::Result<CatalogPage>,
+    ) -> io::Result<Option<SearchResults>> {
+        if self.remaining_row_checks == 0 {
+            return Ok(None);
+        }
+        let scope = Scope::parse(scope)?;
+        let names = SearchNames::new(rom_name, set_name)?;
+        let mut matches = SearchMatches::default();
+
+        for query in names.queries()?.into_iter().flatten() {
+            let at_page_limit = self.pages.len() >= MAX_BATCH_REQUESTS;
+            let page = match self.pages.entry((scope.group, query)) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let remaining = self.deadline.saturating_duration_since(Instant::now());
+                    if at_page_limit || remaining.is_zero() {
+                        return Ok(None);
+                    }
+                    let (group, query) = entry.key();
+                    let fetched =
+                        fetch_page(&self.agent, query, group, remaining.min(REQUEST_TIMEOUT));
+                    entry.insert(fetched)
+                }
+            };
+            let page = page
+                .as_ref()
+                .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+            let Some(remaining) = self.remaining_row_checks.checked_sub(page.rows.len()) else {
+                return Ok(None);
+            };
+            self.remaining_row_checks = remaining;
+            matches.add_page(page, &scope, &names);
+        }
+
+        Ok(Some(matches.into_results()))
+    }
+}
+
+fn search_agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(5)))
-        .timeout_global(Some(Duration::from_secs(20)))
         .user_agent(concat!("retro-fetcher/", env!("CARGO_PKG_VERSION")))
         .build();
-    let agent = ureq::Agent::new_with_config(config);
-    let mut candidates = BTreeMap::new();
-    let mut truncated = false;
-
-    for query in queries.into_iter().flatten() {
-        let page = search_page(&agent, &query, scope.group)?;
-        truncated |= page.truncated;
-        collect_candidates(&mut candidates, page, &scope, &names);
-    }
-
-    Ok(SearchResults {
-        candidates: candidates.into_values().flatten().collect(),
-        truncated,
-    })
+    ureq::Agent::new_with_config(config)
 }
 
 struct Scope<'a> {
@@ -177,13 +251,21 @@ fn query_too_long() -> io::Error {
     )
 }
 
-fn search_page(agent: &ureq::Agent, query: &str, group: &str) -> io::Result<CatalogPage> {
+fn search_page(
+    agent: &ureq::Agent,
+    query: &str,
+    group: &str,
+    timeout: Duration,
+) -> io::Result<CatalogPage> {
     let mut response = agent
         .get(SEARCH_URL)
         .header("Accept", "application/json")
         .query("query", query)
         .query("offset", "0")
         .query("group", group)
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
         .call()
         .map_err(|error| {
             let kind = match error {
@@ -293,7 +375,7 @@ struct CatalogRow {
 }
 
 impl CatalogRow {
-    fn candidate(self, scope: &Scope<'_>, names: &SearchNames<'_>) -> Option<Candidate> {
+    fn candidate(&self, scope: &Scope<'_>, names: &SearchNames<'_>) -> Option<Candidate> {
         let path = self.full_path.strip_prefix("./")?;
         let (_, basename) = path.rsplit_once('/')?;
         if self.id == 0 || !scope.contains(path) || !names.matches(basename) {
@@ -307,7 +389,7 @@ impl CatalogRow {
         let (info_hash, file_index) =
             reviewed_selection(self.magnet.as_deref()?, explicit_index).ok()?;
         Some(Candidate {
-            path: self.full_path,
+            path: self.full_path.clone(),
             info_hash,
             file_index,
             id: self.id,
@@ -315,16 +397,22 @@ impl CatalogRow {
     }
 }
 
-fn collect_candidates(
-    candidates: &mut BTreeMap<u64, Option<Candidate>>,
-    page: CatalogPage,
-    scope: &Scope<'_>,
-    names: &SearchNames<'_>,
-) {
-    for row in page.rows {
-        if let Some(candidate) = row.candidate(scope, names) {
+#[derive(Default)]
+struct SearchMatches {
+    candidates: BTreeMap<u64, Option<Candidate>>,
+    truncated: bool,
+}
+
+impl SearchMatches {
+    fn add_page(&mut self, page: &CatalogPage, scope: &Scope<'_>, names: &SearchNames<'_>) {
+        self.truncated |= page.truncated;
+        for candidate in page
+            .rows
+            .iter()
+            .filter_map(|row| row.candidate(scope, names))
+        {
             // An ID can repeat across queries. Retire it when its evidence disagrees.
-            candidates
+            self.candidates
                 .entry(candidate.id)
                 .and_modify(|prior| {
                     if prior.as_ref() != Some(&candidate) {
@@ -332,6 +420,13 @@ fn collect_candidates(
                     }
                 })
                 .or_insert(Some(candidate));
+        }
+    }
+
+    fn into_results(self) -> SearchResults {
+        SearchResults {
+            candidates: self.candidates.into_values().flatten().collect(),
+            truncated: self.truncated,
         }
     }
 }
@@ -418,9 +513,9 @@ mod tests {
         ]);
         let scope = Scope::parse("path:No-Intro/System").unwrap();
         let names = SearchNames::new("Entry.bin", "Set").unwrap();
-        let mut candidates = BTreeMap::new();
-        collect_candidates(&mut candidates, page, &scope, &names);
-        let candidates: Vec<_> = candidates.into_values().flatten().collect();
+        let mut matches = SearchMatches::default();
+        matches.add_page(&page, &scope, &names);
+        let candidates = matches.into_results().candidates;
         assert_eq!(
             candidates
                 .iter()
@@ -450,12 +545,13 @@ mod tests {
         ]);
         let scope = Scope::parse("tosec").unwrap();
         let names = SearchNames::new("Entry.bin", "Set").unwrap();
-        let mut candidates = BTreeMap::new();
-        collect_candidates(&mut candidates, page, &scope, &names);
+        let mut matches = SearchMatches::default();
+        matches.add_page(&page, &scope, &names);
         assert_eq!(
-            candidates
-                .into_values()
-                .flatten()
+            matches
+                .into_results()
+                .candidates
+                .into_iter()
                 .map(|candidate| candidate.file_index)
                 .collect::<Vec<_>>(),
             [4, 5, 6]
@@ -469,27 +565,180 @@ mod tests {
         let conflict = candidate_fixture(2, path, 2);
         let scope = Scope::parse("redump").unwrap();
         let names = SearchNames::new("Entry.bin", "Set").unwrap();
-        let mut candidates = BTreeMap::new();
-        collect_candidates(
-            &mut candidates,
-            parse_page(&[keep.clone(), conflict.clone()]),
+        let mut matches = SearchMatches::default();
+        matches.add_page(
+            &parse_page(&[keep.clone(), conflict.clone()]),
             &scope,
             &names,
         );
-        collect_candidates(
-            &mut candidates,
-            parse_page(&[keep, candidate_fixture(2, path, 3), conflict]),
+        matches.add_page(
+            &parse_page(&[keep, candidate_fixture(2, path, 3), conflict]),
             &scope,
             &names,
         );
         assert_eq!(
-            candidates
-                .into_values()
-                .flatten()
+            matches
+                .into_results()
+                .candidates
+                .into_iter()
                 .map(|candidate| candidate.id)
                 .collect::<Vec<_>>(),
             [1]
         );
+    }
+
+    #[test]
+    fn batch_reuses_normalized_queries_across_rows_and_directories() {
+        let mut batch = BatchSearch::new();
+        let mut requests = Vec::new();
+        let mut fetch = |_: &ureq::Agent, query: &str, group: &str, _: Duration| {
+            requests.push((group.to_owned(), query.to_owned()));
+            if query == "different" {
+                return Ok(parse_page(&[]));
+            }
+            Ok(parse_page(&[
+                candidate_fixture(1, "./No-Intro/First/Entry.bin", 0),
+                candidate_fixture(2, "./No-Intro/Second/Entry.ZIP", 0),
+                candidate_fixture(3, "./Redump/First/Entry.bin", 0),
+            ]))
+        };
+        for (rom, scope, expected_id) in [
+            ("folder/ENTRY.bin", "path:no-intro/First", 1),
+            ("Different.bin", "path:NO-INTRO/Second", 2),
+            ("Entry.bin", "redump", 3),
+        ] {
+            let result = batch
+                .search_with(rom, "Entry", scope, &mut fetch)
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.candidates.len(), 1);
+            assert_eq!(result.candidates[0].id, expected_id);
+        }
+        assert_eq!(
+            requests
+                .iter()
+                .map(|(group, query)| (group.as_str(), query.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("No-Intro", "entry"),
+                ("No-Intro", "different"),
+                ("Redump", "entry")
+            ]
+        );
+    }
+
+    #[test]
+    fn batch_counts_attempts_and_preserves_cached_pages_after_the_limit() {
+        let mut batch = BatchSearch::new();
+        let mut requests = 0;
+        let mut fetch = |_: &ureq::Agent, query: &str, _: &str, _: Duration| {
+            requests += 1;
+            if query == "entry0" {
+                let mut page = parse_page(&[candidate_fixture(1, "./TOSEC/First/Entry0.bin", 0)]);
+                page.truncated = true;
+                Ok(page)
+            } else if query == "entry1" {
+                Err(io::Error::new(ErrorKind::WouldBlock, "catalog busy"))
+            } else {
+                Ok(parse_page(&[]))
+            }
+        };
+        for index in 0..MAX_BATCH_REQUESTS {
+            let query = format!("entry{index}");
+            let result = batch.search_with(&format!("{query}.bin"), &query, "tosec", &mut fetch);
+            if index == 1 {
+                assert_eq!(result.unwrap_err().kind(), ErrorKind::WouldBlock);
+            } else {
+                assert!(result.unwrap().is_some());
+            }
+        }
+        assert_eq!(requests, MAX_BATCH_REQUESTS);
+        let unexpected_request = |_: &ureq::Agent, _: &str, _: &str, _: Duration| {
+            panic!("exhausted batch made an HTTP request")
+        };
+
+        for (rom, set) in [("New.bin", "New"), ("Entry0.bin", "New")] {
+            let result = batch
+                .search_with(rom, set, "tosec", unexpected_request)
+                .unwrap();
+            assert!(result.is_none());
+        }
+
+        let result = batch
+            .search_with(
+                "Entry0.bin",
+                "Entry0",
+                "path:TOSEC/First",
+                unexpected_request,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.candidates[0].id, 1);
+        assert!(result.truncated);
+    }
+
+    #[test]
+    fn batch_limits_requests_to_the_remaining_time_and_keeps_cache_hits() {
+        let mut batch = BatchSearch::new();
+        let budget = Duration::from_secs(15);
+        batch.deadline = Instant::now() + budget;
+        let result = batch
+            .search_with("Entry.bin", "Entry", "tosec", |_, _, _, timeout| {
+                assert!(!timeout.is_zero() && timeout <= budget);
+                Ok(parse_page(&[candidate_fixture(
+                    1,
+                    "./TOSEC/First/Entry.bin",
+                    0,
+                )]))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.candidates[0].id, 1);
+
+        batch.deadline = Instant::now();
+        let unexpected_request = |_: &ureq::Agent, _: &str, _: &str, _: Duration| {
+            panic!("expired batch made an HTTP request")
+        };
+        let cached = batch
+            .search_with("Entry.bin", "Entry", "path:tosec/First", unexpected_request)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached.candidates[0].id, 1);
+        let missing = batch
+            .search_with("Entry.bin", "Entry", "redump", unexpected_request)
+            .unwrap();
+        assert!(missing.is_none());
+
+        batch.remaining_row_checks = 0;
+        let exhausted = batch
+            .search_with("Entry.bin", "Entry", "tosec", unexpected_request)
+            .unwrap();
+        assert!(exhausted.is_none());
+    }
+
+    #[test]
+    fn batch_reuses_transient_errors_without_retrying_the_failed_key() {
+        let mut batch = BatchSearch::new();
+        let original = batch
+            .search_with("Entry.bin", "Entry", "tosec", |_, _, _, _| {
+                Err(io::Error::new(ErrorKind::TimedOut, "catalog timed out"))
+            })
+            .unwrap_err();
+        let repeated = batch
+            .search_with("ENTRY.bin", "Entry", "path:TOSEC/First", |_, _, _, _| {
+                panic!("failed key was requested again")
+            })
+            .unwrap_err();
+        assert_eq!(repeated.kind(), ErrorKind::TimedOut);
+        assert_eq!(repeated.to_string(), original.to_string());
+
+        let unrelated = batch
+            .search_with("Entry.bin", "Entry", "redump", |_, _, _, _| {
+                Ok(parse_page(&[]))
+            })
+            .unwrap()
+            .unwrap();
+        assert!(unrelated.candidates.is_empty());
     }
 
     #[test]

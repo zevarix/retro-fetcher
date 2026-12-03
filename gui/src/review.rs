@@ -31,6 +31,7 @@ pub(crate) struct ReviewEntry {
     pub(crate) evidence: Option<SharedString>,
     pub(crate) reason: Option<SharedString>,
     pub(crate) ambiguity: Option<AmbiguityDetails>,
+    pub(crate) has_minerva_candidates: bool,
     pub(crate) source_review: Option<SourceReview>,
     pub(crate) skipped: bool,
     pub(crate) last_outcome: Option<RowOutcome>,
@@ -69,6 +70,7 @@ impl From<ReviewRow<'_>> for ReviewEntry {
                 total: ambiguity.total,
                 examples: ambiguity.examples.iter().cloned().map(Into::into).collect(),
             }),
+            has_minerva_candidates: row.has_minerva_candidates,
             source_review: row.source_review,
             skipped: row.skipped,
             last_outcome: None,
@@ -115,6 +117,8 @@ impl ReviewEntry {
                     "Skipped".into()
                 } else if self.ambiguity.is_some() {
                     "Ambiguous".into()
+                } else if self.has_minerva_candidates {
+                    "Review MiNERVA".into()
                 } else if self.warning
                     || self.source_review.is_some()
                     || (self.item_id.is_some() && self.reason.is_some())

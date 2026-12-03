@@ -65,6 +65,7 @@ pub enum SourceId {
 pub enum DiscoveryCapability {
     InternetArchiveItems,
     GithubReleases,
+    Minerva,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -268,33 +269,25 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
             "The catalog returned a service error. Hosted transfer still needs qualification.",
         ),
     ),
-    catalog_entry(
+    minerva_entry(
         SourceId::MinervaNoIntro,
-        ProviderId::Minerva,
         "MiNERVA No-Intro",
-        "Candidate search for one DAT row in No-Intro cartridge, tape, and other sets",
-        SourceAvailability::Available,
+        "No-Intro cartridge, tape, and other sets",
     ),
-    catalog_entry(
+    minerva_entry(
         SourceId::MinervaRedump,
-        ProviderId::Minerva,
         "MiNERVA Redump",
-        "Candidate search for one DAT row in Redump optical disc sets",
-        SourceAvailability::Available,
+        "Redump optical disc sets",
     ),
-    catalog_entry(
+    minerva_entry(
         SourceId::MinervaTosec,
-        ProviderId::Minerva,
         "MiNERVA TOSEC",
-        "Candidate search for one DAT row in TOSEC computer, console, and disc sets",
-        SourceAvailability::Available,
+        "TOSEC computer, console, and disc sets",
     ),
-    catalog_entry(
+    minerva_entry(
         SourceId::MinervaCustom,
-        ProviderId::Minerva,
         "MiNERVA custom directory",
-        "Candidate search for one DAT row in a chosen No-Intro, Redump, or TOSEC directory",
-        SourceAvailability::Available,
+        "A chosen directory in No-Intro, Redump, or TOSEC",
     ),
     catalog_entry(
         SourceId::Myrient,
@@ -352,6 +345,23 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         Reference("Use Retro Distro to review files you already have on disk."),
     ),
 ];
+
+const fn minerva_entry(
+    id: SourceId,
+    name: &'static str,
+    coverage: &'static str,
+) -> SourceDefinition {
+    SourceDefinition {
+        discovery: Some(DiscoveryCapability::Minerva),
+        ..catalog_entry(
+            id,
+            ProviderId::Minerva,
+            name,
+            coverage,
+            SourceAvailability::Available,
+        )
+    }
+}
 
 const fn catalog_entry(
     id: SourceId,

@@ -10,8 +10,8 @@ pub use catalog::{
     DiscoveryCapability, ProviderId, SourceAvailability, SourceDefinition, SourceId,
     TransferCapability,
 };
+pub(crate) use preferences::DiscoveryRoute;
 pub use preferences::SourcePreferences;
-pub(crate) use preferences::SourceScope;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SourceReview {

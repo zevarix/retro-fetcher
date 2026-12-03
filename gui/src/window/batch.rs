@@ -178,6 +178,15 @@ impl FetcherWindow {
         let busy = self.busy();
         let archive_download = self.is_archive_review(cx);
         let discovery_disabled = busy || skipped || !self.preferences_ready();
+        let minerva_label = if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.has_minerva_batch_candidates(row, &self.preferences))
+        {
+            "Review MiNERVA candidates"
+        } else {
+            "Find in MiNERVA"
+        };
         h_flex()
             .gap_2()
             .when(!archive_download, |actions| {
@@ -194,7 +203,7 @@ impl FetcherWindow {
                     .child(
                         Button::new("find-in-minerva")
                             .small()
-                            .label("Find in MiNERVA")
+                            .label(minerva_label)
                             .disabled(discovery_disabled)
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.find_in_minerva(row, cx)),

@@ -109,9 +109,13 @@ cargo run --locked -- download torrent-plan.json --workspace collection-download
 
 Use `--allow-peers` for the CLI run or enable **BitTorrent magnet links** in Sources before running the saved plan from the desktop. Downloads recheck the selected file in torrent metadata and verify it against the DAT before handoff. Use the same workspace to resume after Stop. The embedded engine uses DHT to find peers, with payload upload disabled. Tracker-only and v2-only torrents require a different transport.
 
-### Search MiNERVA for one DAT row
+### Search MiNERVA
 
-On the desktop, enable the MiNERVA catalogs you want in **Sources** and arrange them in search order. Save those settings to reuse them after reopening the app. Open a DAT or FixDAT, select a row in **Plan**, and click **Find in MiNERVA**. The results are catalog listings. To resolve a specific file, enable **BitTorrent magnet links** in Sources and choose **Check torrent** on that result. Review the file and save a new plan before starting its download.
+On the desktop, enable the MiNERVA catalogs you want in **Sources** and arrange them relative to your other providers. Open a DAT or FixDAT and click **Find candidates**. A MiNERVA match from the highest-priority matching scope appears as **Review MiNERVA**. Select the row and click **Review MiNERVA candidates** to see its listings. You can also select an unresolved row and click **Find in MiNERVA** for a fresh row search.
+
+Batch discovery reuses catalog responses for equivalent queries. MiNERVA limits each pass to 32 new requests within 30 seconds and 500,000 catalog row comparisons. When a lookup reaches a limit, that row can still use a lower-priority provider or be searched individually. In the CLI, `discover --sources` prints the candidate keys beside their rows. Its saved plan carries approved selections and HTTP candidate locators. MiNERVA listings stay in the active review or CLI output until you choose a file and resolve its torrent metadata.
+
+On the desktop, enable **BitTorrent magnet links** and click **Check torrent** for the file you want to resolve. Review the exact file and save a new plan before starting its download.
 
 Run a metadata-only search in `no-intro`, `redump`, `tosec`, or a directory such as `path:No-Intro/Nintendo - Game Boy`. The search sends the selected row's filename stem and, if different, the set name to MiNERVA. Review any matching paths before copying a candidate key.
 
