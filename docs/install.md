@@ -1,0 +1,57 @@
+# Install Retro Fetcher
+
+Download or receive the archive and its `.sha256` file together. Keep them in
+the same directory. Verify the archive before extracting it. `VERSION.json`
+inside the archive records the app version, exact Git revision, and executable
+checksums.
+
+## Windows 11 on x64
+
+Use the `x86_64-pc-windows-msvc` ZIP. Install or update the
+[Microsoft Visual C++ v14 Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)
+if your system needs that runtime. Desktop use requires an interactive Windows
+session with working graphics drivers.
+
+From PowerShell in the download folder, use the actual ZIP filename in place of
+`retro-fetcher-candidate.zip`.
+
+```powershell
+$archive = 'retro-fetcher-candidate.zip'
+$expected = (Get-Content -LiteralPath "$archive.sha256" -Raw).Split(' ')[0]
+if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+    throw 'Retro Fetcher archive checksum differs'
+}
+if (Test-Path -LiteralPath .\retro-fetcher-install) {
+    throw 'Choose a new installation folder'
+}
+Expand-Archive -LiteralPath $archive -DestinationPath .\retro-fetcher-install
+```
+
+Open the extracted folder and double-click `retro-fetcher-desktop.exe`. For the
+CLI, open PowerShell in the same folder and run `./retro-fetcher.exe --help`.
+
+## Linux on x86-64
+
+Use the `x86_64-unknown-linux-gnu` archive on a distribution with glibc 2.34 or
+newer and `libgcc_s.so.1`. The archive contains the CLI. Replace
+`retro-fetcher-candidate.tar.gz` with the actual filename.
+
+```sh
+archive=retro-fetcher-candidate.tar.gz
+sha256sum --check "$archive.sha256" && mkdir retro-fetcher-install && \
+  tar -xzf "$archive" -C retro-fetcher-install
+```
+
+From the extracted folder run `./retro-fetcher --help`.
+
+## Local files
+
+Extract each build into its own folder. Choose a separate, writable workspace
+per download job. Keep the reviewed plan and workspace together for Resume.
+Source preferences are stored separately in `%LOCALAPPDATA%\Retro Fetcher\sources.json`
+on Windows or `$XDG_CONFIG_HOME/retro-fetcher/sources.json` on Linux. Linux
+defaults to `~/.config/retro-fetcher/sources.json` when `XDG_CONFIG_HOME` is
+unset. `RETRO_FETCHER_SOURCE_PREFERENCES` can select a separate settings file.
+
+See the [Retro Fetcher project guide](https://github.com/zevarix/retro-fetcher#readme)
+for source selection, plan review and sharing, and the Retro Distro handoff.
