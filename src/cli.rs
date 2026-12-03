@@ -37,7 +37,7 @@ Usage:
   retro-fetcher suggest (--dat <dat> | --plan <plan.json>) [--item <item-id-or-link>]
   retro-fetcher discover (--dat <dat> | --plan <plan.json>) --item <item-id-or-link> [--item <next-item>] [--save <new-plan.json>]
   retro-fetcher discover (--dat <dat> | --plan <plan.json>) --sources <sources.json> [--save <new-plan.json>]
-  retro-fetcher workspace-status <plan.json> --workspace <folder>
+  retro-fetcher workspace-status <plan.json> --workspace <folder> [--export-csv <new-results.csv>]
   retro-fetcher download <plan.json> --workspace <folder> --approve <plan-sha256>
                          [--allow-peers] [--retry-row <row> | --restart-row <row>]
   retro-fetcher handoff <plan.json> --workspace <folder>
@@ -235,6 +235,18 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 writeln!(output)?;
             }
             Ok(())
+        }
+        [command, input, flag, workspace, export, destination]
+            if command == "workspace-status"
+                && flag == "--workspace"
+                && export == "--export-csv" =>
+        {
+            let session = Session::open_plan(Path::new(input))?;
+            let path = Path::new(destination);
+            session
+                .export_workspace_csv(Path::new(workspace), path)
+                .map_err(|error| path_error("export workspace results", path, error))?;
+            writeln!(output, "Exported workspace results to {path:?}")
         }
         [command, input, flag, workspace] if command == "handoff" && flag == "--workspace" => {
             let path = Path::new(input);

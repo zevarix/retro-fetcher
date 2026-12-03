@@ -148,6 +148,8 @@ cargo run --locked -- download reviewed.json --workspace collection-download --a
 
 Use `--restart-row 4` after a row reports that its partial needs a restart. A package checkpoint can be shared by multiple members. Completed transfers and verified outputs stay in the workspace. For an unavailable source or a checksum mismatch, compare alternatives and approve a replacement. Keep just that row in a new plan with `select … --keep 4` or skip the other rows in the desktop. Download it in a new workspace and keep the original workspace for the verified files you already have.
 
+To export the latest recorded outcome for every row after retries, add `--export-csv workspace-results.csv` to `workspace-status`. Open the CSV in a spreadsheet or try the [offline results viewer](tools/results-viewer/README.md) to group rows by provider and outcome.
+
 ## Windows desktop
 
 Build with stable Rust on the Windows MSVC toolchain and the Visual Studio desktop C++ workload.

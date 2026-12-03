@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SCRIPT_HASH' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; worker-src blob:; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Retro Fetcher Results</title>
+  <style>
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; color: #162033; background: #f2f5f9; font: 16px system-ui, sans-serif; }
+    main { display: grid; gap: 20px; max-width: 1440px; padding: 32px; margin: auto; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; }
+    h1 { margin: 0; font-size: 28px; letter-spacing: -.025em; }
+    p { margin: 6px 0 0; color: #40516d; }
+    #status-line { overflow-wrap: anywhere; }
+    #summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: 0; }
+    #summary > div { background: white; border: 1px solid #dce3ee; border-radius: 8px; padding: 14px 16px; }
+    dt, label { font-weight: 600; }
+    dd { margin: 5px 0 0; font-size: 21px; font-variant-numeric: tabular-nums; }
+    fieldset { display: flex; flex-wrap: wrap; gap: 16px; padding: 0; margin: 0; border: 0; }
+    fieldset label { display: grid; align-items: start; gap: 4px; }
+    select { font: inherit; padding: 6px 8px; border: 1px solid #aab9cf; border-radius: 4px; background: #fff; color: inherit; }
+    input { display: block; max-width: 100%; margin-top: 4px; font: inherit; }
+    perspective-viewer { display: block; min-height: 420px; height: 57vh; border: 1px solid #dce3ee; border-radius: 8px; background: white; }
+    @media (max-width: 600px) { main { padding: 16px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Retro Fetcher Results</h1>
+        <p id="status-line" role="status">Open a Retro Fetcher CSV to explore its results.</p>
+      </div>
+      <label>Results CSV <input id="file" type="file" accept=".csv,text/csv" disabled></label>
+    </header>
+    <dl id="summary" hidden aria-label="Whole report">
+      <div><dt>Components</dt><dd id="components"></dd></div>
+      <div><dt>Verified</dt><dd id="verified"></dd></div>
+      <div><dt>Expected output bytes</dt><dd id="output-bytes"></dd></div>
+      <div><dt>Listed transfer bytes</dt><dd id="transfer-bytes"></dd></div>
+    </dl>
+    <fieldset id="toolbar" aria-label="Grid controls" disabled>
+      <label>View
+        <select id="layout"><option value="grouped">By provider and outcome</option><option value="rows">Component rows</option></select>
+      </label>
+      <label>Provider <select id="provider"><option value="">All providers</option></select></label>
+      <label>Outcome <select id="status-filter"><option value="">All outcomes</option></select></label>
+    </fieldset>
+    <perspective-viewer aria-label="Report grid" hidden></perspective-viewer>
+  </main>
+  <script type="module">VIEWER_SCRIPT</script>
+</body>
+</html>
