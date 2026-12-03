@@ -85,6 +85,10 @@ pub(crate) fn fetch(
 ) -> io::Result<File> {
     file.validate()?;
     check_stopped(stopped)?;
+    #[cfg(test)]
+    if let Some(result) = tests::fetch_from_loopback_fixture(file, cache, stopped, progress) {
+        return result;
+    }
     runtime()?.block_on(fetch_member(file, cache, stopped, progress, true, &[]))
 }
 
