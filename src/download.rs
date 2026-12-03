@@ -616,6 +616,93 @@ mod tests {
     }
 
     #[test]
+    fn runs_saved_plans_for_cross_format_archive_members() -> io::Result<()> {
+        use std::io::Cursor;
+
+        use md5::Md5;
+        use sha2::{Digest, Sha256};
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        struct Case<'a> {
+            source_path: &'a str,
+            container: &'a [u8],
+            member_name: &'a str,
+            member_size: u64,
+            member_sha256: String,
+        }
+
+        let inner_seven_zip = include_bytes!("../tests/fixtures/ppmd-member.7z");
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("game.7z", SimpleFileOptions::default())?;
+        zip.write_all(inner_seven_zip)?;
+        let zip = zip.finish()?.into_inner();
+
+        for case in [
+            Case {
+                source_path: "set.zip",
+                container: &zip,
+                member_name: "game.7z",
+                member_size: inner_seven_zip.len() as u64,
+                member_sha256: hex::encode(Sha256::digest(inner_seven_zip)),
+            },
+            Case {
+                source_path: "set.7z",
+                container: include_bytes!("../tests/fixtures/zip-member.7z"),
+                member_name: "game.zip",
+                member_size: 129,
+                member_sha256: "d80a7998717247f7aec8df37aa19f6b780ea92746dd7f24d353bdb0f65652de5"
+                    .into(),
+            },
+        ] {
+            let directory = tempfile::tempdir()?;
+            let dat = directory.path().join("catalog.dat");
+            fs::write(
+                &dat,
+                format!(
+                    r#"<datafile><game name="Synthetic"><rom name="{}" size="{}" sha256="{}"/></game></datafile>"#,
+                    case.member_name, case.member_size, case.member_sha256
+                ),
+            )?;
+            let source = ProviderLocator::InternetArchive {
+                item_id: "synthetic-fixture".into(),
+                file_path: case.source_path.into(),
+                file_size: Some(case.container.len() as u64),
+                file_md5: Some(hex::encode(Md5::digest(case.container))),
+            };
+            let mut plan = Plan::open_dat(&dat)?;
+            plan.sets_mut()[0].roms[0].source = Some(source);
+            let plan_path = directory.path().join("reviewed.json");
+            plan.save(&plan_path)?;
+            let (plan, fingerprint) = Plan::open_with_fingerprint(&plan_path)?;
+            let source = plan.sets()[0].roms[0]
+                .source
+                .as_ref()
+                .expect("the reviewed plan retained the source");
+
+            let folder = directory.path().join("workspace");
+            let workspace = Workspace::open(&folder, &fingerprint)?;
+            transfer::cache_fixture(source, &workspace.cache, case.container)?;
+            drop(workspace);
+
+            run(
+                &plan,
+                &fingerprint,
+                &folder,
+                &AtomicBool::new(false),
+                &mut io::sink(),
+            )?;
+            let output = folder
+                .join("verified/000001-Synthetic")
+                .join(case.member_name);
+            assert_eq!(
+                hex::encode(Sha256::digest(fs::read(output)?)),
+                case.member_sha256
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn handoff_checks_the_current_contents_of_a_qualified_path() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let verified = DirectoryAnchor::open(directory.path())?;

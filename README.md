@@ -52,7 +52,7 @@ Choose a new workspace folder. Press Ctrl+C to stop and rerun the same command t
 
 This version handles standalone files and ZIP or 7z members up to 8 GiB. Selected transfers need a listed size and MD5 for the file or package being downloaded. Resuming a partial transfer requires a strong server ETag. Keep the reviewed plan and workspace together between runs.
 
-7z verification supports stored, LZMA, and LZMA2 members. It reports encrypted packages or members, unsupported codecs, and packages that exceed processing limits. Solid packages may require decoding earlier members to reach the requested one. This work is limited to 8 GiB per run.
+7z verification supports stored, LZMA, and LZMA2 members. It reports encrypted packages or members, unsupported codecs, and packages that exceed processing limits. Solid packages may require decoding earlier members to reach the requested one. This work is limited to 8 GiB per run. A DAT can also request an archive itself. When the listed file uses a different archive format, Retro Fetcher checks its requested member.
 
 ## Windows desktop
 

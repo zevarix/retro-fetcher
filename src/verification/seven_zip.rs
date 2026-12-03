@@ -3,7 +3,9 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sevenz_turbo::{Archive, ArchiveLimits, BlockDecoder, EncoderMethod, Error, Password};
+use sevenz_turbo::{
+    Archive, ArchiveEntry, ArchiveLimits, BlockDecoder, EncoderMethod, Error, Password,
+};
 
 use super::{
     CHUNK_BYTES, MemberNames, check_size, check_stopped, invalid_data, is_safe_member_name,
@@ -83,13 +85,7 @@ impl SevenZipMembers {
     ) -> io::Result<()> {
         let index = self.names.lookup(ArchiveFormat::SevenZip, &rom.name)?;
         let entry = &self.archive.files[index];
-        if entry.is_directory()
-            || entry.is_anti_item()
-            || entry.is_symlink()
-            || entry
-                .unix_mode()
-                .is_some_and(|mode| !matches!(mode & 0o170000, 0 | 0o100000))
-        {
+        if !is_regular_member(entry) {
             return Err(invalid_data(
                 "The requested 7z member must be a regular file",
             ));
@@ -147,7 +143,7 @@ impl SevenZipMembers {
             invalid_data("Repeated 7z block processing exceeds the entry limit. Choose a non-solid package or split the plan.")
         })?;
         // Solid blocks restart from their first member for every request.
-        // Refuse known excess work up front, then charge the bytes actually decoded.
+        // Refuse known excess work up front, then charge the reads as they are attempted.
         prefix
             .iter()
             .try_fold(budget.prefix_bytes_left, |left, earlier| {
@@ -192,6 +188,17 @@ impl SevenZipMembers {
     }
 }
 
+fn is_regular_member(entry: &ArchiveEntry) -> bool {
+    const WINDOWS_DIRECTORY_ATTRIBUTE: u32 = 0x10;
+    !entry.is_directory()
+        && !entry.is_anti_item()
+        && !entry.is_symlink()
+        && entry.windows_attributes() & WINDOWS_DIRECTORY_ATTRIBUTE == 0
+        && entry
+            .unix_mode()
+            .is_none_or(|mode| matches!(mode & 0o170000, 0 | 0o100000))
+}
+
 fn discard(
     reader: &mut dyn Read,
     mut entry_bytes_left: u64,
@@ -206,6 +213,8 @@ fn discard(
             return Err(solid_limit());
         }
         let count = available.min(CHUNK_BYTES as u64) as usize;
+        // A decoder can produce bytes and then reject the checksum in the same read.
+        *remaining_solid_bytes -= count as u64;
         let read = match reader.read(&mut buffer[..count]) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             result => result?,
@@ -215,7 +224,7 @@ fn discard(
                 "The 7z solid block ended before the requested member",
             ));
         }
-        *remaining_solid_bytes -= read;
+        *remaining_solid_bytes += count as u64 - read;
         entry_bytes_left -= read;
     }
     Ok(())
@@ -324,6 +333,45 @@ fn failure(error: Error, stopped: &AtomicBool) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_streamed_members_with_the_windows_directory_attribute() {
+        let mut entry = ArchiveEntry::new_file("game.rom");
+        assert!(is_regular_member(&entry));
+
+        entry.has_windows_attributes = true;
+        entry.windows_attributes = 0x10;
+        assert!(entry.has_stream());
+        assert!(!entry.is_directory());
+        assert!(!is_regular_member(&entry));
+    }
+
+    #[test]
+    fn failed_prefix_read_spends_its_decode_budget() {
+        struct ChecksumFailure;
+
+        impl Read for ChecksumFailure {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                buffer.fill(0);
+                Err(invalid_data("Decoder checksum mismatch"))
+            }
+        }
+
+        let stopped = AtomicBool::new(false);
+        let size = CHUNK_BYTES as u64;
+        let mut budget = size;
+        let error = discard(&mut ChecksumFailure, size, &stopped, &mut budget)
+            .expect_err("the decoder rejected the bytes it produced");
+        assert_eq!(error.to_string(), "Decoder checksum mismatch");
+        assert_eq!(budget, 0);
+        let error = discard(&mut ChecksumFailure, size, &stopped, &mut budget)
+            .expect_err("a retry must fit the remaining budget");
+        assert!(
+            error
+                .to_string()
+                .contains("limit for decoding earlier members")
+        );
+    }
 
     #[test]
     fn discard_honors_stop_between_solid_prefix_chunks() {

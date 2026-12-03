@@ -70,12 +70,9 @@ impl<'a> CatalogMatches<'a> {
             .rsplit_once('.')
             .filter(|(stem, _)| !stem.is_empty())
             .map_or(name.as_str(), |(stem, _)| stem);
-        let package_names = (ArchiveFormat::from_name(&name).is_none()).then(|| {
-            (
-                package_names(&set_name.to_ascii_lowercase()),
-                package_names(stem),
-            )
-        });
+        let standalone_format = ArchiveFormat::from_name(&name);
+        let set_packages = package_names(&set_name.to_ascii_lowercase(), standalone_format);
+        let rom_packages = package_names(stem, standalone_format);
 
         for item in &self.items {
             let raw = item.find_raw(
@@ -88,9 +85,7 @@ impl<'a> CatalogMatches<'a> {
             if let Some(found) = raw {
                 return Ok(found);
             }
-            if let Some((set_packages, rom_packages)) = &package_names
-                && let Some(found) = item.find_package(set_packages, rom_packages)
-            {
+            if let Some(found) = item.find_package(&set_packages, &rom_packages) {
                 return Ok(found);
             }
         }
@@ -174,17 +169,19 @@ impl<'a> ItemIndex<'a> {
 
     fn find_package(
         &self,
-        set_packages: &[String; ArchiveFormat::ALL.len()],
-        rom_packages: &[String; ArchiveFormat::ALL.len()],
+        set_packages: &[Option<String>; ArchiveFormat::ALL.len()],
+        rom_packages: &[Option<String>; ArchiveFormat::ALL.len()],
     ) -> Option<Match<'a>> {
         // The listing describes the package, so its size and hashes do not describe the ROM.
         for (names, evidence) in [
             (set_packages, Evidence::SetPackage),
             (rom_packages, Evidence::RomPackage),
         ] {
-            let files = names
-                .each_ref()
-                .map(|name| self.names.get(name).map_or(&[][..], Vec::as_slice));
+            let files = names.each_ref().map(|name| {
+                name.as_ref()
+                    .and_then(|name| self.names.get(name))
+                    .map_or(&[][..], Vec::as_slice)
+            });
             let total = files.iter().map(|files| files.len()).sum::<usize>();
             let mut candidates = files.into_iter().flatten().copied();
             if let Some(file) = candidates.next() {
@@ -225,8 +222,13 @@ fn basename(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-fn package_names(stem: &str) -> [String; ArchiveFormat::ALL.len()] {
-    ArchiveFormat::ALL.map(|format| format!("{stem}.{}", format.extension()))
+fn package_names(
+    stem: &str,
+    standalone_format: Option<ArchiveFormat>,
+) -> [Option<String>; ArchiveFormat::ALL.len()] {
+    ArchiveFormat::ALL.map(|format| {
+        (Some(format) != standalone_format).then(|| format!("{stem}.{}", format.extension()))
+    })
 }
 
 fn compatible_raw_file(rom: &Rom, file: &ListedFile) -> bool {
@@ -470,6 +472,40 @@ mod tests {
                 .to_string()
                 .contains("Choose fewer sources or split the DAT")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn discovers_cross_format_archive_members_by_set_or_stem() -> io::Result<()> {
+        for (member_ext, package_ext) in [("7z", "zip"), ("zip", "7z")] {
+            let mut member = rom();
+            member.name = format!("game.{member_ext}");
+            let set_package = format!("Set.{package_ext}");
+            let rom_package = format!("Game.{package_ext}");
+            let mut unrelated = file(&format!("other.{package_ext}"), member.size);
+            unrelated.sha1 = Some(SHA1.into());
+            let listings = [ItemListing {
+                item_id: "one".into(),
+                files: vec![
+                    unrelated,
+                    file(&set_package, Some(1000)),
+                    file(&rom_package, Some(1000)),
+                    file(&format!("Set.{member_ext}"), Some(1000)),
+                ],
+            }];
+            let mut matches = CatalogMatches::new(&listings);
+
+            assert!(matches!(
+                matches.find("Set", &member)?,
+                Match::Candidate { file, evidence: Evidence::SetPackage, .. }
+                    if file.path == set_package
+            ));
+            assert!(matches!(
+                matches.find("Unlisted set", &member)?,
+                Match::Candidate { file, evidence: Evidence::RomPackage, .. }
+                    if file.path == rom_package
+            ));
+        }
         Ok(())
     }
 

@@ -28,11 +28,8 @@ impl ArchiveFormat {
             .find(|format| extension.eq_ignore_ascii_case(format.extension()))
     }
 
-    /// A DAT can explicitly request the archive file itself.
+    /// A DAT archive with the source's format requests the file itself.
     pub(crate) fn for_member(source_path: &str, rom_name: &str) -> Option<Self> {
-        if Self::from_name(rom_name).is_some() {
-            return None;
-        }
-        Self::from_name(source_path)
+        Self::from_name(source_path).filter(|&format| Some(format) != Self::from_name(rom_name))
     }
 }

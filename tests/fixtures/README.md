@@ -13,10 +13,13 @@ These archives contain original synthetic test bytes. They were generated with
   the archive header.
 - `ppmd-member.7z` stores `c-good.rom` using PPMd, which is excluded from the
   reader's codec configuration.
+- `zip-member.7z` uses LZMA2 and contains `nested/game.zip`. The ZIP stores
+  `c-good.rom` with `hello world` and a 1980-01-01 timestamp. It was created
+  with Python's `zipfile.ZipInfo` and `ZipFile.writestr`.
 
-The compression flags for the five fixtures, in order, are
+The compression flags for the fixtures, in order, are
 `-m0=LZMA2 -ms=on`, `-m0=LZMA2 -ms=off`,
 `-m0=LZMA2 -pfixture-password -mhe=on`,
-`-m0=LZMA2 -pfixture-password -mhe=off`, and `-m0=PPMd`.
+`-m0=LZMA2 -pfixture-password -mhe=off`, `-m0=PPMd`, and `-m0=LZMA2`.
 Use `7zz a -t7z -mtm=off -mta=off -mtc=off` with those flags and the listed
 entries to regenerate them. The encrypted archives use random salts.
