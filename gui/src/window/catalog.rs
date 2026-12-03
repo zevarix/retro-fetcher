@@ -13,19 +13,20 @@ use super::{FetcherWindow, Section, Work};
 
 impl FetcherWindow {
     pub(super) fn suggest_items(&mut self, item: Option<String>, cx: &mut Context<Self>) {
-        if self.busy() || self.session.is_none() || self.loading_preferences {
+        if self.busy() || self.session.is_none() || !self.preferences_ready() {
             return;
         }
-        if !self.preferences.enabled {
+        if !self.preferences.internet_archive_enabled() {
             self.section = Section::Sources;
             self.error = Some("Enable Internet Archive in Sources to check item listings.".into());
             cx.notify();
             return;
         }
+        let preferences = self.preferences.clone();
         self.catalog_selection.clear();
         self.section = Section::Catalog;
         self.run_session(Work::Suggest, cx, move |session, output| {
-            session.suggest_items(item.as_deref(), output)
+            session.suggest_items(&preferences, item.as_deref(), output)
         });
     }
 
@@ -41,26 +42,27 @@ impl FetcherWindow {
     }
 
     fn search_reviewed_items(&mut self, cx: &mut Context<Self>) {
-        if self.busy() || self.catalog_selection.is_empty() || self.loading_preferences {
+        if self.busy() || self.catalog_selection.is_empty() || !self.preferences_ready() {
             return;
         }
-        if !self.preferences.enabled {
+        if !self.preferences.internet_archive_enabled() {
             self.section = Section::Sources;
             self.error =
                 Some("Enable Internet Archive in Sources to search selected items.".into());
             cx.notify();
             return;
         }
+        let preferences = self.preferences.clone();
         let items = self.catalog_selection.clone();
         self.section = Section::Plan;
         self.run_session(Work::Search, cx, move |session, output| {
-            session.search_internet_archive(&items, output)
+            session.search_internet_archive(&preferences, &items, output)
         });
     }
 
     pub(super) fn render_catalog(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_session = self.session.is_some();
-        let ready = has_session && !self.busy() && !self.loading_preferences;
+        let ready = has_session && !self.busy() && self.preferences_ready();
         let suggestions = self
             .session
             .as_ref()

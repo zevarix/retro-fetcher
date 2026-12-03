@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::dat;
+use crate::sources::SourceId;
 
 pub(crate) const PLAN_VERSION: u32 = 1;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
@@ -325,6 +326,29 @@ impl Hashes {
 }
 
 impl ProviderLocator {
+    /// V1 Internet Archive locators already identify the exact item and file.
+    /// Assign their source ID during review without changing the portable bytes.
+    pub(crate) fn source_id(&self) -> SourceId {
+        match self {
+            Self::InternetArchive { .. } => SourceId::InternetArchiveItems,
+        }
+    }
+
+    pub(crate) fn matches_listing(&self, size: Option<u64>, md5: Option<&str>) -> bool {
+        match self {
+            Self::InternetArchive {
+                file_size,
+                file_md5,
+                ..
+            } => {
+                file_size.is_none_or(|expected| size == Some(expected))
+                    && file_md5.as_ref().is_none_or(|expected| {
+                        md5.is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+                    })
+            }
+        }
+    }
+
     fn validate(&self) -> io::Result<()> {
         let Self::InternetArchive {
             item_id,

@@ -17,6 +17,7 @@ use crate::directory::{DirectoryAnchor, is_link};
 use crate::plan::{
     ProviderLocator, validate_internet_archive_file_path, validate_internet_archive_item_id,
 };
+use crate::sources::TransferCapability;
 
 const MAX_REDIRECTS: usize = 5;
 const MAX_ETAG_BYTES: usize = 1024;
@@ -29,7 +30,14 @@ pub(crate) fn fetch(
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
 ) -> io::Result<File> {
-    let identity = TransferIdentity::from_source(source)?;
+    let identity = match source.source_id().definition().transfer {
+        Some(TransferCapability::InternetArchiveFile) => TransferIdentity::from_source(source)?,
+        None => {
+            return Err(io::Error::other(
+                "The selected source has no transfer adapter",
+            ));
+        }
+    };
     cache.verify_current()?;
     check_stopped(stopped)?;
     let paths = CachePaths::new(cache.path(), &identity.key);
