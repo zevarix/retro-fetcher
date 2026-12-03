@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::SourceReview;
 use super::catalog::{ProviderId, SOURCE_CATALOG, SourceDefinition, SourceId};
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::github_releases::GithubReleaseScope;
@@ -349,7 +350,25 @@ impl SourcePreferences {
             .unwrap_or_default()
     }
 
-    #[cfg(test)]
+    pub(crate) fn for_https_manifest_search(&self, id: &str) -> io::Result<Self> {
+        if !self.is_enabled(SourceId::CustomHttps) {
+            return Err(io::Error::other(SourceReview::Disabled.reason()));
+        }
+        let manifest = self
+            .https_manifests()
+            .iter()
+            .find(|manifest| manifest.id == id)
+            .ok_or_else(|| {
+                io::Error::other("The HTTPS manifest ID is not configured in Sources")
+            })?;
+        let mut preferences = Self::default();
+        for source in &mut preferences.sources {
+            source.enabled = source.id == SourceId::CustomHttps;
+        }
+        preferences.add_https_manifest(manifest.clone())?;
+        Ok(preferences)
+    }
+
     pub(crate) fn add_https_manifest(&mut self, manifest: HttpsManifestScope) -> io::Result<()> {
         let source = self
             .sources
