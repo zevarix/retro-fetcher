@@ -1,6 +1,6 @@
 //! Shared plan and source operations for the desktop presentation.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::discover_command::{search, validate_settings};
 use crate::download;
-use crate::plan::{Plan, ProviderLocator};
+use crate::plan::{Plan, ProviderLocator, Rom};
 
 const MAX_PREFERENCES_BYTES: usize = 16 * 1024;
 
@@ -18,6 +18,8 @@ const MAX_PREFERENCES_BYTES: usize = 16 * 1024;
 pub struct Session {
     plan: Plan,
     fingerprint: Option<String>,
+    saved_sources: Vec<bool>,
+    evidence: Vec<&'static str>,
 }
 
 impl Session {
@@ -25,14 +27,19 @@ impl Session {
         Ok(Self {
             plan: Plan::open_dat(path)?,
             fingerprint: None,
+            saved_sources: Vec::new(),
+            evidence: Vec::new(),
         })
     }
 
     pub fn open_plan(path: &Path) -> io::Result<Self> {
         let (plan, fingerprint) = Plan::open_with_fingerprint(path)?;
+        let saved_sources = source_rows(&plan);
         Ok(Self {
             plan,
             fingerprint: Some(fingerprint),
+            saved_sources,
+            evidence: Vec::new(),
         })
     }
 
@@ -43,6 +50,7 @@ impl Session {
         if saved != self.plan {
             return Err(io::Error::other("The plan changed after it was saved"));
         }
+        self.saved_sources = source_rows(&saved);
         self.fingerprint = Some(fingerprint);
         Ok(())
     }
@@ -52,13 +60,28 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
     ) -> io::Result<()> {
+        validate_settings(&preferences.items)?;
+        for (index, rom) in self
+            .plan
+            .sets_mut()
+            .iter_mut()
+            .flat_map(|set| &mut set.roms)
+            .enumerate()
+        {
+            if !self.saved_sources.get(index).copied().unwrap_or(false) {
+                rom.source = None;
+            }
+        }
         // A failed search can still have proposed locators before the error.
         self.fingerprint = None;
+        self.evidence.clear();
+        let evidence = &mut self.evidence;
         search(
             &mut self.plan,
             preferences.enabled,
             &preferences.items,
             true,
+            &mut |label| evidence.push(label),
             output,
         )
     }
@@ -80,36 +103,40 @@ impl Session {
     }
 
     pub fn review_rows(&self) -> impl Iterator<Item = ReviewRow<'_>> {
-        self.plan.sets().iter().flat_map(|set| {
-            set.roms.iter().map(move |rom| {
-                let (item_id, file_path, source_review) = match &rom.source {
-                    Some(ProviderLocator::InternetArchive {
-                        item_id,
-                        file_path,
-                        file_size,
-                        file_md5,
-                    }) => (
-                        Some(item_id.as_str()),
-                        Some(file_path.as_str()),
-                        (file_size.is_none() || file_md5.is_none())
-                            .then_some("The source listing omits the expected size or MD5"),
-                    ),
-                    None => (None, None, Some("No source selected")),
-                };
-                ReviewRow {
-                    set: &set.name,
-                    rom: &rom.name,
-                    item_id,
-                    file_path,
-                    size: rom.size,
-                    md5: rom.hashes.md5.as_deref(),
-                    sha1: rom.hashes.sha1.as_deref(),
-                    sha256: rom.hashes.sha256.as_deref(),
-                    review_reason: rom.review_reason().or(source_review),
-                }
+        self.plan
+            .sets()
+            .iter()
+            .scan(0, |offset, set| {
+                let start = *offset;
+                *offset += set.roms.len();
+                Some((start, set))
             })
-        })
+            .flat_map(move |(start, set)| {
+                let set_name = set.name.as_str();
+                let rows = set.roms.iter().enumerate().map(move |(index, rom)| {
+                    ReviewRow::from_rom(set_name, rom, self.evidence.get(start + index).copied())
+                });
+                let unsupported = set
+                    .unsupported
+                    .iter()
+                    .map(move |note| ReviewRow::warning(set_name, "Unsupported component", note));
+                let inherited = set.sample_of.as_deref().map(|parent| {
+                    ReviewRow::warning(set_name, parent, "Inherits samples from this set")
+                });
+                let empty = set.roms.is_empty().then(|| {
+                    ReviewRow::warning(set_name, "Empty set", "Set has no explicit ROM entries")
+                });
+                rows.chain(unsupported).chain(inherited).chain(empty)
+            })
     }
+}
+
+fn source_rows(plan: &Plan) -> Vec<bool> {
+    plan.sets()
+        .iter()
+        .flat_map(|set| &set.roms)
+        .map(|rom| rom.source.is_some())
+        .collect()
 }
 
 /// A borrowed view of one plan row for review before transfer.
@@ -123,6 +150,56 @@ pub struct ReviewRow<'a> {
     pub sha1: Option<&'a str>,
     pub sha256: Option<&'a str>,
     pub review_reason: Option<&'a str>,
+    pub evidence: Option<&'a str>,
+    pub warning: bool,
+}
+
+impl<'a> ReviewRow<'a> {
+    fn from_rom(set: &'a str, rom: &'a Rom, evidence: Option<&'a str>) -> Self {
+        let (item_id, file_path, source_review) = match &rom.source {
+            Some(ProviderLocator::InternetArchive {
+                item_id,
+                file_path,
+                file_size,
+                file_md5,
+            }) => (
+                Some(item_id.as_str()),
+                Some(file_path.as_str()),
+                (file_size.is_none() || file_md5.is_none())
+                    .then_some("The source listing omits the expected size or MD5"),
+            ),
+            None => (None, None, Some("No source selected")),
+        };
+        Self {
+            set,
+            rom: &rom.name,
+            item_id,
+            file_path,
+            size: rom.size,
+            md5: rom.hashes.md5.as_deref(),
+            sha1: rom.hashes.sha1.as_deref(),
+            sha256: rom.hashes.sha256.as_deref(),
+            review_reason: rom.review_reason().or(source_review),
+            evidence,
+            warning: false,
+        }
+    }
+
+    fn warning(set: &'a str, rom: &'a str, reason: &'a str) -> Self {
+        Self {
+            set,
+            rom,
+            item_id: None,
+            file_path: None,
+            size: None,
+            md5: None,
+            sha1: None,
+            sha256: None,
+            review_reason: Some(reason),
+            evidence: None,
+            warning: true,
+        }
+    }
 }
 
 /// Local discovery settings with items in search order.
@@ -150,8 +227,7 @@ struct PreferencesFile {
 
 impl SourcePreferences {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let metadata = fs::symlink_metadata(path)?;
-        if !metadata.is_file() || is_link(&metadata) {
+        if !path.metadata()?.is_file() {
             return Err(invalid_preferences(
                 "Choose a regular source preferences file",
             ));
@@ -168,8 +244,10 @@ impl SourcePreferences {
         Ok(file.internet_archive)
     }
 
-    /// Atomically update an existing settings file or create a new one.
-    pub fn save(&self, path: &Path) -> io::Result<()> {
+    /// Save against the settings previously read from this path.
+    ///
+    /// Pass no baseline when creating a new settings file.
+    pub fn save(&self, path: &Path, expected: Option<&Self>) -> io::Result<()> {
         validate_settings(&self.items)?;
         if self.items.iter().map(String::len).sum::<usize>() > MAX_PREFERENCES_BYTES {
             return Err(preferences_too_large());
@@ -188,18 +266,16 @@ impl SourcePreferences {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         let directory = DirectoryAnchor::open(parent)?;
-        let original = existing_preferences(path)?;
+        directory.verify_current()?;
+        let _lock = lock_preferences(path)?;
+        check_preferences_baseline(path, expected)?;
         let mut temporary = tempfile::NamedTempFile::new_in(directory.path())?;
         temporary.write_all(&json)?;
         temporary.as_file().sync_all()?;
         directory.verify_current()?;
-        if existing_preferences(path)? != original {
-            return Err(io::Error::other(
-                "Source preferences changed while saving. Reopen the file and try again.",
-            ));
-        }
+        check_preferences_baseline(path, expected)?;
 
-        if original.is_some() {
+        if expected.is_some() {
             temporary.persist(path)
         } else {
             temporary.persist_noclobber(path)
@@ -209,12 +285,55 @@ impl SourcePreferences {
     }
 }
 
-fn existing_preferences(path: &Path) -> io::Result<Option<SourcePreferences>> {
-    match SourcePreferences::open(path) {
-        Ok(preferences) => Ok(Some(preferences)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+fn check_preferences_baseline(path: &Path, expected: Option<&SourcePreferences>) -> io::Result<()> {
+    let current = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {
+            Some(SourcePreferences::open(path)?)
+        }
+        Ok(_) => {
+            return Err(invalid_preferences(
+                "Choose a regular source preferences file",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if current.as_ref() != expected {
+        return Err(io::Error::other(
+            "Source preferences changed since they were loaded. Reopen Retro Fetcher and try again.",
+        ));
     }
+    Ok(())
+}
+
+fn lock_preferences(path: &Path) -> io::Result<File> {
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| invalid_preferences("Choose a source preferences filename"))?
+        .to_os_string();
+    name.push(".lock");
+    let lock_path = path.with_file_name(name);
+    match fs::symlink_metadata(&lock_path) {
+        Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {}
+        Ok(_) => {
+            return Err(invalid_preferences(
+                "The source preferences lock must be a regular file",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    // A stable adjacent lock serializes app saves even when settings are replaced.
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    lock.try_lock().map_err(|error| {
+        io::Error::other(format!("Could not lock the source preferences. {error}"))
+    })?;
+    Ok(lock)
 }
 
 fn preferences_too_large() -> io::Error {
@@ -223,4 +342,30 @@ fn preferences_too_large() -> io::Error {
 
 fn invalid_preferences(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SourcePreferences;
+    use std::io;
+
+    #[test]
+    fn stale_preferences_cannot_replace_another_save() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sources.json");
+        let original = SourcePreferences::default();
+        original.save(&path, None)?;
+        let recent = SourcePreferences {
+            enabled: true,
+            items: vec!["recent".into()],
+        };
+        recent.save(&path, Some(&original))?;
+        let stale = SourcePreferences {
+            enabled: false,
+            items: vec!["stale".into()],
+        };
+        assert!(stale.save(&path, Some(&original)).is_err());
+        assert_eq!(SourcePreferences::open(&path)?, recent);
+        Ok(())
+    }
 }

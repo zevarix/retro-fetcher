@@ -104,6 +104,7 @@ pub(crate) struct FetcherWindow {
     page: usize,
     row_count: usize,
     preferences: SourcePreferences,
+    saved_preferences: Option<SourcePreferences>,
     preferences_path: Option<PathBuf>,
     preferences_dirty: bool,
     loading_preferences: bool,
@@ -172,6 +173,7 @@ impl FetcherWindow {
             page: 0,
             row_count: 0,
             preferences: SourcePreferences::default(),
+            saved_preferences: None,
             preferences_path: source_preferences_path(),
             preferences_dirty: false,
             loading_preferences: false,
@@ -348,6 +350,22 @@ impl FetcherWindow {
         );
     }
 
+    fn copy_exact_source_path(&mut self, cx: &mut Context<Self>) {
+        let Some((session, row)) = self.session.as_ref().zip(self.selected_row) else {
+            return;
+        };
+        let Some(path) = session
+            .review_rows()
+            .nth(self.page * PAGE_SIZE + row)
+            .and_then(|row| row.file_path)
+        else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
+        self.status = "Source path copied".into();
+        cx.notify();
+    }
+
     fn request_stop(&mut self, cx: &mut Context<Self>) {
         if let Some(Work::Download { stop, .. }) = &self.work {
             stop.store(true, Ordering::Relaxed);
@@ -507,7 +525,10 @@ impl FetcherWindow {
             let _ = this.update(cx, |this, cx| {
                 this.loading_preferences = false;
                 match result {
-                    Ok(preferences) => this.preferences = preferences,
+                    Ok(preferences) => {
+                        this.saved_preferences = Some(preferences.clone());
+                        this.preferences = preferences;
+                    }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -528,18 +549,21 @@ impl FetcherWindow {
         self.saving_preferences = true;
         self.error = None;
         let preferences = self.preferences.clone();
+        let expected = self.saved_preferences.clone();
         let task = cx.background_spawn(async move {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            preferences.save(&path)
+            preferences.save(&path, expected.as_ref())?;
+            Ok::<_, io::Error>(preferences)
         });
         self._preferences_task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.saving_preferences = false;
                 match result {
-                    Ok(()) => {
+                    Ok(saved) => {
+                        this.saved_preferences = Some(saved);
                         this.preferences_dirty = false;
                         this.status = "Source preferences saved".into();
                     }
@@ -787,11 +811,10 @@ impl FetcherWindow {
             })
     }
 
-    fn render_details(&self, cx: &App) -> impl IntoElement {
-        let table = self.table.read(cx);
+    fn render_details(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self
             .selected_row
-            .and_then(|index| table.delegate().rows.get(index));
+            .and_then(|index| self.table.read(cx).delegate().rows.get(index).cloned());
         let panel = v_flex()
             .gap_1()
             .p_3()
@@ -806,6 +829,9 @@ impl FetcherWindow {
         };
         panel
             .child(div().font_bold().truncate().child(row.rom.clone()))
+            .when_some(row.evidence.clone(), |panel, evidence| {
+                panel.child(div().child(evidence))
+            })
             .when_some(row.reason.clone(), |panel, reason| {
                 panel.child(div().child(reason))
             })
@@ -817,7 +843,20 @@ impl FetcherWindow {
                 )
             })
             .when_some(row.file_path.clone(), |panel, file| {
-                panel.child(div().truncate().child(file))
+                panel.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().truncate().child(file))
+                        .child(
+                            Button::new("copy-exact-source-path")
+                                .label("Copy exact source path")
+                                .small()
+                                .disabled(self.session.is_none())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.copy_exact_source_path(cx);
+                                })),
+                        ),
+                )
             })
             .when_some(row.size, |panel, bytes| {
                 panel.child(div().child(format!("{bytes} expected bytes")))

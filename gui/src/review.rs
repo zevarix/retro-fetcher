@@ -11,6 +11,7 @@ pub(crate) struct ReviewTable {
     pub(crate) rows: Vec<ReviewEntry>,
 }
 
+#[derive(Clone)]
 pub(crate) struct ReviewEntry {
     pub(crate) set: SharedString,
     pub(crate) rom: SharedString,
@@ -20,7 +21,9 @@ pub(crate) struct ReviewEntry {
     pub(crate) md5: Option<SharedString>,
     pub(crate) sha1: Option<SharedString>,
     pub(crate) sha256: Option<SharedString>,
+    pub(crate) evidence: Option<SharedString>,
     pub(crate) reason: Option<SharedString>,
+    warning: bool,
 }
 
 impl From<ReviewRow<'_>> for ReviewEntry {
@@ -34,7 +37,9 @@ impl From<ReviewRow<'_>> for ReviewEntry {
             md5: row.md5.map(display_text),
             sha1: row.sha1.map(display_text),
             sha256: row.sha256.map(display_text),
+            evidence: row.evidence.map(display_text),
             reason: row.review_reason.map(display_text),
+            warning: row.warning,
         }
     }
 }
@@ -60,10 +65,10 @@ impl ReviewEntry {
             2 => self.item_id.clone().unwrap_or_default(),
             3 => self.file_path.clone().unwrap_or_default(),
             _ => {
-                if self.item_id.is_none() {
-                    "Unresolved".into()
-                } else if self.reason.is_some() {
+                if self.warning || (self.item_id.is_some() && self.reason.is_some()) {
                     "Needs review".into()
+                } else if self.item_id.is_none() {
+                    "Unresolved".into()
                 } else {
                     "Candidate".into()
                 }
