@@ -1,12 +1,12 @@
-//! Review the current public listing for exact saved locators, on request.
+//! Review current listings for exact saved locators, on request.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
 use crate::discover_command::{DiscoveryProviders, MAX_LISTED_FILES};
+use crate::discovery::ListedManifestAsset;
 use crate::edgeemu::{EdgeEmu, EdgeEmuAsset};
 use crate::github_releases::{GithubReleaseAsset, GithubReleaseScope, GithubReleases};
-use crate::https_manifest::HttpsManifestAsset;
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::plan::{Plan, ProviderLocator, Rom};
 use crate::safe_diagnostic;
@@ -14,6 +14,8 @@ use crate::sources::{SourceId, SourcePreferences, SourceReview};
 use crate::torrent::TorrentFile;
 
 const MAX_CHECKED_ITEMS: usize = 16;
+// Keep the origin preview short enough to leave room for other results in Activity.
+const MAX_REPORTED_MANIFEST_ASSETS: usize = 64;
 
 pub(super) fn local_review(id: SourceId, preferences: &SourcePreferences) -> Option<SourceReview> {
     let definition = id.definition();
@@ -79,7 +81,7 @@ enum ScopeCheck {
     },
     BitTorrent,
     EdgeEmu(EdgeEmuAsset),
-    HttpsManifest(HashMap<String, HttpsManifestAsset>),
+    HttpsManifest(HashMap<String, ListedManifestAsset>),
     NeedsReview(SourceReview),
 }
 
@@ -89,27 +91,29 @@ struct ExactFile {
 }
 
 impl ScopeCheck {
-    fn review(&self, rom: &Rom, source: &ProviderLocator) -> Result<(), SourceReview> {
+    fn review(&self, rom: &Rom, source: &ProviderLocator) -> Result<Option<&str>, SourceReview> {
         match (self, source) {
             (Self::NeedsReview(issue), _) => Err(*issue),
-            (Self::BitTorrent, ProviderLocator::BitTorrent(_)) => Ok(()),
+            (Self::BitTorrent, ProviderLocator::BitTorrent(_)) => Ok(None),
             (Self::HttpsManifest(files), ProviderLocator::HttpsManifest(saved)) => {
                 match files.get(&saved.asset_id) {
-                    Some(current) if current == saved => Ok(()),
+                    Some(current) if current.asset == *saved => Ok(Some(&current.host)),
                     Some(_) => Err(SourceReview::Changed),
                     None => Err(SourceReview::Unavailable),
                 }
             }
             (Self::EdgeEmu(current), ProviderLocator::EdgeEmu(saved)) => {
                 if current == saved {
-                    Ok(())
+                    Ok(None)
                 } else {
                     Err(SourceReview::Changed)
                 }
             }
             (Self::InternetArchive(files), ProviderLocator::InternetArchive { file_path, .. }) => {
                 match files.get(file_path) {
-                    Some(file) if source.matches_listing(file.size, file.md5.as_deref()) => Ok(()),
+                    Some(file) if source.matches_listing(file.size, file.md5.as_deref()) => {
+                        Ok(None)
+                    }
                     Some(_) => Err(SourceReview::Changed),
                     None => Err(SourceReview::Unavailable),
                 }
@@ -130,7 +134,7 @@ impl ScopeCheck {
                         if saved == current
                             && rom.github_release_review_reason(current).is_none() =>
                     {
-                        Ok(())
+                        Ok(None)
                     }
                     Some(_) => Err(SourceReview::Changed),
                     None if names.contains(&saved.name) => Err(SourceReview::Changed),
@@ -315,14 +319,26 @@ impl CheckedSources {
                     .find(|manifest| manifest.id == id)
                     .ok_or_else(|| io::Error::other(SourceReview::MissingManifest.reason()))
                     .and_then(|manifest| manifest.load())
-                    .map(|listing| {
-                        let count = listing.files.len();
+                    .and_then(|listing| {
                         let files = listing
                             .files
                             .into_iter()
-                            .map(|entry| (entry.asset.asset_id.clone(), entry.asset))
-                            .collect();
-                        (count, ScopeCheck::HttpsManifest(files))
+                            .map(|entry| {
+                                let host = entry.url.host_str().ok_or_else(|| {
+                                    io::Error::other(
+                                        "HTTPS manifest URL is missing an approved host",
+                                    )
+                                })?;
+                                Ok((
+                                    entry.asset.asset_id.clone(),
+                                    ListedManifestAsset {
+                                        asset: entry.asset,
+                                        host: host.to_owned(),
+                                    },
+                                ))
+                            })
+                            .collect::<io::Result<HashMap<_, _>>>()?;
+                        Ok((files.len(), ScopeCheck::HttpsManifest(files)))
                     }),
             };
             let check = match listing {
@@ -352,10 +368,28 @@ impl CheckedSources {
             batch.insert(scope, check);
         }
         // Keep per-locator outcomes across batches and release the remote listings.
+        let mut checked_manifest_assets = HashSet::new();
         for (index, rom, source) in saved_locators(plan, saved_sources) {
             if let Some(check) = batch.get(&CheckedScope::from(source)) {
-                checked.rows[index] = Some(check.review(rom, source));
+                let review = check.review(rom, source);
+                if let (Ok(Some(host)), ProviderLocator::HttpsManifest(asset)) = (review, source)
+                    && checked_manifest_assets.insert((&asset.manifest_id, &asset.asset_id))
+                    && checked_manifest_assets.len() <= MAX_REPORTED_MANIFEST_ASSETS
+                {
+                    writeln!(
+                        output,
+                        "  Manifest {:?} asset {:?}, approved initial HTTPS host {host:?}",
+                        asset.manifest_id, asset.asset_id,
+                    )?;
+                }
+                checked.rows[index] = Some(review.map(|_| ()));
             }
+        }
+        let omitted = checked_manifest_assets
+            .len()
+            .saturating_sub(MAX_REPORTED_MANIFEST_ASSETS);
+        if omitted != 0 {
+            writeln!(output, "  Checked {omitted} more HTTPS manifest assets.")?;
         }
         if checked.pending {
             writeln!(
@@ -388,7 +422,108 @@ fn saved_locators<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::https_manifest::{HttpsManifestAsset, HttpsManifestScope};
     use crate::internet_archive::ListedFile;
+
+    #[test]
+    fn reopened_manifest_selections_report_the_current_approved_host() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        let manifest_path = directory.path().join("machine-manifest-secret.json");
+        let portable = directory.path().join("approved.json");
+        let digest = "a".repeat(64);
+        std::fs::write(
+            &dat,
+            format!(
+                r#"<datafile><game name="Example">
+                <rom name="a.bin" size="4" sha256="{digest}"/>
+                <rom name="a.bin" size="4" sha256="{digest}"/>
+                <rom name="changed.bin" size="4" sha256="{digest}"/>
+                <rom name="missing.bin" size="4" sha256="{digest}"/>
+                </game></datafile>"#
+            ),
+        )?;
+        let mut plan = Plan::open_dat(&dat)?;
+        for (rom, id) in plan.sets_mut()[0]
+            .roms
+            .iter_mut()
+            .zip(["original", "original", "changed", "missing"])
+        {
+            rom.source = Some(ProviderLocator::HttpsManifest(HttpsManifestAsset {
+                manifest_id: "example".into(),
+                asset_id: id.into(),
+                name: rom.name.clone(),
+                size: 4,
+                sha256: digest.clone(),
+            }));
+        }
+        plan.upgrade();
+        plan.save(&portable)?;
+        let reopened = Plan::open(&portable)?;
+        let bytes = std::fs::read(&portable)?;
+
+        let original = "first.files.example.test";
+        let rotated = "renewed.files.example.test";
+        let unverified = "changed.files.example.test";
+        let mut preferences = SourcePreferences::default();
+        preferences.add_https_manifest(HttpsManifestScope {
+            id: "example".into(),
+            path: manifest_path.clone(),
+            hosts: [original, rotated, unverified].map(str::to_owned).into(),
+        })?;
+        preferences.set_enabled(SourceId::CustomHttps, true);
+
+        let mut checked = CheckedSources::default();
+        for (host, old_host) in [(original, rotated), (rotated, original)] {
+            std::fs::write(
+                &manifest_path,
+                serde_json::to_vec(&serde_json::json!({
+                    "schema_version": 1,
+                    "id": "example",
+                    "files": [
+                        {"id": "original", "name": "a.bin", "size": 4, "sha256": digest,
+                         "url": format!("https://{host}/signed-download?secret=local-token")},
+                        {"id": "changed", "name": "changed.bin", "size": 5, "sha256": digest,
+                         "url": format!("https://{unverified}/private-path")}
+                    ]
+                }))?,
+            )?;
+            let mut output = Vec::new();
+            checked =
+                checked.check_with(&reopened, &[true; 4], &preferences, &mut output, |_| {
+                    panic!("Saved manifest review must not request Internet Archive")
+                })?;
+            assert_eq!(checked.review(0), Some(Ok(())));
+            assert_eq!(checked.review(1), Some(Ok(())));
+            assert_eq!(checked.review(2), Some(Err(SourceReview::Changed)));
+            assert_eq!(checked.review(3), Some(Err(SourceReview::Unavailable)));
+            let output = String::from_utf8(output).unwrap();
+            let expected = format!(
+                r#"Manifest "example" asset "original", approved initial HTTPS host "{host}""#
+            );
+            assert_eq!(output.matches(&expected).count(), 1);
+            for private in [
+                old_host,
+                unverified,
+                "signed-download",
+                "local-token",
+                "machine-manifest-secret.json",
+            ] {
+                assert!(!output.contains(private));
+            }
+        }
+
+        preferences.set_enabled(SourceId::CustomHttps, false);
+        let mut output = Vec::new();
+        let disabled =
+            checked.check_with(&reopened, &[true; 4], &preferences, &mut output, |_| {
+                panic!("Disabled manifest review must not request Internet Archive")
+            })?;
+        assert_eq!(disabled.review(0), None);
+        assert!(output.is_empty());
+        assert_eq!(std::fs::read(&portable)?, bytes);
+        Ok(())
+    }
 
     #[test]
     fn exact_saved_items_report_access_and_file_identity_issues_outside_search_scope()

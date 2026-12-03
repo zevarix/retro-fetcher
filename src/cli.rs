@@ -36,6 +36,7 @@ Usage:
   retro-fetcher select <plan.json> <new-plan.json> [--skip <row>] [--restore <row>]
                        [--keep <row,row,...>] [--choose <row> <item> <exact-file-path>]
                        [--choose-release <row> <owner/repo@tag> <asset-name>]
+                       [--choose-manifest <row> <manifest-id> <asset-id>]
   retro-fetcher export-csv <plan.json> <new-review.csv>
   retro-fetcher suggest (--dat <dat> | --plan <plan.json>) [--item <item-id-or-link>]
   retro-fetcher discover (--dat <dat> | --plan <plan.json>) --item <item-id-or-link> [--item <next-item>] [--save <new-plan.json>]
@@ -612,6 +613,29 @@ fn edit_selection(
                     .map(|row| review_row(OsStr::new(row.trim())))
                     .collect::<io::Result<HashSet<_>>>()?;
                 session.select_only(&keep)?;
+                rest
+            }
+            [flag, row, manifest_id, asset_id, rest @ ..] if flag == "--choose-manifest" => {
+                let row = review_row(row)?;
+                let manifest_id = manifest_id.to_str().ok_or_else(invalid_usage)?;
+                let asset_id = asset_id.to_str().ok_or_else(invalid_usage)?;
+                let preferences =
+                    SourcePreferences::open_local()?.for_https_manifest_search(manifest_id)?;
+                session.compare_row(row, &preferences, output)?;
+                let index = session
+                    .comparison()
+                    .and_then(|comparison| {
+                        comparison.candidates.iter().position(|choice| {
+                            choice.item_id == manifest_id
+                                && choice.manifest_asset_id() == Some(asset_id)
+                        })
+                    })
+                    .ok_or_else(|| {
+                        io::Error::other(
+                            "The exact manifest asset is not among the ranked candidates",
+                        )
+                    })?;
+                session.choose_candidate(row, index)?;
                 rest
             }
             [flag, row, scope, file, rest @ ..]
