@@ -141,7 +141,7 @@ impl FetcherWindow {
         item: &ItemSuggestion,
         ready: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let selected = self.catalog_selection.contains(&item.item_id);
         let item_id = item.item_id.clone();
         let (availability, coverage) = match &item.availability {
@@ -204,5 +204,6 @@ impl FetcherWindow {
             .child(div().child(system))
             .child(div().child(availability))
             .when_some(coverage, |view, coverage| view.child(div().child(coverage)))
+            .into_any_element()
     }
 }

@@ -382,3 +382,172 @@ pub(crate) fn report(suggestions: &ItemSuggestions, output: &mut impl Write) -> 
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::internet_archive::{ListedFile, TextValues};
+
+    #[test]
+    fn accepts_only_ia_item_scopes_and_normalizes_links() -> io::Result<()> {
+        for scope in [
+            " legitimate-item ",
+            "https://archive.org/details/legitimate-item/?tab=about",
+            "https://www.archive.org/download/legitimate-item#files",
+            "http://archive.org/metadata/legitimate-item",
+        ] {
+            assert_eq!(internet_archive_item_id(scope)?, "legitimate-item");
+        }
+        for scope in [
+            "",
+            "..",
+            "https://archive.org.evil.example/details/some-item",
+            "https://archive.org@evil.example/details/some-item",
+            "https://archive.org/search?query=example",
+            "https://archive.org/download/example/file.bin",
+            "https://archive.org/details/%2E%2E",
+            "https://archive.org/details/example/../other",
+        ] {
+            assert!(internet_archive_item_id(scope).is_err(), "{scope:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reviews_suggested_items_from_catalog_terms_and_keeps_coverage_bounded() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("catalog.dat");
+        let entries = (1..=MAX_COVERAGE_ROWS + 2)
+            .map(|index| {
+                format!(r#"<rom name="private-{index}.bin" size="4" md5="{index:032x}"/>"#)
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        std::fs::write(
+            &path,
+            format!(
+                r#"
+            <datafile>
+                <header><name>Sega - Master System (2024)</name><author>Private User</author></header>
+                <game name="Private Set">{entries}</game>
+            </datafile>
+        "#
+            ),
+        )?;
+        let plan = Plan::open_dat(&path)?;
+        let mut output = Vec::new();
+        let suggestions = suggest_with(
+            &plan,
+            None,
+            &mut output,
+            |query| {
+                assert_eq!(
+                    query,
+                    "mediatype:software AND (title:\"sega\" OR subject:\"sega\" OR collection:\"sega\") AND (title:\"master\" OR subject:\"master\" OR collection:\"master\") AND (title:\"system\" OR subject:\"system\" OR collection:\"system\")"
+                );
+                Ok(vec![
+                    test_identity("example-homebrew"),
+                    test_identity("unavailable-homebrew"),
+                ])
+            },
+            |item_id| {
+                if item_id == "unavailable-homebrew" {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "restricted",
+                    ));
+                }
+                Ok(InspectedItem {
+                    identity: test_identity(item_id),
+                    listing: ItemListing {
+                        item_id: item_id.to_owned(),
+                        files: vec![
+                            ListedFile {
+                                path: "renamed-test.bin".to_owned(),
+                                size: Some(4),
+                                md5: Some(format!("{:032x}", 1)),
+                                sha1: None,
+                                crc32: None,
+                            },
+                            ListedFile {
+                                path: "private-2.bin".to_owned(),
+                                size: Some(4),
+                                md5: None,
+                                sha1: None,
+                                crc32: None,
+                            },
+                            ListedFile {
+                                path: format!("private-{}.bin", MAX_COVERAGE_ROWS + 1),
+                                size: Some(4),
+                                md5: None,
+                                sha1: None,
+                                crc32: None,
+                            },
+                        ],
+                    },
+                })
+            },
+        )?;
+        assert_eq!(suggestions.sampled_rows, MAX_COVERAGE_ROWS);
+        assert_eq!(suggestions.searchable_rows, MAX_COVERAGE_ROWS + 2);
+        let item = &suggestions.items[0];
+        assert!(item.is_selectable());
+        assert_eq!(item.matching_terms, ["sega", "master", "system"]);
+        let ItemAvailability::Listed {
+            public_files: 3,
+            coverage: Ok(coverage),
+        } = &item.availability
+        else {
+            panic!("Expected public listing coverage");
+        };
+        assert_eq!(coverage.digest_matches, 1);
+        assert_eq!(coverage.name_matches, 1);
+        assert_eq!(coverage.unresolved, MAX_COVERAGE_ROWS - 2);
+        assert!(!suggestions.items[1].is_selectable());
+        assert!(matches!(
+            suggestions.items[1].availability,
+            ItemAvailability::Unavailable(_)
+        ));
+        assert!(plan.sets()[0].roms.iter().all(|rom| rom.source.is_none()));
+        report(&suggestions, &mut output)?;
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("Checking item 2/2"));
+        assert!(output.contains("Listing unavailable. restricted"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_explicit_id_or_link_inspects_only_the_chosen_listing() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("catalog.dat");
+        std::fs::write(&path, "<datafile/>")?;
+        let plan = Plan::open_dat(&path)?;
+        let suggestions = suggest_with(
+            &plan,
+            Some("https://archive.org/details/example-homebrew"),
+            &mut Vec::new(),
+            |_| panic!("Explicit review must bypass catalog search"),
+            |item_id| {
+                assert_eq!(item_id, "example-homebrew");
+                Err(io::Error::new(io::ErrorKind::NotFound, "Missing item"))
+            },
+        )?;
+        assert!(suggestions.catalog_terms.is_empty());
+        assert_eq!(suggestions.items.len(), 1);
+        assert!(!suggestions.items[0].is_selectable());
+        assert!(matches!(
+            suggestions.items[0].availability,
+            ItemAvailability::Unavailable(_)
+        ));
+        Ok(())
+    }
+
+    fn test_identity(item_id: &str) -> ItemIdentity {
+        ItemIdentity {
+            item_id: item_id.to_owned(),
+            title: Some("Example Sega Homebrew".to_owned()),
+            collection: TextValues::One("test_collection".to_owned()),
+            subject: TextValues::One("Master System".to_owned()),
+        }
+    }
+}

@@ -381,4 +381,91 @@ mod tests {
         assert!(!destination.exists());
         Ok(())
     }
+
+    #[test]
+    fn selected_listings_search_every_requested_row_and_keep_fixdat_subset() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let preferences = SourcePreferences {
+            enabled: true,
+            items: vec!["public-test-item".to_owned(), "unavailable-item".to_owned()],
+        };
+        let mut output = Vec::new();
+        let loaded = load_listings(
+            &preferences,
+            |item_id| {
+                if item_id == "unavailable-item" {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "restricted",
+                    ));
+                }
+                let mut names: Vec<_> = (0..129).map(|index| format!("test-{index}.bin")).collect();
+                names.push("another-folder/test-128.bin".to_owned());
+                Ok(ItemListing {
+                    item_id: item_id.to_owned(),
+                    files: names
+                        .into_iter()
+                        .map(|path| ListedFile {
+                            path,
+                            size: Some(8),
+                            md5: None,
+                            sha1: None,
+                            crc32: None,
+                        })
+                        .collect(),
+                })
+            },
+            &mut output,
+        )?;
+        let rows = (0..130)
+            .map(|index| format!(r#"<rom name="test-{index}.bin" size="8" md5="{index:032x}"/>"#))
+            .collect::<Vec<_>>();
+        for (tag, request, expected_matches) in [
+            ("Full", rows.join(""), 128),
+            ("FixDAT", rows[127..].join(""), 1),
+        ] {
+            let dat = directory.path().join(format!("{tag}.dat"));
+            fs::write(
+                &dat,
+                format!(
+                    r#"<datafile><header><name>{tag}</name></header><game name="example">{request}</game></datafile>"#
+                ),
+            )?;
+            let mut plan = Plan::open_dat(&dat)?;
+            let count = plan.sets()[0].roms.len();
+            assert!(plan.sets()[0].roms.iter().all(|rom| rom.source.is_none()));
+            let mut notes = Vec::new();
+            output.clear();
+            review_candidates(
+                &mut plan,
+                &preferences,
+                &loaded,
+                true,
+                &mut |label, _| notes.push(label),
+                &mut output,
+            )?;
+            assert_eq!(count, if tag == "Full" { 130 } else { 3 });
+            assert_eq!(notes.len(), count);
+            assert!(notes[count - 2].starts_with("Multiple equally ranked candidates"));
+            assert!(notes[count - 1].contains("Retry unavailable items"));
+            let roms = &plan.sets()[0].roms;
+            assert_eq!(
+                roms.iter().filter(|rom| rom.source.is_some()).count(),
+                expected_matches
+            );
+            assert_eq!(
+                roms[0].name,
+                if tag == "Full" {
+                    "test-0.bin"
+                } else {
+                    "test-127.bin"
+                }
+            );
+            assert!(roms[count - 2..].iter().all(|rom| rom.source.is_none()));
+            let report = String::from_utf8(output.clone()).unwrap();
+            assert!(report.contains(&format!("Checked {count}/{count} ROM rows")));
+            assert!(report.contains(r#"Item "unavailable-item" unavailable"#));
+        }
+        Ok(())
+    }
 }

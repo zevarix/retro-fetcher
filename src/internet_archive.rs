@@ -505,6 +505,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_bounded_catalog_search_results_with_public_item_identity() -> io::Result<()> {
+        let items = parse_search_results(
+            br#"{"response":{"numFound":23,"docs":[
+                {"identifier":"example-game","title":"Homebrew Example","collection":"software"},
+                {"identifier":"example-collection","subject":["Test System","Homebrew"]}
+            ]}}"#,
+        )?;
+        assert_eq!(items[0].item_id, "example-game");
+        assert_eq!(items[0].title.as_deref(), Some("Homebrew Example"));
+        assert_eq!(items[0].collection.as_slice(), ["software"]);
+        assert_eq!(items[1].subject.as_slice(), ["Test System", "Homebrew"]);
+
+        for docs in [
+            r#"[{"identifier":"../outside"}]"#.to_owned(),
+            r#"[{"identifier":"example"},{"identifier":"example"}]"#.to_owned(),
+            format!(
+                "[{}]",
+                (0..=MAX_SEARCH_ITEMS)
+                    .map(|index| format!(r#"{{"identifier":"example-{index}"}}"#))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        ] {
+            let response = format!(r#"{{"response":{{"docs":{docs}}}}}"#);
+            assert_eq!(
+                parse_search_results(response.as_bytes())
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn reads_public_files_with_exact_paths_and_normalized_hashes() -> io::Result<()> {
         let item = parse_item(
             "test-item",
