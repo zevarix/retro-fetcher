@@ -1,4 +1,5 @@
 pub mod application;
+mod batch;
 mod cli;
 mod dat;
 mod directory;

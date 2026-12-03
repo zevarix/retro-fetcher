@@ -55,6 +55,20 @@ The CLI also reads the earlier Internet Archive settings format. Discovery reads
 
 Discovery supports up to 16 items and 100,000 listed files in one search. Split large catalogs or choose fewer items if candidate matching exceeds its working limits.
 
+## Choose and share a batch
+
+Preview a plan to find its ROM row numbers. Compare the strongest matches from the selected items, then choose an exact file, skip a row, or keep a list of row numbers. Replace `ITEM_ID` and the file path with a result from `compare`.
+
+```sh
+cargo run --locked -- compare candidates.json 1 --item ITEM_ID
+cargo run --locked -- select candidates.json reviewed.json --choose 1 ITEM_ID 'folder/file.7z' --skip 2
+cargo run --locked -- export-csv reviewed.json review.csv
+```
+
+Use `--keep 1,3,8` to skip all other ROM rows in the new plan. `--restore 2` returns a skipped row to the unresolved queue for a new search or selection. Candidate evidence comes from listings. File contents are verified during the download.
+
+The review shows known transfer and verified-output bytes for a new workspace. It counts shared transfers with the same item, file, size, and digest once and reports unknown sizes separately. Share the reviewed JSON to carry exact selections, skipped rows, and unresolved rows to another installation. Version 1 plans remain readable. Version 2 can save explicit skips and matching evidence. Download approval uses the fingerprint of the exact file being run. A replacement or skip changes that fingerprint when saved. Recipients choose their own workspace.
+
 ## Download a reviewed plan
 
 Run `preview` on the saved candidate plan and review the item and file shown for each ROM. Copy the plan SHA-256 printed at the end into the download command.
@@ -64,7 +78,7 @@ cargo run --locked -- preview candidates.json
 cargo run --locked -- download candidates.json --workspace collection-download --approve <plan-sha256>
 ```
 
-Choose a new workspace folder. The CLI reads the same local source settings as the desktop app. It asks you to review a saved plan's disabled sources before starting a transfer. Press Ctrl+C to stop and rerun the same command to resume. The workspace keeps partial transfers in `downloads` and publishes files to `verified` after their DAT size and digests match. When Retro Fetcher reports the verified folder, add it as a directory source in Retro Distro. The results file records each reviewed row's one-based set index, source, and outcome. Keep files from other jobs outside the verified folder.
+Choose a new workspace folder. The CLI reads the same local source settings as the desktop app. It asks you to review a saved plan's disabled sources before starting a transfer. Press Ctrl+C to stop and rerun the same command to resume. The workspace keeps partial transfers in `downloads` and publishes files to `verified` after their DAT size and digests match. When Retro Fetcher reports the verified folder, add it as a directory source in Retro Distro. The JSON Lines results record each reviewed row's one-based set index, source, and outcome. The results CSV includes the catalog hash, expected ROM, source evidence, and outcome for spreadsheet review. Keep files from other jobs outside the verified folder.
 
 This version handles standalone files and ZIP or 7z members up to 8 GiB. Selected transfers need a listed size and MD5 for the file or package being downloaded. Resuming a partial transfer requires a strong server ETag. Keep the reviewed plan and workspace together between runs.
 
@@ -81,5 +95,7 @@ cargo run --locked -p retro-fetcher-desktop
 Open a DAT or saved plan in **Plan**. In **Sources**, browse coverage and availability, enable supported sources, and set search priority. Drag rows or use their Move up and Move down buttons. Add public Internet Archive item IDs or links to choose their search scope. Save preferences to keep them between sessions. Find candidates, then save and review the plan before choosing a download workspace. Use **Check saved sources** to review current public listings for a saved plan's exact selections. **Activity** shows download progress and verification outcomes. Keep the workspace when you stop a transfer so you can resume it.
 
 Choose **Suggest items** in **Plan** to review Internet Archive items based on the DAT header. The **Internet Archive** screen also accepts an item ID or link for **Review item**. Check the item evidence, select the items you want, and choose **Search selected items** to review their ROM candidates in **Plan**.
+
+Select a ROM row to compare candidates, choose a replacement, or skip or restore the row. Review the transfer and output estimates, then save the revised plan to share or approve it. Use **Export CSV** to open the current review in a spreadsheet.
 
 See the [design](docs/superpowers/specs/2026-12-02-retro-fetcher-design.md) for the download workflow and [Contributing](CONTRIBUTING.md) for the development checks.

@@ -1,5 +1,6 @@
 //! Shared plan and source operations for the desktop presentation.
 
+mod batch_review;
 mod source_checks;
 
 use std::collections::HashSet;
@@ -9,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use source_checks::{CheckedSources, local_review};
 
+pub use crate::batch::{BatchEstimate, CandidateChoice, RowComparison};
 pub use crate::discover_command::ItemAmbiguity;
 use crate::discover_command::{AMBIGUOUS_REVIEW, SearchNote, search_with_listings};
 use crate::download;
@@ -31,6 +33,8 @@ pub struct Session {
     checked_sources: CheckedSources,
     evidence: Vec<SearchNote>,
     suggestions: Option<ItemSuggestions>,
+    comparison: Option<RowComparison>,
+    last_items: Vec<String>,
 }
 
 impl Session {
@@ -43,6 +47,8 @@ impl Session {
             checked_sources: CheckedSources::default(),
             evidence: Vec::new(),
             suggestions: None,
+            comparison: None,
+            last_items: Vec::new(),
         })
     }
 
@@ -57,6 +63,8 @@ impl Session {
             checked_sources: CheckedSources::default(),
             evidence: Vec::new(),
             suggestions: None,
+            comparison: None,
+            last_items: Vec::new(),
         })
     }
 
@@ -96,11 +104,14 @@ impl Session {
         {
             if !self.saved_sources.get(index).copied().unwrap_or(false) {
                 rom.source = None;
+                rom.evidence = None;
             }
         }
         // A failed search can still have proposed locators before the error.
         self.fingerprint = None;
         self.evidence.clear();
+        self.comparison = None;
+        self.last_items = preferences.internet_archive_items().to_vec();
         let evidence = &mut self.evidence;
         let checked = &mut self.checked_sources;
         let result = search_with_listings(
@@ -238,7 +249,7 @@ impl Session {
                                 .then_some(SourceReview::CheckPending),
                             })
                     });
-                    ReviewRow::from_rom(set_name, rom, note, source_review)
+                    ReviewRow::from_rom(index, set_name, rom, note, source_review)
                 });
                 let unsupported = set
                     .unsupported
@@ -275,6 +286,9 @@ fn source_rows(plan: &Plan) -> (Vec<bool>, HashSet<SourceId>) {
 
 /// A borrowed view of one plan row for review before transfer.
 pub struct ReviewRow<'a> {
+    pub index: Option<usize>,
+    pub skipped: bool,
+    pub provider: Option<&'static str>,
     pub set: &'a str,
     pub rom: &'a str,
     pub item_id: Option<&'a str>,
@@ -292,6 +306,7 @@ pub struct ReviewRow<'a> {
 
 impl<'a> ReviewRow<'a> {
     fn from_rom(
+        index: usize,
         set: &'a str,
         rom: &'a Rom,
         note: Option<&'a SearchNote>,
@@ -323,6 +338,9 @@ impl<'a> ReviewRow<'a> {
             None | Some(SearchNote::SavedSourceCheck(Err(_))) => (None, None, None),
         };
         Self {
+            index: Some(index),
+            skipped: rom.skipped,
+            provider: item_id.map(|_| "Internet Archive"),
             set,
             rom: &rom.name,
             item_id,
@@ -333,7 +351,10 @@ impl<'a> ReviewRow<'a> {
             sha256: rom.hashes.sha256.as_deref(),
             review_reason: rom.review_reason().or(listing_review).or(source_issue),
             source_review,
-            evidence,
+            evidence: rom
+                .evidence
+                .map(crate::discovery::Evidence::label)
+                .or(evidence),
             ambiguity,
             warning: false,
         }
@@ -341,6 +362,9 @@ impl<'a> ReviewRow<'a> {
 
     fn warning(set: &'a str, rom: &'a str, reason: &'a str) -> Self {
         Self {
+            index: None,
+            skipped: false,
+            provider: None,
             set,
             rom,
             item_id: None,

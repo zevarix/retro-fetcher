@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 
+use crate::batch;
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::package::ArchiveFormat;
 use crate::plan::{Plan, ProviderLocator, Rom};
@@ -29,7 +30,13 @@ pub(crate) fn run(
         .prefix("results-")
         .suffix(".jsonl")
         .tempfile_in(folder)?;
+    let mut csv_report = tempfile::Builder::new()
+        .prefix("results-")
+        .suffix(".csv")
+        .tempfile_in(folder)?;
     let mut outcomes = BufWriter::new(report.as_file_mut());
+    let mut csv = batch::csv_writer(BufWriter::new(csv_report.as_file_mut()));
+    batch::csv_header(&mut csv)?;
     let mut counts = RunCounts::default();
     let mut qualified_paths = HashMap::new();
     let mut active = ActiveTransfers {
@@ -50,6 +57,7 @@ pub(crate) fn run(
             writeln!(output, "  ROM {:?}", rom.name)?;
             let relative = portable_relative_path(&rom.name).map(|file| directory.join(file));
             let (outcome, detail) = match rom.review_reason() {
+                Some(reason) if rom.skipped => (Outcome::Skipped, Some(reason.into())),
                 Some(reason) => (Outcome::NeedsReview, Some(reason.into())),
                 None => match &rom.source {
                     Some(_) if relative.is_none() => (
@@ -102,6 +110,14 @@ pub(crate) fn run(
             )
             .map_err(io::Error::other)?;
             writeln!(outcomes)?;
+            batch::csv_rom(
+                &mut csv,
+                plan.catalog(),
+                &set.name,
+                rom,
+                outcome.label(),
+                detail.as_deref(),
+            )?;
             if let Some(detail) = &detail {
                 writeln!(
                     output,
@@ -119,14 +135,19 @@ pub(crate) fn run(
     }
     outcomes.flush()?;
     drop(outcomes);
+    csv.flush()?;
+    drop(csv);
     report.as_file().sync_all()?;
+    csv_report.as_file().sync_all()?;
     workspace.root.verify_current()?;
     let (_, report_path) = report.keep().map_err(|error| error.error)?;
+    let (_, csv_path) = csv_report.keep().map_err(|error| error.error)?;
     let handoff = check_handoff(&workspace.verified, &qualified_paths, stopped);
     if handoff.is_ok() && !qualified_paths.is_empty() {
         writeln!(output, "Verified files in {:?}", workspace.verified.path())?;
     }
     writeln!(output, "Results in {report_path:?}")?;
+    writeln!(output, "Results CSV in {csv_path:?}")?;
     writeln!(
         output,
         "{} verified, {} skipped, {} failed",
@@ -273,6 +294,7 @@ enum Outcome {
     Verified,
     AlreadyVerified,
     NeedsReview,
+    Skipped,
     Unresolved,
     Failed,
     Stopped,
@@ -284,6 +306,7 @@ impl Outcome {
             Self::Verified => "Verified",
             Self::AlreadyVerified => "Already verified",
             Self::NeedsReview => "Needs review",
+            Self::Skipped => "Skipped",
             Self::Unresolved => "Unresolved",
             Self::Failed => "Failed",
             Self::Stopped => "Stopped",
@@ -567,13 +590,21 @@ mod tests {
         fs::write(
             &dat,
             format!(
-                r#"<datafile><game name="Synthetic"><rom name="b-mismatch.rom" size="11" sha256="{GOOD_SHA256}"/><rom name="c-good.rom" size="11" sha256="{GOOD_SHA256}"/></game></datafile>"#,
+                r#"<datafile><game name="Synthetic"><rom name="b-mismatch.rom" size="11" sha256="{GOOD_SHA256}"/><rom name="c-good.rom" size="11" sha256="{GOOD_SHA256}"/><rom name="extra.rom" size="11" sha256="{GOOD_SHA256}"/></game></datafile>"#,
             ),
         )?;
         let mut plan = Plan::open_dat(&dat)?;
-        for rom in &mut plan.sets_mut()[0].roms {
+        let roms = &mut plan.sets_mut()[0].roms;
+        for rom in &mut roms[..2] {
             rom.source = Some(source());
         }
+        roms[2].skipped = true;
+        let estimate = batch::estimate(&plan);
+        assert_eq!(estimate.selected, 2);
+        assert_eq!(estimate.skipped, 1);
+        assert_eq!(estimate.transfer_files, 1);
+        assert_eq!(estimate.transfer_bytes, bytes.len() as u128);
+        assert_eq!(estimate.output_bytes, 22);
         let fingerprint = "f".repeat(64);
         let folder = directory.path().join("workspace");
         let workspace = Workspace::open(&folder, &fingerprint)?;
@@ -605,6 +636,15 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&verified)?.count(), 1);
         assert_eq!(fs::read_dir(folder.join("downloads"))?.count(), 1);
+        let mut csv_reports = String::new();
+        for report in fs::read_dir(&folder)? {
+            let path = report?.path();
+            if path.extension().is_some_and(|extension| extension == "csv") {
+                csv_reports.push_str(&fs::read_to_string(path)?);
+            }
+        }
+        assert!(csv_reports.contains("\"extra.rom\",\"11\",\"Skipped\""));
+        assert!(csv_reports.contains("\"c-good.rom\",\"11\",\"Verified\""));
 
         fs::write(&good_path, b"existing")?;
         let mut report = Vec::new();
@@ -718,6 +758,8 @@ mod tests {
             merge: None,
             status: None,
             source: None,
+            skipped: false,
+            evidence: None,
         };
         let qualified = HashMap::from([(file.canonicalize()?, &rom)]);
         let stopped = AtomicBool::new(false);

@@ -9,7 +9,7 @@ use crate::sources::{DiscoveryCapability, SourcePreferences, SourceReview, Sourc
 use crate::{path_error, safe_diagnostic};
 
 pub(crate) const MAX_LISTED_FILES: usize = 100_000;
-const MAX_CANDIDATE_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_CANDIDATE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const AMBIGUOUS_REVIEW: &str =
     "Multiple equally ranked candidates. Review the item listing or choose a different item.";
 
@@ -102,6 +102,9 @@ pub(crate) fn search_with_listings(
     list_item: impl FnMut(&str) -> io::Result<ItemListing>,
 ) -> io::Result<()> {
     let loaded = load_listings(preferences, list_item, output)?;
+    if save_candidates {
+        plan.upgrade();
+    }
     review_candidates(plan, preferences, &loaded, save_candidates, record, output)?;
     output.flush()?;
     if !loaded.unavailable.is_empty() && loaded.listings.is_empty() {
@@ -113,12 +116,12 @@ pub(crate) fn search_with_listings(
 }
 
 #[derive(Default)]
-struct LoadedListings {
-    listings: Vec<ItemListing>,
-    unavailable: Vec<(String, io::Error)>,
+pub(crate) struct LoadedListings {
+    pub(crate) listings: Vec<ItemListing>,
+    pub(crate) unavailable: Vec<(String, io::Error)>,
 }
 
-fn load_listings(
+pub(crate) fn load_listings(
     preferences: &SourcePreferences,
     mut list_item: impl FnMut(&str) -> io::Result<ItemListing>,
     output: &mut impl Write,
@@ -262,6 +265,7 @@ fn review_candidates(
                             file_size: file.size,
                             file_md5: file.md5.clone(),
                         });
+                        rom.evidence = Some(evidence);
                     }
                 }
                 Match::Ambiguous {
@@ -319,7 +323,7 @@ fn review_candidates(
     )
 }
 
-fn charge_candidate_bytes(
+pub(crate) fn charge_candidate_bytes(
     remaining: &mut usize,
     item_id: &str,
     file: &ListedFile,
