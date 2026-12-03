@@ -9,6 +9,7 @@ mod discovery;
 mod download;
 mod github_releases;
 mod internet_archive;
+mod minerva;
 mod package;
 mod plan;
 mod source_suggestions;

@@ -186,7 +186,10 @@ async fn transfer_member(
     Ok((staging, result))
 }
 
-fn reviewed_selection(magnet: &str, explicit: Option<usize>) -> io::Result<(String, usize)> {
+pub(crate) fn reviewed_selection(
+    magnet: &str,
+    explicit: Option<usize>,
+) -> io::Result<(String, usize)> {
     if magnet.len() > MAX_MAGNET_BYTES || !magnet.starts_with("magnet:?") {
         return Err(invalid("Expected a magnet link of at most 16 KiB"));
     }

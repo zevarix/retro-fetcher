@@ -23,7 +23,9 @@ pub use crate::download::{
 };
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
+use crate::minerva;
 use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
+use crate::torrent::{self, TorrentFile};
 
 use crate::source_suggestions::{self, AlreadySelected};
 pub use crate::source_suggestions::{
@@ -96,6 +98,63 @@ impl Session {
         index: Option<usize>,
         stopped: &AtomicBool,
     ) -> io::Result<()> {
+        self.choose_torrent_with(row, || torrent::inspect(magnet, index, stopped))
+    }
+
+    pub(crate) fn search_minerva(
+        &self,
+        row: usize,
+        scope: &str,
+    ) -> io::Result<minerva::SearchResults> {
+        self.require_dat()?;
+        let (set, rom) = self
+            .plan
+            .sets()
+            .iter()
+            .flat_map(|set| set.roms.iter().map(move |rom| (set, rom)))
+            .nth(row)
+            .ok_or_else(dat_row_required)?;
+        if let Some(reason) = rom.review_reason() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
+        }
+        minerva::search(&rom.name, &set.name, scope)
+    }
+
+    pub(crate) fn choose_minerva(
+        &mut self,
+        row: usize,
+        candidate: &minerva::Candidate,
+        stopped: &AtomicBool,
+    ) -> io::Result<()> {
+        self.choose_minerva_with(row, candidate, |magnet, index| {
+            torrent::inspect(magnet, Some(index), stopped)
+        })
+    }
+
+    fn choose_minerva_with(
+        &mut self,
+        row: usize,
+        candidate: &minerva::Candidate,
+        inspect: impl FnOnce(&str, usize) -> io::Result<TorrentFile>,
+    ) -> io::Result<()> {
+        self.choose_torrent_with(row, || {
+            let magnet = format!("magnet:?xt=urn:btih:{}", candidate.info_hash);
+            let file = inspect(&magnet, candidate.file_index)?;
+            if file.path.rsplit('/').next() != Some(candidate.basename()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Torrent metadata does not match the MiNERVA filename",
+                ));
+            }
+            Ok(file)
+        })
+    }
+
+    fn choose_torrent_with(
+        &mut self,
+        row: usize,
+        inspect: impl FnOnce() -> io::Result<TorrentFile>,
+    ) -> io::Result<()> {
         self.require_dat()?;
         let rom = self
             .plan
@@ -103,13 +162,11 @@ impl Session {
             .iter_mut()
             .flat_map(|set| &mut set.roms)
             .nth(row)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "Choose a row in the DAT")
-            })?;
+            .ok_or_else(dat_row_required)?;
         if let Some(reason) = rom.review_reason() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
         }
-        let file = crate::torrent::inspect(magnet, index, stopped)?;
+        let file = inspect()?;
         if let Some(reason) = rom.torrent_review_reason(&file) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
         }
@@ -617,9 +674,74 @@ impl<'a> ReviewRow<'a> {
     }
 }
 
+fn dat_row_required() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "Choose a row in the DAT")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minerva_selection_checks_the_catalog_filename_before_updating_the_plan() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        std::fs::write(
+            &dat,
+            r#"<datafile><game name="Sample"><rom name="sample.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/></game></datafile>"#,
+        )?;
+        let mut session = Session::open_dat(&dat)?;
+        let plan_path = directory.path().join("original.json");
+        session.save(&plan_path)?;
+        let fingerprint = session.fingerprint.clone();
+        let candidate = minerva::Candidate {
+            id: 11,
+            path: "./No-Intro/Example/Sample.zip".into(),
+            info_hash: "0000000000000000000000000000000000000001".into(),
+            file_index: 7,
+        };
+
+        let error = session
+            .choose_minerva_with(0, &candidate, |_, index| {
+                Ok(TorrentFile {
+                    info_hash: candidate.info_hash.clone(),
+                    index,
+                    path: "Example/Wrong.zip".into(),
+                    size: 42,
+                })
+            })
+            .expect_err("a different archive must not replace the current row");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(session.fingerprint, fingerprint);
+        assert!(session.plan.sets()[0].roms[0].source.is_none());
+
+        session.choose_minerva_with(0, &candidate, |magnet, index| {
+            assert_eq!(
+                magnet,
+                format!("magnet:?xt=urn:btih:{}", candidate.info_hash)
+            );
+            assert_eq!(index, 7);
+            Ok(TorrentFile {
+                info_hash: candidate.info_hash.clone(),
+                index,
+                path: "Example/Sample.zip".into(),
+                size: 42,
+            })
+        })?;
+        assert!(session.fingerprint.is_none());
+        let reviewed_path = directory.path().join("reviewed.json");
+        session.save(&reviewed_path)?;
+        let reviewed = Session::open_plan(&reviewed_path)?;
+        let Some(ProviderLocator::BitTorrent(selected)) = &reviewed.plan.sets()[0].roms[0].source
+        else {
+            panic!("the reviewed plan must retain the selected torrent file");
+        };
+        assert_eq!(selected.index, 7);
+        assert_eq!(selected.path, "Example/Sample.zip");
+        assert_eq!(selected.size, 42);
+        assert_eq!(selected.info_hash, candidate.info_hash);
+        Ok(())
+    }
 
     #[test]
     fn archive_url_review_defaults_to_explicit_selection_and_matches_exact_nested_files()

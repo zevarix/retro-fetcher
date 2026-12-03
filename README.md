@@ -109,6 +109,18 @@ cargo run --locked -- download torrent-plan.json --workspace collection-download
 
 Use `--allow-peers` for the CLI run or enable **BitTorrent magnet links** in Sources before running the saved plan from the desktop. Downloads recheck the selected file in torrent metadata and verify it against the DAT before handoff. Use the same workspace to resume after Stop. The embedded engine uses DHT to find peers, with payload upload disabled. Tracker-only and v2-only torrents require a different transport.
 
+### Search MiNERVA for one DAT row
+
+Run a metadata-only search in `no-intro`, `redump`, `tosec`, or a directory such as `path:No-Intro/Nintendo - Game Boy`. The search sends the selected row's filename stem and, if different, the set name to MiNERVA. Review any matching paths before copying a candidate key.
+
+```sh
+cargo run --locked -- plan-minerva --dat collection.dat 1 no-intro
+cargo run --locked -- plan-minerva --dat collection.dat 1 no-intro --choose "$CANDIDATE_KEY" minerva-plan.json
+cargo run --locked -- preview minerva-plan.json
+```
+
+Use `--plan existing.json` to add a selection to an existing DAT plan. The search is bounded and flags when more provider results exist. Choosing a result checks its torrent hash and file index against the current search, then contacts peers for file metadata. The saved plan follows the same approval and DAT verification steps as a pasted magnet.
+
 ## Recover a batch
 
 Reopen the same reviewed plan and choose its workspace. **Check workspace** shows the last recorded outcome, transferred bytes, and failure reason for each row. A resume checks existing bytes again before reusing output. Select a row to retry it or to review a partial restart when the checkpoint can no longer resume.
