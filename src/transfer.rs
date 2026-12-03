@@ -152,6 +152,16 @@ pub(crate) fn fetch(
     Ok(completed)
 }
 
+#[cfg(test)]
+pub(crate) fn cache_fixture(
+    source: &ProviderLocator,
+    cache: &DirectoryAnchor,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let identity = TransferIdentity::from_source(source)?;
+    fs::write(CachePaths::new(cache.path(), &identity.key).complete, bytes)
+}
+
 struct TransferIdentity {
     key: String,
     uri: Uri,

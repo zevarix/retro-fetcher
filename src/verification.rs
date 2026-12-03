@@ -12,53 +12,69 @@ use zip::read::{Config, OwnedZipFileEntry, ZipReadOptions};
 use zip::result::ZipError;
 use zip::unstable::read::ZipIterable;
 
+use crate::package::ArchiveFormat;
 use crate::plan::{Hashes, Rom};
+
+mod seven_zip;
+pub(crate) use seven_zip::SevenZipBudget;
+use seven_zip::SevenZipMembers;
 
 const MAX_ZIP_ENTRIES: usize = 50_000;
 const MAX_ZIP_DIRECTORY_BYTES: u64 = 32 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
 
-/// Write a verified raw file or ZIP member to a disposable output.
-///
-/// The caller publishes the output only on success and discards it on error.
+/// Write a verified standalone file to a disposable output.
 pub(crate) fn write_verified(
     download: &Path,
-    zip_container: bool,
     rom: &Rom,
     output: &mut impl Write,
     stopped: &AtomicBool,
 ) -> io::Result<()> {
-    PreparedDownload::open(download, zip_container, stopped)?.write_verified(rom, output, stopped)
+    PreparedDownload::open(download, None, stopped)?.write_verified(
+        rom,
+        output,
+        stopped,
+        &mut SevenZipBudget::default(),
+    )
 }
 
 /// Holds one download and its member index across verifications from the same package.
 pub(crate) struct PreparedDownload {
     file: File,
-    members: Option<ZipMembers>,
+    members: Option<ArchiveMembers>,
+}
+
+enum ArchiveMembers {
+    Zip(ZipMembers),
+    SevenZip(Box<SevenZipMembers>),
 }
 
 impl PreparedDownload {
-    pub(crate) fn open(path: &Path, zip_container: bool, stopped: &AtomicBool) -> io::Result<Self> {
+    fn open(path: &Path, format: Option<ArchiveFormat>, stopped: &AtomicBool) -> io::Result<Self> {
         check_stopped(stopped)?;
         if !fs::symlink_metadata(path)?.is_file() {
             return Err(invalid_data("The downloaded file must be a regular file"));
         }
-        Self::from_file(File::open(path)?, zip_container, stopped)
+        Self::from_file(File::open(path)?, format, stopped)
     }
 
     pub(crate) fn from_file(
         mut file: File,
-        zip_container: bool,
+        format: Option<ArchiveFormat>,
         stopped: &AtomicBool,
     ) -> io::Result<Self> {
         check_stopped(stopped)?;
         if !file.metadata()?.is_file() {
             return Err(invalid_data("The downloaded file must be a regular file"));
         }
-        let members = if zip_container {
-            Some(ZipMembers::read(&mut file, stopped)?)
-        } else {
-            None
+        let members = match format {
+            Some(ArchiveFormat::Zip) => {
+                Some(ArchiveMembers::Zip(ZipMembers::read(&mut file, stopped)?))
+            }
+            Some(ArchiveFormat::SevenZip) => Some(ArchiveMembers::SevenZip(Box::new(
+                SevenZipMembers::read(&mut file, stopped)?,
+            ))),
+            None => None,
         };
         Ok(Self { file, members })
     }
@@ -69,6 +85,7 @@ impl PreparedDownload {
         rom: &Rom,
         output: &mut impl Write,
         stopped: &AtomicBool,
+        seven_zip_budget: &mut SevenZipBudget,
     ) -> io::Result<()> {
         check_stopped(stopped)?;
         if let Some(reason) = rom.review_reason() {
@@ -78,24 +95,36 @@ impl PreparedDownload {
             .size
             .ok_or_else(|| invalid_data("The DAT omits the expected file size"))?;
 
-        if let Some(members) = &self.members {
-            let entry = members.lookup(&rom.name)?;
-            if !entry.is_file() || entry.encrypted() {
-                return Err(invalid_data(
-                    "The requested ZIP member must be a regular, unencrypted file",
-                ));
+        match &self.members {
+            Some(ArchiveMembers::Zip(members)) => {
+                let index = members.names.lookup(ArchiveFormat::Zip, &rom.name)?;
+                let entry = &members.entries[index];
+                if !entry.is_file() || entry.encrypted() {
+                    return Err(invalid_data(
+                        "The requested ZIP member must be a regular, unencrypted file",
+                    ));
+                }
+                check_size(expected_size, entry.size())?;
+                let options = ZipReadOptions::new().enforce_header_consistency(true);
+                let mut member = entry
+                    .as_ref()
+                    .with_reader(&mut self.file, options)
+                    .map_err(zip_failure)?;
+                verify_bytes(&mut member, expected_size, &rom.hashes, output, stopped)
             }
-            check_size(expected_size, entry.size())?;
-            let options = ZipReadOptions::new().enforce_header_consistency(true);
-            let mut member = entry
-                .as_ref()
-                .with_reader(&mut self.file, options)
-                .map_err(zip_failure)?;
-            verify_bytes(&mut member, expected_size, &rom.hashes, output, stopped)
-        } else {
-            check_size(expected_size, self.file.metadata()?.len())?;
-            self.file.rewind()?;
-            verify_bytes(&mut self.file, expected_size, &rom.hashes, output, stopped)
+            Some(ArchiveMembers::SevenZip(members)) => members.write_verified(
+                &mut self.file,
+                rom,
+                expected_size,
+                output,
+                stopped,
+                seven_zip_budget,
+            ),
+            None => {
+                check_size(expected_size, self.file.metadata()?.len())?;
+                self.file.rewind()?;
+                verify_bytes(&mut self.file, expected_size, &rom.hashes, output, stopped)
+            }
         }
     }
 }
@@ -103,6 +132,11 @@ impl PreparedDownload {
 #[derive(Default)]
 struct ZipMembers {
     entries: Vec<OwnedZipFileEntry>,
+    names: MemberNames,
+}
+
+#[derive(Default)]
+struct MemberNames {
     exact_paths: HashMap<String, MemberMatch>,
     basenames: HashMap<String, MemberMatch>,
 }
@@ -146,35 +180,44 @@ impl ZipMembers {
                 continue;
             }
             let index = members.entries.len();
-            if let Some((_, basename)) = name.rsplit_once('/') {
-                record_match(&mut members.basenames, basename.to_owned(), index);
-            }
-            record_match(&mut members.exact_paths, name, index);
+            members.names.insert(name, index);
             members.entries.push(entry.into());
         }
         Ok(members)
     }
+}
 
-    fn lookup(&self, requested: &str) -> io::Result<&OwnedZipFileEntry> {
+impl MemberNames {
+    fn insert(&mut self, name: String, index: usize) {
+        if let Some((_, basename)) = name.rsplit_once('/') {
+            record_match(&mut self.basenames, basename.to_owned(), index);
+        }
+        record_match(&mut self.exact_paths, name, index);
+    }
+
+    fn lookup(&self, format: ArchiveFormat, requested: &str) -> io::Result<usize> {
+        let label = format.label();
         if !is_safe_member_name(requested) {
-            return Err(invalid_data("The DAT names an invalid ZIP member path"));
+            return Err(invalid_data(format!(
+                "The DAT names an invalid {label} member path"
+            )));
         }
         match self.exact_paths.get(requested) {
-            Some(MemberMatch::Unique(index)) => return Ok(&self.entries[*index]),
+            Some(MemberMatch::Unique(index)) => return Ok(*index),
             Some(MemberMatch::Ambiguous) => {
                 return Err(invalid_data(format!(
-                    "The ZIP package contains duplicate entries named {requested:?}"
+                    "The {label} package contains duplicate entries named {requested:?}"
                 )));
             }
             None => {}
         }
         match self.basenames.get(requested) {
-            Some(MemberMatch::Unique(index)) => Ok(&self.entries[*index]),
+            Some(MemberMatch::Unique(index)) => Ok(*index),
             Some(MemberMatch::Ambiguous) => Err(invalid_data(format!(
-                "More than one ZIP member has the filename {requested:?}"
+                "More than one {label} member has the filename {requested:?}"
             ))),
             None => Err(invalid_data(format!(
-                "The ZIP package is missing the requested member {requested:?}"
+                "The {label} package is missing the requested member {requested:?}"
             ))),
         }
     }
@@ -197,7 +240,7 @@ fn is_safe_member_name(name: &str) -> bool {
 }
 
 fn verify_bytes(
-    source: &mut impl Read,
+    source: &mut (impl Read + ?Sized),
     expected_size: u64,
     hashes: &Hashes,
     output: &mut impl Write,
@@ -347,15 +390,15 @@ mod tests {
         let stopped = AtomicBool::new(false);
         let mut downloaded = file.reopen()?;
         downloaded.seek(io::SeekFrom::End(0))?;
-        let mut prepared = PreparedDownload::from_file(downloaded, false, &stopped)?;
+        let mut prepared = PreparedDownload::from_file(downloaded, None, &stopped)?;
         for _ in 0..2 {
             let mut output = Vec::new();
-            prepared.write_verified(&rom, &mut output, &stopped)?;
+            prepared.write_verified(&rom, &mut output, &stopped, &mut SevenZipBudget::default())?;
             assert_eq!(output, ROM_BYTES);
         }
 
         rom.hashes.sha256 = Some("0".repeat(64));
-        let error = write_verified(file.path(), false, &rom, &mut io::sink(), &stopped)
+        let error = write_verified(file.path(), &rom, &mut io::sink(), &stopped)
             .expect_err("a mismatched digest invalidates the output");
         assert!(error.to_string().contains("SHA-256 mismatch"));
         Ok(())
@@ -371,7 +414,7 @@ mod tests {
             ("../requested.rom", b"unsafe path"),
         ])?;
         let stopped = AtomicBool::new(false);
-        let mut package = PreparedDownload::open(file.path(), true, &stopped)?;
+        let mut package = PreparedDownload::open(file.path(), Some(ArchiveFormat::Zip), &stopped)?;
         let mut second = test_rom("another.rom");
         second.size = Some(second_bytes.len() as u64);
         second.hashes = Hashes {
@@ -384,7 +427,7 @@ mod tests {
             (test_rom("requested.rom"), ROM_BYTES),
         ] {
             let mut output = Vec::new();
-            package.write_verified(&rom, &mut output, &stopped)?;
+            package.write_verified(&rom, &mut output, &stopped, &mut SevenZipBudget::default())?;
             assert_eq!(output, expected);
         }
         Ok(())
@@ -398,15 +441,201 @@ mod tests {
         ])?;
         let mut output = Vec::new();
         let stopped = AtomicBool::new(false);
-        let error = write_verified(
-            file.path(),
-            true,
-            &test_rom("requested.rom"),
+        let mut package = PreparedDownload::open(file.path(), Some(ArchiveFormat::Zip), &stopped)?;
+        let error = package
+            .write_verified(
+                &test_rom("requested.rom"),
+                &mut output,
+                &stopped,
+                &mut SevenZipBudget::default(),
+            )
+            .expect_err("a basename match must be unique");
+        assert!(error.to_string().contains("More than one ZIP member"));
+        assert!(output.is_empty());
+        Ok(())
+    }
+
+    fn seven_zip_file(bytes: &[u8]) -> io::Result<tempfile::NamedTempFile> {
+        let mut file = tempfile::NamedTempFile::new()?;
+        file.write_all(bytes)?;
+        Ok(file)
+    }
+
+    #[test]
+    fn looks_up_exact_and_unambiguous_seven_zip_members() -> io::Result<()> {
+        let file = seven_zip_file(include_bytes!("../tests/fixtures/ambiguous-members.7z"))?;
+        let stopped = AtomicBool::new(false);
+        let mut package =
+            PreparedDownload::open(file.path(), Some(ArchiveFormat::SevenZip), &stopped)?;
+        let mut output = Vec::new();
+        package.write_verified(
+            &test_rom("first/c-good.rom"),
             &mut output,
             &stopped,
-        )
-        .expect_err("a basename match must be unique");
-        assert!(error.to_string().contains("More than one ZIP member"));
+            &mut SevenZipBudget::default(),
+        )?;
+        assert_eq!(output, ROM_BYTES);
+
+        let mut empty = test_rom("empty.rom");
+        empty.size = Some(0);
+        empty.hashes = Hashes {
+            sha256: Some(hex::encode(Sha256::digest([]))),
+            ..Hashes::default()
+        };
+        let mut output = Vec::new();
+        package.write_verified(
+            &empty,
+            &mut output,
+            &stopped,
+            &mut SevenZipBudget::default(),
+        )?;
+        assert!(output.is_empty());
+
+        for (name, message) in [
+            ("c-good.rom", "More than one 7z member"),
+            ("missing.rom", "missing the requested member"),
+            ("../c-good.rom", "invalid 7z member path"),
+        ] {
+            let result = package.write_verified(
+                &test_rom(name),
+                &mut output,
+                &stopped,
+                &mut SevenZipBudget::default(),
+            );
+            assert!(result.expect_err(name).to_string().contains(message));
+            assert!(output.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_encrypted_and_unsupported_seven_zip_formats() -> io::Result<()> {
+        let stopped = AtomicBool::new(false);
+        let header = seven_zip_file(include_bytes!("../tests/fixtures/encrypted-header.7z"))?;
+        let result = PreparedDownload::open(header.path(), Some(ArchiveFormat::SevenZip), &stopped);
+        let Err(error) = result else {
+            panic!("an encrypted header cannot be opened");
+        };
+        assert!(error.to_string().contains("encrypted"), "{error}");
+        for (bytes, message) in [
+            (
+                include_bytes!("../tests/fixtures/encrypted-member.7z").as_slice(),
+                "encrypted",
+            ),
+            (
+                include_bytes!("../tests/fixtures/ppmd-member.7z").as_slice(),
+                "Unsupported 7z",
+            ),
+        ] {
+            let file = seven_zip_file(bytes)?;
+            let mut archive =
+                PreparedDownload::open(file.path(), Some(ArchiveFormat::SevenZip), &stopped)?;
+            let mut output = Vec::new();
+            let error = archive
+                .write_verified(
+                    &test_rom("c-good.rom"),
+                    &mut output,
+                    &stopped,
+                    &mut SevenZipBudget::default(),
+                )
+                .expect_err("the decoder must reject this member");
+            assert!(error.to_string().contains(message), "{error}");
+            assert!(output.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_a_truncated_seven_zip_header() -> io::Result<()> {
+        let fixture = include_bytes!("../tests/fixtures/solid-members.7z");
+        let file = seven_zip_file(&fixture[..fixture.len() - 1])?;
+        let stopped = AtomicBool::new(false);
+        assert!(
+            PreparedDownload::open(file.path(), Some(ArchiveFormat::SevenZip), &stopped).is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn charges_solid_prefix_work_and_retries_a_stopped_seven_zip_member() -> io::Result<()> {
+        struct StopOnWrite<'a>(&'a AtomicBool);
+
+        impl Write for StopOnWrite<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.store(true, Ordering::Relaxed);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let file = seven_zip_file(include_bytes!("../tests/fixtures/solid-members.7z"))?;
+        let stopped = AtomicBool::new(false);
+        let mut package =
+            PreparedDownload::open(file.path(), Some(ArchiveFormat::SevenZip), &stopped)?;
+        let rom = test_rom("c-good.rom");
+        let prefix_bytes = 131_072 + ROM_BYTES.len() as u64;
+        let mut solid_budget = SevenZipBudget {
+            prefix_bytes_left: prefix_bytes - 1,
+            ..SevenZipBudget::default()
+        };
+        let mut output = Vec::new();
+        let error = package
+            .write_verified(&rom, &mut output, &stopped, &mut solid_budget)
+            .expect_err("the solid prefix does not fit");
+        assert!(
+            error
+                .to_string()
+                .contains("limit for decoding earlier members")
+        );
+        assert_eq!(solid_budget.prefix_bytes_left, prefix_bytes - 1);
+        assert!(output.is_empty());
+
+        let mut solid_budget = SevenZipBudget {
+            prefix_bytes_left: prefix_bytes,
+            ..SevenZipBudget::default()
+        };
+        let error = package
+            .write_verified(
+                &rom,
+                &mut StopOnWrite(&stopped),
+                &stopped,
+                &mut solid_budget,
+            )
+            .expect_err("verification must check Stop after writing");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(solid_budget.prefix_bytes_left, 0);
+
+        stopped.store(false, Ordering::Relaxed);
+        let mut solid_budget = SevenZipBudget {
+            prefix_bytes_left: prefix_bytes,
+            ..SevenZipBudget::default()
+        };
+        package.write_verified(&rom, &mut output, &stopped, &mut solid_budget)?;
+        assert_eq!(output, ROM_BYTES);
+        assert_eq!(solid_budget.prefix_bytes_left, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn bounds_repeated_seven_zip_block_entry_visits() -> io::Result<()> {
+        let file = seven_zip_file(include_bytes!("../tests/fixtures/solid-members.7z"))?;
+        let stopped = AtomicBool::new(false);
+        let mut package =
+            PreparedDownload::open(file.path(), Some(ArchiveFormat::SevenZip), &stopped)?;
+        let rom = test_rom("c-good.rom");
+        let mut budget = SevenZipBudget {
+            entries_left: 3,
+            ..SevenZipBudget::default()
+        };
+        package.write_verified(&rom, &mut io::sink(), &stopped, &mut budget)?;
+        let mut output = Vec::new();
+        let error = package
+            .write_verified(&rom, &mut output, &stopped, &mut budget)
+            .expect_err("repeated scans of the solid block must be bounded");
+        assert!(error.to_string().contains("exceeds the entry limit"));
         assert!(output.is_empty());
         Ok(())
     }
@@ -430,7 +659,6 @@ mod tests {
         let stopped = AtomicBool::new(true);
         let error = write_verified(
             file.path(),
-            false,
             &test_rom("requested.rom"),
             &mut output,
             &stopped,

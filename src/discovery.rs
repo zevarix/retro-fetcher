@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io;
 
 use crate::internet_archive::{ItemListing, ListedFile};
+use crate::package::ArchiveFormat;
 use crate::plan::Rom;
 
 const MAX_AMBIGUITY_EXAMPLES: usize = 5;
@@ -32,8 +33,8 @@ pub(crate) enum Match<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Evidence {
-    RomZip,
-    SetZip,
+    RomPackage,
+    SetPackage,
     Name,
     NameAndSize,
     Md5,
@@ -43,8 +44,8 @@ pub(crate) enum Evidence {
 impl Evidence {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::RomZip => "ZIP name matches ROM stem",
-            Self::SetZip => "ZIP name matches set",
+            Self::RomPackage => "package name matches ROM stem",
+            Self::SetPackage => "package name matches set",
             Self::Name => "filename match",
             Self::NameAndSize => "filename and listing size match",
             Self::Md5 => "listing MD5 matches",
@@ -65,12 +66,13 @@ impl<'a> CatalogMatches<'a> {
         let name = basename(&rom.name).to_ascii_lowercase();
         let sha1 = rom.hashes.sha1.as_deref().map(str::to_ascii_lowercase);
         let md5 = rom.hashes.md5.as_deref().map(str::to_ascii_lowercase);
-        let set_zip = format!("{}.zip", set_name.to_ascii_lowercase());
         let stem = name
             .rsplit_once('.')
             .filter(|(stem, _)| !stem.is_empty())
             .map_or(name.as_str(), |(stem, _)| stem);
-        let rom_zip = format!("{stem}.zip");
+        let standalone_format = ArchiveFormat::from_name(&name);
+        let set_packages = package_names(&set_name.to_ascii_lowercase(), standalone_format);
+        let rom_packages = package_names(stem, standalone_format);
 
         for item in &self.items {
             let raw = item.find_raw(
@@ -83,9 +85,7 @@ impl<'a> CatalogMatches<'a> {
             if let Some(found) = raw {
                 return Ok(found);
             }
-            if !name.ends_with(".zip")
-                && let Some(found) = item.find_zip(&set_zip, &rom_zip)
-            {
+            if let Some(found) = item.find_package(&set_packages, &rom_packages) {
                 return Ok(found);
             }
         }
@@ -129,7 +129,6 @@ impl<'a> ItemIndex<'a> {
         md5: Option<&str>,
         remaining_raw_comparisons: &mut usize,
     ) -> io::Result<Option<Match<'a>>> {
-        let expects_zip_file = name.ends_with(".zip");
         for (digest, index, evidence) in [
             (sha1, &self.sha1, Evidence::Sha1),
             (md5, &self.md5, Evidence::Md5),
@@ -141,7 +140,7 @@ impl<'a> ItemIndex<'a> {
             let candidates = files
                 .iter()
                 .copied()
-                .filter(|file| expects_zip_file || !has_zip_extension(&file.path))
+                .filter(|file| ArchiveFormat::for_member(&file.path, name).is_none())
                 .filter(|file| compatible_raw_file(rom, file))
                 .map(|file| (file, evidence));
             if let Some(found) = best_match(self.item_id, candidates) {
@@ -168,27 +167,45 @@ impl<'a> ItemIndex<'a> {
         Ok(best_match(self.item_id, candidates))
     }
 
-    fn find_zip(&self, set_zip: &str, rom_zip: &str) -> Option<Match<'a>> {
-        // A listing describes the ZIP container. Review its members after transfer.
-        let (files, evidence) = if let Some(files) = self.names.get(set_zip) {
-            (files, Evidence::SetZip)
-        } else {
-            (self.names.get(rom_zip)?, Evidence::RomZip)
-        };
-        match files.as_slice() {
-            [] => None,
-            [file] => Some(Match::Candidate {
-                item_id: self.item_id,
-                file,
-                evidence,
-            }),
-            files => Some(Match::Ambiguous {
-                item_id: self.item_id,
-                evidence,
-                total: files.len(),
-                examples: files.iter().take(MAX_AMBIGUITY_EXAMPLES).copied().collect(),
-            }),
+    fn find_package(
+        &self,
+        set_packages: &[Option<String>; ArchiveFormat::ALL.len()],
+        rom_packages: &[Option<String>; ArchiveFormat::ALL.len()],
+    ) -> Option<Match<'a>> {
+        // The listing describes the package, so its size and hashes do not describe the ROM.
+        for (names, evidence) in [
+            (set_packages, Evidence::SetPackage),
+            (rom_packages, Evidence::RomPackage),
+        ] {
+            let files = names.each_ref().map(|name| {
+                name.as_ref()
+                    .and_then(|name| self.names.get(name))
+                    .map_or(&[][..], Vec::as_slice)
+            });
+            let total = files.iter().map(|files| files.len()).sum::<usize>();
+            let mut candidates = files.into_iter().flatten().copied();
+            if let Some(file) = candidates.next() {
+                return if total == 1 {
+                    Some(Match::Candidate {
+                        item_id: self.item_id,
+                        file,
+                        evidence,
+                    })
+                } else {
+                    let examples = std::iter::once(file)
+                        .chain(candidates)
+                        .take(MAX_AMBIGUITY_EXAMPLES)
+                        .collect();
+                    Some(Match::Ambiguous {
+                        item_id: self.item_id,
+                        evidence,
+                        total,
+                        examples,
+                    })
+                };
+            }
         }
+        None
     }
 }
 
@@ -205,10 +222,13 @@ fn basename(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-fn has_zip_extension(path: &str) -> bool {
-    path.as_bytes()
-        .last_chunk::<4>()
-        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".zip"))
+fn package_names(
+    stem: &str,
+    standalone_format: Option<ArchiveFormat>,
+) -> [Option<String>; ArchiveFormat::ALL.len()] {
+    ArchiveFormat::ALL.map(|format| {
+        (Some(format) != standalone_format).then(|| format!("{stem}.{}", format.extension()))
+    })
 }
 
 fn compatible_raw_file(rom: &Rom, file: &ListedFile) -> bool {
@@ -366,12 +386,54 @@ mod tests {
 
         assert!(matches!(
             matches.find("Set", &rom())?,
-            Match::Candidate { file, evidence: Evidence::SetZip, .. }
+            Match::Candidate { file, evidence: Evidence::SetPackage, .. }
                 if file.path == "Set.zip"
         ));
         assert!(matches!(
             matches.find("Other Set", &rom())?,
             Match::Unresolved
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn finds_seven_zip_candidates_by_name_despite_different_transfer_identity() -> io::Result<()> {
+        let mut package = file("nested/GAME.7Z", Some(1000));
+        package.md5 = Some("0".repeat(32));
+        package.sha1 = Some("0".repeat(40));
+        let mut wrong_name = file("unrelated.7z", Some(8));
+        wrong_name.sha1 = Some(SHA1.into());
+        let listings = [ItemListing {
+            item_id: "one".into(),
+            files: vec![package, wrong_name],
+        }];
+        let mut matches = CatalogMatches::new(&listings);
+
+        for (set, expected) in [
+            ("Game", Evidence::SetPackage),
+            ("Other", Evidence::RomPackage),
+        ] {
+            assert!(matches!(
+                matches.find(set, &rom())?,
+                Match::Candidate { file, evidence, .. }
+                    if file.path == "nested/GAME.7Z" && evidence == expected
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn leaves_equally_ranked_zip_and_seven_zip_candidates_for_review() -> io::Result<()> {
+        let listings = [ItemListing {
+            item_id: "one".into(),
+            files: vec![file("Set.zip", Some(1000)), file("Set.7z", Some(900))],
+        }];
+        let mut matches = CatalogMatches::new(&listings);
+
+        assert!(matches!(
+            matches.find("Set", &rom())?,
+            Match::Ambiguous { evidence: Evidence::SetPackage, total: 2, examples, .. }
+                if examples.iter().map(|file| file.path.as_str()).eq(["Set.zip", "Set.7z"])
         ));
         Ok(())
     }
@@ -414,29 +476,67 @@ mod tests {
     }
 
     #[test]
-    fn expected_zip_file_can_match_a_renamed_archive_by_its_own_digest() -> io::Result<()> {
-        let mut renamed = file("folder/renamed.ZIP", Some(8));
-        renamed.sha1 = Some(SHA1.into());
-        let listings = [ItemListing {
-            item_id: "one".into(),
-            files: vec![renamed, file("expected.zip", Some(8))],
-        }];
-        let mut matches = CatalogMatches::new(&listings);
-        let mut expected = rom();
-        expected.name = "expected.zip".into();
+    fn discovers_cross_format_archive_members_by_set_or_stem() -> io::Result<()> {
+        for (member_ext, package_ext) in [("7z", "zip"), ("zip", "7z")] {
+            let mut member = rom();
+            member.name = format!("game.{member_ext}");
+            let set_package = format!("Set.{package_ext}");
+            let rom_package = format!("Game.{package_ext}");
+            let mut unrelated = file(&format!("other.{package_ext}"), member.size);
+            unrelated.sha1 = Some(SHA1.into());
+            let listings = [ItemListing {
+                item_id: "one".into(),
+                files: vec![
+                    unrelated,
+                    file(&set_package, Some(1000)),
+                    file(&rom_package, Some(1000)),
+                    file(&format!("Set.{member_ext}"), Some(1000)),
+                ],
+            }];
+            let mut matches = CatalogMatches::new(&listings);
 
-        assert!(matches!(
-            matches.find("Set", &expected)?,
-            Match::Candidate { file, evidence: Evidence::Sha1, .. }
-                if file.path == "folder/renamed.ZIP"
-        ));
-        expected.hashes = Hashes::default();
-        assert!(matches!(
-            matches.find("Set", &expected)?,
-            Match::Candidate { file, evidence: Evidence::NameAndSize, .. }
-                if file.path == "expected.zip"
-        ));
-        assert!(matches!(matches.find("Set", &rom())?, Match::Unresolved));
+            assert!(matches!(
+                matches.find("Set", &member)?,
+                Match::Candidate { file, evidence: Evidence::SetPackage, .. }
+                    if file.path == set_package
+            ));
+            assert!(matches!(
+                matches.find("Unlisted set", &member)?,
+                Match::Candidate { file, evidence: Evidence::RomPackage, .. }
+                    if file.path == rom_package
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dat_can_request_the_archive_itself() -> io::Result<()> {
+        for (suffix, uppercase) in [("zip", "ZIP"), ("7z", "7Z")] {
+            let renamed_path = format!("folder/renamed.{uppercase}");
+            let expected_path = format!("expected.{suffix}");
+            let mut renamed = file(&renamed_path, Some(8));
+            renamed.sha1 = Some(SHA1.into());
+            let listings = [ItemListing {
+                item_id: "one".into(),
+                files: vec![renamed, file(&expected_path, Some(8))],
+            }];
+            let mut matches = CatalogMatches::new(&listings);
+            let mut expected = rom();
+            expected.name = expected_path.clone();
+
+            assert!(matches!(
+                matches.find("Set", &expected)?,
+                Match::Candidate { file, evidence: Evidence::Sha1, .. }
+                    if file.path == renamed_path
+            ));
+            expected.hashes = Hashes::default();
+            assert!(matches!(
+                matches.find("Set", &expected)?,
+                Match::Candidate { file, evidence: Evidence::NameAndSize, .. }
+                    if file.path == expected_path
+            ));
+            assert!(matches!(matches.find("Set", &rom())?, Match::Unresolved));
+        }
         Ok(())
     }
 }

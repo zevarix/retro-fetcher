@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::Serialize;
 
 use crate::directory::{DirectoryAnchor, is_link};
+use crate::package::ArchiveFormat;
 use crate::plan::{Plan, ProviderLocator, Rom};
-use crate::verification::{self, PreparedDownload};
+use crate::verification::{self, PreparedDownload, SevenZipBudget};
 use crate::{safe_diagnostic, transfer};
 
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -35,6 +36,7 @@ pub(crate) fn run(
         current: [None, None],
         prepared_archives: HashSet::new(),
         repeat_bytes_left: MAX_FILE_BYTES,
+        seven_zip_budget: SevenZipBudget::default(),
     };
 
     'sets: for (index, set) in plan.sets().iter().enumerate() {
@@ -170,7 +172,7 @@ fn stage_rom<'a>(
     let parents = workspace.prepare_parent(relative)?;
     if let Some(existing) = metadata_if_present(&destination)? {
         require_regular(&existing, &destination)?;
-        verification::write_verified(&destination, false, rom, &mut io::sink(), stopped).map_err(
+        verification::write_verified(&destination, rom, &mut io::sink(), stopped).map_err(
             |error| {
                 io::Error::new(
                     error.kind(),
@@ -181,14 +183,14 @@ fn stage_rom<'a>(
         return Ok(Outcome::AlreadyVerified);
     }
 
-    let zip_container = has_zip_extension(file_path) && !has_zip_extension(&rom.name);
-    // A raw file between two members of one ZIP does not evict the prepared archive.
-    let slot = &mut active.current[usize::from(zip_container)];
+    let format = ArchiveFormat::for_member(file_path, &rom.name);
+    // A standalone file between two package members does not evict the archive.
+    let slot = &mut active.current[usize::from(format.is_some())];
     if slot.as_ref().is_none_or(|active| active.source != source) {
-        if zip_container && !active.prepared_archives.insert(source) {
+        if format.is_some() && !active.prepared_archives.insert(source) {
             active.repeat_bytes_left = active.repeat_bytes_left
                 .checked_sub(file_size.unwrap_or(0))
-                .ok_or_else(|| io::Error::other("Repeated ZIP preparation exceeds 8 GiB. Group rows by package or split the plan."))?;
+                .ok_or_else(|| io::Error::other("Repeated archive preparation exceeds 8 GiB. Group rows by package or split the plan."))?;
         }
         let mut last_report = None;
         let package = transfer::fetch(source, &workspace.cache, stopped, &mut |written, total| {
@@ -205,7 +207,7 @@ fn stage_rom<'a>(
             }
             Ok(())
         })
-        .and_then(|file| PreparedDownload::from_file(file, zip_container, stopped));
+        .and_then(|file| PreparedDownload::from_file(file, format, stopped));
         *slot = Some(ActiveTransfer { source, package });
     }
     let package = slot
@@ -214,9 +216,18 @@ fn stage_rom<'a>(
         .package
         .as_mut()
         .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+    if format == Some(ArchiveFormat::SevenZip) {
+        writeln!(output, "    Verifying 7z member {:?}", rom.name)?;
+        output.flush()?;
+    }
     workspace.cache.verify_current()?;
     let mut temporary = tempfile::NamedTempFile::new_in(workspace.cache.path())?;
-    package.write_verified(rom, temporary.as_file_mut(), stopped)?;
+    package.write_verified(
+        rom,
+        temporary.as_file_mut(),
+        stopped,
+        &mut active.seven_zip_budget,
+    )?;
     temporary.as_file().sync_all()?;
     if stopped.load(Ordering::Relaxed) {
         return Err(io::Error::new(
@@ -240,6 +251,7 @@ struct ActiveTransfers<'a> {
     current: [Option<ActiveTransfer<'a>>; 2],
     prepared_archives: HashSet<&'a ProviderLocator>,
     repeat_bytes_left: u64,
+    seven_zip_budget: SevenZipBudget,
 }
 
 struct ActiveTransfer<'a> {
@@ -417,7 +429,7 @@ fn check_handoff(
             } else if metadata.is_file()
                 && let Some(rom) = qualified.get(&entry.path().canonicalize()?)
             {
-                verification::write_verified(&entry.path(), false, rom, &mut io::sink(), stopped)
+                verification::write_verified(&entry.path(), rom, &mut io::sink(), stopped)
                     .map_err(|error| {
                     io::Error::new(
                         error.kind(),
@@ -515,15 +527,180 @@ fn portable_component(name: &str) -> bool {
         }))
 }
 
-fn has_zip_extension(name: &str) -> bool {
-    name.rsplit_once('.')
-        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("zip"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::plan::Hashes;
+
+    #[test]
+    fn resumes_staged_seven_zip_and_publishes_only_the_verified_member() -> io::Result<()> {
+        use md5::Md5;
+        use sha2::{Digest, Sha256};
+
+        struct StopOnVerification<'a>(&'a AtomicBool);
+
+        impl Write for StopOnVerification<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if bytes.starts_with(b"    Verifying 7z member ") {
+                    self.0.store(true, Ordering::Relaxed);
+                }
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        const GOOD_SHA256: &str =
+            "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
+        let bytes = include_bytes!("../tests/fixtures/solid-members.7z");
+        let transfer_md5 = hex::encode(Md5::digest(bytes));
+        let source = || ProviderLocator::InternetArchive {
+            item_id: "synthetic-fixture".into(),
+            file_path: "fixture.7z".into(),
+            file_size: Some(bytes.len() as u64),
+            file_md5: Some(transfer_md5.clone()),
+        };
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        fs::write(
+            &dat,
+            format!(
+                r#"<datafile><game name="Synthetic"><rom name="b-mismatch.rom" size="11" sha256="{GOOD_SHA256}"/><rom name="c-good.rom" size="11" sha256="{GOOD_SHA256}"/></game></datafile>"#,
+            ),
+        )?;
+        let mut plan = Plan::open_dat(&dat)?;
+        for rom in &mut plan.sets_mut()[0].roms {
+            rom.source = Some(source());
+        }
+        let fingerprint = "f".repeat(64);
+        let folder = directory.path().join("workspace");
+        let workspace = Workspace::open(&folder, &fingerprint)?;
+        transfer::cache_fixture(&source(), &workspace.cache, bytes)?;
+        drop(workspace);
+
+        let stopped = AtomicBool::new(false);
+        let interrupted = run(
+            &plan,
+            &fingerprint,
+            &folder,
+            &stopped,
+            &mut StopOnVerification(&stopped),
+        )
+        .expect_err("the first run was stopped before publishing");
+        assert_eq!(interrupted.kind(), io::ErrorKind::Interrupted);
+        let verified = folder.join("verified/000001-Synthetic");
+        assert_eq!(fs::read_dir(&verified)?.count(), 0);
+
+        stopped.store(false, Ordering::Relaxed);
+        let mut report = Vec::new();
+        run(&plan, &fingerprint, &folder, &stopped, &mut report)
+            .expect_err("the plan still contains a mismatched member");
+        assert!(String::from_utf8_lossy(&report).contains("SHA-256 mismatch"));
+        let good_path = verified.join("c-good.rom");
+        assert_eq!(
+            hex::encode(Sha256::digest(fs::read(&good_path)?)),
+            GOOD_SHA256
+        );
+        assert_eq!(fs::read_dir(&verified)?.count(), 1);
+        assert_eq!(fs::read_dir(folder.join("downloads"))?.count(), 1);
+
+        fs::write(&good_path, b"existing")?;
+        let mut report = Vec::new();
+        run(&plan, &fingerprint, &folder, &stopped, &mut report)
+            .expect_err("a conflicting existing file must be preserved");
+        assert!(String::from_utf8_lossy(&report).contains("Could not verify existing output"));
+        assert_eq!(fs::read(good_path)?, b"existing");
+        Ok(())
+    }
+
+    #[test]
+    fn runs_saved_plans_for_cross_format_archive_members() -> io::Result<()> {
+        use std::io::Cursor;
+
+        use md5::Md5;
+        use sha2::{Digest, Sha256};
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        struct Case<'a> {
+            source_path: &'a str,
+            container: &'a [u8],
+            member_name: &'a str,
+            member_size: u64,
+            member_sha256: String,
+        }
+
+        let inner_seven_zip = include_bytes!("../tests/fixtures/ppmd-member.7z");
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("game.7z", SimpleFileOptions::default())?;
+        zip.write_all(inner_seven_zip)?;
+        let zip = zip.finish()?.into_inner();
+
+        for case in [
+            Case {
+                source_path: "set.zip",
+                container: &zip,
+                member_name: "game.7z",
+                member_size: inner_seven_zip.len() as u64,
+                member_sha256: hex::encode(Sha256::digest(inner_seven_zip)),
+            },
+            Case {
+                source_path: "set.7z",
+                container: include_bytes!("../tests/fixtures/zip-member.7z"),
+                member_name: "game.zip",
+                member_size: 129,
+                member_sha256: "d80a7998717247f7aec8df37aa19f6b780ea92746dd7f24d353bdb0f65652de5"
+                    .into(),
+            },
+        ] {
+            let directory = tempfile::tempdir()?;
+            let dat = directory.path().join("catalog.dat");
+            fs::write(
+                &dat,
+                format!(
+                    r#"<datafile><game name="Synthetic"><rom name="{}" size="{}" sha256="{}"/></game></datafile>"#,
+                    case.member_name, case.member_size, case.member_sha256
+                ),
+            )?;
+            let source = ProviderLocator::InternetArchive {
+                item_id: "synthetic-fixture".into(),
+                file_path: case.source_path.into(),
+                file_size: Some(case.container.len() as u64),
+                file_md5: Some(hex::encode(Md5::digest(case.container))),
+            };
+            let mut plan = Plan::open_dat(&dat)?;
+            plan.sets_mut()[0].roms[0].source = Some(source);
+            let plan_path = directory.path().join("reviewed.json");
+            plan.save(&plan_path)?;
+            let (plan, fingerprint) = Plan::open_with_fingerprint(&plan_path)?;
+            let source = plan.sets()[0].roms[0]
+                .source
+                .as_ref()
+                .expect("the reviewed plan retained the source");
+
+            let folder = directory.path().join("workspace");
+            let workspace = Workspace::open(&folder, &fingerprint)?;
+            transfer::cache_fixture(source, &workspace.cache, case.container)?;
+            drop(workspace);
+
+            run(
+                &plan,
+                &fingerprint,
+                &folder,
+                &AtomicBool::new(false),
+                &mut io::sink(),
+            )?;
+            let output = folder
+                .join("verified/000001-Synthetic")
+                .join(case.member_name);
+            assert_eq!(
+                hex::encode(Sha256::digest(fs::read(output)?)),
+                case.member_sha256
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn handoff_checks_the_current_contents_of_a_qualified_path() -> io::Result<()> {

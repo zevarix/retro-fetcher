@@ -6,6 +6,7 @@ mod discover_command;
 mod discovery;
 mod download;
 mod internet_archive;
+mod package;
 mod plan;
 mod transfer;
 mod verification;
