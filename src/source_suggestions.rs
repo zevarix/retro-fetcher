@@ -61,6 +61,20 @@ pub struct ItemSuggestions {
     pub items: Vec<ItemSuggestion>,
 }
 
+pub(crate) enum AlreadySelected<'a> {
+    PlanSources,
+    SavedRows(&'a [bool]),
+}
+
+impl AlreadySelected<'_> {
+    fn contains(&self, index: usize, rom: &Rom) -> bool {
+        match self {
+            Self::PlanSources => rom.source.is_some(),
+            Self::SavedRows(rows) => rows.get(index).copied().unwrap_or(false),
+        }
+    }
+}
+
 pub fn internet_archive_item_id(scope: &str) -> io::Result<&str> {
     let scope = scope.trim();
     let invalid_scope = || {
@@ -97,12 +111,14 @@ pub fn internet_archive_item_id(scope: &str) -> io::Result<&str> {
 pub(crate) fn suggest(
     plan: &Plan,
     item: Option<&str>,
+    selected: AlreadySelected<'_>,
     output: &mut impl Write,
 ) -> io::Result<ItemSuggestions> {
     let archive = InternetArchive::new();
     suggest_with(
         plan,
         item,
+        selected,
         output,
         |query| archive.search_items(query),
         |item| archive.inspect_item(item),
@@ -112,6 +128,7 @@ pub(crate) fn suggest(
 fn suggest_with(
     plan: &Plan,
     item: Option<&str>,
+    selected: AlreadySelected<'_>,
     output: &mut impl Write,
     search: impl FnOnce(&str) -> io::Result<Vec<ItemIdentity>>,
     inspect: impl Fn(&str) -> io::Result<InspectedItem>,
@@ -143,13 +160,15 @@ fn suggest_with(
 
     let mut sample = Vec::new();
     let mut searchable_rows = 0;
-    for set in plan.sets() {
-        for rom in &set.roms {
-            if rom.source.is_none() && rom.review_reason().is_none() {
-                searchable_rows += 1;
-                if sample.len() < MAX_COVERAGE_ROWS {
-                    sample.push((set.name.as_str(), rom));
-                }
+    let rows = plan
+        .sets()
+        .iter()
+        .flat_map(|set| set.roms.iter().map(|rom| (set.name.as_str(), rom)));
+    for (index, (set, rom)) in rows.enumerate() {
+        if !selected.contains(index, rom) && rom.review_reason().is_none() {
+            searchable_rows += 1;
+            if sample.len() < MAX_COVERAGE_ROWS {
+                sample.push((set, rom));
             }
         }
     }
@@ -187,48 +206,62 @@ fn suggest_with(
 
 fn scope_terms(header: &CatalogHeader) -> Vec<String> {
     // Only catalog descriptors participate. Set names, ROM names and digests remain local.
-    [header.name.as_deref(), header.description.as_deref()]
-        .into_iter()
-        .flatten()
-        .map(|text| {
-            let primary = text.split('(').next().unwrap_or(text);
-            let mut terms = Vec::new();
-            for term in words(primary) {
-                if term.len() > MAX_TERM_BYTES
-                    || matches!(
-                        term.as_str(),
-                        "the"
-                            | "and"
-                            | "or"
-                            | "for"
-                            | "of"
-                            | "no"
-                            | "intro"
-                            | "redump"
-                            | "tosec"
-                            | "fixdat"
-                            | "dat"
-                            | "missing"
-                            | "roms"
-                            | "rom"
-                            | "catalog"
-                            | "collection"
-                            | "retro"
-                            | "distro"
-                    )
-                    || terms.contains(&term)
-                {
-                    continue;
-                }
-                terms.push(term);
-                if terms.len() == MAX_SCOPE_TERMS {
-                    break;
-                }
+    [
+        retro_distro_system(header),
+        header.name.as_deref(),
+        header.description.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|text| {
+        let primary = text.split('(').next().unwrap_or(text);
+        let mut terms = Vec::new();
+        for term in words(primary) {
+            if term.len() > MAX_TERM_BYTES
+                || matches!(
+                    term.as_str(),
+                    "the"
+                        | "and"
+                        | "or"
+                        | "for"
+                        | "of"
+                        | "no"
+                        | "intro"
+                        | "redump"
+                        | "tosec"
+                        | "fixdat"
+                        | "dat"
+                        | "missing"
+                        | "roms"
+                        | "rom"
+                        | "catalog"
+                        | "collection"
+                        | "retro"
+                        | "distro"
+                )
+                || terms.contains(&term)
+            {
+                continue;
             }
-            terms
-        })
-        .find(|terms| !terms.is_empty())
-        .unwrap_or_default()
+            terms.push(term);
+            if terms.len() == MAX_SCOPE_TERMS {
+                break;
+            }
+        }
+        terms
+    })
+    .find(|terms| !terms.is_empty())
+    .unwrap_or_default()
+}
+
+fn retro_distro_system(header: &CatalogHeader) -> Option<&str> {
+    let name = header.name.as_deref()?;
+    if header.author.as_deref() != Some("Retro Distro") || !name.ends_with(" FixDAT") {
+        return None;
+    }
+    // Retro Distro appends its dataset system after the provider and version.
+    let (_, system) = header.description.as_deref()?.rsplit_once(" · ")?;
+    Some(system)
 }
 
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
@@ -292,6 +325,9 @@ fn display_value(text: &str) -> String {
 
 fn listing_coverage(listing: &ItemListing, rows: &[(&str, &Rom)]) -> io::Result<ListingCoverage> {
     let mut coverage = ListingCoverage::default();
+    if rows.is_empty() {
+        return Ok(coverage);
+    }
     let mut matches = CatalogMatches::new(std::slice::from_ref(listing));
     for (set, rom) in rows {
         match matches.find(set, rom)? {
@@ -387,6 +423,20 @@ pub(crate) fn report(suggestions: &ItemSuggestions, output: &mut impl Write) -> 
 mod tests {
     use super::*;
     use crate::internet_archive::{ListedFile, TextValues};
+    use crate::plan::ProviderLocator;
+
+    #[test]
+    fn uses_the_retro_distro_fixdat_system_instead_of_a_generic_catalog_title() {
+        let mut header = CatalogHeader {
+            name: Some("Published catalog FixDAT".to_owned()),
+            description: Some("No-Intro 2026.1 · nintendo.nes".to_owned()),
+            version: Some("2026.1".to_owned()),
+            author: Some("Retro Distro".to_owned()),
+        };
+        assert_eq!(scope_terms(&header), ["nintendo", "nes"]);
+        header.author = None;
+        assert_eq!(scope_terms(&header), ["published"]);
+    }
 
     #[test]
     fn accepts_only_ia_item_scopes_and_normalizes_links() -> io::Result<()> {
@@ -439,6 +489,7 @@ mod tests {
         let suggestions = suggest_with(
             &plan,
             None,
+            AlreadySelected::PlanSources,
             &mut output,
             |query| {
                 assert_eq!(
@@ -525,6 +576,7 @@ mod tests {
         let suggestions = suggest_with(
             &plan,
             Some("https://archive.org/details/example-homebrew"),
+            AlreadySelected::PlanSources,
             &mut Vec::new(),
             |_| panic!("Explicit review must bypass catalog search"),
             |item_id| {
@@ -539,6 +591,71 @@ mod tests {
             suggestions.items[0].availability,
             ItemAvailability::Unavailable(_)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_coverage_includes_unsaved_candidates_that_the_next_search_will_replace()
+    -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("catalog.dat");
+        std::fs::write(
+            &path,
+            r#"
+            <datafile><game name="test">
+                <rom name="saved.bin" size="4" md5="00000000000000000000000000000001"/>
+                <rom name="proposed.bin" size="4" md5="00000000000000000000000000000002"/>
+                <rom name="unresolved.bin" size="4" md5="00000000000000000000000000000003"/>
+            </game></datafile>
+        "#,
+        )?;
+        let mut plan = Plan::open_dat(&path)?;
+        for rom in &mut plan.sets_mut()[0].roms[..2] {
+            rom.source = Some(ProviderLocator::InternetArchive {
+                item_id: "original-item".to_owned(),
+                file_path: rom.name.clone(),
+                file_size: Some(4),
+                file_md5: rom.hashes.md5.clone(),
+            });
+        }
+        for (selected, expected_matches) in [
+            (AlreadySelected::SavedRows(&[true, false, false]), 1),
+            (AlreadySelected::PlanSources, 0),
+        ] {
+            let suggestions = suggest_with(
+                &plan,
+                Some("replacement-item"),
+                selected,
+                &mut Vec::new(),
+                |_| panic!("Explicit review must bypass catalog search"),
+                |item_id| {
+                    Ok(InspectedItem {
+                        identity: test_identity(item_id),
+                        listing: ItemListing {
+                            item_id: item_id.to_owned(),
+                            files: vec![ListedFile {
+                                path: "proposed.bin".to_owned(),
+                                size: Some(4),
+                                md5: None,
+                                sha1: None,
+                                crc32: None,
+                            }],
+                        },
+                    })
+                },
+            )?;
+            assert_eq!(suggestions.searchable_rows, expected_matches + 1);
+            let ItemAvailability::Listed {
+                coverage: Ok(coverage),
+                ..
+            } = &suggestions.items[0].availability
+            else {
+                panic!("Expected public listing coverage");
+            };
+            assert_eq!(coverage.name_matches, expected_matches);
+            assert_eq!(coverage.unresolved, 1);
+        }
+        assert!(plan.sets()[0].roms[1].source.is_some());
         Ok(())
     }
 

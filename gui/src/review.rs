@@ -23,7 +23,15 @@ pub(crate) struct ReviewEntry {
     pub(crate) sha256: Option<SharedString>,
     pub(crate) evidence: Option<SharedString>,
     pub(crate) reason: Option<SharedString>,
+    pub(crate) ambiguity: Option<AmbiguityDetails>,
     warning: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct AmbiguityDetails {
+    pub(crate) item_id: SharedString,
+    pub(crate) total: usize,
+    pub(crate) examples: Vec<SharedString>,
 }
 
 impl From<ReviewRow<'_>> for ReviewEntry {
@@ -39,6 +47,11 @@ impl From<ReviewRow<'_>> for ReviewEntry {
             sha256: row.sha256.map(display_text),
             evidence: row.evidence.map(display_text),
             reason: row.review_reason.map(display_text),
+            ambiguity: row.ambiguity.map(|ambiguity| AmbiguityDetails {
+                item_id: ambiguity.item_id.clone().into(),
+                total: ambiguity.total,
+                examples: ambiguity.examples.iter().cloned().map(Into::into).collect(),
+            }),
             warning: row.warning,
         }
     }
@@ -65,7 +78,9 @@ impl ReviewEntry {
             2 => self.item_id.clone().unwrap_or_default(),
             3 => self.file_path.clone().unwrap_or_default(),
             _ => {
-                if self.warning || (self.item_id.is_some() && self.reason.is_some()) {
+                if self.ambiguity.is_some() {
+                    "Ambiguous".into()
+                } else if self.warning || (self.item_id.is_some() && self.reason.is_some()) {
                     "Needs review".into()
                 } else if self.item_id.is_none() {
                     "Unresolved".into()

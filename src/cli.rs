@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::application::internet_archive_item_id;
 use crate::plan::{PLAN_VERSION, Plan, ProviderLocator};
-use crate::{discover_command, download, path_error, safe_diagnostic, source_suggestions};
+use crate::source_suggestions::{self, AlreadySelected};
+use crate::{discover_command, download, path_error, safe_diagnostic};
 
 const APP_VERSION: &str = concat!("Retro Fetcher ", env!("CARGO_PKG_VERSION"));
 const HELP: &str = "\
@@ -72,7 +73,8 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 _ => return Err(invalid_usage()),
             };
             let plan = open_discovery_input(kind, Path::new(input))?;
-            let suggestions = source_suggestions::suggest(&plan, item, output)?;
+            let suggestions =
+                source_suggestions::suggest(&plan, item, AlreadySelected::PlanSources, output)?;
             source_suggestions::report(&suggestions, output)
         }
         [command, kind, input, scope @ ..] if command == "discover" => {

@@ -8,11 +8,12 @@ use std::sync::atomic::AtomicBool;
 use serde::{Deserialize, Serialize};
 
 use crate::directory::{DirectoryAnchor, is_link};
-use crate::discover_command::{search, validate_settings};
+use crate::discover_command::{AMBIGUOUS_REVIEW, SearchNote, search, validate_settings};
 use crate::download;
 use crate::plan::{Plan, ProviderLocator, Rom};
-use crate::source_suggestions;
+use crate::source_suggestions::{self, AlreadySelected};
 
+pub use crate::discover_command::ItemAmbiguity;
 pub use crate::source_suggestions::{
     ItemAvailability, ItemSuggestion, ItemSuggestions, ListingCoverage, internet_archive_item_id,
 };
@@ -24,7 +25,7 @@ pub struct Session {
     plan: Plan,
     fingerprint: Option<String>,
     saved_sources: Vec<bool>,
-    evidence: Vec<(&'static str, bool)>,
+    evidence: Vec<SearchNote>,
     suggestions: Option<ItemSuggestions>,
 }
 
@@ -107,14 +108,19 @@ impl Session {
             enabled,
             items,
             true,
-            &mut |label, needs_review| evidence.push((label, needs_review)),
+            &mut |note| evidence.push(note),
             output,
         )
     }
 
     pub fn suggest_items(&mut self, item: Option<&str>, output: &mut impl Write) -> io::Result<()> {
         self.suggestions = None;
-        self.suggestions = Some(source_suggestions::suggest(&self.plan, item, output)?);
+        self.suggestions = Some(source_suggestions::suggest(
+            &self.plan,
+            item,
+            AlreadySelected::SavedRows(&self.saved_sources),
+            output,
+        )?);
         Ok(())
     }
 
@@ -150,7 +156,7 @@ impl Session {
             .flat_map(move |(start, set)| {
                 let set_name = set.name.as_str();
                 let rows = set.roms.iter().enumerate().map(move |(index, rom)| {
-                    ReviewRow::from_rom(set_name, rom, self.evidence.get(start + index).copied())
+                    ReviewRow::from_rom(set_name, rom, self.evidence.get(start + index))
                 });
                 let unsupported = set
                     .unsupported
@@ -187,11 +193,12 @@ pub struct ReviewRow<'a> {
     pub sha256: Option<&'a str>,
     pub review_reason: Option<&'a str>,
     pub evidence: Option<&'a str>,
+    pub ambiguity: Option<&'a ItemAmbiguity>,
     pub warning: bool,
 }
 
 impl<'a> ReviewRow<'a> {
-    fn from_rom(set: &'a str, rom: &'a Rom, note: Option<(&'a str, bool)>) -> Self {
+    fn from_rom(set: &'a str, rom: &'a Rom, note: Option<&'a SearchNote>) -> Self {
         let (item_id, file_path, source_review) = match &rom.source {
             Some(ProviderLocator::InternetArchive {
                 item_id,
@@ -206,10 +213,13 @@ impl<'a> ReviewRow<'a> {
             ),
             None => (None, None, Some("No source selected")),
         };
-        let (evidence, listing_review) = match note {
-            Some((reason, true)) => (None, Some(reason)),
-            Some((evidence, false)) => (Some(evidence), None),
-            None => (None, None),
+        let (evidence, listing_review, ambiguity) = match note {
+            Some(SearchNote::Candidate(evidence)) => (Some(*evidence), None, None),
+            Some(SearchNote::Review(reason)) => (None, Some(*reason), None),
+            Some(SearchNote::Ambiguous(ambiguity)) => {
+                (None, Some(AMBIGUOUS_REVIEW), Some(ambiguity.as_ref()))
+            }
+            None => (None, None, None),
         };
         Self {
             set,
@@ -222,6 +232,7 @@ impl<'a> ReviewRow<'a> {
             sha256: rom.hashes.sha256.as_deref(),
             review_reason: rom.review_reason().or(listing_review).or(source_review),
             evidence,
+            ambiguity,
             warning: false,
         }
     }
@@ -238,6 +249,7 @@ impl<'a> ReviewRow<'a> {
             sha256: None,
             review_reason: Some(reason),
             evidence: None,
+            ambiguity: None,
             warning: true,
         }
     }
@@ -387,7 +399,7 @@ fn invalid_preferences(message: &str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::SourcePreferences;
+    use super::{ItemAmbiguity, SearchNote, Session, SourcePreferences};
     use std::io;
 
     #[test]
@@ -407,6 +419,32 @@ mod tests {
         };
         assert!(stale.save(&path, Some(&original)).is_err());
         assert_eq!(SourcePreferences::open(&path)?, recent);
+        Ok(())
+    }
+
+    #[test]
+    fn review_keeps_the_ambiguous_item_and_examples_without_a_selected_source() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("collection.dat");
+        std::fs::write(
+            &dat,
+            r#"<datafile><game name="test"><rom name="test.bin" size="4" md5="00000000000000000000000000000001"/></game></datafile>"#,
+        )?;
+        let mut session = Session::open_dat(&dat)?;
+        session
+            .evidence
+            .push(SearchNote::Ambiguous(Box::new(ItemAmbiguity {
+                item_id: "test-item".to_owned(),
+                total: 7,
+                examples: vec!["test.bin".to_owned(), "alternate/test.bin".to_owned()],
+            })));
+        let row = session.review_rows().next().unwrap();
+        let ambiguity = row.ambiguity.unwrap();
+        assert_eq!(ambiguity.item_id, "test-item");
+        assert_eq!(ambiguity.total, 7);
+        assert_eq!(ambiguity.examples, ["test.bin", "alternate/test.bin"]);
+        assert!(row.item_id.is_none());
+        assert!(row.file_path.is_none());
         Ok(())
     }
 }

@@ -11,6 +11,21 @@ use crate::{path_error, safe_diagnostic};
 const MAX_ITEMS: usize = 16;
 const MAX_LISTED_FILES: usize = 100_000;
 const MAX_CANDIDATE_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const AMBIGUOUS_REVIEW: &str =
+    "Multiple equally ranked candidates. Review the item listing or choose a different item.";
+
+/// Listing evidence retained for an unresolved match in desktop review.
+pub struct ItemAmbiguity {
+    pub item_id: String,
+    pub total: usize,
+    pub examples: Vec<String>,
+}
+
+pub(crate) enum SearchNote {
+    Candidate(&'static str),
+    Review(&'static str),
+    Ambiguous(Box<ItemAmbiguity>),
+}
 
 pub(crate) fn validate_settings(items: &[String]) -> io::Result<()> {
     if items.len() > MAX_ITEMS {
@@ -59,7 +74,7 @@ pub(crate) fn run_items(
         enabled,
         items,
         save_to.is_some(),
-        &mut |_, _| {},
+        &mut |_| {},
         output,
     );
     review.map_err(|error| {
@@ -82,7 +97,7 @@ pub(crate) fn search(
     enabled: bool,
     items: &[String],
     save_candidates: bool,
-    record: &mut impl FnMut(&'static str, bool),
+    record: &mut impl FnMut(SearchNote),
     output: &mut impl Write,
 ) -> io::Result<()> {
     validate_settings(items)?;
@@ -166,7 +181,7 @@ fn review_candidates(
     preferences: &SourcePreferences,
     loaded: &LoadedListings,
     save_candidates: bool,
-    record: &mut impl FnMut(&'static str, bool),
+    record: &mut impl FnMut(SearchNote),
     output: &mut impl Write,
 ) -> io::Result<()> {
     let mut matches = CatalogMatches::new(&loaded.listings);
@@ -202,8 +217,8 @@ fn review_candidates(
                 let source_issue = selected_source_issue(source, preferences, &listed_files);
                 let rom_issue = rom.review_reason();
                 match source_issue.or(rom_issue) {
-                    Some(reason) => record(reason, true),
-                    None => record("Saved source retained", false),
+                    Some(reason) => record(SearchNote::Review(reason)),
+                    None => record(SearchNote::Candidate("Saved source retained")),
                 }
                 if source_issue.is_some() || rom_issue.is_some() {
                     counts.needs_review += 1;
@@ -215,7 +230,7 @@ fn review_candidates(
             }
             if let Some(reason) = rom.review_reason() {
                 counts.needs_review += 1;
-                record(reason, true);
+                record(SearchNote::Review(reason));
                 writeln!(output, "    Source unresolved. Needs review — {reason}")?;
                 continue;
             }
@@ -227,7 +242,7 @@ fn review_candidates(
                 } => {
                     charge_candidate_bytes(&mut candidate_bytes_left, item_id, file)?;
                     counts.proposed += 1;
-                    record(evidence.label(), false);
+                    record(SearchNote::Candidate(evidence.label()));
                     writeln!(
                         output,
                         "    Candidate {} — Internet Archive item {item_id:?}, file {:?}",
@@ -250,19 +265,24 @@ fn review_candidates(
                     examples,
                 } => {
                     counts.needs_review += 1;
-                    record(
-                        "Multiple equally ranked candidates. Review the item listing or choose a different item.",
-                        true,
-                    );
                     writeln!(
                         output,
                         "    Source unresolved. {total} equally ranked candidates for {} in item {item_id:?}",
                         evidence.label()
                     )?;
-                    for file in examples {
+                    for file in &examples {
                         charge_candidate_bytes(&mut candidate_bytes_left, item_id, file)?;
                         writeln!(output, "      {:?}", file.path)?;
                     }
+                    writeln!(
+                        output,
+                        "    Review the item listing or choose a different item."
+                    )?;
+                    record(SearchNote::Ambiguous(Box::new(ItemAmbiguity {
+                        item_id: item_id.to_owned(),
+                        total,
+                        examples: examples.into_iter().map(|file| file.path.clone()).collect(),
+                    })));
                 }
                 Match::Unresolved => {
                     counts.unresolved += 1;
@@ -273,7 +293,7 @@ fn review_candidates(
                     } else {
                         "No compatible source in the current listings. Choose another item."
                     };
-                    record(reason, true);
+                    record(SearchNote::Review(reason));
                     writeln!(output, "    Source unresolved. {reason}")?;
                 }
             }
@@ -441,13 +461,23 @@ mod tests {
                 &preferences,
                 &loaded,
                 true,
-                &mut |label, _| notes.push(label),
+                &mut |note| notes.push(note),
                 &mut output,
             )?;
             assert_eq!(count, if tag == "Full" { 130 } else { 3 });
             assert_eq!(notes.len(), count);
-            assert!(notes[count - 2].starts_with("Multiple equally ranked candidates"));
-            assert!(notes[count - 1].contains("Retry unavailable items"));
+            let SearchNote::Ambiguous(ambiguity) = &notes[count - 2] else {
+                panic!("Expected unresolved ambiguity");
+            };
+            assert_eq!(ambiguity.item_id, "public-test-item");
+            assert_eq!(ambiguity.total, 2);
+            assert_eq!(
+                ambiguity.examples,
+                ["test-128.bin", "another-folder/test-128.bin"]
+            );
+            assert!(
+                matches!(notes[count - 1], SearchNote::Review(reason) if reason.contains("Retry unavailable items"))
+            );
             let roms = &plan.sets()[0].roms;
             assert_eq!(
                 roms.iter().filter(|rom| rom.source.is_some()).count(),

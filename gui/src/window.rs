@@ -855,6 +855,41 @@ impl FetcherWindow {
             .when_some(row.reason.clone(), |panel, reason| {
                 panel.child(div().child(reason))
             })
+            .when_some(row.ambiguity, |panel, ambiguity| {
+                let item_id = ambiguity.item_id;
+                let examples = ambiguity.examples;
+                let files_to_copy = examples.clone();
+                panel
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().truncate().child(format!(
+                                "{} equally ranked files in Internet Archive item {}",
+                                ambiguity.total,
+                                item_id.as_ref(),
+                            )))
+                            .child(
+                                Button::new("copy-ambiguous-examples")
+                                    .label("Copy example paths")
+                                    .small()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let paths = files_to_copy
+                                            .iter()
+                                            .map(|path| path.as_ref())
+                                            .collect::<Vec<&str>>()
+                                            .join("\n");
+                                        cx.write_to_clipboard(ClipboardItem::new_string(paths));
+                                        this.status = "Example paths copied".into();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .children(
+                        examples
+                            .into_iter()
+                            .map(|path| div().truncate().child(path)),
+                    )
+            })
             .when_some(row.item_id.clone(), |panel, item| {
                 panel.child(
                     div()
