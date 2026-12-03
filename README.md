@@ -134,4 +134,6 @@ cargo run --locked -- download reviewed.json --workspace archive-workspace --app
 
 Use a public `https://archive.org/download/ITEM_ID/folder/file.ext` link for an exact file. Supported files have a listed size, an MD5, and a portable relative path. Links preserve nested directories. The same workspace and Stop or Resume workflow apply, and successful downloads go to `files/` with their listing evidence in the results. DAT-verified files use the separate `verified/` folder for Retro Distro import.
 
+See the [Retro Distro handoff guide](docs/retro-distro-handoff.md) to recheck the verified folder and import it into the collection that produced a FixDAT.
+
 See the [design](docs/superpowers/specs/2026-12-02-retro-fetcher-design.md) for the download workflow and [Contributing](CONTRIBUTING.md) for the development checks.
