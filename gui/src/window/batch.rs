@@ -22,6 +22,9 @@ impl FetcherWindow {
         if self.busy() || self.session.is_none() {
             return;
         }
+        if matches!(export, ReviewExport::Plan) && self.archive_selection_empty(cx) {
+            return;
+        }
         let directory = self
             .document_path
             .as_deref()
@@ -59,7 +62,7 @@ impl FetcherWindow {
     }
 
     fn compare_candidates(&mut self, row: usize, cx: &mut Context<Self>) {
-        if self.busy() || !self.preferences_ready() {
+        if self.busy() || self.is_archive_review(cx) || !self.preferences_ready() {
             return;
         }
         let preferences = self.preferences.clone();
@@ -69,6 +72,9 @@ impl FetcherWindow {
     }
 
     fn choose_candidate(&mut self, row: usize, candidate: usize, cx: &mut Context<Self>) {
+        if self.is_archive_review(cx) {
+            return;
+        }
         self.run_session(Work::Choose, cx, move |session, _| {
             session.choose_candidate(row, candidate)
         });
@@ -97,16 +103,24 @@ impl FetcherWindow {
     }
 
     pub(super) fn render_estimate(&self, cx: &App) -> impl IntoElement {
+        let archive_download = self.is_archive_review(cx);
         v_flex()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .when_some(self.estimate.as_ref(), |summary, estimate| {
                 let workspace_bytes = estimate.transfer_bytes + estimate.output_bytes;
                 summary
-                    .child(div().child(format!(
-                        "{} selected · {} skipped · {} unresolved",
-                        estimate.selected, estimate.skipped, estimate.unresolved,
-                    )))
+                    .child(div().child(if archive_download {
+                        format!(
+                            "{} included · {} excluded",
+                            estimate.selected, estimate.skipped
+                        )
+                    } else {
+                        format!(
+                            "{} selected · {} skipped · {} unresolved",
+                            estimate.selected, estimate.skipped, estimate.unresolved,
+                        )
+                    }))
                     .child(div().child(format!(
                         "Transfer estimate · {} unique files · {}",
                         estimate.transfer_files,
@@ -129,19 +143,29 @@ impl FetcherWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let busy = self.busy();
+        let archive_download = self.is_archive_review(cx);
         h_flex()
             .gap_2()
-            .child(
-                Button::new("compare-row-candidates")
-                    .small()
-                    .label("Compare candidates")
-                    .disabled(busy || skipped || !self.preferences_ready())
-                    .on_click(cx.listener(move |this, _, _, cx| this.compare_candidates(row, cx))),
-            )
+            .when(!archive_download, |actions| {
+                actions.child(
+                    Button::new("compare-row-candidates")
+                        .small()
+                        .label("Compare candidates")
+                        .disabled(busy || skipped || !self.preferences_ready())
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.compare_candidates(row, cx)),
+                        ),
+                )
+            })
             .child(
                 Button::new("skip-or-restore-row")
                     .small()
-                    .label(if skipped { "Restore row" } else { "Skip row" })
+                    .label(match (archive_download, skipped) {
+                        (true, true) => "Include file",
+                        (true, false) => "Exclude file",
+                        (false, true) => "Restore row",
+                        (false, false) => "Skip row",
+                    })
                     .disabled(busy)
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.set_skipped(row, !skipped, cx)),

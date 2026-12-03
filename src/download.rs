@@ -11,11 +11,11 @@ use serde::Serialize;
 use crate::batch;
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::package::ArchiveFormat;
-use crate::plan::{Plan, ProviderLocator, Rom};
+use crate::plan::{Hashes, Plan, PlanKind, ProviderLocator, Rom};
 use crate::verification::{self, PreparedDownload, SevenZipBudget};
 use crate::{safe_diagnostic, transfer};
 
-const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_HANDOFF_ENTRIES: usize = 1_000_000;
 
 pub(crate) fn run(
@@ -25,7 +25,19 @@ pub(crate) fn run(
     stopped: &AtomicBool,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let workspace = Workspace::open(folder, fingerprint)?;
+    let kind = plan.kind();
+    let ordinary = kind == PlanKind::ArchiveFiles;
+    if ordinary
+        && !plan.sets()[0]
+            .roms
+            .iter()
+            .any(|row| !row.skipped && kind.review_reason(row).is_none())
+    {
+        return Err(io::Error::other(
+            "Include at least one listed file with transport evidence before starting the download",
+        ));
+    }
+    let workspace = Workspace::open_for(folder, fingerprint, kind)?;
     let mut report = tempfile::Builder::new()
         .prefix("results-")
         .suffix(".jsonl")
@@ -42,17 +54,27 @@ pub(crate) fn run(
     };
 
     'sets: for (index, set) in plan.sets().iter().enumerate() {
-        writeln!(output, "Set {:?}", set.name)?;
-        let directory = PathBuf::from(set_directory(index, &set.name));
+        let group_label = if ordinary {
+            "Internet Archive item"
+        } else {
+            "Set"
+        };
+        writeln!(output, "{group_label} {:?}", set.name)?;
+        let directory = if ordinary {
+            PathBuf::new()
+        } else {
+            PathBuf::from(set_directory(index, &set.name))
+        };
         let mut filenames = HashSet::new();
         for rom in &set.roms {
             if stopped.load(Ordering::Relaxed) {
                 break 'sets;
             }
-            writeln!(output, "  ROM {:?}", rom.name)?;
+            let row_label = if ordinary { "File" } else { "ROM" };
+            writeln!(output, "  {row_label} {:?}", rom.name)?;
             let relative = portable_relative_path(&rom.name).map(|file| directory.join(file));
-            let (outcome, detail) = match rom.review_reason() {
-                Some(reason) if rom.skipped => (Outcome::Skipped, Some(reason.into())),
+            let (outcome, detail) = match kind.review_reason(rom) {
+                _ if rom.skipped => (Outcome::Skipped, Some("Skipped by review".into())),
                 Some(reason) => (Outcome::NeedsReview, Some(reason.into())),
                 None => match &rom.source {
                     Some(_) if relative.is_none() => (
@@ -67,12 +89,26 @@ pub(crate) fn run(
                         let path = relative.as_deref().ok_or_else(|| {
                             io::Error::other("The ROM has no portable output path")
                         })?;
-                        match stage_rom(rom, source, path, &workspace, &mut active, stopped, output)
-                        {
+                        // An ordinary file is checked against its transport evidence
+                        // without borrowing any DAT expectations.
+                        let listing_expectation =
+                            ordinary.then(|| transport_expectation(rom, source));
+                        let expectation = listing_expectation.as_ref().unwrap_or(rom);
+                        match stage_rom(
+                            expectation,
+                            source,
+                            path,
+                            &workspace,
+                            &mut active,
+                            stopped,
+                            output,
+                        ) {
                             Ok(outcome) => {
-                                let published =
-                                    workspace.verified.path().join(path).canonicalize()?;
-                                qualified_paths.insert(published, rom);
+                                if !ordinary {
+                                    let published =
+                                        workspace.verified.path().join(path).canonicalize()?;
+                                    qualified_paths.insert(published, rom);
+                                }
                                 (outcome, None)
                             }
                             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
@@ -99,6 +135,7 @@ pub(crate) fn run(
                     set_index: index + 1,
                     rom: &rom.name,
                     source: rom.source.as_ref(),
+                    verification: ordinary.then_some("archive_listing"),
                     outcome: &outcome,
                     detail: detail.as_deref(),
                 },
@@ -115,6 +152,7 @@ pub(crate) fn run(
                     rom,
                     outcome.label(),
                     detail.as_deref(),
+                    kind,
                 )
             {
                 csv_report = Err(error);
@@ -148,10 +186,23 @@ pub(crate) fn run(
             .map(|(_, path)| path)
             .map_err(|error| error.error)
     });
-    let handoff = check_handoff(&workspace.verified, &qualified_paths, stopped);
-    if handoff.is_ok() && !qualified_paths.is_empty() {
-        writeln!(output, "Verified files in {:?}", workspace.verified.path())?;
-    }
+    let handoff = if ordinary {
+        let result = workspace.verified.verify_current();
+        if result.is_ok() && counts.verified > 0 {
+            writeln!(
+                output,
+                "Listing-verified downloads in {:?}",
+                workspace.verified.path()
+            )?;
+        }
+        result
+    } else {
+        let result = check_handoff(&workspace.verified, &qualified_paths, stopped);
+        if result.is_ok() && !qualified_paths.is_empty() {
+            writeln!(output, "Verified files in {:?}", workspace.verified.path())?;
+        }
+        result
+    };
     writeln!(output, "Results in {report_path:?}")?;
     match csv_path {
         Ok(path) => writeln!(output, "Results CSV in {path:?}")?,
@@ -179,6 +230,27 @@ pub(crate) fn run(
         ));
     }
     Ok(())
+}
+
+fn transport_expectation(row: &Rom, source: &ProviderLocator) -> Rom {
+    let ProviderLocator::InternetArchive {
+        file_size,
+        file_md5,
+        ..
+    } = source;
+    Rom {
+        name: row.name.clone(),
+        size: *file_size,
+        hashes: Hashes {
+            md5: file_md5.clone(),
+            ..Hashes::default()
+        },
+        merge: None,
+        status: None,
+        source: None,
+        skipped: false,
+        evidence: None,
+    }
 }
 
 fn open_results_csv(folder: &Path) -> io::Result<(impl Write, tempfile::NamedTempFile)> {
@@ -342,6 +414,8 @@ struct RowResult<'a> {
     set_index: usize,
     rom: &'a str,
     source: Option<&'a ProviderLocator>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification: Option<&'static str>,
     outcome: &'a Outcome,
     detail: Option<&'a str>,
 }
@@ -354,7 +428,12 @@ struct Workspace {
 }
 
 impl Workspace {
+    #[cfg(test)]
     fn open(folder: &Path, fingerprint: &str) -> io::Result<Self> {
+        Self::open_for(folder, fingerprint, PlanKind::Dat)
+    }
+
+    fn open_for(folder: &Path, fingerprint: &str, kind: PlanKind) -> io::Result<Self> {
         let new = match fs::create_dir(folder) {
             Ok(()) => true,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
@@ -408,7 +487,10 @@ impl Workspace {
                 .map_err(|error| error.error)?;
         }
         let cache = folder.join("downloads");
-        let verified = folder.join("verified");
+        let verified = folder.join(match kind {
+            PlanKind::Dat => "verified",
+            PlanKind::ArchiveFiles => "files",
+        });
         root.verify_current()?;
         let cache = ensure_directory(&cache)?;
         root.verify_current()?;
@@ -532,7 +614,7 @@ fn set_directory(index: usize, set_name: &str) -> String {
     format!("{:06}-{}", index + 1, label.trim_end())
 }
 
-fn portable_relative_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn portable_relative_path(name: &str) -> Option<PathBuf> {
     let parts = name.split('/');
     if name.len() > 1024 || parts.clone().count() > 16 || !parts.clone().all(portable_component) {
         return None;
@@ -577,6 +659,50 @@ fn portable_component(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::plan::Hashes;
+
+    #[test]
+    fn ordinary_archives_are_downloaded_whole_and_kept_out_of_the_dat_handoff() -> io::Result<()> {
+        use crate::internet_archive::{ItemListing, ListedFile};
+        let name = "nested/Whole File.zip";
+        let plan = Plan::from_archive_listing(
+            ItemListing {
+                item_id: "example".into(),
+                files: vec![ListedFile {
+                    path: name.into(),
+                    size: Some(3),
+                    md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+                    sha1: None,
+                    crc32: None,
+                }],
+            },
+            Some(name),
+        )?;
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("workspace");
+        let fingerprint = "f".repeat(64);
+        let workspace = Workspace::open_for(&folder, &fingerprint, PlanKind::ArchiveFiles)?;
+        let source = plan.sets()[0].roms[0].source.as_ref().unwrap();
+        transfer::cache_fixture(source, &workspace.cache, b"abc")?;
+        drop(workspace);
+
+        let stopped = AtomicBool::new(false);
+        let mut report = Vec::new();
+        run(&plan, &fingerprint, &folder, &stopped, &mut report)?;
+        let report = String::from_utf8_lossy(&report);
+        assert!(report.contains("Listing-verified downloads in"));
+        assert!(!report.contains("Verified files in"));
+        assert!(!folder.join("verified").exists());
+        let output = folder.join("files").join(name);
+        assert_eq!(fs::read(&output)?, b"abc");
+
+        let mut resume = Vec::new();
+        run(&plan, &fingerprint, &folder, &stopped, &mut resume)?;
+        assert!(String::from_utf8_lossy(&resume).contains("Already verified"));
+        fs::write(&output, b"old")?;
+        assert!(run(&plan, &fingerprint, &folder, &stopped, &mut io::sink()).is_err());
+        assert_eq!(fs::read(output)?, b"old");
+        Ok(())
+    }
 
     #[test]
     fn resumes_staged_seven_zip_and_publishes_only_the_verified_member() -> io::Result<()> {

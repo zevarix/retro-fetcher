@@ -13,7 +13,11 @@ use super::{FetcherWindow, Section, Work};
 
 impl FetcherWindow {
     pub(super) fn suggest_items(&mut self, item: Option<String>, cx: &mut Context<Self>) {
-        if self.busy() || self.session.is_none() || !self.preferences_ready() {
+        if self.busy()
+            || self.session.is_none()
+            || self.is_archive_review(cx)
+            || !self.preferences_ready()
+        {
             return;
         }
         if !self.preferences.internet_archive_enabled() {
@@ -42,7 +46,11 @@ impl FetcherWindow {
     }
 
     fn search_reviewed_items(&mut self, cx: &mut Context<Self>) {
-        if self.busy() || self.catalog_selection.is_empty() || !self.preferences_ready() {
+        if self.busy()
+            || self.catalog_selection.is_empty()
+            || self.is_archive_review(cx)
+            || !self.preferences_ready()
+        {
             return;
         }
         if !self.preferences.internet_archive_enabled() {
@@ -62,6 +70,7 @@ impl FetcherWindow {
 
     pub(super) fn render_catalog(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_session = self.session.is_some();
+        let archive_download = self.is_archive_review(cx);
         let ready = has_session && !self.busy() && self.preferences_ready();
         let suggestions = self
             .session
@@ -73,10 +82,11 @@ impl FetcherWindow {
             .p_4()
             .gap_3()
             .child(div().text_xl().font_bold().child("Internet Archive"))
+            .child(self.render_archive_url_input(cx))
             .when(!has_session && !self.busy(), |view| {
-                view.child("Open a DAT, FixDAT, or plan to check Internet Archive items.")
+                view.child("Open a DAT, FixDAT, or plan to look up matching items.")
             })
-            .child(
+            .when(!archive_download, |view| view.child(
                 h_flex()
                     .gap_2()
                     .child(
@@ -98,7 +108,7 @@ impl FetcherWindow {
                             .disabled(!ready)
                             .on_click(cx.listener(|this, _, _, cx| this.review_typed_item(cx))),
                     ),
-            )
+            ))
             .when_some(suggestions, |view, suggestions| {
                 view.when(!suggestions.catalog_terms.is_empty(), |view| {
                     view.child(div().text_sm().child(format!(

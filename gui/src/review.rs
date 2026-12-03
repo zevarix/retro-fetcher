@@ -9,6 +9,7 @@ pub(crate) const PAGE_SIZE: usize = 200;
 #[derive(Default)]
 pub(crate) struct ReviewTable {
     pub(crate) rows: Vec<ReviewEntry>,
+    pub(crate) archive_download: bool,
 }
 
 #[derive(Clone)]
@@ -20,6 +21,8 @@ pub(crate) struct ReviewEntry {
     pub(crate) item_id: Option<SharedString>,
     pub(crate) file_path: Option<SharedString>,
     pub(crate) size: Option<u64>,
+    pub(crate) transfer_size: Option<u64>,
+    pub(crate) transfer_md5: Option<SharedString>,
     pub(crate) md5: Option<SharedString>,
     pub(crate) sha1: Option<SharedString>,
     pub(crate) sha256: Option<SharedString>,
@@ -48,6 +51,8 @@ impl From<ReviewRow<'_>> for ReviewEntry {
             item_id: row.item_id.map(display_text),
             file_path: row.file_path.map(display_text),
             size: row.size,
+            transfer_size: row.transfer_size,
+            transfer_md5: row.transfer_md5.map(display_text),
             md5: row.md5.map(display_text),
             sha1: row.sha1.map(display_text),
             sha256: row.sha256.map(display_text),
@@ -79,7 +84,19 @@ pub(crate) fn display_text(value: &str) -> SharedString {
 }
 
 impl ReviewEntry {
-    fn cell(&self, column: usize) -> SharedString {
+    fn cell(&self, column: usize, archive_download: bool) -> SharedString {
+        if archive_download {
+            return match column {
+                0 => self.file_path.clone().unwrap_or_else(|| self.rom.clone()),
+                1 => self.item_id.clone().unwrap_or_default(),
+                2 => self
+                    .transfer_size
+                    .map_or_else(|| "Unknown".into(), |bytes| format!("{bytes}").into()),
+                _ if self.reason.is_some() || self.file_path.is_none() => "Unavailable".into(),
+                _ if self.skipped => "Excluded".into(),
+                _ => "Included".into(),
+            };
+        }
         match column {
             0 => self.set.clone(),
             1 => self.rom.clone(),
@@ -108,7 +125,7 @@ impl ReviewEntry {
 
 impl TableDelegate for ReviewTable {
     fn columns_count(&self, _: &App) -> usize {
-        6
+        self.columns().len()
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -116,14 +133,7 @@ impl TableDelegate for ReviewTable {
     }
 
     fn column(&self, ix: usize, _: &App) -> Column {
-        let (id, label, width) = [
-            ("set", "Set", 150.),
-            ("rom", "ROM", 150.),
-            ("provider", "Provider", 126.),
-            ("item", "Source item", 146.),
-            ("file", "Source file", 156.),
-            ("status", "Status", 108.),
-        ][ix];
+        let (id, label, width) = self.columns()[ix];
         Column::new(id, label).width(px(width)).movable(false)
     }
 
@@ -137,12 +147,36 @@ impl TableDelegate for ReviewTable {
         div().truncate().child(
             self.rows
                 .get(row)
-                .map(|entry| entry.cell(column))
+                .map(|entry| entry.cell(column, self.archive_download))
                 .unwrap_or_default(),
         )
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        self.rows.get(row).map(|entry| entry.cell(column))
+        self.rows
+            .get(row)
+            .map(|entry| entry.cell(column, self.archive_download))
+    }
+}
+
+impl ReviewTable {
+    fn columns(&self) -> &'static [(&'static str, &'static str, f32)] {
+        if self.archive_download {
+            &[
+                ("file", "Source file", 340.),
+                ("item", "Source item", 160.),
+                ("bytes", "Transfer bytes", 120.),
+                ("status", "Status", 112.),
+            ]
+        } else {
+            &[
+                ("set", "Set", 150.),
+                ("rom", "ROM", 150.),
+                ("provider", "Provider", 126.),
+                ("item", "Source item", 146.),
+                ("file", "Source file", 156.),
+                ("status", "Status", 108.),
+            ]
+        }
     }
 }

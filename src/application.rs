@@ -15,7 +15,7 @@ pub use crate::discover_command::ItemAmbiguity;
 use crate::discover_command::{AMBIGUOUS_REVIEW, SearchNote, search_with_listings};
 use crate::download;
 use crate::internet_archive::{InternetArchive, ItemListing};
-use crate::plan::{Plan, ProviderLocator, Rom};
+use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
 
 use crate::source_suggestions::{self, AlreadySelected};
 pub use crate::source_suggestions::{
@@ -39,25 +39,53 @@ pub struct Session {
 
 impl Session {
     pub fn open_dat(path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            plan: Plan::open_dat(path)?,
-            fingerprint: None,
-            saved_sources: Vec::new(),
-            saved_source_ids: HashSet::new(),
-            checked_sources: CheckedSources::default(),
-            evidence: Vec::new(),
-            suggestions: None,
-            comparison: None,
-            last_items: Vec::new(),
-        })
+        Ok(Self::new(Plan::open_dat(path)?, None))
     }
 
     pub fn open_plan(path: &Path) -> io::Result<Self> {
         let (plan, fingerprint) = Plan::open_with_fingerprint(path)?;
+        Ok(Self::new(plan, Some(fingerprint)))
+    }
+
+    pub fn open_archive_url(
+        url: &str,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+    ) -> io::Result<Self> {
+        let archive = InternetArchive::new();
+        Self::open_archive_url_with(url, preferences, output, |item| archive.list_item(item))
+    }
+
+    fn open_archive_url_with(
+        url: &str,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+        list_item: impl FnOnce(&str) -> io::Result<ItemListing>,
+    ) -> io::Result<Self> {
+        let url = crate::archive_url::parse(url)?;
+        if !preferences.internet_archive_enabled() {
+            return Err(io::Error::other(SourceReview::Disabled.reason()));
+        }
+        writeln!(
+            output,
+            "Reading public Internet Archive item {:?}",
+            url.item_id
+        )?;
+        output.flush()?;
+        let listing = list_item(&url.item_id)?;
+        let plan = Plan::from_archive_listing(listing, url.file_path.as_deref())?;
+        Ok(Self::new(plan, None))
+    }
+
+    pub fn is_archive_download(&self) -> bool {
+        self.plan.kind() == PlanKind::ArchiveFiles
+    }
+
+    fn new(plan: Plan, fingerprint: Option<String>) -> Self {
         let (saved_sources, saved_source_ids) = source_rows(&plan);
-        Ok(Self {
+        Self {
             plan,
-            fingerprint: Some(fingerprint),
+            fingerprint,
             saved_sources,
             saved_source_ids,
             checked_sources: CheckedSources::default(),
@@ -65,7 +93,7 @@ impl Session {
             suggestions: None,
             comparison: None,
             last_items: Vec::new(),
-        })
+        }
     }
 
     /// Save to a new path and bind the reviewed plan to the bytes read back.
@@ -95,6 +123,7 @@ impl Session {
         output: &mut impl Write,
         list_item: impl FnMut(&str) -> io::Result<ItemListing>,
     ) -> io::Result<()> {
+        self.require_dat()?;
         for (index, rom) in self
             .plan
             .sets_mut()
@@ -151,6 +180,7 @@ impl Session {
         item: Option<&str>,
         output: &mut impl Write,
     ) -> io::Result<()> {
+        self.require_dat()?;
         if !preferences.internet_archive_enabled() {
             return Err(io::Error::other(SourceReview::Disabled.reason()));
         }
@@ -216,6 +246,20 @@ impl Session {
 
     pub fn can_download(&self) -> bool {
         self.fingerprint.is_some()
+            && (!self.is_archive_download()
+                || self.plan.sets()[0]
+                    .roms
+                    .iter()
+                    .any(|rom| !rom.skipped && self.plan.kind().review_reason(rom).is_none()))
+    }
+
+    fn require_dat(&self) -> io::Result<()> {
+        if self.is_archive_download() {
+            return Err(io::Error::other(
+                "Choose files from the Archive listing for this plan",
+            ));
+        }
+        Ok(())
     }
 
     pub fn review_rows(&self) -> impl Iterator<Item = ReviewRow<'_>> {
@@ -249,7 +293,7 @@ impl Session {
                                 .then_some(SourceReview::CheckPending),
                             })
                     });
-                    ReviewRow::from_rom(index, set_name, rom, note, source_review)
+                    ReviewRow::from_rom(index, set_name, rom, self.plan.kind(), note, source_review)
                 });
                 let unsupported = set
                     .unsupported
@@ -295,6 +339,7 @@ pub struct ReviewRow<'a> {
     pub file_path: Option<&'a str>,
     pub size: Option<u64>,
     pub transfer_size: Option<u64>,
+    pub transfer_md5: Option<&'a str>,
     pub md5: Option<&'a str>,
     pub sha1: Option<&'a str>,
     pub sha256: Option<&'a str>,
@@ -310,10 +355,11 @@ impl<'a> ReviewRow<'a> {
         index: usize,
         set: &'a str,
         rom: &'a Rom,
+        kind: PlanKind,
         note: Option<&'a SearchNote>,
         source_review: Option<SourceReview>,
     ) -> Self {
-        let (item_id, file_path, transfer_size, source_issue) = match &rom.source {
+        let (item_id, file_path, transfer_size, transfer_md5, source_issue) = match &rom.source {
             Some(ProviderLocator::InternetArchive {
                 item_id,
                 file_path,
@@ -323,10 +369,11 @@ impl<'a> ReviewRow<'a> {
                 Some(item_id.as_str()),
                 Some(file_path.as_str()),
                 *file_size,
+                file_md5.as_deref(),
                 (file_size.is_none() || file_md5.is_none())
                     .then_some("The source listing omits the expected size or MD5"),
             ),
-            None => (None, None, None, Some("No source selected")),
+            None => (None, None, None, None, Some("No source selected")),
         };
         let (evidence, listing_review, ambiguity) = match note {
             Some(SearchNote::Candidate(evidence)) => (Some(*evidence), None, None),
@@ -339,7 +386,7 @@ impl<'a> ReviewRow<'a> {
             }
             None | Some(SearchNote::SavedSourceCheck(Err(_))) => (None, None, None),
         };
-        let intrinsic_review = rom.review_reason();
+        let intrinsic_review = kind.review_reason(rom);
         Self {
             index: Some(index),
             skipped: rom.skipped,
@@ -350,15 +397,19 @@ impl<'a> ReviewRow<'a> {
             file_path,
             size: rom.size,
             transfer_size,
+            transfer_md5,
             md5: rom.hashes.md5.as_deref(),
             sha1: rom.hashes.sha1.as_deref(),
             sha256: rom.hashes.sha256.as_deref(),
             review_reason: intrinsic_review.or(listing_review).or(source_issue),
             source_review,
-            evidence: rom
-                .evidence
-                .map(crate::discovery::Evidence::label)
-                .or(evidence),
+            evidence: if kind == PlanKind::ArchiveFiles && intrinsic_review.is_none() {
+                Some("Internet Archive listing size and MD5")
+            } else {
+                rom.evidence
+                    .map(crate::discovery::Evidence::label)
+                    .or(evidence)
+            },
             ambiguity,
             warning: !rom.skipped && intrinsic_review.is_some(),
         }
@@ -375,6 +426,7 @@ impl<'a> ReviewRow<'a> {
             file_path: None,
             size: None,
             transfer_size: None,
+            transfer_md5: None,
             md5: None,
             sha1: None,
             sha256: None,
@@ -390,6 +442,56 @@ impl<'a> ReviewRow<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_url_review_defaults_to_explicit_selection_and_matches_exact_nested_files()
+    -> io::Result<()> {
+        use crate::internet_archive::ListedFile;
+        let listed = |item: &str| {
+            assert_eq!(item, "sample");
+            Ok(ItemListing {
+                item_id: item.into(),
+                files: vec![ListedFile {
+                    path: "nested/Exact Name.txt".into(),
+                    size: Some(3),
+                    md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+                    sha1: None,
+                    crc32: None,
+                }],
+            })
+        };
+        let preferences = SourcePreferences::default();
+        let item = Session::open_archive_url_with(
+            "https://archive.org/details/sample",
+            &preferences,
+            &mut io::sink(),
+            listed,
+        )?;
+        assert!(item.is_archive_download());
+        assert_eq!(item.estimate().skipped, 1);
+        assert_eq!(item.estimate().selected, 0);
+        let file = Session::open_archive_url_with(
+            "https://archive.org/download/sample/nested/Exact%20Name.txt",
+            &preferences,
+            &mut io::sink(),
+            listed,
+        )?;
+        let row = file.review_rows().next().unwrap();
+        assert_eq!(row.file_path, Some("nested/Exact Name.txt"));
+        assert_eq!(row.transfer_md5, Some("900150983cd24fb0d6963f7d28e17f72"));
+        assert_eq!(row.md5, None);
+        assert_eq!(file.estimate().selected, 1);
+        assert!(!file.can_download());
+
+        let missing = Session::open_archive_url_with(
+            "https://archive.org/download/sample/nested/exact%20Name.txt",
+            &preferences,
+            &mut io::sink(),
+            listed,
+        );
+        assert_eq!(missing.err().unwrap().kind(), io::ErrorKind::NotFound);
+        Ok(())
+    }
 
     #[test]
     fn disabled_saved_source_is_reviewable_and_blocks_transfer_before_effects() -> io::Result<()> {

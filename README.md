@@ -98,4 +98,18 @@ Choose **Suggest items** in **Plan** to review Internet Archive items based on t
 
 Select a ROM row to compare candidates, choose a replacement, or skip or restore the row. Review the transfer and output estimates, then save the revised plan to share or approve it. Use **Export CSV** to open the current review in a spreadsheet.
 
+## Download from an Internet Archive URL
+
+Paste a public item or exact file link into **Review URL** in the desktop, or open it from the CLI. Item links show the public listing with files excluded until you include them. Exact file links begin with that file included. Review the path, size, and listed MD5 before saving a plan.
+
+```sh
+cargo run --locked -- plan-url https://archive.org/details/ITEM_ID listing.json
+cargo run --locked -- preview listing.json
+cargo run --locked -- select listing.json reviewed.json --keep 2,4
+cargo run --locked -- preview reviewed.json
+cargo run --locked -- download reviewed.json --workspace archive-workspace --approve <plan-sha256>
+```
+
+Use a public `https://archive.org/download/ITEM_ID/folder/file.ext` link for an exact file. Supported files have a listed size, an MD5, and a portable relative path. Links preserve nested directories. The same workspace and Stop or Resume workflow apply, and successful downloads go to `files/` with their listing evidence in the results. DAT-verified files use the separate `verified/` folder for Retro Distro import.
+
 See the [design](docs/superpowers/specs/2026-12-02-retro-fetcher-design.md) for the download workflow and [Contributing](CONTRIBUTING.md) for the development checks.

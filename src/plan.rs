@@ -1,5 +1,6 @@
 //! Portable metadata for reviewing the same set of ROMs on another installation.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
@@ -11,9 +12,11 @@ use sha2::{Digest, Sha256};
 
 use crate::dat;
 use crate::discovery::Evidence;
+use crate::internet_archive::ItemListing;
 use crate::sources::SourceId;
 
 pub(crate) const PLAN_VERSION: u32 = 2;
+const ARCHIVE_PLAN_VERSION: u32 = 3;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 
@@ -21,8 +24,42 @@ const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Plan {
     schema_version: u32,
+    #[serde(default, skip_serializing_if = "PlanKind::is_dat")]
+    kind: PlanKind,
     catalog: Catalog,
     sets: Vec<GameSet>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PlanKind {
+    #[default]
+    Dat,
+    ArchiveFiles,
+}
+
+impl PlanKind {
+    fn is_dat(&self) -> bool {
+        *self == Self::Dat
+    }
+
+    pub(crate) fn review_reason(self, rom: &Rom) -> Option<&'static str> {
+        if self == Self::Dat {
+            return rom.review_reason();
+        }
+        if crate::download::portable_relative_path(&rom.name).is_none() {
+            return Some("This file name cannot be used as a portable output path");
+        }
+        match &rom.source {
+            Some(ProviderLocator::InternetArchive {
+                file_size: Some(size),
+                file_md5: Some(_),
+                ..
+            }) => (*size > crate::download::MAX_FILE_BYTES)
+                .then_some("An ordinary download may be up to 8 GiB"),
+            _ => Some("The source listing needs a file size and MD5"),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,11 +157,73 @@ impl Plan {
         let parsed = dat::parse(xml)?;
         let plan = Self {
             schema_version: PLAN_VERSION,
+            kind: PlanKind::Dat,
             catalog: Catalog {
                 sha256: hex::encode(Sha256::digest(bytes)),
                 header: parsed.header,
             },
             sets: parsed.sets,
+        };
+        plan.validate()?;
+        Ok(plan)
+    }
+
+    pub(crate) fn from_archive_listing(
+        listing: ItemListing,
+        exact: Option<&str>,
+    ) -> io::Result<Self> {
+        let item = listing.item_id;
+        let roms: Vec<_> = listing
+            .files
+            .into_iter()
+            .filter(|file| exact.is_none_or(|name| file.path == name))
+            .map(|file| Rom {
+                name: file.path.clone(),
+                size: file.size,
+                hashes: Hashes::default(),
+                merge: None,
+                status: None,
+                source: Some(ProviderLocator::InternetArchive {
+                    item_id: item.clone(),
+                    file_path: file.path,
+                    file_size: file.size,
+                    file_md5: file.md5,
+                }),
+                skipped: exact.is_none(),
+                evidence: None,
+            })
+            .collect();
+        if roms.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                if exact.is_some() {
+                    "The requested file is missing or restricted in the public item listing"
+                } else {
+                    "The item has no files in its public listing"
+                },
+            ));
+        }
+        let set = GameSet {
+            name: item,
+            description: None,
+            clone_of: None,
+            rom_of: None,
+            sample_of: None,
+            roms,
+            unsupported: Vec::new(),
+        };
+        let listing_metadata = serde_json::to_vec(&set).map_err(io::Error::other)?;
+        let plan = Self {
+            schema_version: ARCHIVE_PLAN_VERSION,
+            kind: PlanKind::ArchiveFiles,
+            catalog: Catalog {
+                sha256: hex::encode(Sha256::digest(&listing_metadata)),
+                header: CatalogHeader {
+                    name: Some(set.name.clone()),
+                    ..CatalogHeader::default()
+                },
+            },
+            sets: vec![set],
         };
         plan.validate()?;
         Ok(plan)
@@ -188,19 +287,35 @@ impl Plan {
         self.schema_version
     }
 
+    pub(crate) fn kind(&self) -> PlanKind {
+        self.kind
+    }
+
     pub(crate) fn upgrade(&mut self) {
-        self.schema_version = PLAN_VERSION;
+        if self.kind == PlanKind::Dat {
+            self.schema_version = PLAN_VERSION;
+        }
     }
 
     fn validate(&self) -> io::Result<()> {
-        if !matches!(self.schema_version, 1 | PLAN_VERSION) {
+        if !matches!(
+            (self.kind, self.schema_version),
+            (PlanKind::Dat, 1 | PLAN_VERSION) | (PlanKind::ArchiveFiles, ARCHIVE_PLAN_VERSION)
+        ) {
             return Err(invalid_data(format!(
-                "Unsupported plan version {}. This version of Retro Fetcher reads versions 1 through {PLAN_VERSION}.",
-                self.schema_version
+                "Unsupported plan version {} for {:?}.",
+                self.schema_version, self.kind,
             )));
         }
         validate_hex("catalog SHA-256", &self.catalog.sha256, 64)?;
 
+        if self.kind == PlanKind::ArchiveFiles
+            && (self.sets.len() != 1 || self.sets[0].roms.is_empty())
+        {
+            return Err(invalid_data(
+                "An Archive file plan must contain one public item and its files",
+            ));
+        }
         for set in &self.sets {
             require_name("set", &set.name)?;
             for rom in &set.roms {
@@ -212,10 +327,55 @@ impl Plan {
                 rom.validate().map_err(|error| {
                     invalid_data(format!("Set {:?}, ROM {:?}. {error}", set.name, rom.name))
                 })?;
+                match self.kind {
+                    PlanKind::Dat if rom.skipped && rom.source.is_some() => {
+                        return Err(invalid_data(
+                            "A skipped DAT row cannot include a selected source",
+                        ));
+                    }
+                    PlanKind::ArchiveFiles => {
+                        rom.validate_archive_file(&set.name)?;
+                        if !rom.skipped
+                            && let Some(reason) = self.kind.review_reason(rom)
+                        {
+                            return Err(invalid_data(reason));
+                        }
+                    }
+                    PlanKind::Dat => {}
+                }
             }
+        }
+        if self.kind == PlanKind::ArchiveFiles {
+            validate_selected_paths(&self.sets[0].roms)?;
         }
         Ok(())
     }
+}
+
+fn validate_selected_paths(files: &[Rom]) -> io::Result<()> {
+    let mut outputs = BTreeMap::new();
+    for file in files.iter().filter(|file| !file.skipped) {
+        let name = file.name.as_str();
+        if let Some(previous) = outputs.insert(name.to_lowercase(), name) {
+            return Err(output_conflict(previous, name));
+        }
+    }
+    // Compare on a case-insensitive basis so a saved selection remains portable.
+    // Every included path already satisfies the workspace path and depth limits.
+    for (path, name) in &outputs {
+        for (separator, _) in path.match_indices('/') {
+            if let Some(parent) = outputs.get(&path[..separator]) {
+                return Err(output_conflict(parent, name));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn output_conflict(first: &str, second: &str) -> io::Error {
+    invalid_data(format!(
+        "Selected output paths conflict: {first:?} and {second:?}. Exclude one file and review the plan again."
+    ))
 }
 
 struct MetadataWriter<W> {
@@ -297,9 +457,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for RecordCounter<T> {
 impl Rom {
     fn validate(&self) -> io::Result<()> {
         require_name("ROM", &self.name)?;
-        if (self.skipped && self.source.is_some())
-            || (self.evidence.is_some() && self.source.is_none())
-        {
+        if self.evidence.is_some() && self.source.is_none() {
             return Err(invalid_data(
                 "Conflicting row selection and source evidence",
             ));
@@ -311,6 +469,28 @@ impl Rom {
             source.validate()?;
         }
         Ok(())
+    }
+
+    fn validate_archive_file(&self, item: &str) -> io::Result<()> {
+        if let Some(ProviderLocator::InternetArchive {
+            item_id,
+            file_path,
+            file_size,
+            ..
+        }) = &self.source
+            && item == item_id
+            && self.name == *file_path
+            && self.size == *file_size
+            && self.hashes == Hashes::default()
+            && self.merge.is_none()
+            && self.status.is_none()
+            && self.evidence.is_none()
+        {
+            return Ok(());
+        }
+        Err(invalid_data(
+            "An Archive file row must use its exact listing locator and transport evidence",
+        ))
     }
 
     pub(crate) fn review_reason(&self) -> Option<&'static str> {

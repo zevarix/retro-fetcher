@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::application::{Session, internet_archive_item_id};
-use crate::plan::{Plan, ProviderLocator};
+use crate::plan::{Plan, PlanKind, ProviderLocator};
 use crate::source_suggestions::{self, AlreadySelected};
 use crate::sources::{SourcePreferences, SourceReview};
 use crate::{discover_command, path_error, safe_diagnostic};
@@ -19,6 +19,7 @@ Find, download, and verify files from a portable plan.
 Usage:
   retro-fetcher preview-dat <dat>
   retro-fetcher plan <dat> <new-plan.json>
+  retro-fetcher plan-url <archive-url> <new-plan.json>
   retro-fetcher preview <plan.json>
   retro-fetcher compare <plan.json> <row> [--item <item-id-or-link>]
   retro-fetcher select <plan.json> <new-plan.json> [--skip <row>] [--restore <row>]
@@ -64,6 +65,19 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
             plan.save(path)
                 .map_err(|error| path_error("save plan", path, error))?;
             writeln!(output, "Saved plan to {path:?}")
+        }
+        [command, url, destination] if command == "plan-url" => {
+            let url = url.to_str().ok_or_else(invalid_usage)?;
+            let prefs = SourcePreferences::open_local()?;
+            let mut session = Session::open_archive_url(url, &prefs, output)?;
+            let path = Path::new(destination);
+            session
+                .save(path)
+                .map_err(|error| path_error("save plan", path, error))?;
+            writeln!(
+                output,
+                "Saved Archive file review to {path:?}. Run preview to review and select files."
+            )
         }
         [command, input] if command == "preview" => {
             let path = Path::new(input);
@@ -188,7 +202,16 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
 fn open_discovery_input(kind: &OsString, path: &Path) -> io::Result<Plan> {
     match kind.to_str() {
         Some("--dat") => Plan::open_dat(path).map_err(|error| path_error("read DAT", path, error)),
-        Some("--plan") => Plan::open(path).map_err(|error| path_error("read plan", path, error)),
+        Some("--plan") => {
+            let plan = Plan::open(path).map_err(|error| path_error("read plan", path, error))?;
+            if plan.kind() == PlanKind::ArchiveFiles {
+                Err(io::Error::other(
+                    "Choose files from the Archive listing for this plan",
+                ))
+            } else {
+                Ok(plan)
+            }
+        }
         _ => Err(invalid_usage()),
     }
 }
@@ -307,13 +330,21 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
     if let Some(version) = &catalog.header.version {
         writeln!(output, "Version {version:?}")?;
     }
-    writeln!(output, "DAT SHA-256 {}", catalog.sha256)?;
+    let ordinary = plan.kind() == PlanKind::ArchiveFiles;
+    if ordinary {
+        writeln!(output, "Archive files — verify against the public listing")?;
+        writeln!(output, "Listing SHA-256 {}", catalog.sha256)?;
+    } else {
+        writeln!(output, "DAT SHA-256 {}", catalog.sha256)?;
+    }
     let rom_count: usize = sets.iter().map(|set| set.roms.len()).sum();
     writeln!(
         output,
-        "Plan version {}, {} sets, {rom_count} ROMs",
+        "Plan version {}, {} {}, {rom_count} {}",
         plan.version(),
-        sets.len()
+        sets.len(),
+        if ordinary { "items" } else { "sets" },
+        if ordinary { "files" } else { "ROMs" },
     )?;
     let estimate = crate::batch::estimate(plan);
     writeln!(
@@ -323,7 +354,7 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
     )?;
     writeln!(
         output,
-        "New workspace estimate — {} known bytes across {} transfers ({} unknown sizes) plus {} known verified bytes ({} unknown sizes)",
+        "New workspace estimate — {} known bytes across {} transfers ({} unknown sizes) plus {} known output bytes ({} unknown sizes)",
         estimate.transfer_bytes,
         estimate.transfer_files,
         estimate.unknown_transfers,
@@ -351,7 +382,8 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
         }
         for rom in &set.roms {
             row += 1;
-            write!(output, "  ROM {:?}, row {row}", rom.name)?;
+            let label = if ordinary { "File" } else { "ROM" };
+            write!(output, "  {label} {:?}, row {row}", rom.name)?;
             if let Some(size) = rom.size {
                 write!(output, ", {size} bytes")?;
             }
@@ -361,28 +393,36 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
             writeln!(output)?;
             if rom.skipped {
                 writeln!(output, "    Skipped by review")?;
-                continue;
+                if !ordinary {
+                    continue;
+                }
             }
             if let Some(merge) = &rom.merge {
                 writeln!(output, "    Merges from {merge:?}")?;
             }
             if let Some(source) = &rom.source {
                 let ProviderLocator::InternetArchive {
-                    item_id, file_path, ..
+                    item_id,
+                    file_path,
+                    file_md5,
+                    ..
                 } = source;
                 writeln!(
                     output,
                     "    Internet Archive item {item_id:?}, file {file_path:?}"
                 )?;
+                if ordinary && let Some(md5) = file_md5 {
+                    writeln!(output, "    Internet Archive listed MD5 {md5}")?;
+                }
                 if let Some(evidence) = rom.evidence {
                     writeln!(output, "    Listing evidence — {}", evidence.label())?;
                 }
             } else {
                 writeln!(output, "    Source unresolved")?;
             }
-            if let Some(reason) = rom.review_reason() {
+            if let Some(reason) = plan.kind().review_reason(rom) {
                 writeln!(output, "    Needs review — {reason}")?;
-            } else if rom.source.is_some() {
+            } else if !rom.skipped && rom.source.is_some() {
                 writeln!(
                     output,
                     "    Source selected — file contents await verification"
