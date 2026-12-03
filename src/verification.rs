@@ -144,6 +144,9 @@ impl PreparedDownload {
                 let listing_sha256 = rom
                     .source
                     .as_ref()
+                    .filter(|source| {
+                        ArchiveFormat::for_member(source.file_path(), &rom.name).is_none()
+                    })
                     .and_then(|source| source.listing_sha256());
                 verify_bytes(
                     &mut self.file,
@@ -463,6 +466,29 @@ mod tests {
         let error = write_verified(file.path(), &rom, &mut io::sink(), &stopped)
             .expect_err("a mismatched digest invalidates the output");
         assert!(error.to_string().contains("SHA-256 mismatch"));
+        Ok(())
+    }
+
+    #[test]
+    fn rechecks_a_published_member_against_dat_digests() -> io::Result<()> {
+        let package = zip_file(&[("requested.rom", ROM_BYTES)])?;
+        let published = tempfile::NamedTempFile::new()?;
+        let mut rom = test_rom("requested.rom");
+        rom.hashes.sha256 = None;
+        rom.source = Some(crate::plan::ProviderLocator::HttpsManifest(
+            crate::https_manifest::HttpsManifestAsset {
+                manifest_id: "homebrew".into(),
+                asset_id: "test-archive".into(),
+                name: "release.zip".into(),
+                size: package.as_file().metadata()?.len(),
+                sha256: hex::encode(Sha256::digest(fs::read(package.path())?)),
+            },
+        ));
+        fs::write(published.path(), ROM_BYTES)?;
+        let stopped = AtomicBool::new(false);
+        write_verified(published.path(), &rom, &mut io::sink(), &stopped)?;
+        fs::write(published.path(), b"hello world".map(|byte| byte ^ 1))?;
+        assert!(write_verified(published.path(), &rom, &mut io::sink(), &stopped).is_err());
         Ok(())
     }
 

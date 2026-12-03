@@ -17,6 +17,7 @@ pub(crate) use handoff::inspect as verified_handoff;
 use crate::batch;
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
+use crate::https_manifest::HttpsManifestScope;
 use crate::package::ArchiveFormat;
 use crate::plan::{Hashes, Plan, PlanKind, ProviderLocator, Rom};
 use crate::sources::SourceReview;
@@ -33,6 +34,7 @@ pub(crate) fn run(
     plan: &Plan,
     fingerprint: &str,
     folder: &Path,
+    manifest_scopes: &[HttpsManifestScope],
     stopped: &AtomicBool,
     output: &mut impl Write,
 ) -> io::Result<()> {
@@ -41,6 +43,7 @@ pub(crate) fn run(
         fingerprint,
         folder,
         RunSelection::All,
+        manifest_scopes,
         stopped,
         output,
     )
@@ -103,6 +106,7 @@ pub(crate) fn run_selection(
     fingerprint: &str,
     folder: &Path,
     selection: RunSelection,
+    manifest_scopes: &[HttpsManifestScope],
     stopped: &AtomicBool,
     output: &mut impl Write,
 ) -> io::Result<()> {
@@ -130,6 +134,15 @@ pub(crate) fn run_selection(
             io::ErrorKind::NotFound,
             "Choose an existing workspace to retry a row",
         ));
+    }
+    for (index, row) in plan.sets().iter().flat_map(|set| &set.roms).enumerate() {
+        if only_row.is_none_or(|number| number == index + 1)
+            && !row.skipped
+            && kind.review_reason(row).is_none()
+            && let Some(ProviderLocator::HttpsManifest(asset)) = &row.source
+        {
+            manifest_scope(manifest_scopes, &asset.manifest_id)?;
+        }
     }
     let workspace = Workspace::open_for(folder, fingerprint, kind)?;
     let restart = if let Some(review) = restart {
@@ -176,6 +189,8 @@ pub(crate) fn run_selection(
         github: GithubTransfers::default(),
         archive_rate_limit: None,
         edge_emu_rate_limit: None,
+        manifest_scopes,
+        manifest_rate_limits: HashMap::new(),
         progress: TransferProgress::default(),
         restart,
     };
@@ -470,6 +485,16 @@ fn open_results_csv(folder: &Path) -> io::Result<(impl Write, tempfile::NamedTem
     Ok((writer, file))
 }
 
+fn manifest_scope<'a>(
+    scopes: &'a [HttpsManifestScope],
+    id: &str,
+) -> io::Result<&'a HttpsManifestScope> {
+    scopes
+        .iter()
+        .find(|scope| scope.id == id)
+        .ok_or_else(transfer::missing_manifest)
+}
+
 fn stage_rom<'a>(
     rom: &Rom,
     source: &'a ProviderLocator,
@@ -492,6 +517,17 @@ fn stage_rom<'a>(
             "A download or verified member may be up to 8 GiB",
         ));
     }
+    let slot = &mut active.current[usize::from(format.is_some())];
+    let needs_transfer = slot.as_ref().is_none_or(|active| active.source != source);
+    let manifest = match source {
+        ProviderLocator::HttpsManifest(asset) if needs_transfer => {
+            Some(transfer::ManifestTarget::resolve(
+                manifest_scope(active.manifest_scopes, &asset.manifest_id)?,
+                asset,
+            )?)
+        }
+        _ => None,
+    };
     let destination = workspace.verified.path().join(relative);
     let parents = workspace.prepare_parent(relative)?;
     if let Some(existing) = metadata_if_present(&destination)? {
@@ -511,8 +547,7 @@ fn stage_rom<'a>(
     }
 
     // A standalone file between two package members does not evict the archive.
-    let slot = &mut active.current[usize::from(format.is_some())];
-    if slot.as_ref().is_none_or(|active| active.source != source) {
+    if needs_transfer {
         if format.is_some() && !active.prepared_archives.insert(source) {
             active.repeat_bytes_left = active.repeat_bytes_left
                 .checked_sub(file_size.unwrap_or(0))
@@ -544,15 +579,19 @@ fn stage_rom<'a>(
                 source,
                 &workspace.cache,
                 stopped,
+                manifest,
                 || {
                     let rate_limit = match source {
                         ProviderLocator::GithubRelease(_) => {
                             return active.github.check_listing(source);
                         }
-                        ProviderLocator::EdgeEmu(_) => &active.edge_emu_rate_limit,
-                        _ => &active.archive_rate_limit,
+                        ProviderLocator::EdgeEmu(_) => active.edge_emu_rate_limit.as_ref(),
+                        ProviderLocator::HttpsManifest(asset) => {
+                            active.manifest_rate_limits.get(asset.manifest_id.as_str())
+                        }
+                        _ => active.archive_rate_limit.as_ref(),
                     };
-                    rate_limit.as_ref().map_or(Ok(()), |message| {
+                    rate_limit.map_or(Ok(()), |message| {
                         Err(io::Error::new(io::ErrorKind::WouldBlock, message.clone()))
                     })
                 },
@@ -571,6 +610,11 @@ fn stage_rom<'a>(
                 }
                 ProviderLocator::EdgeEmu(_) => {
                     active.edge_emu_rate_limit = Some(error.to_string());
+                }
+                ProviderLocator::HttpsManifest(asset) => {
+                    active
+                        .manifest_rate_limits
+                        .insert(asset.manifest_id.as_str(), error.to_string());
                 }
                 ProviderLocator::BitTorrent(_) => {}
             }
@@ -629,6 +673,8 @@ struct ActiveTransfers<'a> {
     github: GithubTransfers<'a>,
     archive_rate_limit: Option<String>,
     edge_emu_rate_limit: Option<String>,
+    manifest_scopes: &'a [HttpsManifestScope],
+    manifest_rate_limits: HashMap<&'a str, String>,
     progress: TransferProgress,
     restart: Option<transfer::CheckpointReview>,
 }
@@ -932,7 +978,7 @@ mod tests {
 
         let stopped = AtomicBool::new(false);
         let mut report = Vec::new();
-        run(&plan, &fingerprint, &folder, &stopped, &mut report)?;
+        run(&plan, &fingerprint, &folder, &[], &stopped, &mut report)?;
         let report = String::from_utf8_lossy(&report);
         assert!(report.contains("Listing-verified downloads in"));
         assert!(!report.contains("Verified files in"));
@@ -941,10 +987,10 @@ mod tests {
         assert_eq!(fs::read(&output)?, b"abc");
 
         let mut resume = Vec::new();
-        run(&plan, &fingerprint, &folder, &stopped, &mut resume)?;
+        run(&plan, &fingerprint, &folder, &[], &stopped, &mut resume)?;
         assert!(String::from_utf8_lossy(&resume).contains("Already verified"));
         fs::write(&output, b"old")?;
-        assert!(run(&plan, &fingerprint, &folder, &stopped, &mut io::sink()).is_err());
+        assert!(run(&plan, &fingerprint, &folder, &[], &stopped, &mut io::sink()).is_err());
         assert_eq!(fs::read(output)?, b"old");
         Ok(())
     }
@@ -984,7 +1030,7 @@ mod tests {
         drop(workspace);
 
         let mut report = Vec::new();
-        run(&plan, &fingerprint, &folder, &stopped, &mut report)
+        run(&plan, &fingerprint, &folder, &[], &stopped, &mut report)
             .expect_err("same-size mismatched bytes must fail DAT verification");
         assert!(String::from_utf8_lossy(&report).contains("SHA-256 mismatch"));
         let output = folder.join("verified/000001-Fixture/game.gb");
@@ -995,10 +1041,10 @@ mod tests {
         transfer::checkpoint_fixture(&source, &workspace.cache, expected_bytes)?;
         drop(workspace);
 
-        run(&plan, &fingerprint, &folder, &stopped, &mut io::sink())?;
+        run(&plan, &fingerprint, &folder, &[], &stopped, &mut io::sink())?;
         assert_eq!(fs::read(&output)?, expected_bytes);
         assert_eq!(fs::read_dir(folder.join("downloads"))?.count(), 0);
-        run(&plan, &fingerprint, &folder, &stopped, &mut io::sink())?;
+        run(&plan, &fingerprint, &folder, &[], &stopped, &mut io::sink())?;
         assert_eq!(fs::read(&output)?, expected_bytes);
         Ok(())
     }
@@ -1041,7 +1087,7 @@ mod tests {
 
         let mut report = Vec::new();
         let stopped = AtomicBool::new(false);
-        assert!(run(&plan, &fingerprint, &folder, &stopped, &mut report).is_err());
+        assert!(run(&plan, &fingerprint, &folder, &[], &stopped, &mut report).is_err());
         let report = String::from_utf8_lossy(&report);
         assert!(report.contains("SHA-256 mismatch"));
         assert!(!report.contains("Already verified"));
@@ -1097,6 +1143,7 @@ mod tests {
                     number,
                     restart: None,
                 },
+                &[],
                 &stopped,
                 &mut io::sink(),
             )?;
@@ -1179,6 +1226,7 @@ mod tests {
             &plan,
             &fingerprint,
             &folder,
+            &[],
             &stopped,
             &mut StopOnVerification(&stopped),
         )
@@ -1189,7 +1237,7 @@ mod tests {
 
         stopped.store(false, Ordering::Relaxed);
         let mut report = Vec::new();
-        run(&plan, &fingerprint, &folder, &stopped, &mut report)
+        run(&plan, &fingerprint, &folder, &[], &stopped, &mut report)
             .expect_err("the plan still contains a mismatched member");
         assert!(String::from_utf8_lossy(&report).contains("SHA-256 mismatch"));
         let good_path = verified.join("c-good.rom");
@@ -1211,7 +1259,7 @@ mod tests {
 
         fs::write(&good_path, b"existing")?;
         let mut report = Vec::new();
-        run(&plan, &fingerprint, &folder, &stopped, &mut report)
+        run(&plan, &fingerprint, &folder, &[], &stopped, &mut report)
             .expect_err("a conflicting existing file must be preserved");
         assert!(String::from_utf8_lossy(&report).contains("Could not verify existing output"));
         assert_eq!(fs::read(good_path)?, b"existing");
@@ -1291,6 +1339,7 @@ mod tests {
                 &plan,
                 &fingerprint,
                 &folder,
+                &[],
                 &AtomicBool::new(false),
                 &mut io::sink(),
             )?;
@@ -1301,6 +1350,103 @@ mod tests {
                 hex::encode(Sha256::digest(fs::read(output)?)),
                 case.member_sha256
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_queue_requires_local_scope_and_independent_dat_verification() -> io::Result<()> {
+        use md5::Md5;
+        use sha2::{Digest, Sha256};
+
+        use crate::https_manifest::HttpsManifestAsset;
+
+        let directory = tempfile::tempdir()?;
+        let manifest_bytes = b"abc";
+        let asset = HttpsManifestAsset {
+            manifest_id: "fixtures".into(),
+            asset_id: "sample".into(),
+            name: "sample.gb".into(),
+            size: 3,
+            sha256: hex::encode(Sha256::digest(manifest_bytes)),
+        };
+        let scope = HttpsManifestScope {
+            id: asset.manifest_id.clone(),
+            path: directory.path().join("manifest.json"),
+            hosts: vec!["assets.example".into()],
+        };
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "id": scope.id,
+            "files": [{
+                "id": asset.asset_id,
+                "name": asset.name,
+                "size": asset.size,
+                "sha256": asset.sha256,
+                "url": "https://assets.example/sample.gb?sig=local-only",
+            }],
+        });
+        fs::write(&scope.path, manifest.to_string())?;
+        let source = ProviderLocator::HttpsManifest(asset);
+        let stopped = AtomicBool::new(false);
+        let dat = directory.path().join("catalog.dat");
+        for (expected, should_verify) in [(b"bad", false), (manifest_bytes, true)] {
+            let md5 = hex::encode(Md5::digest(expected));
+            fs::write(
+                &dat,
+                format!(
+                    r#"<datafile><game name="Fixture"><rom name="sample.gb" size="3" md5="{md5}"/></game></datafile>"#
+                ),
+            )?;
+            let mut plan = Plan::open_dat(&dat)?;
+            plan.sets_mut()[0].roms[0].source = Some(source.clone());
+            plan.upgrade();
+            let plan_path = directory.path().join(format!("plan-{should_verify}.json"));
+            plan.save(&plan_path)?;
+            let (plan, fingerprint) = Plan::open_with_fingerprint(&plan_path)?;
+            let folder = directory.path().join(format!("workspace-{should_verify}"));
+
+            let denied = run(&plan, &fingerprint, &folder, &[], &stopped, &mut io::sink())
+                .expect_err("an imported plan must require a configured local scope");
+            assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+            assert!(!folder.exists());
+
+            let workspace = Workspace::open(&folder, &fingerprint)?;
+            transfer::cache_fixture(&source, &workspace.cache, manifest_bytes)?;
+            drop(workspace);
+            let mut output = Vec::new();
+            let result = run(
+                &plan,
+                &fingerprint,
+                &folder,
+                std::slice::from_ref(&scope),
+                &stopped,
+                &mut output,
+            );
+            assert_eq!(result.is_ok(), should_verify);
+            let verified = folder.join("verified/000001-Fixture/sample.gb");
+            let status = workspace_status(&plan, &fingerprint, &folder)?;
+            let row = &status.rows[0];
+            if should_verify {
+                assert_eq!(fs::read(verified)?, manifest_bytes);
+                assert_eq!(row.outcome, Outcome::Verified);
+            } else {
+                assert!(!verified.exists());
+                assert_eq!(row.outcome, Outcome::Failed);
+                assert_eq!(row.failure_kind, Some(RecoveryFailure::Verification));
+                assert!(String::from_utf8_lossy(&output).contains("MD5 mismatch"));
+            }
+            for path in fs::read_dir(folder)? {
+                let path = path?.path();
+                if path
+                    .extension()
+                    .is_some_and(|extension| matches!(extension.to_str(), Some("csv" | "jsonl")))
+                {
+                    let report = fs::read_to_string(path)?;
+                    assert!(!report.contains("local-only"));
+                    assert!(!report.contains("assets.example"));
+                }
+            }
         }
         Ok(())
     }

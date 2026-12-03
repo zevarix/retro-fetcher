@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::Path;
 
-use crate::discovery::{CatalogMatches, ListedCandidate, ListedScope, Match};
+use crate::discovery::{CatalogMatches, ListedCandidate, ListedManifestAsset, ListedScope, Match};
 use crate::edgeemu::{self, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
@@ -185,10 +185,7 @@ fn review_loaded(
         impl FnMut(&str, &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
     >,
 ) -> io::Result<()> {
-    if save_candidates {
-        plan.upgrade();
-    }
-    review_candidates(
+    let reviewed = review_candidates(
         plan,
         preferences,
         loaded,
@@ -196,14 +193,18 @@ fn review_loaded(
         record,
         output,
         &mut catalogs,
-    )?;
+    );
+    if save_candidates {
+        plan.upgrade();
+    }
+    reviewed?;
     output.flush()?;
     if loaded.listings.is_empty()
         && !catalogs.reachable
         && (!loaded.unavailable.is_empty() || !catalogs.failed.is_empty())
     {
         return Err(invalid_data(
-            "No selected source scope could be read. Retry or choose another public source scope.",
+            "No selected source scope could be read. Retry or choose another source scope.",
         ));
     }
     Ok(())
@@ -225,6 +226,7 @@ enum MatchRoute {
 enum UnavailableScope {
     InternetArchive(String),
     GithubRelease(GithubReleaseScope),
+    HttpsManifest(String),
 }
 
 pub(crate) fn load_listings(
@@ -295,6 +297,43 @@ pub(crate) fn load_listings(
                     }
                 }
             }
+            DiscoveryRoute::HttpsManifests(scopes) => {
+                for (index, scope) in scopes.iter().enumerate() {
+                    writeln!(
+                        output,
+                        "Reading Custom HTTPS manifest {}/{} {:?}",
+                        index + 1,
+                        scopes.len(),
+                        scope.id,
+                    )?;
+                    output.flush()?;
+                    let listing = scope.load().and_then(|listing| {
+                        let files = listing
+                            .files
+                            .into_iter()
+                            .map(|entry| {
+                                let host = entry.url.host_str().ok_or_else(|| {
+                                    invalid_data("HTTPS manifest URL is missing an approved host")
+                                })?;
+                                Ok(ListedManifestAsset {
+                                    asset: entry.asset,
+                                    host: host.to_owned(),
+                                })
+                            })
+                            .collect::<io::Result<Vec<_>>>()?;
+                        Ok((listing.id, files))
+                    });
+                    match listing {
+                        Ok((id, files)) => {
+                            charge_listed_files(&mut files_left, files.len())?;
+                            loaded.push_listing(ListedScope::HttpsManifest { id, files });
+                        }
+                        Err(error) => loaded
+                            .unavailable
+                            .push((UnavailableScope::HttpsManifest(scope.id.clone()), error)),
+                    }
+                }
+            }
             DiscoveryRoute::Minerva(source, scope) => {
                 loaded
                     .order
@@ -338,6 +377,10 @@ impl LoadedListings {
                     output,
                     "GitHub release {:?} unavailable. {diagnostic}",
                     release.to_string()
+                )?,
+                UnavailableScope::HttpsManifest(id) => writeln!(
+                    output,
+                    "Custom HTTPS manifest {id:?} unavailable. {diagnostic}"
                 )?,
             }
         }
@@ -545,6 +588,11 @@ fn review_candidates(
                 )?;
                 let source_check =
                     selected_source_check(source, preferences, &matches, &loaded.unavailable, rom);
+                if source_check == Some(Ok(()))
+                    && let ProviderLocator::HttpsManifest(asset) = source
+                {
+                    write_manifest_origin(matches.manifest_origin(asset), output)?;
+                }
                 let rom_issue = rom.review_reason();
                 if let Some(check) =
                     source_check.filter(|check| *check != Err(SourceReview::Disabled))
@@ -640,6 +688,7 @@ fn review_candidates(
                         file.provider_name(),
                         file.file_path(),
                     )?;
+                    write_manifest_origin(file.manifest_origin(), output)?;
                     if save_candidates {
                         rom.source = Some(file.locator());
                         rom.evidence = Some(evidence);
@@ -662,6 +711,7 @@ fn review_candidates(
                     for &file in &examples {
                         charge_candidate_bytes(&mut candidate_bytes_left, &scope, file)?;
                         writeln!(output, "      {:?}", file.file_path())?;
+                        write_manifest_origin(file.manifest_origin(), output)?;
                     }
                     writeln!(
                         output,
@@ -685,7 +735,7 @@ fn review_candidates(
                 Match::Unresolved => {
                     counts.unresolved += 1;
                     let reason = if loaded.listings.is_empty() && !loaded.unavailable.is_empty() {
-                        "Selected source scopes are unavailable. Retry or choose another public source scope."
+                        "Selected source scopes are unavailable. Retry or choose another source scope."
                     } else if !loaded.unavailable.is_empty() {
                         "No candidate in the available listings. Retry unavailable scopes or choose another source scope."
                     } else {
@@ -720,13 +770,23 @@ fn review_candidates(
     Ok(())
 }
 
+fn write_manifest_origin(origin: Option<(&str, &str)>, output: &mut impl Write) -> io::Result<()> {
+    if let Some((id, host)) = origin {
+        writeln!(
+            output,
+            "      Manifest asset {id:?}, transfer host {host:?}"
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) fn charge_candidate_bytes(
     remaining: &mut usize,
     scope: &str,
     file: ListedCandidate<'_>,
 ) -> io::Result<()> {
     // The same locator can be proposed for many ROMs, even within one set.
-    let bytes = scope.len() + file.file_path().len() + file.digest().map_or(0, str::len);
+    let bytes = scope.len() + file.file_path().len() + file.extra_review_bytes();
     charge_candidate_budget(remaining, bytes)
 }
 
@@ -757,6 +817,9 @@ fn selected_source_check(
         (UnavailableScope::GithubRelease(scope), ProviderLocator::GithubRelease(asset)) => {
             *scope == asset.scope
         }
+        (UnavailableScope::HttpsManifest(id), ProviderLocator::HttpsManifest(asset)) => {
+            id == &asset.manifest_id
+        }
         _ => false,
     }) {
         return Some(Err(SourceReview::from_listing_error(error.kind())));
@@ -775,11 +838,134 @@ mod tests {
     use std::fs;
 
     use crate::github_releases::GithubReleaseAsset;
+    use crate::https_manifest::HttpsManifestScope;
     use crate::internet_archive::ListedFile;
     use crate::sources::SourceId;
 
     fn unexpected_edge_emu(_: &str, _: &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>> {
         panic!("This discovery should not request EdgeEmu")
+    }
+
+    #[test]
+    fn local_manifest_discovery_and_comparison_keep_transfer_data_out_of_plans() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        let manifest_path = directory.path().join("private-catalog-path.json");
+        let sha256 = "a".repeat(64);
+        fs::write(
+            &dat,
+            format!(
+                r#"<datafile><game name="Example"><rom name="sample.gb" size="4" sha256="{sha256}"/></game></datafile>"#
+            ),
+        )?;
+        fs::write(
+            &manifest_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "id": "local-example",
+                "files": [{
+                    "id": "sample-v1",
+                    "name": "renamed.gb",
+                    "size": 4,
+                    "sha256": sha256,
+                    "url": "https://files.example.test/ephemeral-route?signature=example-secret"
+                }]
+            }))?,
+        )?;
+        let mut preferences =
+            SourcePreferences::from_internet_archive_items(true, vec!["archive-item".into()])?;
+        preferences.add_https_manifest(HttpsManifestScope {
+            id: "local-example".into(),
+            path: manifest_path.clone(),
+            hosts: vec!["files.example.test".into()],
+        })?;
+        assert!(preferences.set_enabled(SourceId::CustomHttps, true));
+        assert!(preferences.move_source(SourceId::CustomHttps, SourceId::InternetArchiveItems));
+        let list_item = |id: &str| {
+            assert_eq!(id, "archive-item");
+            Ok(ItemListing {
+                item_id: id.into(),
+                files: vec![ListedFile {
+                    path: "sample.gb".into(),
+                    size: Some(4),
+                    md5: None,
+                    sha1: None,
+                    crc32: None,
+                }],
+            })
+        };
+        let providers = || DiscoveryProviders {
+            list_item,
+            list_release: unexpected_release,
+        };
+        let mut plan = Plan::open_dat(&dat)?;
+        let mut output = Vec::new();
+        search_with_providers(
+            &mut plan,
+            &preferences,
+            true,
+            &mut |_| {},
+            &mut output,
+            providers(),
+        )?;
+        let portable = directory.path().join("portable.json");
+        plan.save(&portable)?;
+        let saved = Plan::open(&portable)?;
+        let rom = &saved.sets()[0].roms[0];
+        assert!(
+            matches!(&rom.source, Some(ProviderLocator::HttpsManifest(asset))
+            if asset.asset_id == "sample-v1" && asset.name == "renamed.gb")
+        );
+        assert_eq!(rom.evidence, Some(crate::discovery::Evidence::Sha256));
+
+        let compared =
+            crate::batch::compare(0, "Example", rom, &preferences, &mut output, providers())?;
+        assert_eq!(compared.candidates.len(), 2);
+        assert_eq!(compared.candidates[0].item_id, "local-example");
+        assert_eq!(
+            compared.candidates[0].manifest_asset_id(),
+            Some("sample-v1")
+        );
+        assert_eq!(
+            compared.candidates[0].local_transfer_host(),
+            Some("files.example.test")
+        );
+        assert_eq!(
+            compared.candidates[0].listing_sha256(),
+            Some(sha256.as_str())
+        );
+        assert_eq!(compared.candidates[1].item_id, "archive-item");
+
+        fs::remove_file(&manifest_path)?;
+        let mut notes = Vec::new();
+        search_with_providers(
+            &mut plan,
+            &preferences,
+            true,
+            &mut |note| notes.push(note),
+            &mut output,
+            providers(),
+        )?;
+        assert!(matches!(
+            notes.as_slice(),
+            [SearchNote::SavedSourceCheck(Err(SourceReview::Unavailable))]
+        ));
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains(r#"Custom HTTPS manifest "local-example" unavailable"#));
+        assert!(
+            output.contains(r#"Manifest asset "sample-v1", transfer host "files.example.test""#)
+        );
+        let serialized = fs::read_to_string(&portable)?;
+        assert!(!serialized.contains("files.example.test"));
+        for private in [
+            "ephemeral-route",
+            "example-secret",
+            "private-catalog-path.json",
+        ] {
+            assert!(!serialized.contains(private));
+            assert!(!output.contains(private));
+        }
+        Ok(())
     }
 
     #[test]

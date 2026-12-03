@@ -80,6 +80,46 @@ Use `--keep 1,3,8` to skip all other ROM rows in the new plan. `--restore 2` ret
 
 For a GitHub release, enable GitHub Releases in local preferences, then use `compare … --release owner/repo@tag` and `select … --choose-release 1 owner/repo@tag exact-file.gb`.
 
+### Configure a local HTTPS manifest
+
+Add this entry to the `sources` array of a local `sources.json` with `schema_version` 1. Use an absolute manifest path and list the exact HTTPS hosts that may serve or redirect the download.
+
+```json
+{
+  "id": "custom_https",
+  "enabled": true,
+  "scope": {
+    "https_manifests": [
+      {
+        "id": "public-homebrew",
+        "path": "/absolute/path/homebrew.json",
+        "hosts": ["github.com", "release-assets.githubusercontent.com"]
+      }
+    ]
+  }
+}
+```
+
+The manifest lists stable asset IDs, filenames, transfer sizes, SHA-256 digests, and local download URLs. This example uses the MIT-licensed dmg-acid2 test program.
+
+```json
+{
+  "schema_version": 1,
+  "id": "public-homebrew",
+  "files": [
+    {
+      "id": "dmg-acid2",
+      "name": "dmg-acid2.gb",
+      "size": 32768,
+      "sha256": "464e14b7d42e7feea0b7ede42be7071dc88913f75b9ffa444299424b63d1dff1",
+      "url": "https://github.com/mattcurrie/dmg-acid2/releases/download/v1.0/dmg-acid2.gb"
+    }
+  ]
+}
+```
+
+Use **Find candidates** in the desktop app or `discover --sources` in the CLI. Set `RETRO_FETCHER_SOURCE_PREFERENCES` to use those same settings when approving and running the plan. A saved plan shares the manifest ID and exact file identity. Each recipient supplies their own local manifest and host approvals. Update a temporary URL locally while keeping the file identity unchanged.
+
 The review shows known transfer and verified-output bytes for a new workspace. It counts shared transfers with the same item, file, size, and digest once and reports unknown sizes separately. Share the reviewed JSON to carry exact selections, skipped rows, and unresolved rows to another installation. Version 1 plans remain readable. Version 2 can save explicit skips and matching evidence. Download approval uses the fingerprint of the exact file being run. A replacement or skip changes that fingerprint when saved. Recipients choose their own workspace.
 
 ### Inspect a ZIP candidate
@@ -103,7 +143,7 @@ cargo run --locked -- download candidates.json --workspace collection-download -
 
 Choose a new workspace folder. The CLI reads the same local source settings as the desktop app. It asks you to review a saved plan's disabled sources before starting a transfer. Press Ctrl+C to stop and rerun the same command to resume. The workspace keeps partial transfers in `downloads` and publishes files to `verified` after their DAT size and digests match. When Retro Fetcher reports the verified folder, add it as a directory source in Retro Distro. The JSON Lines results record each reviewed row's one-based set index, source, and outcome. The results CSV includes the catalog hash, expected ROM, source evidence, and outcome for spreadsheet review. Keep files from other jobs outside the verified folder.
 
-Internet Archive supports standalone files and ZIP or 7z members up to 8 GiB. Its transfers need a listed size and MD5. GitHub Releases supports standalone files and uses the listing size and any published SHA-256. A partial transfer needs a strong server ETag and the same transfer resource to resume. A renewed GitHub redirect can restart the transfer. Keep the reviewed plan and workspace together between runs.
+Internet Archive supports standalone files and ZIP or 7z members up to 8 GiB. Its transfers need a listed size and MD5. GitHub Releases supports standalone files and uses the listing size and any published SHA-256. Custom HTTPS manifests support standalone files and ZIP or 7z members, with size and SHA-256 checked on the transfer before DAT verification. A partial transfer needs a strong server ETag and the same transfer resource to resume. A renewed HTTPS link can restart the transfer. Keep the reviewed plan and workspace together between runs.
 
 7z verification supports stored, LZMA, and LZMA2 members. It reports encrypted packages or members, unsupported codecs, and packages that exceed processing limits. Solid packages may require decoding earlier members to reach the requested one. This work is limited to 8 GiB per run. A DAT can also request an archive itself. When the listed file uses a different archive format, Retro Fetcher checks its requested member.
 

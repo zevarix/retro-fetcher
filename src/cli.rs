@@ -196,6 +196,12 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                         "  {} {:?}, file {:?}, {size} — {}",
                         choice.provider, choice.item_id, choice.file_path, choice.evidence
                     )?;
+                    if let Some(id) = choice.manifest_asset_id() {
+                        writeln!(output, "    Manifest asset {id}")?;
+                    }
+                    if let Some(host) = choice.local_transfer_host() {
+                        writeln!(output, "    Transfer host {host}")?;
+                    }
                 }
                 if comparison.candidates.is_empty() {
                     writeln!(output, "No compatible candidates in the selected sources")?;
@@ -877,6 +883,16 @@ fn write_source_evidence(rom: &Rom, show_listing: bool, output: &mut impl Write)
                 "    EdgeEmu system {:?}, ZIP {:?} ({} bytes)",
                 asset.candidate.system, asset.candidate.name, asset.size
             )?;
+        }
+        Some(ProviderLocator::HttpsManifest(asset)) => {
+            writeln!(
+                output,
+                "    HTTPS manifest {:?}, asset {:?}, file {:?} ({} bytes)",
+                asset.manifest_id, asset.asset_id, asset.name, asset.size
+            )?;
+            if show_listing {
+                writeln!(output, "    HTTPS manifest SHA-256 {}", asset.sha256)?;
+            }
         }
         None => writeln!(output, "    Source unresolved")?,
     }

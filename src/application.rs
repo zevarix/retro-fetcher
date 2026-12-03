@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use source_checks::{CheckedSources, local_review};
+use source_checks::{CheckedSources, local_locator_review, local_review};
 
 pub use crate::batch::{BatchEstimate, CandidateChoice, RowComparison};
 pub use crate::discover_command::ItemAmbiguity;
@@ -400,6 +400,19 @@ impl Session {
         self.saved_source_ids
             .iter()
             .find_map(|id| local_review(*id, preferences))
+            .or_else(|| {
+                if !self.saved_source_ids.contains(&SourceId::CustomHttps) {
+                    return None;
+                }
+                self.plan
+                    .sets()
+                    .iter()
+                    .flat_map(|set| &set.roms)
+                    .zip(&self.saved_sources)
+                    .filter(|(_, saved)| **saved)
+                    .filter_map(|(rom, _)| rom.source.as_ref())
+                    .find_map(|source| local_locator_review(source, preferences))
+            })
     }
 
     /// Check the current listings without changing the reviewed locators or plan fingerprint.
@@ -425,7 +438,14 @@ impl Session {
         if let Some(review) = self.saved_source_review(preferences) {
             return Err(io::Error::other(review.reason()));
         }
-        download::run(&self.plan, fingerprint, workspace, stopped, output)
+        download::run(
+            &self.plan,
+            fingerprint,
+            workspace,
+            preferences.https_manifests(),
+            stopped,
+            output,
+        )
     }
 
     /// Recover the most recent recorded outcome for each row of this reviewed plan.
@@ -511,7 +531,7 @@ impl Session {
     ) -> io::Result<()> {
         let fingerprint = self.reviewed_fingerprint()?;
         let source = self.reviewed_source(row)?;
-        if let Some(review) = local_review(source.source_id(), preferences) {
+        if let Some(review) = local_locator_review(source, preferences) {
             return Err(io::Error::other(review.reason()));
         }
         download::run_selection(
@@ -522,6 +542,7 @@ impl Session {
                 number: row,
                 restart: restart.map(Box::new),
             },
+            preferences.https_manifests(),
             stopped,
             output,
         )
@@ -587,7 +608,7 @@ impl Session {
                     let note = self.evidence.get(index);
                     let source_review = rom.source.as_ref().and_then(|source| {
                         preferences
-                            .and_then(|prefs| local_review(source.source_id(), prefs))
+                            .and_then(|prefs| local_locator_review(source, prefs))
                             .or_else(|| match self.checked_sources.review(index) {
                                 Some(check) => check.err(),
                                 None => (self.checked_sources.has_pending()
@@ -675,7 +696,8 @@ impl<'a> ReviewRow<'a> {
             Some(
                 ProviderLocator::GithubRelease(_)
                 | ProviderLocator::BitTorrent(_)
-                | ProviderLocator::EdgeEmu(_),
+                | ProviderLocator::EdgeEmu(_)
+                | ProviderLocator::HttpsManifest(_),
             ) => None,
             None => Some("No source selected"),
         };

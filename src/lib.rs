@@ -9,6 +9,7 @@ mod discovery;
 mod download;
 mod edgeemu;
 mod github_releases;
+mod https_manifest;
 mod internet_archive;
 mod minerva;
 mod package;

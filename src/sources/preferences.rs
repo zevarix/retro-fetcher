@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::catalog::{ProviderId, SOURCE_CATALOG, SourceDefinition, SourceId};
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::github_releases::GithubReleaseScope;
+use crate::https_manifest::HttpsManifestScope;
 use crate::minerva::validate_custom_scope;
 use crate::path_error;
 use crate::plan::validate_internet_archive_item_id;
@@ -20,6 +21,7 @@ const MAX_PREFERENCES_BYTES: usize = 32 * 1024;
 const MAX_ITEM_BYTES: usize = 16 * 1024;
 const MAX_ITEMS: usize = 16;
 const MAX_GITHUB_RELEASES: usize = 16;
+const MAX_HTTPS_MANIFESTS: usize = 16;
 
 /// Source order, toggles, and scopes for one installation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -43,12 +45,14 @@ struct SourceSetting {
 enum SourceScope {
     InternetArchiveItems(Vec<String>),
     GithubReleases(Vec<GithubReleaseScope>),
+    HttpsManifests(Vec<HttpsManifestScope>),
     MinervaCustom(String),
 }
 
 pub(crate) enum DiscoveryRoute<'a> {
     InternetArchive(&'a [String]),
     GithubReleases(&'a [GithubReleaseScope]),
+    HttpsManifests(&'a [HttpsManifestScope]),
     Minerva(SourceId, &'a str),
     EdgeEmu,
 }
@@ -232,6 +236,9 @@ impl SourcePreferences {
                 (Some(SourceScope::GithubReleases(releases)), SourceId::GithubReleases) => {
                     validate_github_releases(releases)?;
                 }
+                (Some(SourceScope::HttpsManifests(manifests)), SourceId::CustomHttps) => {
+                    validate_https_manifests(manifests)?;
+                }
                 (Some(SourceScope::MinervaCustom(scope)), SourceId::MinervaCustom) => {
                     validate_custom_scope(scope)?;
                 }
@@ -317,6 +324,9 @@ impl SourcePreferences {
                 Some(SourceScope::GithubReleases(releases)) if !releases.is_empty() => {
                     Some(DiscoveryRoute::GithubReleases(releases))
                 }
+                Some(SourceScope::HttpsManifests(manifests)) if !manifests.is_empty() => {
+                    Some(DiscoveryRoute::HttpsManifests(manifests))
+                }
                 None if source.id == SourceId::EdgeEmu => Some(DiscoveryRoute::EdgeEmu),
                 _ => source
                     .minerva_scope()
@@ -326,6 +336,34 @@ impl SourcePreferences {
 
     pub fn has_configured_discovery(&self) -> bool {
         self.discovery_routes().next().is_some()
+    }
+
+    pub(crate) fn https_manifests(&self) -> &[HttpsManifestScope] {
+        self.sources
+            .iter()
+            .filter(|source| source.enabled)
+            .find_map(|source| match &source.scope {
+                Some(SourceScope::HttpsManifests(manifests)) => Some(manifests.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_https_manifest(&mut self, manifest: HttpsManifestScope) -> io::Result<()> {
+        let source = self
+            .sources
+            .iter_mut()
+            .find(|source| source.id == SourceId::CustomHttps)
+            .expect("preferences contain the complete source catalog");
+        let mut manifests = match &source.scope {
+            Some(SourceScope::HttpsManifests(manifests)) => manifests.clone(),
+            _ => Vec::new(),
+        };
+        manifests.push(manifest);
+        validate_https_manifests(&manifests)?;
+        source.scope = Some(SourceScope::HttpsManifests(manifests));
+        Ok(())
     }
 
     /// Enabled MiNERVA scopes for selected-row search, in source priority order.
@@ -524,6 +562,22 @@ fn validate_internet_archive_items(items: &[String]) -> io::Result<()> {
             return Err(invalid_preferences(&format!(
                 "Duplicate Internet Archive item {item:?}"
             )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_https_manifests(manifests: &[HttpsManifestScope]) -> io::Result<()> {
+    if manifests.len() > MAX_HTTPS_MANIFESTS {
+        return Err(invalid_preferences(
+            "Configure up to 16 local HTTPS manifests",
+        ));
+    }
+    let mut seen = HashSet::new();
+    for manifest in manifests {
+        manifest.validate()?;
+        if !seen.insert(&manifest.id) {
+            return Err(invalid_preferences("Duplicate local HTTPS manifest ID"));
         }
     }
     Ok(())
