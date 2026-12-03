@@ -1097,6 +1097,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc-turbo"
+version = "1.11.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fbcde4e0db1258357b16be023e12dcdf7ce42c8b7aa5d6d52134943002e0bcd1"
+dependencies = [
+ "digest 0.10.7",
+ "spin 0.10.1",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3909,6 +3919,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-turbo"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df4d47b3d2de246d8a1dc5ec9dd76a6218b396f44919c3dcb148743f403efe3e"
+dependencies = [
+ "crc-turbo",
+]
+
+[[package]]
 name = "mac"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5646,6 +5665,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "sevenz-turbo",
  "sha1",
  "sha2 0.11.3",
  "tempfile",
@@ -6168,6 +6188,18 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
+]
+
+[[package]]
+name = "sevenz-turbo"
+version = "0.31.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accecf4309444ea54bc0487547f8dac0daa2f51efc78a0cd1d1895259c1d4811"
+dependencies = [
+ "js-sys",
+ "lzma-turbo",
+ "wasm-bindgen",
+ "zeroize",
 ]
 
 [[package]]

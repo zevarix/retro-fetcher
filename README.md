@@ -35,7 +35,7 @@ cargo run --locked -- discover --plan plan.json --sources sources.json --save ca
 cargo run --locked -- preview candidates.json
 ```
 
-Discovery reads file listings and reports the evidence for each candidate. It searches the first item with a usable match and leaves equally ranked matches unresolved. Saved plans retain the exact item and file for each selected candidate. Existing selections stay in place and are flagged for review if their source is disabled, outside the search scopes, or unavailable. The files still need byte verification.
+Discovery reads file listings for standalone files and ZIP or 7z packages and reports the evidence for each candidate. It searches the first item with a usable match and leaves equally ranked matches unresolved. Saved plans retain the exact item and file for each selected candidate. Existing selections stay in place and are flagged for review if their source is disabled, outside the search scopes, or unavailable. The files still need byte verification.
 
 Discovery supports up to 16 items and 100,000 listed files in one search. Split large catalogs or choose fewer items if candidate matching exceeds its working limits.
 
@@ -50,7 +50,9 @@ cargo run --locked -- download candidates.json --workspace collection-download -
 
 Choose a new workspace folder. Press Ctrl+C to stop and rerun the same command to resume. The workspace keeps partial transfers in `downloads` and publishes files to `verified` after their DAT size and digests match. When Retro Fetcher reports the verified folder, add it as a directory source in Retro Distro. The results file records each reviewed row's one-based set index, source, and outcome. Keep files from other jobs outside the verified folder.
 
-This version handles raw files and ZIP members up to 8 GiB. Selected files need a listed size and MD5. Resuming a partial transfer requires a strong server ETag. Keep the reviewed plan and workspace together between runs.
+This version handles standalone files and ZIP or 7z members up to 8 GiB. Selected transfers need a listed size and MD5 for the file or package being downloaded. Resuming a partial transfer requires a strong server ETag. Keep the reviewed plan and workspace together between runs.
+
+7z verification supports stored, LZMA, and LZMA2 members. It reports encrypted packages or members, unsupported codecs, and packages that exceed processing limits. Solid packages may require decoding earlier members to reach the requested one. This work is limited to 8 GiB per run.
 
 ## Windows desktop
 
