@@ -23,7 +23,7 @@ pub struct ItemAmbiguity {
 pub(crate) enum SearchNote {
     Candidate(&'static str),
     Review(&'static str),
-    SavedSourceReview(SourceReview),
+    SavedSourceCheck(Result<(), SourceReview>),
     Ambiguous(Box<ItemAmbiguity>),
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn search_preferences(
     })
 }
 
-fn search_with_listings(
+pub(crate) fn search_with_listings(
     plan: &mut Plan,
     preferences: &SourcePreferences,
     save_candidates: bool,
@@ -210,16 +210,19 @@ fn review_candidates(
                     output,
                     "    Retained Internet Archive item {item_id:?}, file {file_path:?}"
                 )?;
-                let source_issue =
-                    selected_source_issue(source, preferences, &listed_files, &loaded.unavailable);
+                let source_check =
+                    selected_source_check(source, preferences, &listed_files, &loaded.unavailable);
                 let rom_issue = rom.review_reason();
-                if let Some(issue) = source_issue.filter(|issue| *issue != SourceReview::Disabled) {
-                    record(SearchNote::SavedSourceReview(issue));
+                if let Some(check) =
+                    source_check.filter(|check| *check != Err(SourceReview::Disabled))
+                {
+                    record(SearchNote::SavedSourceCheck(check));
                 } else if let Some(reason) = rom_issue {
                     record(SearchNote::Review(reason));
                 } else {
                     record(SearchNote::Candidate("Saved source retained"));
                 }
+                let source_issue = source_check.and_then(Result::err);
                 if source_issue.is_some() || rom_issue.is_some() {
                     counts.needs_review += 1;
                 }
@@ -329,32 +332,32 @@ fn charge_candidate_bytes(
     Ok(())
 }
 
-fn selected_source_issue(
+fn selected_source_check(
     source: &ProviderLocator,
     preferences: &SourcePreferences,
     listed_files: &HashMap<(&str, &str), &ListedFile>,
     unavailable: &[(String, io::Error)],
-) -> Option<SourceReview> {
+) -> Option<Result<(), SourceReview>> {
     let ProviderLocator::InternetArchive {
         item_id, file_path, ..
     } = source;
     if !preferences.internet_archive_enabled() {
-        return Some(SourceReview::Disabled);
+        return Some(Err(SourceReview::Disabled));
     }
     if !preferences.internet_archive_items().contains(item_id) {
         // Saved selections outside this search's scope are eligible for an exact check.
         return None;
     }
     if let Some((_, error)) = unavailable.iter().find(|(id, _)| id == item_id) {
-        return Some(SourceReview::from_listing_error(error.kind()));
+        return Some(Err(SourceReview::from_listing_error(error.kind())));
     }
     let Some(file) = listed_files.get(&(item_id.as_str(), file_path.as_str())) else {
-        return Some(SourceReview::Unavailable);
+        return Some(Err(SourceReview::Unavailable));
     };
     if !source.matches_listing(file.size, file.md5.as_deref()) {
-        return Some(SourceReview::Changed);
+        return Some(Err(SourceReview::Changed));
     }
-    None
+    Some(Ok(()))
 }
 
 fn invalid_data(message: impl Into<String>) -> io::Error {
@@ -636,9 +639,9 @@ mod tests {
         assert!(matches!(
             notes.as_slice(),
             [
-                SearchNote::SavedSourceReview(SourceReview::Changed),
-                SearchNote::SavedSourceReview(SourceReview::Unavailable),
-                SearchNote::SavedSourceReview(SourceReview::NeedsAccess),
+                SearchNote::SavedSourceCheck(Err(SourceReview::Changed)),
+                SearchNote::SavedSourceCheck(Err(SourceReview::Unavailable)),
+                SearchNote::SavedSourceCheck(Err(SourceReview::NeedsAccess)),
             ]
         ));
         assert_eq!(plan, Plan::open(&saved)?);

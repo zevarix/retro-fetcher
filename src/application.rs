@@ -10,8 +10,9 @@ use std::sync::atomic::AtomicBool;
 use source_checks::{CheckedSources, local_review};
 
 pub use crate::discover_command::ItemAmbiguity;
-use crate::discover_command::{AMBIGUOUS_REVIEW, SearchNote, search_preferences};
+use crate::discover_command::{AMBIGUOUS_REVIEW, SearchNote, search_with_listings};
 use crate::download;
+use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::plan::{Plan, ProviderLocator, Rom};
 
 use crate::source_suggestions::{self, AlreadySelected};
@@ -76,6 +77,16 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
     ) -> io::Result<()> {
+        let archive = InternetArchive::new();
+        self.search_with(preferences, output, |id| archive.list_item(id))
+    }
+
+    fn search_with(
+        &mut self,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+        list_item: impl FnMut(&str) -> io::Result<ItemListing>,
+    ) -> io::Result<()> {
         for (index, rom) in self
             .plan
             .sets_mut()
@@ -90,15 +101,23 @@ impl Session {
         // A failed search can still have proposed locators before the error.
         self.fingerprint = None;
         self.evidence.clear();
-        self.checked_sources = CheckedSources::default();
         let evidence = &mut self.evidence;
-        search_preferences(
+        let checked = &mut self.checked_sources;
+        let result = search_with_listings(
             &mut self.plan,
             preferences,
             true,
-            &mut |note| evidence.push(note),
+            &mut |note| {
+                if let SearchNote::SavedSourceCheck(outcome) = note {
+                    checked.record_search_check(evidence.len(), outcome);
+                }
+                evidence.push(note);
+            },
             output,
-        )
+            list_item,
+        );
+        checked.update_pending_after_search(&self.saved_sources);
+        result
     }
 
     /// Search the explicitly reviewed item IDs in selection order.
@@ -214,15 +233,9 @@ impl Session {
                             .and_then(|prefs| local_review(source.source_id(), prefs))
                             .or_else(|| match self.checked_sources.review(index) {
                                 Some(check) => check.err(),
-                                None => match note {
-                                    Some(SearchNote::SavedSourceReview(review)) => Some(*review),
-                                    _ if self.checked_sources.has_pending()
-                                        && self.saved_sources.get(index) == Some(&true) =>
-                                    {
-                                        Some(SourceReview::CheckPending)
-                                    }
-                                    _ => None,
-                                },
+                                None => (self.checked_sources.has_pending()
+                                    && self.saved_sources.get(index) == Some(&true))
+                                .then_some(SourceReview::CheckPending),
                             })
                     });
                     ReviewRow::from_rom(set_name, rom, note, source_review)
@@ -304,7 +317,10 @@ impl<'a> ReviewRow<'a> {
             Some(SearchNote::Ambiguous(ambiguity)) => {
                 (None, Some(AMBIGUOUS_REVIEW), Some(ambiguity.as_ref()))
             }
-            None | Some(SearchNote::SavedSourceReview(_)) => (None, None, None),
+            Some(SearchNote::SavedSourceCheck(Ok(()))) => {
+                (Some("Saved source retained"), None, None)
+            }
+            None | Some(SearchNote::SavedSourceCheck(Err(_))) => (None, None, None),
         };
         Self {
             set,
@@ -391,6 +407,104 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.to_string(), SourceReview::Disabled.reason());
         assert!(!workspace.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn search_refreshes_inspected_saved_rows_and_keeps_other_checks_and_continuation()
+    -> io::Result<()> {
+        use crate::internet_archive::ListedFile;
+
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        let rows = (0..17)
+            .map(|index| format!(r#"<rom name="sample-{index}.bin"/>"#))
+            .collect::<String>();
+        std::fs::write(
+            &dat,
+            format!(r#"<datafile><game name="Sample">{rows}</game></datafile>"#),
+        )?;
+        let mut plan = Plan::open_dat(&dat)?;
+        for (index, rom) in plan.sets_mut()[0].roms.iter_mut().enumerate() {
+            rom.source = Some(ProviderLocator::InternetArchive {
+                item_id: format!("item-{index}"),
+                file_path: "Exact Folder/Sample.bin".into(),
+                file_size: Some(4),
+                file_md5: Some("0123456789abcdef0123456789abcdef".into()),
+            });
+        }
+        let path = directory.path().join("reviewed.json");
+        plan.save(&path)?;
+        let mut session = Session::open_plan(&path)?;
+        let mut preferences = SourcePreferences::default();
+        session.checked_sources = session.checked_sources.check_with(
+            &session.plan,
+            &session.saved_sources,
+            &preferences,
+            &mut Vec::new(),
+            |item| {
+                if item == "item-0" {
+                    Err(io::ErrorKind::PermissionDenied.into())
+                } else {
+                    Err(io::ErrorKind::NotFound.into())
+                }
+            },
+        )?;
+        assert!(session.has_more_saved_sources_to_check());
+        assert_eq!(
+            session.review_rows().nth(1).unwrap().source_review,
+            Some(SourceReview::Unavailable)
+        );
+        assert_eq!(
+            session.review_rows().nth(16).unwrap().source_review,
+            Some(SourceReview::CheckPending)
+        );
+
+        preferences.add_internet_archive_item("item-1")?;
+        session.search_with(&preferences, &mut Vec::new(), |item| {
+            assert_eq!(item, "item-1");
+            Ok(ItemListing {
+                item_id: item.into(),
+                files: vec![ListedFile {
+                    path: "Exact Folder/Sample.bin".into(),
+                    size: Some(4),
+                    md5: Some("0123456789abcdef0123456789abcdef".into()),
+                    sha1: None,
+                    crc32: None,
+                }],
+            })
+        })?;
+        assert!(session.has_more_saved_sources_to_check());
+        assert_eq!(
+            session.review_rows().next().unwrap().source_review,
+            Some(SourceReview::NeedsAccess)
+        );
+        assert_eq!(session.review_rows().nth(1).unwrap().source_review, None);
+        assert_eq!(
+            session.review_rows().nth(16).unwrap().source_review,
+            Some(SourceReview::CheckPending)
+        );
+
+        session.checked_sources = session.checked_sources.check_with(
+            &session.plan,
+            &session.saved_sources,
+            &preferences,
+            &mut Vec::new(),
+            |item| {
+                assert_eq!(item, "item-16");
+                Err(io::ErrorKind::NotFound.into())
+            },
+        )?;
+        assert!(!session.has_more_saved_sources_to_check());
+        assert_eq!(
+            session.review_rows().next().unwrap().source_review,
+            Some(SourceReview::NeedsAccess)
+        );
+        assert_eq!(
+            session.review_rows().nth(16).unwrap().source_review,
+            Some(SourceReview::Unavailable)
+        );
+        assert_eq!(session.plan, Plan::open(&path)?);
         Ok(())
     }
 }

@@ -459,7 +459,7 @@ impl FetcherWindow {
                 if matches!(work, Some(Work::Search)) {
                     this.resume_workspace = None;
                     this.reset_review(cx);
-                } else if matches!(work, Some(Work::CheckSources)) {
+                } else {
                     this.update_review_rows(cx);
                 }
                 match (work, result) {
@@ -552,14 +552,17 @@ impl FetcherWindow {
     }
 
     fn update_review_rows(&mut self, cx: &mut Context<Self>) {
-        let rows = self.session.as_ref().map_or_else(Vec::new, |session| {
-            session
-                .review_rows_with_preferences(Some(&self.preferences))
-                .skip(self.page * PAGE_SIZE)
-                .take(PAGE_SIZE)
-                .map(Into::into)
-                .collect()
-        });
+        // Background work temporarily owns the session. Keep its displayed rows
+        // until the session returns and can be rendered from current preferences.
+        let Some(session) = &self.session else {
+            return;
+        };
+        let rows = session
+            .review_rows_with_preferences(Some(&self.preferences))
+            .skip(self.page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+            .map(Into::into)
+            .collect();
         self.table.update(cx, |table, cx| {
             table.delegate_mut().rows = rows;
             cx.notify();

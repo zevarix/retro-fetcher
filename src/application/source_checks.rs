@@ -57,6 +57,22 @@ impl CheckedSources {
         self.rows.get(index).copied().flatten()
     }
 
+    pub(super) fn record_search_check(&mut self, index: usize, outcome: Result<(), SourceReview>) {
+        if index >= self.rows.len() {
+            self.rows.resize(index + 1, None);
+        }
+        self.rows[index] = Some(outcome);
+    }
+
+    pub(super) fn update_pending_after_search(&mut self, saved_sources: &[bool]) {
+        if self.pending {
+            self.pending = saved_sources
+                .iter()
+                .enumerate()
+                .any(|(index, saved)| *saved && self.review(index).is_none());
+        }
+    }
+
     pub(super) fn has_pending(&self) -> bool {
         self.pending
     }
@@ -74,7 +90,7 @@ impl CheckedSources {
         })
     }
 
-    fn check_with(
+    pub(super) fn check_with(
         &self,
         plan: &Plan,
         saved_sources: &[bool],
