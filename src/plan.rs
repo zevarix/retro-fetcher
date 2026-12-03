@@ -123,6 +123,7 @@ impl Plan {
     }
 
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
+        self.validate()?;
         let directory = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -150,6 +151,10 @@ impl Plan {
 
     pub(crate) fn sets(&self) -> &[GameSet] {
         &self.sets
+    }
+
+    pub(crate) fn sets_mut(&mut self) -> &mut [GameSet] {
+        &mut self.sets
     }
 
     fn validate(&self) -> io::Result<()> {
@@ -306,36 +311,45 @@ impl ProviderLocator {
             file_md5,
             ..
         } = self;
-        if item_id.is_empty()
-            || matches!(item_id.as_str(), "." | "..")
-            || !item_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
-        {
-            return Err(invalid_data("Invalid Internet Archive item ID"));
-        }
-
-        let has_drive_prefix = matches!(
-            file_path.as_bytes(),
-            [letter, b':', ..] if letter.is_ascii_alphabetic()
-        );
-        if has_drive_prefix
-            || file_path
-                .chars()
-                .any(|character| character == '\\' || character.is_control())
-            || file_path
-                .split('/')
-                .any(|part| part.is_empty() || matches!(part, "." | ".."))
-        {
-            return Err(invalid_data(
-                "Internet Archive file names must be relative and use slash-separated components",
-            ));
-        }
+        validate_internet_archive_item_id(item_id)?;
+        validate_internet_archive_file_path(file_path)?;
         if let Some(digest) = file_md5 {
             validate_hex("Internet Archive file MD5", digest, 32)?;
         }
         Ok(())
     }
+}
+
+pub(crate) fn validate_internet_archive_item_id(item_id: &str) -> io::Result<()> {
+    if item_id.is_empty()
+        || matches!(item_id, "." | "..")
+        || !item_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
+    {
+        return Err(invalid_data("Invalid Internet Archive item ID"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_internet_archive_file_path(file_path: &str) -> io::Result<()> {
+    let has_drive_prefix = matches!(
+        file_path.as_bytes(),
+        [letter, b':', ..] if letter.is_ascii_alphabetic()
+    );
+    if has_drive_prefix
+        || file_path
+            .chars()
+            .any(|character| character == '\\' || character.is_control())
+        || file_path
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+    {
+        return Err(invalid_data(
+            "Internet Archive file names must be relative and use slash-separated components",
+        ));
+    }
+    Ok(())
 }
 
 fn read_metadata(path: &Path) -> io::Result<Vec<u8>> {
