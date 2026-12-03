@@ -109,7 +109,9 @@ Internet Archive supports standalone files and ZIP or 7z members up to 8 GiB. It
 
 ## Review an EdgeEmu ZIP
 
-Enable **EdgeEmu** in Sources, or set `edge_emu` to enabled in your local source preferences. The CLI searches one DAT row at a time using the set title. It displays exact ZIP candidates with their system identifiers.
+Enable **EdgeEmu** in Sources, or set `edge_emu` to enabled in your local source preferences. **Find candidates** searches enabled providers in your source order. For a row with an EdgeEmu result, select **Review EdgeEmu candidates** and **Check ZIP metadata** on the exact ZIP. You can also select **Find in EdgeEmu** to search a row on its own.
+
+The CLI can search the whole DAT with `discover --sources` or review an individual row with `plan-edgeemu`. Batch search displays EdgeEmu ZIP candidates and their system identifiers, leaving each row unresolved until you choose a file.
 
 ```sh
 cargo run --locked -- plan-edgeemu --dat collection.dat 1

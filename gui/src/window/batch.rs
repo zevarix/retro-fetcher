@@ -89,6 +89,16 @@ impl FetcherWindow {
         });
     }
 
+    fn find_in_edge_emu(&mut self, row: usize, cx: &mut Context<Self>) {
+        if self.busy() || self.is_archive_review(cx) || !self.preferences_ready() {
+            return;
+        }
+        let preferences = self.preferences.clone();
+        self.run_session(Work::Compare, cx, move |session, output| {
+            session.compare_edge_emu(row, &preferences, output)
+        });
+    }
+
     fn choose_candidate(&mut self, row: usize, candidate: usize, cx: &mut Context<Self>) {
         if self.is_archive_review(cx) {
             return;
@@ -110,6 +120,16 @@ impl FetcherWindow {
         let preferences = self.preferences.clone();
         self.run_session(Work::CheckTorrent(stop.clone()), cx, move |session, _| {
             session.choose_minerva_candidate(row, candidate, &preferences, &stop)
+        });
+    }
+
+    fn check_edge_emu_zip(&mut self, row: usize, candidate: usize, cx: &mut Context<Self>) {
+        if self.is_archive_review(cx) || !self.preferences_ready() {
+            return;
+        }
+        let preferences = self.preferences.clone();
+        self.run_session(Work::Choose, cx, move |session, _| {
+            session.choose_edge_emu_candidate(row, candidate, &preferences)
         });
     }
 
@@ -187,6 +207,14 @@ impl FetcherWindow {
         } else {
             "Find in MiNERVA"
         };
+        let edge_emu_label =
+            if self.session.as_ref().is_some_and(|session| {
+                session.has_edge_emu_batch_candidates(row, &self.preferences)
+            }) {
+                "Review EdgeEmu candidates"
+            } else {
+                "Find in EdgeEmu"
+            };
         h_flex()
             .gap_2()
             .when(!archive_download, |actions| {
@@ -200,6 +228,17 @@ impl FetcherWindow {
                                 cx.listener(move |this, _, _, cx| this.compare_candidates(row, cx)),
                             ),
                     )
+                    .when(self.preferences.is_enabled(SourceId::EdgeEmu), |actions| {
+                        actions.child(
+                            Button::new("find-in-edge-emu")
+                                .small()
+                                .label(edge_emu_label)
+                                .disabled(discovery_disabled)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.find_in_edge_emu(row, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("find-in-minerva")
                             .small()
@@ -308,14 +347,18 @@ impl FetcherWindow {
         let scope = display_text(&candidate.item_id);
         let provider = candidate.provider;
         let requires_peers = candidate.requires_peers();
+        let requires_zip_metadata = candidate.requires_zip_metadata();
         let choose_label = if requires_peers {
             "Check torrent"
+        } else if requires_zip_metadata {
+            "Check ZIP metadata"
         } else {
             "Choose"
         };
         let choose_disabled = self.busy()
             || !self.preferences_ready()
-            || (requires_peers && !self.preferences.is_enabled(SourceId::BitTorrentMagnet));
+            || (requires_peers && !self.preferences.is_enabled(SourceId::BitTorrentMagnet))
+            || (requires_zip_metadata && !self.preferences.is_enabled(SourceId::EdgeEmu));
         let size = candidate.size.map_or_else(
             || "size unknown".to_owned(),
             |bytes| format!("{bytes} listed bytes"),
@@ -360,6 +403,8 @@ impl FetcherWindow {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if requires_peers {
                             this.check_torrent(row, index, cx);
+                        } else if requires_zip_metadata {
+                            this.check_edge_emu_zip(row, index, cx);
                         } else {
                             this.choose_candidate(row, index, cx);
                         }

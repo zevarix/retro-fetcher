@@ -1,8 +1,8 @@
 //! Search EdgeEmu's public listings and inspect a selected ZIP without fetching it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind, Read};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use ureq::http::HeaderMap;
@@ -20,6 +20,10 @@ const MAX_CANDIDATES: usize = 100;
 const MAX_SYSTEM_BYTES: usize = 64;
 const MAX_NAME_BYTES: usize = 255;
 const MAX_ENCODED_NAME_BYTES: usize = 3 * MAX_NAME_BYTES;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_BATCH_REQUESTS: usize = 32;
+const MAX_BATCH_ROW_CHECKS: usize = 500_000;
 const PROVIDER: TransferCapability = TransferCapability::EdgeEmuZip;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -111,7 +115,7 @@ impl EdgeEmu {
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(20)))
+            .timeout_global(Some(REQUEST_TIMEOUT))
             .user_agent(concat!("retro-fetcher/", env!("CARGO_PKG_VERSION")))
             .build();
         Self {
@@ -120,14 +124,16 @@ impl EdgeEmu {
     }
 
     pub(crate) fn search(&self, query: &str) -> io::Result<Vec<EdgeEmuCandidate>> {
+        self.search_with_timeout(query, REQUEST_TIMEOUT)
+    }
+
+    fn search_with_timeout(
+        &self,
+        query: &str,
+        timeout: Duration,
+    ) -> io::Result<Vec<EdgeEmuCandidate>> {
         let query = query.trim();
-        if query.is_empty() || query.len() > MAX_QUERY_BYTES || query.chars().any(char::is_control)
-        {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "EdgeEmu needs a search term of 1–1024 bytes without control characters",
-            ));
-        }
+        validate_search_query(query)?;
         let form = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("search", query)
             .append_pair("system", "all")
@@ -137,6 +143,9 @@ impl EdgeEmu {
             .post(SEARCH_URL)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .header("Accept", "text/html")
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
             .send(form.as_bytes())
             .map_err(|error| network_error(PROVIDER, "catalog search", error))?;
         require_ok(
@@ -177,6 +186,82 @@ impl EdgeEmu {
             "ZIP metadata",
         )?;
         asset_from_headers(candidate, response.headers())
+    }
+}
+
+pub(crate) fn search_title(set: &str) -> &str {
+    set.split_once(" (").map_or(set, |(title, _)| title).trim()
+}
+
+fn validate_search_query(query: &str) -> io::Result<()> {
+    if query.is_empty() || query.len() > MAX_QUERY_BYTES || query.chars().any(char::is_control) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "EdgeEmu needs a search term of 1–1024 bytes without control characters",
+        ));
+    }
+    Ok(())
+}
+
+/// One batch reuses catalog responses for equivalent titles, including failures.
+pub(crate) struct BatchSearch {
+    provider: EdgeEmu,
+    deadline: Instant,
+    pages: HashMap<String, io::Result<Vec<EdgeEmuCandidate>>>,
+    row_checks_left: usize,
+}
+
+impl BatchSearch {
+    pub(crate) fn new() -> Self {
+        Self {
+            provider: EdgeEmu::new(),
+            deadline: Instant::now() + BATCH_TIMEOUT,
+            pages: HashMap::new(),
+            row_checks_left: MAX_BATCH_ROW_CHECKS,
+        }
+    }
+
+    /// Return `None` when this batch cannot check the title within its limits.
+    pub(crate) fn search(
+        &mut self,
+        set: &str,
+        rom: &str,
+    ) -> io::Result<Option<Vec<EdgeEmuCandidate>>> {
+        self.search_with(set, rom, EdgeEmu::search_with_timeout)
+    }
+
+    fn search_with(
+        &mut self,
+        set: &str,
+        rom: &str,
+        request: impl FnOnce(&EdgeEmu, &str, Duration) -> io::Result<Vec<EdgeEmuCandidate>>,
+    ) -> io::Result<Option<Vec<EdgeEmuCandidate>>> {
+        if self.row_checks_left == 0 {
+            return Ok(None);
+        }
+        let title = search_title(set);
+        validate_search_query(title)?;
+        if !self.pages.contains_key(title) {
+            let time_left = self.deadline.saturating_duration_since(Instant::now());
+            if self.pages.len() >= MAX_BATCH_REQUESTS || time_left.is_zero() {
+                return Ok(None);
+            }
+            let response = request(&self.provider, title, time_left.min(REQUEST_TIMEOUT));
+            self.pages.insert(title.to_owned(), response);
+        }
+        let page = self.pages[title]
+            .as_ref()
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        let Some(remaining) = self.row_checks_left.checked_sub(page.len()) else {
+            return Ok(None);
+        };
+        self.row_checks_left = remaining;
+        Ok(Some(
+            page.iter()
+                .filter(|candidate| candidate.matches_component(set, rom))
+                .cloned()
+                .collect(),
+        ))
     }
 }
 
@@ -332,6 +417,76 @@ mod tests {
 
     const ORIGINAL: &str = "/download/nintendo-gameboy/Tobu%20Tobu%20Girl%20%28World%29%20%28Aftermarket%29%20%28Homebrew%29.zip";
     const DELUXE: &str = "/download/nintendo-gameboy-color/Tobu%20Tobu%20Girl%20Deluxe%20%28World%29%20%28GB%20Compatible%29%20%28Aftermarket%29%20%28Homebrew%29.zip";
+
+    #[test]
+    fn batch_reuses_title_results_without_reusing_a_different_rows_match() -> io::Result<()> {
+        let mut batch = BatchSearch::new();
+        let original = candidate_from_link(ORIGINAL).expect("original catalog path");
+        let matches = batch.search_with(
+            "Tobu Tobu Girl (World)",
+            "Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+            |_, query, remaining| {
+                assert_eq!(query, "Tobu Tobu Girl");
+                assert!(!remaining.is_zero() && remaining <= REQUEST_TIMEOUT);
+                Ok(vec![original.clone()])
+            },
+        )?;
+        assert_eq!(matches, Some(vec![original]));
+        batch.deadline = Instant::now();
+        let matches = batch.search_with(
+            "Tobu Tobu Girl (Japan)",
+            "Tobu Tobu Girl (Japan).gb",
+            |_, _, _| panic!("Same title should reuse the result page"),
+        )?;
+        assert_eq!(matches, Some(Vec::new()));
+        assert!(
+            batch
+                .search_with("Tobu Tobu Girl Deluxe", "tobudx.gbc", |_, _, _| {
+                    panic!("Do not request new titles after the batch deadline")
+                })?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn batch_bounds_title_requests_and_reuses_failures() -> io::Result<()> {
+        let mut batch = BatchSearch::new();
+        for invalid in ["".into(), "Bad\0title".into(), "✓".repeat(MAX_QUERY_BYTES)] {
+            let error = batch
+                .search_with(&invalid, "test.gb", |_, _, _| {
+                    panic!("An invalid title must not be requested or cached")
+                })
+                .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        }
+        assert!(batch.pages.is_empty());
+        let error = batch
+            .search_with("First (World)", "first.gb", |_, _, _| {
+                Err(io::ErrorKind::TimedOut.into())
+            })
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        let error = batch
+            .search_with("First (Europe)", "first.gb", |_, _, _| {
+                panic!("Do not spend another request on a failed title in the same pass")
+            })
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        for index in 1..MAX_BATCH_REQUESTS {
+            batch.search_with(&format!("Title {index}"), "test.gb", |_, _, _| {
+                Ok(Vec::new())
+            })?;
+        }
+        assert!(
+            batch
+                .search_with("Another title", "another.gb", |_, _, _| {
+                    panic!("Do not exceed the request limit")
+                })?
+                .is_none()
+        );
+        Ok(())
+    }
 
     #[test]
     fn reads_distinct_editions_from_the_public_catalog_shape() -> io::Result<()> {

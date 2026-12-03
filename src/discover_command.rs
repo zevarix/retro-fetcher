@@ -3,6 +3,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use crate::discovery::{CatalogMatches, ListedCandidate, ListedScope, Match};
+use crate::edgeemu::{self, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::minerva::{self, BatchSearch};
@@ -28,6 +29,7 @@ pub(crate) enum SearchNote {
     SavedSourceCheck(Result<(), SourceReview>),
     Ambiguous(Box<ItemAmbiguity>),
     Minerva(Box<MinervaListing>),
+    EdgeEmu(Vec<EdgeEmuCandidate>),
 }
 
 pub(crate) struct MinervaListing {
@@ -156,6 +158,7 @@ pub(crate) fn search_with_providers(
 ) -> io::Result<()> {
     let loaded = load_listings(preferences, providers, output)?;
     let mut catalog = BatchSearch::new();
+    let mut edge_emu = edgeemu::BatchSearch::new();
     review_loaded(
         plan,
         preferences,
@@ -163,7 +166,10 @@ pub(crate) fn search_with_providers(
         save_candidates,
         record,
         output,
-        |rom, set, scope| catalog.search(rom, set, scope),
+        CatalogPass::new(
+            |rom, set, scope| catalog.search(rom, set, scope),
+            |set, rom| edge_emu.search(set, rom),
+        ),
     )
 }
 
@@ -174,18 +180,14 @@ fn review_loaded(
     save_candidates: bool,
     record: &mut impl FnMut(SearchNote),
     output: &mut impl Write,
-    search_minerva: impl FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
+    mut catalogs: CatalogPass<
+        impl FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
+        impl FnMut(&str, &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
+    >,
 ) -> io::Result<()> {
     if save_candidates {
         plan.upgrade();
     }
-    let mut minerva = MinervaPass {
-        search: search_minerva,
-        failed: HashSet::new(),
-        reachable: false,
-        exceeded: false,
-        rate_limited: false,
-    };
     review_candidates(
         plan,
         preferences,
@@ -193,12 +195,12 @@ fn review_loaded(
         save_candidates,
         record,
         output,
-        &mut minerva,
+        &mut catalogs,
     )?;
     output.flush()?;
     if loaded.listings.is_empty()
-        && !minerva.reachable
-        && (!loaded.unavailable.is_empty() || !minerva.failed.is_empty())
+        && !catalogs.reachable
+        && (!loaded.unavailable.is_empty() || !catalogs.failed.is_empty())
     {
         return Err(invalid_data(
             "No selected source scope could be read. Retry or choose another public source scope.",
@@ -217,6 +219,7 @@ pub(crate) struct LoadedListings {
 enum MatchRoute {
     Listing,
     Minerva(SourceId, String),
+    EdgeEmu,
 }
 
 enum UnavailableScope {
@@ -297,6 +300,7 @@ pub(crate) fn load_listings(
                     .order
                     .push(MatchRoute::Minerva(source, scope.to_owned()));
             }
+            DiscoveryRoute::EdgeEmu => loaded.order.push(MatchRoute::EdgeEmu),
         }
     }
     if loaded.order.is_empty() && loaded.unavailable.is_empty() {
@@ -345,28 +349,47 @@ impl LoadedListings {
 struct ReviewCounts {
     proposed: usize,
     torrent_review: usize,
+    edge_emu_review: usize,
     retained: usize,
     unresolved: usize,
     needs_review: usize,
 }
 
-struct MinervaPass<F> {
-    search: F,
+struct CatalogPass<M, E> {
+    search_minerva: M,
+    search_edge_emu: E,
     failed: HashSet<SourceId>,
     reachable: bool,
-    exceeded: bool,
-    rate_limited: bool,
+    minerva_exceeded: bool,
+    minerva_rate_limited: bool,
+    edge_emu_exceeded: bool,
+    edge_emu_rate_limited: bool,
 }
 
 enum BatchMatch<'a> {
     Listed(Match<'a>),
     Minerva(SourceId, &'a str, minerva::SearchResults),
+    EdgeEmu(Vec<EdgeEmuCandidate>),
 }
 
-impl<F> MinervaPass<F>
+impl<M, E> CatalogPass<M, E>
 where
-    F: FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
+    M: FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
+    E: FnMut(&str, &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
 {
+    fn new(search_minerva: M, search_edge_emu: E) -> Self {
+        Self {
+            search_minerva,
+            search_edge_emu,
+            failed: HashSet::new(),
+            reachable: false,
+            minerva_exceeded: false,
+            minerva_rate_limited: false,
+            edge_emu_exceeded: false,
+            edge_emu_rate_limited: false,
+        }
+    }
+
     fn find<'a>(
         &mut self,
         order: &'a [MatchRoute],
@@ -388,8 +411,8 @@ where
                         matched => return Ok(BatchMatch::Listed(matched)),
                     }
                 }
-                MatchRoute::Minerva(source, scope) if !self.rate_limited => {
-                    match (self.search)(&rom.name, set, scope) {
+                MatchRoute::Minerva(source, scope) if !self.minerva_rate_limited => {
+                    match (self.search_minerva)(&rom.name, set, scope) {
                         Ok(Some(results)) => {
                             self.reachable = true;
                             if results.truncated {
@@ -404,19 +427,19 @@ where
                             }
                         }
                         Ok(None) => {
-                            if !self.exceeded {
+                            if !self.minerva_exceeded {
                                 writeln!(
                                     output,
                                     "    MiNERVA batch search reached its request, time, or comparison limit."
                                 )?;
-                                self.exceeded = true;
+                                self.minerva_exceeded = true;
                             }
                             review.get_or_insert(
                                 "MiNERVA search limit reached. Search this row individually.",
                             );
                         }
                         Err(error) => {
-                            self.rate_limited = error.kind() == io::ErrorKind::WouldBlock;
+                            self.minerva_rate_limited = error.kind() == io::ErrorKind::WouldBlock;
                             if self.failed.insert(*source) {
                                 writeln!(
                                     output,
@@ -431,6 +454,50 @@ where
                 }
                 MatchRoute::Minerva(..) => {
                     review.get_or_insert("MiNERVA rate limited the batch. Retry later.");
+                }
+                MatchRoute::EdgeEmu if !self.edge_emu_rate_limited => {
+                    match (self.search_edge_emu)(set, &rom.name) {
+                        Ok(Some(mut candidates)) => {
+                            self.reachable = true;
+                            candidates.retain(|candidate| {
+                                if let Some(reason) = rom.edge_emu_review_reason(candidate) {
+                                    review.get_or_insert(reason);
+                                    false
+                                } else {
+                                    true
+                                }
+                            });
+                            if !candidates.is_empty() {
+                                return Ok(BatchMatch::EdgeEmu(candidates));
+                            }
+                        }
+                        Ok(None) => {
+                            if !self.edge_emu_exceeded {
+                                writeln!(
+                                    output,
+                                    "    EdgeEmu batch search reached its request, time, or comparison limit."
+                                )?;
+                                self.edge_emu_exceeded = true;
+                            }
+                            review.get_or_insert(
+                                "EdgeEmu search limit reached. Search this row individually.",
+                            );
+                        }
+                        Err(error) => {
+                            self.edge_emu_rate_limited = error.kind() == io::ErrorKind::WouldBlock;
+                            if self.failed.insert(SourceId::EdgeEmu) {
+                                writeln!(
+                                    output,
+                                    "    EdgeEmu search failed — {}",
+                                    safe_diagnostic(&error.to_string()),
+                                )?;
+                            }
+                            review.get_or_insert("The EdgeEmu catalog could not be checked.");
+                        }
+                    }
+                }
+                MatchRoute::EdgeEmu => {
+                    review.get_or_insert("EdgeEmu rate limited the batch. Retry later.");
                 }
             }
         }
@@ -447,8 +514,9 @@ fn review_candidates(
     save_candidates: bool,
     record: &mut impl FnMut(SearchNote),
     output: &mut impl Write,
-    minerva: &mut MinervaPass<
+    catalogs: &mut CatalogPass<
         impl FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
+        impl FnMut(&str, &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
     >,
 ) -> io::Result<()> {
     let mut matches = CatalogMatches::new(&loaded.listings);
@@ -505,7 +573,7 @@ fn review_candidates(
                 writeln!(output, "    Source unresolved. Needs review — {reason}")?;
                 continue;
             }
-            let found = match minerva.find(&loaded.order, &mut matches, &set.name, rom, output)? {
+            let found = match catalogs.find(&loaded.order, &mut matches, &set.name, rom, output)? {
                 BatchMatch::Listed(found) => found,
                 BatchMatch::Minerva(source, scope, results) => {
                     let candidates = results.candidates;
@@ -534,6 +602,28 @@ fn review_candidates(
                         scope: scope.to_owned(),
                         candidates,
                     })));
+                    continue;
+                }
+                BatchMatch::EdgeEmu(candidates) => {
+                    let bytes = candidates
+                        .iter()
+                        .map(|candidate| {
+                            std::mem::size_of::<EdgeEmuCandidate>()
+                                + candidate.system.len()
+                                + candidate.name.len()
+                        })
+                        .sum();
+                    charge_candidate_budget(&mut candidate_bytes_left, bytes)?;
+                    counts.edge_emu_review += 1;
+                    writeln!(
+                        output,
+                        "    {} EdgeEmu candidate(s). Choose a ZIP to check its metadata.",
+                        candidates.len()
+                    )?;
+                    for candidate in &candidates {
+                        writeln!(output, "      {} {:?}", candidate.system, candidate.name)?;
+                    }
+                    record(SearchNote::EdgeEmu(candidates));
                     continue;
                 }
             };
@@ -620,6 +710,13 @@ fn review_candidates(
             counts.torrent_review,
         )?;
     }
+    if counts.edge_emu_review != 0 {
+        writeln!(
+            output,
+            "{} rows have EdgeEmu candidates awaiting review. Open the row's results or use plan-edgeemu to choose a ZIP.",
+            counts.edge_emu_review,
+        )?;
+    }
     Ok(())
 }
 
@@ -681,6 +778,110 @@ mod tests {
     use crate::internet_archive::ListedFile;
     use crate::sources::SourceId;
 
+    fn unexpected_edge_emu(_: &str, _: &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>> {
+        panic!("This discovery should not request EdgeEmu")
+    }
+
+    #[test]
+    fn ranked_edge_emu_requires_review_and_falls_back_after_a_rate_limit() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("batch.dat");
+        fs::write(
+            &dat,
+            r#"<datafile><game name="Sample">
+            <rom name="first.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/>
+            <rom name="second.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/>
+            <rom name="third.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/>
+            </game></datafile>"#,
+        )?;
+        let mut preferences =
+            SourcePreferences::from_internet_archive_items(true, vec!["archive-item".into()])?;
+        assert!(!preferences.is_enabled(SourceId::EdgeEmu));
+        assert!(preferences.set_enabled(SourceId::EdgeEmu, true));
+        assert!(preferences.move_source(SourceId::EdgeEmu, SourceId::InternetArchiveItems));
+        let load = |preferences: &SourcePreferences| {
+            load_listings(
+                preferences,
+                DiscoveryProviders {
+                    list_item: |id: &str| {
+                        Ok(ItemListing {
+                            item_id: id.into(),
+                            files: ["first.bin", "second.bin", "third.bin"]
+                                .into_iter()
+                                .map(|path| ListedFile {
+                                    path: path.into(),
+                                    size: Some(3),
+                                    md5: None,
+                                    sha1: None,
+                                    crc32: None,
+                                })
+                                .collect(),
+                        })
+                    },
+                    list_release: unexpected_release,
+                },
+                &mut io::sink(),
+            )
+        };
+        let mut plan = Plan::open_dat(&dat)?;
+        let mut checked = Vec::new();
+        let mut notes = Vec::new();
+        let mut output = Vec::new();
+        review_loaded(
+            &mut plan,
+            &preferences,
+            &load(&preferences)?,
+            true,
+            &mut |note| notes.push(note),
+            &mut output,
+            CatalogPass::new(
+                |_, _, _| panic!("MiNERVA is disabled"),
+                |set, rom| {
+                    assert_eq!(set, "Sample");
+                    checked.push(rom.to_owned());
+                    if rom == "first.bin" {
+                        return Ok(Some(vec![EdgeEmuCandidate {
+                            system: "nintendo-gameboy".into(),
+                            name: "Sample.zip".into(),
+                        }]));
+                    }
+                    assert_eq!(rom, "second.bin");
+                    Err(io::ErrorKind::WouldBlock.into())
+                },
+            ),
+        )?;
+        assert_eq!(checked, ["first.bin", "second.bin"]);
+        assert!(matches!(&notes[0], SearchNote::EdgeEmu(candidates)
+            if candidates[0].name == "Sample.zip"));
+        let portable = directory.path().join("review.json");
+        plan.save(&portable)?;
+        let saved = Plan::open(&portable)?;
+        let roms = &saved.sets()[0].roms;
+        assert!(roms[0].source.is_none());
+        assert!(
+            roms[1..]
+                .iter()
+                .all(|rom| matches!(rom.source, Some(ProviderLocator::InternetArchive { .. })))
+        );
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("1 rows have EdgeEmu candidates awaiting review"));
+        assert_eq!(output.matches("EdgeEmu search failed").count(), 1);
+
+        assert!(preferences.move_source(SourceId::InternetArchiveItems, SourceId::EdgeEmu));
+        let mut plan = Plan::open_dat(&dat)?;
+        review_loaded(
+            &mut plan,
+            &preferences,
+            &load(&preferences)?,
+            true,
+            &mut |_| {},
+            &mut io::sink(),
+            CatalogPass::new(|_, _, _| panic!("MiNERVA is disabled"), unexpected_edge_emu),
+        )?;
+        assert!(plan.sets()[0].roms.iter().all(|rom| rom.source.is_some()));
+        Ok(())
+    }
+
     #[test]
     fn batch_minerva_respects_mixed_priority_and_never_saves_unreviewed_torrents() -> io::Result<()>
     {
@@ -732,22 +933,25 @@ mod tests {
             true,
             &mut |note| notes.push(note),
             &mut output,
-            |rom, set, scope| {
-                assert_eq!((set, scope), ("Sample", "tosec"));
-                requested.push(rom.to_owned());
-                if rom == "second.bin" {
-                    return Ok(None);
-                }
-                Ok(Some(minerva::SearchResults {
-                    candidates: vec![minerva::Candidate {
-                        path: "./TOSEC/Demo/first.zip".into(),
-                        info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
-                        file_index: 8,
-                        id: 11,
-                    }],
-                    truncated: false,
-                }))
-            },
+            CatalogPass::new(
+                |rom, set, scope| {
+                    assert_eq!((set, scope), ("Sample", "tosec"));
+                    requested.push(rom.to_owned());
+                    if rom == "second.bin" {
+                        return Ok(None);
+                    }
+                    Ok(Some(minerva::SearchResults {
+                        candidates: vec![minerva::Candidate {
+                            path: "./TOSEC/Demo/first.zip".into(),
+                            info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+                            file_index: 8,
+                            id: 11,
+                        }],
+                        truncated: false,
+                    }))
+                },
+                unexpected_edge_emu,
+            ),
         )?;
         assert_eq!(requested, ["first.bin", "second.bin"]);
         assert!(matches!(&notes[0], SearchNote::Minerva(listing)
@@ -774,7 +978,10 @@ mod tests {
             true,
             &mut |_| {},
             &mut io::sink(),
-            |_, _, _| panic!("The higher priority archive has exact candidates for both rows"),
+            CatalogPass::new(
+                |_, _, _| panic!("The higher priority archive has exact candidates for both rows"),
+                unexpected_edge_emu,
+            ),
         )?;
         assert!(plan.sets()[0].roms.iter().all(|rom| rom.source.is_some()));
         Ok(())
@@ -1027,7 +1234,10 @@ mod tests {
                 true,
                 &mut |note| notes.push(note),
                 &mut output,
-                |_, _, _| panic!("No MiNERVA scope was enabled"),
+                CatalogPass::new(
+                    |_, _, _| panic!("No MiNERVA scope was enabled"),
+                    unexpected_edge_emu,
+                ),
             )?;
             assert_eq!(count, if tag == "Full" { 130 } else { 3 });
             assert_eq!(notes.len(), count);

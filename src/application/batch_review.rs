@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use super::{BatchEstimate, RowComparison, Session, SourcePreferences, SourceReview};
 use crate::batch::{self, CandidateChoice, CandidateSource};
 use crate::discover_command::{DiscoveryProviders, MinervaListing, SearchNote};
+use crate::edgeemu::{self, EdgeEmu, EdgeEmuAsset, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::minerva;
@@ -250,9 +251,11 @@ impl Session {
     pub fn choose_candidate(&mut self, row: usize, candidate: usize) -> io::Result<()> {
         let choice = self.compared_candidate(row, candidate)?;
         let CandidateSource::Listed(locator, method) = &choice.source else {
-            return Err(io::Error::other(
-                "Check torrent metadata before selecting this file",
-            ));
+            return Err(io::Error::other(if choice.requires_peers() {
+                "Check torrent metadata before selecting this file"
+            } else {
+                "Check ZIP metadata before selecting this file"
+            }));
         };
         let locator = locator.clone();
         let method = *method;
@@ -267,6 +270,95 @@ impl Session {
         rom.evidence = Some(method);
         rom.skipped = false;
         self.retain_reviewed_row(row, SearchNote::Candidate(method.label()));
+        Ok(())
+    }
+
+    /// Review the retained batch results or search this row in the public catalog.
+    pub fn compare_edge_emu(
+        &mut self,
+        row: usize,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        let provider = EdgeEmu::new();
+        self.compare_edge_emu_with(row, preferences, output, |title| provider.search(title))
+    }
+
+    pub fn has_edge_emu_batch_candidates(
+        &self,
+        row: usize,
+        preferences: &SourcePreferences,
+    ) -> bool {
+        preferences.is_enabled(SourceId::EdgeEmu)
+            && matches!(self.evidence.get(row), Some(SearchNote::EdgeEmu(_)))
+    }
+
+    fn compare_edge_emu_with(
+        &mut self,
+        row: usize,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+        search: impl FnOnce(&str) -> io::Result<Vec<EdgeEmuCandidate>>,
+    ) -> io::Result<()> {
+        self.comparison = None;
+        if !preferences.is_enabled(SourceId::EdgeEmu) {
+            return Err(io::Error::other(
+                "Enable EdgeEmu in Sources before searching",
+            ));
+        }
+        let (rom, set) = self.reviewable_dat_names(row)?;
+        let candidates = if let Some(SearchNote::EdgeEmu(candidates)) = self.evidence.get(row) {
+            writeln!(output, "Reviewing EdgeEmu batch results")?;
+            candidates.clone()
+        } else {
+            writeln!(output, "Reading public EdgeEmu listing")?;
+            output.flush()?;
+            let mut candidates = search(edgeemu::search_title(set))?;
+            candidates.retain(|candidate| candidate.matches_component(set, rom));
+            candidates
+        };
+        self.comparison = Some(RowComparison {
+            row,
+            candidates: candidates
+                .into_iter()
+                .map(CandidateChoice::edge_emu)
+                .collect(),
+        });
+        Ok(())
+    }
+
+    /// Inspect only the exact listing the user selected before saving it to a plan.
+    pub fn choose_edge_emu_candidate(
+        &mut self,
+        row: usize,
+        index: usize,
+        preferences: &SourcePreferences,
+    ) -> io::Result<()> {
+        let provider = EdgeEmu::new();
+        self.choose_edge_emu_candidate_with(row, index, preferences, |candidate| {
+            provider.inspect(candidate)
+        })
+    }
+
+    fn choose_edge_emu_candidate_with(
+        &mut self,
+        row: usize,
+        index: usize,
+        preferences: &SourcePreferences,
+        inspect: impl FnOnce(&EdgeEmuCandidate) -> io::Result<EdgeEmuAsset>,
+    ) -> io::Result<()> {
+        let choice = self.compared_candidate(row, index)?;
+        let CandidateSource::EdgeEmu(candidate) = &choice.source else {
+            return Err(io::Error::other("Choose an EdgeEmu ZIP candidate"));
+        };
+        if !preferences.is_enabled(SourceId::EdgeEmu) {
+            return Err(io::Error::other(
+                "Enable EdgeEmu in Sources to check ZIP metadata",
+            ));
+        }
+        let candidate = candidate.clone();
+        self.choose_edge_emu_with(row, &candidate, inspect)?;
+        self.retain_reviewed_row(row, SearchNote::Candidate("ZIP metadata checked"));
         Ok(())
     }
 
@@ -397,6 +489,104 @@ mod tests {
     use crate::discover_command::unexpected_release;
     use crate::github_releases::GithubReleaseAsset;
     use crate::internet_archive::ListedFile;
+
+    #[test]
+    fn edge_emu_review_uses_ranked_candidates_and_checks_only_an_enabled_choice() -> io::Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("tobu.dat");
+        std::fs::write(
+            &dat,
+            r#"<datafile><game name="Tobu Tobu Girl (World)">
+            <rom name="Tobu Tobu Girl (World) (Aftermarket) (Unl).gb" size="262144"
+                 md5="48ea776eace6f2582b70dc965cf2df1f"
+                 sha1="8a8f3c1f21f903ea5a7df8fc8b0a6aa5a602e150"/>
+            </game></datafile>"#,
+        )?;
+        let mut session = Session::open_dat(&dat)?;
+        let candidate = EdgeEmuCandidate {
+            system: "nintendo-gameboy".into(),
+            name: "Tobu Tobu Girl (World) (Aftermarket) (Homebrew).zip".into(),
+        };
+        session
+            .evidence
+            .push(SearchNote::EdgeEmu(vec![candidate.clone()]));
+        let mut preferences = SourcePreferences::default();
+        assert!(!session.has_edge_emu_batch_candidates(0, &preferences));
+        assert!(preferences.set_enabled(SourceId::EdgeEmu, true));
+        assert!(session.has_edge_emu_batch_candidates(0, &preferences));
+        session.compare_edge_emu_with(0, &preferences, &mut io::sink(), |_| {
+            panic!("Retained ranked results should not search again")
+        })?;
+        let choices = &session.comparison().unwrap().candidates;
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].requires_zip_metadata());
+        assert!(!choices[0].requires_peers());
+        assert_eq!(choices[0].item_id, candidate.system);
+        assert_eq!(choices[0].file_path, candidate.name);
+        assert!(session.choose_candidate(0, 0).is_err());
+        assert!(preferences.set_enabled(SourceId::EdgeEmu, false));
+        assert!(
+            session
+                .choose_edge_emu_candidate_with(0, 0, &preferences, |_| {
+                    panic!("Disabling a source before approval must prevent inspection")
+                })
+                .is_err()
+        );
+        assert!(preferences.set_enabled(SourceId::EdgeEmu, true));
+        assert!(
+            session
+                .choose_edge_emu_candidate_with(0, 0, &preferences, |_| {
+                    Err(io::ErrorKind::ConnectionAborted.into())
+                })
+                .is_err()
+        );
+        assert!(session.plan.sets()[0].roms[0].source.is_none());
+        let asset = EdgeEmuAsset {
+            candidate: candidate.clone(),
+            size: 59038,
+            etag: "\"68cf12b1-e69e\"".into(),
+        };
+        session.choose_edge_emu_candidate_with(0, 0, &preferences, |selected| {
+            assert_eq!(selected, &candidate);
+            Ok(asset.clone())
+        })?;
+        session.search_with(&preferences, &mut io::sink(), |_| {
+            panic!("No Internet Archive scope was configured")
+        })?;
+        assert_eq!(
+            session.plan.sets()[0].roms[0].source,
+            Some(ProviderLocator::EdgeEmu(asset.clone()))
+        );
+        let path = directory.path().join("reviewed.json");
+        session.save(&path)?;
+        let mut reopened = Session::open_plan(&path)?;
+        let scoped = preferences.for_internet_archive_search(vec!["scope-item".into()])?;
+        let mut activity = Vec::new();
+        reopened.search_with(&scoped, &mut activity, |item| {
+            assert_eq!(item, "scope-item");
+            Ok(ItemListing {
+                item_id: item.into(),
+                files: Vec::new(),
+            })
+        })?;
+        let activity = String::from_utf8(activity).unwrap();
+        assert!(activity.contains("Retained EdgeEmu"));
+        assert!(!activity.contains(SourceReview::Disabled.reason()));
+        assert_ne!(
+            reopened.review_rows().next().unwrap().source_review,
+            Some(SourceReview::Disabled)
+        );
+        assert_eq!(
+            reopened.plan.sets()[0].roms[0].source,
+            Some(ProviderLocator::EdgeEmu(asset.clone()))
+        );
+        assert_eq!(
+            crate::plan::Plan::open(&path)?.sets()[0].roms[0].source,
+            Some(ProviderLocator::EdgeEmu(asset))
+        );
+        Ok(())
+    }
 
     #[test]
     fn minerva_batch_review_reuses_exact_scope_and_requires_peer_approval() -> io::Result<()> {

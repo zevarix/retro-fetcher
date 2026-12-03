@@ -11,6 +11,7 @@ use crate::discover_command::{
 };
 use crate::discovery::{CatalogMatches, Evidence, ListedCandidate, Match};
 use crate::download::WorkspaceStatus;
+use crate::edgeemu::EdgeEmuCandidate;
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope};
 use crate::internet_archive::ItemListing;
 use crate::minerva;
@@ -73,6 +74,7 @@ pub struct CandidateChoice {
 pub(crate) enum CandidateSource {
     Listed(ProviderLocator, Evidence),
     Minerva(SourceId, minerva::Candidate),
+    EdgeEmu(EdgeEmuCandidate),
 }
 
 impl CandidateChoice {
@@ -108,10 +110,25 @@ impl CandidateChoice {
         matches!(self.source, CandidateSource::Minerva(..))
     }
 
+    pub(crate) fn edge_emu(candidate: EdgeEmuCandidate) -> Self {
+        Self {
+            provider: SourceId::EdgeEmu.definition().name,
+            item_id: candidate.system.clone(),
+            file_path: candidate.name.clone(),
+            size: None,
+            evidence: "Catalog filename match",
+            source: CandidateSource::EdgeEmu(candidate),
+        }
+    }
+
+    pub fn requires_zip_metadata(&self) -> bool {
+        matches!(self.source, CandidateSource::EdgeEmu(_))
+    }
+
     pub fn listing_sha256(&self) -> Option<&str> {
         match &self.source {
             CandidateSource::Listed(source, _) => source.listing_sha256(),
-            CandidateSource::Minerva(..) => None,
+            CandidateSource::Minerva(..) | CandidateSource::EdgeEmu(_) => None,
         }
     }
 }
