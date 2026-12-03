@@ -653,7 +653,7 @@ mod tests {
 
         assert!(preferences.set_enabled(SourceId::BitTorrentMagnet, true));
         let file = TorrentFile {
-            path: "Example/Sample.zip".into(),
+            path: "TOSEC/Example/Sample.zip".into(),
             info_hash: hash.clone(),
             index: 3,
             size: 42,
@@ -731,7 +731,7 @@ mod tests {
             assert_eq!(magnet, format!("magnet:?xt=urn:btih:{hash}"));
             assert_eq!(index, 3);
             Ok(TorrentFile {
-                path: "Example/Sample.zip".into(),
+                path: "TOSEC/Example/Sample.zip".into(),
                 info_hash: hash,
                 index,
                 size: 42,
@@ -745,7 +745,7 @@ mod tests {
         let reopened = Session::open_plan(&plan_path)?;
         assert_eq!(
             reopened.review_rows().next().unwrap().file_path,
-            Some("Example/Sample.zip")
+            Some("TOSEC/Example/Sample.zip")
         );
         Ok(())
     }

@@ -41,8 +41,10 @@ impl Candidate {
         format!("{}:{}:{}", self.id, self.info_hash, self.file_index)
     }
 
-    pub(crate) fn basename(&self) -> &str {
-        self.path.rsplit('/').next().unwrap_or(&self.path)
+    pub(crate) fn matches_torrent_path(&self, path: &str) -> bool {
+        // MiNERVA adds "./" to its catalog path. The remaining components
+        // are the exact torrent path, including the catalog group.
+        self.path.strip_prefix("./") == Some(path)
     }
 }
 
@@ -519,11 +521,14 @@ mod tests {
         assert_eq!(
             candidates
                 .iter()
-                .map(Candidate::basename)
+                .map(|candidate| candidate.path.as_str())
                 .collect::<Vec<_>>(),
-            ["ENTRY.bin", "Entry.ZIP", "Set.7Z"]
+            [
+                "./No-Intro/System/ENTRY.bin",
+                "./No-Intro/System/Entry.ZIP",
+                "./No-Intro/System/Nested/Set.7Z",
+            ]
         );
-        assert_eq!(candidates[0].path, "./No-Intro/System/ENTRY.bin");
         assert_eq!(candidates[0].key(), format!("1:{HASH}:0"));
     }
 
