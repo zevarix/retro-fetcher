@@ -745,7 +745,7 @@ mod tests {
         let reopened = Session::open_plan(&plan_path)?;
         assert_eq!(
             reopened.review_rows().next().unwrap().file_path,
-            Some("Example/Sample.zip")
+            Some("TOSEC/Example/Sample.zip")
         );
         Ok(())
     }
