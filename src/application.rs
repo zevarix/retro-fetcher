@@ -18,7 +18,8 @@ use crate::discover_command::{
 };
 use crate::download;
 pub use crate::download::{
-    PartialRestartReview, RecoveryFailure, RowOutcome, VerifiedHandoff, WorkspaceRow, WorkspaceStatus,
+    PartialRestartReview, RecoveryFailure, RowOutcome, VerifiedHandoff, WorkspaceRow,
+    WorkspaceStatus,
 };
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
