@@ -95,6 +95,17 @@ Internet Archive supports standalone files and ZIP or 7z members up to 8 GiB. It
 
 7z verification supports stored, LZMA, and LZMA2 members. It reports encrypted packages or members, unsupported codecs, and packages that exceed processing limits. Solid packages may require decoding earlier members to reach the requested one. This work is limited to 8 GiB per run. A DAT can also request an archive itself. When the listed file uses a different archive format, Retro Fetcher checks its requested member.
 
+## Recover a batch
+
+Reopen the same reviewed plan and choose its workspace. **Check workspace** shows the last recorded outcome, transferred bytes, and failure reason for each row. A resume checks existing bytes again before reusing output. Select a row to retry it or to review a partial restart when the checkpoint can no longer resume.
+
+```sh
+cargo run --locked -- workspace-status reviewed.json --workspace collection-download
+cargo run --locked -- download reviewed.json --workspace collection-download --approve <plan-sha256> --retry-row 4
+```
+
+Use `--restart-row 4` after a row reports that its partial needs a restart. A package checkpoint can be shared by multiple members. Completed transfers and verified outputs stay in the workspace. For an unavailable source or a checksum mismatch, compare alternatives and approve a replacement. Keep just that row in a new plan with `select … --keep 4` or skip the other rows in the desktop. Download it in a new workspace and keep the original workspace for the verified files you already have.
+
 ## Windows desktop
 
 Build with stable Rust on the Windows MSVC toolchain and the Visual Studio desktop C++ workload.

@@ -187,7 +187,11 @@ impl GithubReleases {
             .header("X-GitHub-Api-Version", "2022-11-28")
             .call()
             .map_err(|error| {
-                io::Error::other(format!("Could not query GitHub release {scope}. {error}"))
+                crate::transfer::network_error(
+                    crate::sources::TransferCapability::GithubReleaseAsset,
+                    "release listing",
+                    error,
+                )
             })?;
         if response.status().as_u16() != 200 {
             return Err(github_status_error(
@@ -364,9 +368,17 @@ pub(crate) fn github_status_error(
             let timing = retry_after.map_or_else(String::new, |seconds| {
                 format!(" Retry-After is {seconds} seconds.")
             });
-            io::Error::other(format!(
-                "GitHub temporarily unavailable for {operation} (HTTP {status}).{timing}"
-            ))
+            let kind = if response.headers().contains_key("retry-after") {
+                io::ErrorKind::WouldBlock
+            } else if status == 408 {
+                io::ErrorKind::TimedOut
+            } else {
+                io::ErrorKind::ConnectionAborted
+            };
+            io::Error::new(
+                kind,
+                format!("GitHub temporarily unavailable for {operation} (HTTP {status}).{timing}"),
+            )
         }
         300..=399 => invalid_data(format!(
             "Unexpected GitHub redirect for {operation} (HTTP {status})."
@@ -587,8 +599,15 @@ mod tests {
                 503,
                 Some(("retry-after", "42")),
                 "",
-                io::ErrorKind::Other,
+                io::ErrorKind::WouldBlock,
                 "Retry-After is 42 seconds",
+            ),
+            (
+                503,
+                None,
+                "",
+                io::ErrorKind::ConnectionAborted,
+                "temporarily unavailable",
             ),
             (
                 302,

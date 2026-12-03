@@ -1,0 +1,396 @@
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use gpui_base::StyledExt;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use retro_fetcher::application::{
+    RecoveryFailure, RowOutcome, Session, SourceReview, WorkspaceRow, WorkspaceStatus,
+};
+
+use crate::review::display_text;
+
+use super::{FetcherWindow, Work, input_path};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DownloadAction {
+    Batch,
+    RetryRow(usize),
+    RestartPartial(usize),
+}
+
+impl DownloadAction {
+    pub(super) fn running_label(self) -> &'static str {
+        match self {
+            Self::Batch => "Downloading and verifying",
+            Self::RetryRow(_) => "Retrying selected row",
+            Self::RestartPartial(_) => "Restarting selected partial transfer",
+        }
+    }
+
+    pub(super) fn finished_label(self) -> &'static str {
+        match self {
+            Self::Batch => "Download finished",
+            Self::RetryRow(_) => "Row retry finished",
+            Self::RestartPartial(_) => "Partial transfer restart finished",
+        }
+    }
+}
+
+pub(super) struct WorkspaceReview {
+    pub(super) folder: PathBuf,
+    pub(super) status: WorkspaceStatus,
+}
+
+impl WorkspaceReview {
+    pub(super) fn row(&self, plan_index: usize) -> Option<&WorkspaceRow> {
+        // Use the plan index. The display page can also contain non-ROM warnings.
+        self.status
+            .rows
+            .get(plan_index)
+            .filter(|row| row.row.checked_sub(1) == Some(plan_index))
+    }
+}
+
+impl FetcherWindow {
+    pub(super) fn check_workspace(&mut self, cx: &mut Context<Self>) {
+        if !self.session.as_ref().is_some_and(Session::can_download) {
+            return;
+        }
+        let Some(folder) = input_path(&self.workspace, cx) else {
+            return;
+        };
+        // The session worker reads the workspace after explicit checks and transfers.
+        self.run_session(Work::CheckWorkspace(folder), cx, |_, _| Ok(()));
+    }
+
+    pub(super) fn current_workspace_review(&self, cx: &App) -> Option<&WorkspaceReview> {
+        let folder = input_path(&self.workspace, cx)?;
+        self.workspace_review
+            .as_ref()
+            .filter(|review| review.folder == folder)
+    }
+
+    pub(super) fn clear_workspace_review(&mut self) {
+        self.workspace_review = None;
+        self.restart_review = None;
+    }
+
+    pub(super) fn set_workspace_review(&mut self, review: io::Result<WorkspaceReview>, cx: &App) {
+        self.clear_workspace_review();
+        match review {
+            Ok(review) if input_path(&self.workspace, cx).as_ref() == Some(&review.folder) => {
+                self.workspace_review = Some(review);
+            }
+            Err(error) if self.error.is_none() => {
+                self.error = Some(format!("Could not read workspace outcomes. {error}"));
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn start_transfer(
+        &mut self,
+        folder: PathBuf,
+        action: DownloadAction,
+        cx: &mut Context<Self>,
+    ) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let download_folder = folder.clone();
+        let download_stop = Arc::clone(&stop);
+        let preferences = self.preferences.clone();
+        let restart = self.restart_review.take();
+        self.run_session(
+            Work::Download {
+                folder,
+                stop,
+                action,
+            },
+            cx,
+            move |session, output| match action {
+                DownloadAction::Batch => {
+                    session.download(&download_folder, &preferences, &download_stop, output)
+                }
+                DownloadAction::RetryRow(row) => session.retry_row(
+                    &download_folder,
+                    &preferences,
+                    row,
+                    false,
+                    &download_stop,
+                    output,
+                ),
+                DownloadAction::RestartPartial(_) => session.restart_reviewed_partial(
+                    &download_folder,
+                    &preferences,
+                    restart.ok_or_else(|| {
+                        io::Error::other("Review the partial transfer before restarting")
+                    })?,
+                    &download_stop,
+                    output,
+                ),
+            },
+        );
+    }
+
+    fn selected_recovery_action(&self, cx: &App) -> Option<(&WorkspaceReview, DownloadAction)> {
+        if self.busy()
+            || !self.preferences_ready()
+            || !self.session.as_ref().is_some_and(Session::can_download)
+        {
+            return None;
+        }
+        let entry = self
+            .table
+            .read(cx)
+            .delegate()
+            .rows
+            .get(self.selected_row?)?;
+        if entry.skipped || entry.source_review == Some(SourceReview::Disabled) {
+            return None;
+        }
+        let review = self.current_workspace_review(cx)?;
+        Some((review, recovery_action(review.row(entry.index?)?)?))
+    }
+
+    fn review_partial_restart(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some((review, DownloadAction::RestartPartial(selected))) =
+            self.selected_recovery_action(cx)
+        else {
+            return;
+        };
+        if selected != row {
+            return;
+        }
+        let Some(session) = &self.session else { return };
+        match session.review_partial_restart(&review.folder, row) {
+            Ok(approval) => self.restart_review = Some(approval),
+            Err(error) => self.error = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn run_row_recovery(&mut self, requested: DownloadAction, cx: &mut Context<Self>) {
+        let Some((review, current_action)) = self.selected_recovery_action(cx) else {
+            return;
+        };
+        if current_action != requested
+            || matches!(requested, DownloadAction::RestartPartial(row) if self.restart_review.as_ref().is_none_or(|review| review.row() != row))
+        {
+            return;
+        }
+        self.start_transfer(review.folder.clone(), requested, cx);
+    }
+
+    pub(super) fn render_workspace_row(
+        &self,
+        row: &WorkspaceRow,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let number = row.row;
+        let action = self.selected_recovery_action(cx).map(|(_, action)| action);
+        let reviewed_bytes = self
+            .restart_review
+            .as_ref()
+            .filter(|review| review.row() == number)
+            .map(|review| review.bytes());
+        let reviewing_restart =
+            action == Some(DownloadAction::RestartPartial(number)) && reviewed_bytes.is_some();
+        let recovery_button = match action {
+            Some(DownloadAction::RetryRow(number)) => Some(
+                Button::new("retry-selected-row")
+                    .small()
+                    .label("Retry row")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_row_recovery(DownloadAction::RetryRow(number), cx);
+                    })),
+            ),
+            Some(DownloadAction::RestartPartial(number)) if !reviewing_restart => Some(
+                Button::new("review-partial-restart")
+                    .small()
+                    .label("Review partial restart…")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.review_partial_restart(number, cx);
+                    })),
+            ),
+            _ => None,
+        };
+        let replacement_hint = if self.is_archive_review(cx) {
+            "Review a replacement URL, then approve and save the new plan."
+        } else {
+            "Use Compare candidates to review a replacement, then approve and save the new plan."
+        };
+        v_flex()
+            .gap_1()
+            .pt_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().font_bold().child(format!(
+                        "Row {number} · Last outcome · {}",
+                        row.outcome.label(),
+                    )))
+                    .when_some(recovery_button, |line, button| line.child(button)),
+            )
+            .when_some(transfer_bytes(row), |view, bytes| {
+                view.child(div().child(bytes))
+            })
+            .when_some(row.failure_kind, |view, failure| {
+                view.child(div().font_bold().child(failure.label()))
+            })
+            .when_some(row.detail.as_deref(), |view, detail| {
+                view.child(div().line_clamp(3).child(display_text(detail)))
+            })
+            .when(
+                row.failure_kind == Some(RecoveryFailure::RateLimited),
+                |view| {
+                    view.child(
+                        div().child("Wait for the server’s suggested retry time before retrying."),
+                    )
+                },
+            )
+            .when(
+                matches!(
+                    row.failure_kind,
+                    Some(RecoveryFailure::Unavailable | RecoveryFailure::Verification)
+                ),
+                |view| view.child(div().child(replacement_hint)),
+            )
+            .when(reviewing_restart, |view| {
+                let notice = format!(
+                    "Discard the {}-byte partial and download from the approved source. \
+                    Other rows may share the staged transfer. Verified output is preserved.",
+                    reviewed_bytes.unwrap_or_default()
+                );
+                view.child(div().child(notice)).child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("cancel-partial-restart")
+                                .small()
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.restart_review = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("confirm-partial-restart")
+                                .small()
+                                .danger()
+                                .label("Discard partial & restart")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.run_row_recovery(
+                                        DownloadAction::RestartPartial(number),
+                                        cx,
+                                    );
+                                })),
+                        ),
+                )
+            })
+    }
+}
+
+fn transfer_bytes(row: &WorkspaceRow) -> Option<String> {
+    match (row.bytes_downloaded, row.total_bytes) {
+        (Some(bytes), Some(total)) => Some(format!("{bytes} of {total} transfer bytes recorded")),
+        (Some(bytes), None) => Some(format!("{bytes} transfer bytes recorded")),
+        (None, Some(total)) => Some(format!("{total} expected transfer bytes")),
+        (None, None) => None,
+    }
+}
+
+fn recovery_action(row: &WorkspaceRow) -> Option<DownloadAction> {
+    match (row.outcome, row.failure_kind) {
+        (RowOutcome::Failed, Some(RecoveryFailure::RestartPartial)) => {
+            Some(DownloadAction::RestartPartial(row.row))
+        }
+        (RowOutcome::Stopped, _)
+        | (RowOutcome::Failed, Some(RecoveryFailure::Retryable | RecoveryFailure::RateLimited)) => {
+            Some(DownloadAction::RetryRow(row.row))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DownloadAction, PathBuf, RecoveryFailure, RowOutcome, WorkspaceReview, WorkspaceRow,
+        WorkspaceStatus, recovery_action,
+    };
+
+    fn row(row: usize, outcome: RowOutcome, failure_kind: Option<RecoveryFailure>) -> WorkspaceRow {
+        WorkspaceRow {
+            row,
+            outcome,
+            bytes_downloaded: None,
+            total_bytes: None,
+            failure_kind,
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn selected_row_uses_plan_index_and_matching_history_number() {
+        let review = WorkspaceReview {
+            folder: PathBuf::from("workspace"),
+            status: WorkspaceStatus {
+                rows: vec![
+                    row(1, RowOutcome::AlreadyVerified, None),
+                    row(2, RowOutcome::Stopped, None),
+                    row(4, RowOutcome::Failed, Some(RecoveryFailure::RestartPartial)),
+                ],
+            },
+        };
+        assert_eq!(
+            review.row(0).map(|row| row.outcome),
+            Some(RowOutcome::AlreadyVerified)
+        );
+        assert_eq!(
+            review.row(1).and_then(recovery_action),
+            Some(DownloadAction::RetryRow(2))
+        );
+        assert!(review.row(2).is_none());
+    }
+
+    #[test]
+    fn only_recoverable_rows_offer_transfer_actions() {
+        let cases = [
+            (
+                row(1, RowOutcome::Failed, Some(RecoveryFailure::Retryable)),
+                Some(DownloadAction::RetryRow(1)),
+            ),
+            (
+                row(2, RowOutcome::Failed, Some(RecoveryFailure::RateLimited)),
+                Some(DownloadAction::RetryRow(2)),
+            ),
+            (
+                row(3, RowOutcome::Failed, Some(RecoveryFailure::RestartPartial)),
+                Some(DownloadAction::RestartPartial(3)),
+            ),
+            (
+                row(4, RowOutcome::Failed, Some(RecoveryFailure::Unavailable)),
+                None,
+            ),
+            (
+                row(
+                    5,
+                    RowOutcome::NeedsReview,
+                    Some(RecoveryFailure::Verification),
+                ),
+                None,
+            ),
+            (row(6, RowOutcome::Verified, None), None),
+            (row(7, RowOutcome::Pending, None), None),
+        ];
+        for (row, expected) in cases {
+            assert_eq!(recovery_action(&row), expected, "row {}", row.row);
+        }
+    }
+}
