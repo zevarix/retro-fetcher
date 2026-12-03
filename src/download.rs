@@ -175,6 +175,7 @@ pub(crate) fn run_selection(
         seven_zip_budget: SevenZipBudget::default(),
         github: GithubTransfers::default(),
         archive_rate_limit: None,
+        edge_emu_rate_limit: None,
         progress: TransferProgress::default(),
         restart,
     };
@@ -478,22 +479,11 @@ fn stage_rom<'a>(
     stopped: &AtomicBool,
     output: &mut impl Write,
 ) -> io::Result<Outcome> {
-    let (file_path, file_size, format) = match source {
-        ProviderLocator::InternetArchive {
-            file_path,
-            file_size,
-            ..
-        } => (
-            file_path,
-            *file_size,
-            ArchiveFormat::for_member(file_path, &rom.name),
-        ),
-        ProviderLocator::GithubRelease(asset) => (&asset.name, Some(asset.size), None),
-        ProviderLocator::BitTorrent(file) => (
-            &file.path,
-            Some(file.size),
-            ArchiveFormat::for_member(&file.path, &rom.name),
-        ),
+    let file_path = source.file_path();
+    let file_size = source.file_size();
+    let format = match source {
+        ProviderLocator::GithubRelease(_) => None,
+        _ => ArchiveFormat::for_member(file_path, &rom.name),
     };
     if rom.size.is_some_and(|size| size > MAX_FILE_BYTES)
         || file_size.is_some_and(|size| size > MAX_FILE_BYTES)
@@ -550,23 +540,24 @@ fn stage_rom<'a>(
             ProviderLocator::BitTorrent(file) => {
                 torrent::fetch(file, &workspace.cache, stopped, &mut progress)
             }
-            ProviderLocator::InternetArchive { .. } | ProviderLocator::GithubRelease(_) => {
-                transfer::fetch(
-                    source,
-                    &workspace.cache,
-                    stopped,
-                    || {
-                        if matches!(source, ProviderLocator::GithubRelease(_)) {
-                            active.github.check_listing(source)
-                        } else if let Some(message) = &active.archive_rate_limit {
-                            Err(io::Error::new(io::ErrorKind::WouldBlock, message.clone()))
-                        } else {
-                            Ok(())
+            _ => transfer::fetch(
+                source,
+                &workspace.cache,
+                stopped,
+                || {
+                    let rate_limit = match source {
+                        ProviderLocator::GithubRelease(_) => {
+                            return active.github.check_listing(source);
                         }
-                    },
-                    &mut progress,
-                )
-            }
+                        ProviderLocator::EdgeEmu(_) => &active.edge_emu_rate_limit,
+                        _ => &active.archive_rate_limit,
+                    };
+                    rate_limit.as_ref().map_or(Ok(()), |message| {
+                        Err(io::Error::new(io::ErrorKind::WouldBlock, message.clone()))
+                    })
+                },
+                &mut progress,
+            ),
         };
         if let Err(error) = &file
             && error.kind() == io::ErrorKind::WouldBlock
@@ -577,6 +568,9 @@ fn stage_rom<'a>(
                 }
                 ProviderLocator::InternetArchive { .. } => {
                     active.archive_rate_limit = Some(error.to_string());
+                }
+                ProviderLocator::EdgeEmu(_) => {
+                    active.edge_emu_rate_limit = Some(error.to_string());
                 }
                 ProviderLocator::BitTorrent(_) => {}
             }
@@ -634,6 +628,7 @@ struct ActiveTransfers<'a> {
     seven_zip_budget: SevenZipBudget,
     github: GithubTransfers<'a>,
     archive_rate_limit: Option<String>,
+    edge_emu_rate_limit: Option<String>,
     progress: TransferProgress,
     restart: Option<transfer::CheckpointReview>,
 }

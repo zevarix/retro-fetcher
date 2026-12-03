@@ -107,6 +107,20 @@ Internet Archive supports standalone files and ZIP or 7z members up to 8 GiB. It
 
 7z verification supports stored, LZMA, and LZMA2 members. It reports encrypted packages or members, unsupported codecs, and packages that exceed processing limits. Solid packages may require decoding earlier members to reach the requested one. This work is limited to 8 GiB per run. A DAT can also request an archive itself. When the listed file uses a different archive format, Retro Fetcher checks its requested member.
 
+## Review an EdgeEmu ZIP
+
+Enable **EdgeEmu** in Sources, or set `edge_emu` to enabled in your local source preferences. The CLI searches one DAT row at a time using the set title. It displays exact ZIP candidates with their system identifiers.
+
+```sh
+cargo run --locked -- plan-edgeemu --dat collection.dat 1
+cargo run --locked -- plan-edgeemu --dat collection.dat 1 --choose SYSTEM 'EXACT ARCHIVE.zip' edge-emu-plan.json
+cargo run --locked -- preview edge-emu-plan.json
+```
+
+Give `--plan edge-emu-plan.json` in place of `--dat collection.dat` when adding another row. Choosing a ZIP checks its exact size and strong ETag without downloading the archive. A plan with an EdgeEmu selection uses version 5. Open the saved plan in the CLI or desktop and use the normal download approval and handoff workflow. A changed file or redirected download needs a fresh source review.
+
+EdgeEmu labels some No-Intro aftermarket entries as **Homebrew** where the DAT uses **Unl**. Retro Fetcher recognizes that suffix for ZIP member lookup, keeps the original DAT output name, and verifies every supplied digest before handoff.
+
 ## Review a BitTorrent file
 
 Use a BitTorrent v1 magnet for a DAT row. A file-scoped magnet such as a MiNERVA detail link can carry one file index. For a collection link, pass a zero-based `--file-index` explicitly. Planning contacts peers to resolve metadata and records the selected index, path, and size in a version 4 DAT plan. You can use `--plan existing.json` in place of `--dat` to add a selection to an existing review.

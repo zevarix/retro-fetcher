@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::dat;
 use crate::discovery::Evidence;
+use crate::edgeemu::{EdgeEmuAsset, EdgeEmuCandidate};
 use crate::github_releases::GithubReleaseAsset;
 use crate::internet_archive::ItemListing;
 use crate::package::ArchiveFormat;
@@ -22,6 +23,7 @@ use crate::torrent::TorrentFile;
 pub(crate) const PLAN_VERSION: u32 = 2;
 const ARCHIVE_PLAN_VERSION: u32 = 3;
 const TORRENT_PLAN_VERSION: u32 = 4;
+const EDGE_EMU_PLAN_VERSION: u32 = 5;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 
@@ -143,6 +145,7 @@ pub(crate) enum ProviderLocator {
     },
     GithubRelease(GithubReleaseAsset),
     BitTorrent(TorrentFile),
+    EdgeEmu(EdgeEmuAsset),
 }
 
 fn read_file_md5<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -300,24 +303,27 @@ impl Plan {
 
     pub(crate) fn upgrade(&mut self) {
         if self.kind == PlanKind::Dat {
-            self.schema_version = if self
+            self.schema_version = self
                 .sets
                 .iter()
                 .flat_map(|set| &set.roms)
-                .any(|rom| matches!(rom.source, Some(ProviderLocator::BitTorrent(_))))
-            {
-                TORRENT_PLAN_VERSION
-            } else {
-                PLAN_VERSION
-            };
+                .filter_map(|rom| match rom.source {
+                    Some(ProviderLocator::EdgeEmu(_)) => Some(EDGE_EMU_PLAN_VERSION),
+                    Some(ProviderLocator::BitTorrent(_)) => Some(TORRENT_PLAN_VERSION),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(PLAN_VERSION);
         }
     }
 
     fn validate(&self) -> io::Result<()> {
         if !matches!(
             (self.kind, self.schema_version),
-            (PlanKind::Dat, 1 | PLAN_VERSION | TORRENT_PLAN_VERSION)
-                | (PlanKind::ArchiveFiles, ARCHIVE_PLAN_VERSION)
+            (
+                PlanKind::Dat,
+                1 | PLAN_VERSION | TORRENT_PLAN_VERSION | EDGE_EMU_PLAN_VERSION
+            ) | (PlanKind::ArchiveFiles, ARCHIVE_PLAN_VERSION)
         ) {
             return Err(invalid_data(format!(
                 "Unsupported plan version {} for {:?}.",
@@ -348,11 +354,25 @@ impl Plan {
                         "Version 1 plans cannot contain GitHub releases",
                     ));
                 }
-                if self.schema_version != TORRENT_PLAN_VERSION
+                if self.schema_version < TORRENT_PLAN_VERSION
                     && matches!(rom.source, Some(ProviderLocator::BitTorrent(_)))
                 {
                     return Err(invalid_data(
                         "BitTorrent locators require a version 4 DAT plan",
+                    ));
+                }
+                if self.schema_version != EDGE_EMU_PLAN_VERSION
+                    && matches!(rom.source, Some(ProviderLocator::EdgeEmu(_)))
+                {
+                    return Err(invalid_data(
+                        "EdgeEmu locators require a version 5 DAT plan",
+                    ));
+                }
+                if let Some(ProviderLocator::EdgeEmu(asset)) = &rom.source
+                    && !asset.candidate.matches_component(&set.name, &rom.name)
+                {
+                    return Err(invalid_data(
+                        "The EdgeEmu ZIP must match the set name or DAT filename",
                     ));
                 }
                 rom.validate().map_err(|error| {
@@ -509,6 +529,11 @@ impl Rom {
         {
             return Err(invalid_data(reason));
         }
+        if let Some(ProviderLocator::EdgeEmu(asset)) = &self.source
+            && let Some(reason) = self.edge_emu_review_reason(&asset.candidate)
+        {
+            return Err(invalid_data(reason));
+        }
         Ok(())
     }
 
@@ -597,6 +622,26 @@ impl Rom {
         }
         None
     }
+
+    pub(crate) fn edge_emu_review_reason(
+        &self,
+        candidate: &EdgeEmuCandidate,
+    ) -> Option<&'static str> {
+        self.review_reason().or_else(|| {
+            if self
+                .size
+                .is_some_and(|size| size > crate::download::MAX_FILE_BYTES)
+            {
+                Some("A verified member may be up to 8 GiB")
+            } else if ArchiveFormat::for_member(&candidate.name, &self.name)
+                != Some(ArchiveFormat::Zip)
+            {
+                Some("EdgeEmu supports DAT members inside ZIP packages")
+            } else {
+                None
+            }
+        })
+    }
 }
 
 impl Hashes {
@@ -624,6 +669,7 @@ impl ProviderLocator {
             Self::InternetArchive { .. } => SourceId::InternetArchiveItems,
             Self::GithubRelease(_) => SourceId::GithubReleases,
             Self::BitTorrent(_) => SourceId::BitTorrentMagnet,
+            Self::EdgeEmu(_) => SourceId::EdgeEmu,
         }
     }
 
@@ -632,6 +678,7 @@ impl ProviderLocator {
             Self::InternetArchive { .. } => "Internet Archive",
             Self::GithubRelease(_) => "GitHub Releases",
             Self::BitTorrent(_) => "BitTorrent",
+            Self::EdgeEmu(_) => "EdgeEmu",
         }
     }
 
@@ -640,6 +687,7 @@ impl ProviderLocator {
             Self::InternetArchive { item_id, .. } => Cow::Borrowed(item_id),
             Self::GithubRelease(asset) => Cow::Owned(asset.scope.to_string()),
             Self::BitTorrent(file) => Cow::Borrowed(&file.info_hash),
+            Self::EdgeEmu(asset) => Cow::Borrowed(&asset.candidate.system),
         }
     }
 
@@ -648,6 +696,7 @@ impl ProviderLocator {
             Self::InternetArchive { file_path, .. } => file_path,
             Self::GithubRelease(asset) => &asset.name,
             Self::BitTorrent(file) => &file.path,
+            Self::EdgeEmu(asset) => &asset.candidate.name,
         }
     }
 
@@ -656,19 +705,20 @@ impl ProviderLocator {
             Self::InternetArchive { file_size, .. } => *file_size,
             Self::GithubRelease(asset) => Some(asset.size),
             Self::BitTorrent(file) => Some(file.size),
+            Self::EdgeEmu(asset) => Some(asset.size),
         }
     }
 
     pub(crate) fn listing_md5(&self) -> Option<&str> {
         match self {
             Self::InternetArchive { file_md5, .. } => file_md5.as_deref(),
-            Self::GithubRelease(_) | Self::BitTorrent(_) => None,
+            Self::GithubRelease(_) | Self::BitTorrent(_) | Self::EdgeEmu(_) => None,
         }
     }
 
     pub(crate) fn listing_sha256(&self) -> Option<&str> {
         match self {
-            Self::InternetArchive { .. } | Self::BitTorrent(_) => None,
+            Self::InternetArchive { .. } | Self::BitTorrent(_) | Self::EdgeEmu(_) => None,
             Self::GithubRelease(asset) => asset.sha256.as_deref(),
         }
     }
@@ -685,7 +735,7 @@ impl ProviderLocator {
                         md5.is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
                     })
             }
-            Self::GithubRelease(_) | Self::BitTorrent(_) => false,
+            Self::GithubRelease(_) | Self::BitTorrent(_) | Self::EdgeEmu(_) => false,
         }
     }
 
@@ -706,6 +756,8 @@ impl ProviderLocator {
             asset.validate()?;
         } else if let Self::BitTorrent(file) = self {
             file.validate()?;
+        } else if let Self::EdgeEmu(asset) = self {
+            asset.validate()?;
         }
         Ok(())
     }
@@ -795,6 +847,44 @@ mod tests {
     <rom name="part2.bin" size="23" sha1="0123456789abcdef0123456789abcdef01234567"/>
   </game>
 </datafile>"#;
+
+    #[test]
+    fn edge_emu_plan_keeps_dat_names_and_pins_exact_zip() -> io::Result<()> {
+        let mut plan = Plan::from_dat(
+            br#"
+<datafile>
+  <game name="Tobu Tobu Girl (World)">
+    <rom name="Tobu Tobu Girl (World) (Aftermarket) (Unl).gb" size="262144"
+         sha1="8a8f3c1f21f903ea5a7df8fc8b0a6aa5a602e150"/>
+  </game>
+</datafile>"#,
+        )?;
+        let asset = EdgeEmuAsset {
+            candidate: EdgeEmuCandidate {
+                system: "nintendo-gameboy".into(),
+                name: "Tobu Tobu Girl (World) (Aftermarket) (Homebrew).zip".into(),
+            },
+            size: 59_038,
+            etag: "\"68cf12b1-e69e\"".into(),
+        };
+        plan.sets[0].roms[0].source = Some(ProviderLocator::EdgeEmu(asset));
+        assert!(plan.validate().is_err());
+        plan.upgrade();
+        assert_eq!(plan.version(), EDGE_EMU_PLAN_VERSION);
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("edge-emu.json");
+        plan.save(&path)?;
+        assert_eq!(Plan::open(&path)?, plan);
+
+        let Some(ProviderLocator::EdgeEmu(asset)) = &mut plan.sets[0].roms[0].source else {
+            panic!("Expected the saved EdgeEmu candidate");
+        };
+        asset.candidate.name =
+            "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Homebrew).zip".into();
+        assert!(plan.validate().is_err());
+        Ok(())
+    }
 
     #[test]
     fn torrent_plan_preserves_the_approved_index_and_rejects_a_mismatched_file() -> io::Result<()> {

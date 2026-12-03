@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::application::{Session, internet_archive_item_id};
+use crate::edgeemu::EdgeEmu;
 use crate::package::ArchiveFormat;
 use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
 use crate::source_suggestions::{self, AlreadySelected};
@@ -26,6 +27,8 @@ Usage:
                              <new-plan.json> [--file-index <index>]
   retro-fetcher plan-minerva (--dat <dat> | --plan <plan.json>) <row> <scope>
                              [--choose <candidate-key> <new-plan.json>]
+  retro-fetcher plan-edgeemu (--dat <dat> | --plan <plan.json>) <row>
+                              [--choose <system> <archive.zip> <new-plan.json>]
   retro-fetcher plan-url <archive-url> <new-plan.json>
   retro-fetcher preview <plan.json>
   retro-fetcher preview-zip <plan.json> <row>
@@ -136,6 +139,26 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
             };
             let mut session = open_dat_session(input_kind, Path::new(input))?;
             plan_minerva(&mut session, row, scope, selection, output)
+        }
+        [command, input_kind, input, row, selection @ ..] if command == "plan-edgeemu" => {
+            if !SourcePreferences::open_local()?.is_enabled(SourceId::EdgeEmu) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Enable EdgeEmu in Sources before searching it.",
+                ));
+            }
+            let row = review_row(row)?;
+            let selection = match selection {
+                [] => None,
+                [flag, system, name, destination] if flag == "--choose" => Some((
+                    system.to_str().ok_or_else(invalid_usage)?,
+                    name.to_str().ok_or_else(invalid_usage)?,
+                    Path::new(destination),
+                )),
+                _ => return Err(invalid_usage()),
+            };
+            let mut session = open_dat_session(input_kind, Path::new(input))?;
+            plan_edge_emu(&mut session, row, selection, output)
         }
         [command, input] if command == "preview" => {
             let path = Path::new(input);
@@ -390,6 +413,48 @@ fn plan_minerva(
     }
     if results.truncated {
         writeln!(output, "MiNERVA has more results beyond the search limit.")?;
+    }
+    Ok(())
+}
+
+fn plan_edge_emu(
+    session: &mut Session,
+    row: usize,
+    selection: Option<(&str, &str, &Path)>,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let provider = EdgeEmu::new();
+    writeln!(output, "Reading public EdgeEmu listing for row {}", row + 1)?;
+    output.flush()?;
+    let candidates = session.search_edge_emu(row, &provider)?;
+    if let Some((system, name, destination)) = selection {
+        let candidate = candidates
+            .iter()
+            .find(|candidate| candidate.system == system && candidate.name == name)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "The exact EdgeEmu candidate is no longer listed. Search again.",
+                )
+            })?;
+        session.choose_edge_emu(row, candidate, &provider)?;
+        session
+            .save(destination)
+            .map_err(|error| path_error("save plan", destination, error))?;
+        return writeln!(
+            output,
+            "Saved EdgeEmu ZIP review to {destination:?}. Run preview before downloading."
+        );
+    }
+    if candidates.is_empty() {
+        writeln!(output, "No exact EdgeEmu ZIP matches for this DAT row.")?;
+    }
+    for candidate in candidates {
+        writeln!(
+            output,
+            "  {} {:?} (unverified)",
+            candidate.system, candidate.name
+        )?;
     }
     Ok(())
 }
@@ -804,6 +869,13 @@ fn write_source_evidence(rom: &Rom, show_listing: bool, output: &mut impl Write)
                 output,
                 "    BitTorrent v1 {}, file #{} {:?} ({} bytes)",
                 file.info_hash, file.index, file.path, file.size
+            )?;
+        }
+        Some(ProviderLocator::EdgeEmu(asset)) => {
+            writeln!(
+                output,
+                "    EdgeEmu system {:?}, ZIP {:?} ({} bytes)",
+                asset.candidate.system, asset.candidate.name, asset.size
             )?;
         }
         None => writeln!(output, "    Source unresolved")?,

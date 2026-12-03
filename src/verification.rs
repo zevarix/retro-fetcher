@@ -14,7 +14,7 @@ use zip::result::ZipError;
 use zip::unstable::read::ZipIterable;
 
 use crate::package::ArchiveFormat;
-use crate::plan::{Hashes, Rom};
+use crate::plan::{Hashes, ProviderLocator, Rom};
 
 mod seven_zip;
 pub(crate) use seven_zip::SevenZipBudget;
@@ -98,7 +98,17 @@ impl PreparedDownload {
 
         match &self.members {
             Some(ArchiveMembers::Zip(members)) => {
-                let index = members.names.lookup(ArchiveFormat::Zip, &rom.name)?;
+                // EdgeEmu relabels some No-Intro aftermarket homebrew entries.
+                // Keep the original DAT filename and use the alias only for lookup.
+                let alternate = if matches!(rom.source, Some(ProviderLocator::EdgeEmu(_)))
+                    && members.names.find(&rom.name).is_none()
+                {
+                    crate::edgeemu::homebrew_name(&rom.name)
+                } else {
+                    None
+                };
+                let requested = alternate.as_deref().unwrap_or(&rom.name);
+                let index = members.names.lookup(ArchiveFormat::Zip, requested)?;
                 let entry = &members.entries[index];
                 if !entry.is_file() || entry.encrypted() {
                     return Err(invalid_data(
