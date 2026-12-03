@@ -590,6 +590,7 @@ pub struct ReviewRow<'a> {
     pub source_review: Option<SourceReview>,
     pub evidence: Option<&'a str>,
     pub ambiguity: Option<&'a ItemAmbiguity>,
+    pub has_minerva_candidates: bool,
     pub warning: bool,
 }
 
@@ -619,6 +620,7 @@ impl<'a> ReviewRow<'a> {
             Some(SearchNote::Ambiguous(ambiguity)) => {
                 (None, Some(AMBIGUOUS_REVIEW), Some(ambiguity.as_ref()))
             }
+            Some(SearchNote::Minerva(_)) => (None, Some("MiNERVA candidates await review"), None),
             Some(SearchNote::SavedSourceCheck(Ok(()))) => {
                 (Some("Saved source retained"), None, None)
             }
@@ -650,6 +652,7 @@ impl<'a> ReviewRow<'a> {
                     .or(evidence)
             },
             ambiguity,
+            has_minerva_candidates: matches!(note, Some(SearchNote::Minerva(_))),
             warning: !rom.skipped && intrinsic_review.is_some(),
         }
     }
@@ -674,6 +677,7 @@ impl<'a> ReviewRow<'a> {
             source_review: None,
             evidence: None,
             ambiguity: None,
+            has_minerva_candidates: false,
             warning: true,
         }
     }

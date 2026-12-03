@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::catalog::{DiscoveryCapability, SOURCE_CATALOG, SourceDefinition, SourceId};
+use super::catalog::{ProviderId, SOURCE_CATALOG, SourceDefinition, SourceId};
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::github_releases::GithubReleaseScope;
 use crate::minerva::validate_custom_scope;
@@ -38,10 +38,31 @@ struct SourceSetting {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum SourceScope {
+enum SourceScope {
     InternetArchiveItems(Vec<String>),
     GithubReleases(Vec<GithubReleaseScope>),
     MinervaCustom(String),
+}
+
+pub(crate) enum DiscoveryRoute<'a> {
+    InternetArchive(&'a [String]),
+    GithubReleases(&'a [GithubReleaseScope]),
+    Minerva(SourceId, &'a str),
+}
+
+impl SourceSetting {
+    fn minerva_scope(&self) -> Option<&str> {
+        if !self.enabled {
+            return None;
+        }
+        match (self.id, &self.scope) {
+            (SourceId::MinervaNoIntro, _) => Some("no-intro"),
+            (SourceId::MinervaRedump, _) => Some("redump"),
+            (SourceId::MinervaTosec, _) => Some("tosec"),
+            (SourceId::MinervaCustom, Some(SourceScope::MinervaCustom(scope))) => Some(scope),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -176,6 +197,11 @@ impl SourcePreferences {
     pub(crate) fn for_internet_archive_search(&self, items: Vec<String>) -> io::Result<Self> {
         let mut preferences = self.with_internet_archive_items(items)?;
         preferences.github_releases_mut().clear();
+        for source in &mut preferences.sources {
+            if source.id.definition().provider == ProviderId::Minerva {
+                source.enabled = false;
+            }
+        }
         Ok(preferences)
     }
 
@@ -269,40 +295,31 @@ impl SourcePreferences {
         }
     }
 
-    pub(crate) fn discovery_routes(
-        &self,
-    ) -> impl Iterator<Item = (DiscoveryCapability, &SourceScope)> {
-        self.sources.iter().filter_map(|source| {
-            let definition = source.id.definition();
-            if source.enabled && definition.availability.is_available() {
-                definition.discovery.zip(source.scope.as_ref())
-            } else {
-                None
-            }
-        })
+    pub(crate) fn discovery_routes(&self) -> impl Iterator<Item = DiscoveryRoute<'_>> {
+        self.sources
+            .iter()
+            .filter(|source| source.enabled)
+            .filter_map(|source| match &source.scope {
+                Some(SourceScope::InternetArchiveItems(items)) if !items.is_empty() => {
+                    Some(DiscoveryRoute::InternetArchive(items))
+                }
+                Some(SourceScope::GithubReleases(releases)) if !releases.is_empty() => {
+                    Some(DiscoveryRoute::GithubReleases(releases))
+                }
+                _ => source
+                    .minerva_scope()
+                    .map(|scope| DiscoveryRoute::Minerva(source.id, scope)),
+            })
     }
 
     pub fn has_configured_discovery(&self) -> bool {
-        self.discovery_routes().any(|(_, scope)| match scope {
-            SourceScope::InternetArchiveItems(items) => !items.is_empty(),
-            SourceScope::GithubReleases(releases) => !releases.is_empty(),
-            SourceScope::MinervaCustom(_) => false,
-        })
+        self.discovery_routes().next().is_some()
     }
 
     /// Enabled MiNERVA scopes for selected-row search, in source priority order.
     pub fn minerva_scopes(&self) -> impl Iterator<Item = (&'static SourceDefinition, &str)> {
         self.sources.iter().filter_map(|source| {
-            if !source.enabled {
-                return None;
-            }
-            let scope = match (source.id, &source.scope) {
-                (SourceId::MinervaNoIntro, _) => "no-intro",
-                (SourceId::MinervaRedump, _) => "redump",
-                (SourceId::MinervaTosec, _) => "tosec",
-                (SourceId::MinervaCustom, Some(SourceScope::MinervaCustom(scope))) => scope,
-                _ => return None,
-            };
+            let scope = source.minerva_scope()?;
             Some((source.id.definition(), scope))
         })
     }
@@ -699,8 +716,16 @@ mod tests {
                 (SourceId::MinervaTosec, "tosec"),
             ]
         );
-        assert_eq!(preferences.discovery_routes().count(), 1);
-        assert!(!preferences.has_configured_discovery());
+        assert_eq!(preferences.discovery_routes().count(), 3);
+        assert!(preferences.has_configured_discovery());
+        let archive_only = preferences.for_internet_archive_search(vec!["public-item".into()])?;
+        assert!(matches!(
+            archive_only
+                .discovery_routes()
+                .collect::<Vec<_>>()
+                .as_slice(),
+            [DiscoveryRoute::InternetArchive(_)]
+        ));
         Ok(())
     }
 

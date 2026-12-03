@@ -5,12 +5,12 @@ use std::sync::atomic::AtomicBool;
 
 use super::{BatchEstimate, RowComparison, Session, SourcePreferences, SourceReview};
 use crate::batch::{self, CandidateChoice, CandidateSource};
-use crate::discover_command::{DiscoveryProviders, SearchNote};
+use crate::discover_command::{DiscoveryProviders, MinervaListing, SearchNote};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::minerva;
 use crate::plan::ProviderLocator;
-use crate::sources::SourceId;
+use crate::sources::{SourceDefinition, SourceId};
 use crate::torrent::{self, TorrentFile};
 
 impl Session {
@@ -98,7 +98,7 @@ impl Session {
         Ok(())
     }
 
-    /// Read the enabled MiNERVA scopes in priority order for this ROM row.
+    /// Review existing batch candidates or search enabled MiNERVA scopes in priority order.
     pub fn compare_minerva(
         &mut self,
         row: usize,
@@ -106,6 +106,28 @@ impl Session {
         output: &mut impl Write,
     ) -> io::Result<()> {
         self.compare_minerva_with(row, preferences, output, minerva::search)
+    }
+
+    pub fn has_minerva_batch_candidates(
+        &self,
+        row: usize,
+        preferences: &SourcePreferences,
+    ) -> bool {
+        self.minerva_batch_listing(row, preferences).is_some()
+    }
+
+    fn minerva_batch_listing(
+        &self,
+        row: usize,
+        preferences: &SourcePreferences,
+    ) -> Option<(&MinervaListing, &'static SourceDefinition)> {
+        let SearchNote::Minerva(listing) = self.evidence.get(row)? else {
+            return None;
+        };
+        let (source, _) = preferences
+            .minerva_scopes()
+            .find(|(source, scope)| source.id == listing.source && *scope == listing.scope)?;
+        Some((listing, source))
     }
 
     fn compare_minerva_with(
@@ -117,6 +139,22 @@ impl Session {
     ) -> io::Result<()> {
         self.comparison = None;
         let (rom, set) = self.minerva_names(row)?;
+        if let Some((listing, source)) = self.minerva_batch_listing(row, preferences) {
+            let scope = &listing.scope;
+            writeln!(
+                output,
+                "Reviewing batch results from {} catalog {scope:?}",
+                source.name
+            )?;
+            let candidates = listing
+                .candidates
+                .iter()
+                .cloned()
+                .map(|candidate| CandidateChoice::minerva(source, scope, candidate))
+                .collect();
+            self.comparison = Some(RowComparison { row, candidates });
+            return Ok(());
+        }
         let mut candidates = Vec::new();
         let mut seen = HashSet::new();
         let mut any_reachable = false;
@@ -353,6 +391,89 @@ mod tests {
     use crate::discover_command::unexpected_release;
     use crate::github_releases::GithubReleaseAsset;
     use crate::internet_archive::ListedFile;
+
+    #[test]
+    fn minerva_batch_review_reuses_exact_scope_and_requires_peer_approval() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let dat = root.path().join("minerva.dat");
+        std::fs::write(
+            &dat,
+            r#"<datafile><game name="Sample"><rom name="sample.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/></game></datafile>"#,
+        )?;
+        let mut session = Session::open_dat(&dat)?;
+        let mut preferences = SourcePreferences::default();
+        let cached_scope = "path:TOSEC/Example";
+        let other_scope = "path:TOSEC/Alternate";
+        let hash = "0".repeat(40);
+        let path = "./TOSEC/Example/Sample.zip";
+        session
+            .evidence
+            .push(SearchNote::Minerva(Box::new(MinervaListing {
+                source: SourceId::MinervaCustom,
+                scope: cached_scope.into(),
+                candidates: vec![minerva::Candidate {
+                    path: path.into(),
+                    info_hash: hash.clone(),
+                    file_index: 3,
+                    id: 11,
+                }],
+            })));
+        assert!(preferences.set_enabled(SourceId::MinervaCustom, true));
+        assert!(preferences.set_minerva_custom_scope(Some(other_scope))?);
+        assert!(!session.has_minerva_batch_candidates(0, &preferences));
+        let mut searches = 0;
+        session.compare_minerva_with(0, &preferences, &mut io::sink(), |rom, set, scope| {
+            assert_eq!((rom, set, scope), ("sample.bin", "Sample", other_scope));
+            searches += 1;
+            Ok(minerva::SearchResults {
+                candidates: Vec::new(),
+                truncated: false,
+            })
+        })?;
+        assert_eq!(searches, 1);
+        assert!(session.comparison().unwrap().candidates.is_empty());
+
+        assert!(preferences.set_minerva_custom_scope(Some(cached_scope))?);
+        assert!(session.has_minerva_batch_candidates(0, &preferences));
+        session.compare_minerva_with(0, &preferences, &mut io::sink(), |_, _, _| {
+            panic!("Reviewing batch candidates must not query the catalog")
+        })?;
+        let comparison = session.comparison().unwrap();
+        assert_eq!(comparison.row, 0);
+        assert_eq!(comparison.candidates.len(), 1);
+        let choice = &comparison.candidates[0];
+        assert_eq!(choice.item_id, cached_scope);
+        assert_eq!(choice.file_path, path);
+        assert!(choice.requires_peers());
+        assert!(session.choose_candidate(0, 0).is_err());
+        assert!(
+            session
+                .choose_minerva_candidate_with(0, 0, &preferences, |_, _| {
+                    panic!("Reviewing batch candidates must not grant peer access")
+                })
+                .is_err()
+        );
+        assert!(session.plan.sets()[0].roms[0].source.is_none());
+
+        assert!(preferences.set_enabled(SourceId::BitTorrentMagnet, true));
+        let file = TorrentFile {
+            path: "Example/Sample.zip".into(),
+            info_hash: hash.clone(),
+            index: 3,
+            size: 42,
+        };
+        session.choose_minerva_candidate_with(0, 0, &preferences, |magnet, index| {
+            assert_eq!(magnet, format!("magnet:?xt=urn:btih:{hash}"));
+            assert_eq!(index, file.index);
+            Ok(file.clone())
+        })?;
+        assert_eq!(
+            session.plan.sets()[0].roms[0].source,
+            Some(ProviderLocator::BitTorrent(file))
+        );
+        assert!(!session.can_download());
+        Ok(())
+    }
 
     #[test]
     fn minerva_review_obeys_source_order_and_requires_current_opt_in() -> io::Result<()> {
