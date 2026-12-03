@@ -48,7 +48,7 @@ cargo run --locked -- preview candidates.json
 cargo run --locked -- download candidates.json --workspace collection-download --approve <plan-sha256>
 ```
 
-Choose a new workspace folder. Press Ctrl+C to stop and rerun the same command to resume. The workspace keeps partial transfers in `downloads` and publishes files to `verified` only after their DAT size and digests match. Add `verified` as a directory source in Retro Distro. The results file records the source and outcome for each reviewed row.
+Choose a new workspace folder. Press Ctrl+C to stop and rerun the same command to resume. The workspace keeps partial transfers in `downloads` and publishes files to `verified` after their DAT size and digests match. When Retro Fetcher reports the verified folder, add it as a directory source in Retro Distro. The results file records each reviewed row's one-based set index, source, and outcome. Keep files from other jobs outside the verified folder.
 
 This version handles raw files and ZIP members up to 8 GiB. Selected files need a listed size and MD5. Resuming a partial transfer requires a strong server ETag. Keep the reviewed plan and workspace together between runs.
 

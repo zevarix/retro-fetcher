@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -7,13 +8,14 @@ use crc32fast::Hasher as Crc32;
 use md5::Md5;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
-use zip::read::{Config, ZipFileEntry, ZipReadOptions};
+use zip::read::{Config, OwnedZipFileEntry, ZipReadOptions};
 use zip::result::ZipError;
 use zip::unstable::read::ZipIterable;
 
 use crate::plan::{Hashes, Rom};
 
 const MAX_ZIP_ENTRIES: usize = 50_000;
+const MAX_ZIP_DIRECTORY_BYTES: u64 = 32 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
 
 /// Write a verified raw file or ZIP member to a disposable output.
@@ -26,97 +28,155 @@ pub(crate) fn write_verified(
     output: &mut impl Write,
     stopped: &AtomicBool,
 ) -> io::Result<()> {
-    check_stopped(stopped)?;
-    if let Some(reason) = rom.review_reason() {
-        return Err(invalid_data(reason));
-    }
-    let expected_size = rom
-        .size
-        .ok_or_else(|| invalid_data("The DAT omits the expected file size"))?;
-    if !fs::symlink_metadata(download)?.is_file() {
-        return Err(invalid_data("The downloaded file must be a regular file"));
-    }
-    let mut file = File::open(download)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(invalid_data("The downloaded file must be a regular file"));
+    PreparedDownload::open(download, zip_container, stopped)?.write_verified(rom, output, stopped)
+}
+
+/// Holds one download and its member index across verifications from the same package.
+pub(crate) struct PreparedDownload {
+    file: File,
+    members: Option<ZipMembers>,
+}
+
+impl PreparedDownload {
+    pub(crate) fn open(path: &Path, zip_container: bool, stopped: &AtomicBool) -> io::Result<Self> {
+        check_stopped(stopped)?;
+        if !fs::symlink_metadata(path)?.is_file() {
+            return Err(invalid_data("The downloaded file must be a regular file"));
+        }
+        let mut file = File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(invalid_data("The downloaded file must be a regular file"));
+        }
+        let members = if zip_container {
+            Some(ZipMembers::read(&mut file, stopped)?)
+        } else {
+            None
+        };
+        Ok(Self { file, members })
     }
 
-    if zip_container {
-        let entry = requested_zip_member(&mut file, &rom.name, stopped)?;
-        if !entry.is_file() || entry.encrypted() {
-            return Err(invalid_data(
-                "The requested ZIP member must be a regular, unencrypted file",
-            ));
+    /// The caller publishes this output only if verification succeeds.
+    pub(crate) fn write_verified(
+        &mut self,
+        rom: &Rom,
+        output: &mut impl Write,
+        stopped: &AtomicBool,
+    ) -> io::Result<()> {
+        check_stopped(stopped)?;
+        if let Some(reason) = rom.review_reason() {
+            return Err(invalid_data(reason));
         }
-        check_size(expected_size, entry.size())?;
-        let options = ZipReadOptions::new().enforce_header_consistency(true);
-        let mut member = entry.with_reader(&mut file, options).map_err(zip_failure)?;
-        verify_bytes(&mut member, expected_size, &rom.hashes, output, stopped)
-    } else {
-        check_size(expected_size, metadata.len())?;
-        verify_bytes(&mut file, expected_size, &rom.hashes, output, stopped)
+        let expected_size = rom
+            .size
+            .ok_or_else(|| invalid_data("The DAT omits the expected file size"))?;
+
+        if let Some(members) = &self.members {
+            let entry = members.lookup(&rom.name)?;
+            if !entry.is_file() || entry.encrypted() {
+                return Err(invalid_data(
+                    "The requested ZIP member must be a regular, unencrypted file",
+                ));
+            }
+            check_size(expected_size, entry.size())?;
+            let options = ZipReadOptions::new().enforce_header_consistency(true);
+            let mut member = entry
+                .as_ref()
+                .with_reader(&mut self.file, options)
+                .map_err(zip_failure)?;
+            verify_bytes(&mut member, expected_size, &rom.hashes, output, stopped)
+        } else {
+            check_size(expected_size, self.file.metadata()?.len())?;
+            self.file.rewind()?;
+            verify_bytes(&mut self.file, expected_size, &rom.hashes, output, stopped)
+        }
     }
 }
 
-fn requested_zip_member(
-    file: &mut File,
-    requested: &str,
-    stopped: &AtomicBool,
-) -> io::Result<ZipFileEntry<'static>> {
-    if !is_safe_member_name(requested) {
-        return Err(invalid_data("The DAT names an invalid ZIP member path"));
+#[derive(Default)]
+struct ZipMembers {
+    entries: Vec<OwnedZipFileEntry>,
+    exact_paths: HashMap<String, MemberMatch>,
+    basenames: HashMap<String, MemberMatch>,
+}
+
+enum MemberMatch {
+    Unique(usize),
+    Ambiguous,
+}
+
+impl ZipMembers {
+    fn read(file: &mut File, stopped: &AtomicBool) -> io::Result<Self> {
+        // Stream the central directory and check its size before retaining each record.
+        let mut archive = ZipIterable::try_new(file, Config::default()).map_err(zip_failure)?;
+        if archive.len() > MAX_ZIP_ENTRIES {
+            return Err(invalid_data(format!(
+                "The ZIP package exceeds {MAX_ZIP_ENTRIES} entries"
+            )));
+        }
+        let records = archive.files().map_err(zip_failure)?;
+        let directory_start = records.reader_mut().stream_position()?;
+        let mut members = Self::default();
+        loop {
+            check_stopped(stopped)?;
+            let Some(record) = records.next() else {
+                break;
+            };
+            let entry = record.map_err(zip_failure)?;
+            let record_end = records.reader_mut().stream_position()?;
+            if record_end
+                .checked_sub(directory_start)
+                .is_none_or(|bytes| bytes > MAX_ZIP_DIRECTORY_BYTES)
+            {
+                return Err(invalid_data(format!(
+                    "The ZIP central directory exceeds {} MiB",
+                    MAX_ZIP_DIRECTORY_BYTES / (1024 * 1024)
+                )));
+            }
+
+            let name = entry.name().map_err(zip_failure)?.into_owned();
+            if !is_safe_member_name(&name) {
+                continue;
+            }
+            let index = members.entries.len();
+            if let Some((_, basename)) = name.rsplit_once('/') {
+                record_match(&mut members.basenames, basename.to_owned(), index);
+            }
+            record_match(&mut members.exact_paths, name, index);
+            members.entries.push(entry.into());
+        }
+        Ok(members)
     }
 
-    // The iterator reads central-directory records one at a time.
-    let mut archive = ZipIterable::try_new(file, Config::default()).map_err(zip_failure)?;
-    if archive.len() > MAX_ZIP_ENTRIES {
-        return Err(invalid_data(format!(
-            "The ZIP package exceeds {MAX_ZIP_ENTRIES} entries"
-        )));
-    }
-
-    let allow_basename = !requested.contains('/');
-    let mut exact = None;
-    let mut basename = None;
-    let mut basename_ambiguous = false;
-    for entry in archive.files().map_err(zip_failure)? {
-        check_stopped(stopped)?;
-        let entry = entry.map_err(zip_failure)?;
-        let (is_exact, is_basename) = {
-            let name = entry.name().map_err(zip_failure)?;
-            (
-                name == requested,
-                allow_basename
-                    && name.rsplit('/').next() == Some(requested)
-                    && is_safe_member_name(&name),
-            )
-        };
-        if is_exact {
-            if exact.replace(entry).is_some() {
+    fn lookup(&self, requested: &str) -> io::Result<&OwnedZipFileEntry> {
+        if !is_safe_member_name(requested) {
+            return Err(invalid_data("The DAT names an invalid ZIP member path"));
+        }
+        match self.exact_paths.get(requested) {
+            Some(MemberMatch::Unique(index)) => return Ok(&self.entries[*index]),
+            Some(MemberMatch::Ambiguous) => {
                 return Err(invalid_data(format!(
                     "The ZIP package contains duplicate entries named {requested:?}"
                 )));
             }
-        } else if is_basename {
-            basename_ambiguous |= basename.replace(entry).is_some();
+            None => {}
+        }
+        match self.basenames.get(requested) {
+            Some(MemberMatch::Unique(index)) => Ok(&self.entries[*index]),
+            Some(MemberMatch::Ambiguous) => Err(invalid_data(format!(
+                "More than one ZIP member has the filename {requested:?}"
+            ))),
+            None => Err(invalid_data(format!(
+                "The ZIP package is missing the requested member {requested:?}"
+            ))),
         }
     }
-    check_stopped(stopped)?;
+}
 
-    if let Some(entry) = exact {
-        return Ok(entry);
-    }
-    if basename_ambiguous {
-        return Err(invalid_data(format!(
-            "More than one ZIP member has the filename {requested:?}"
-        )));
-    }
-    basename.ok_or_else(|| {
-        invalid_data(format!(
-            "The ZIP package is missing the requested member {requested:?}"
-        ))
-    })
+fn record_match(matches: &mut HashMap<String, MemberMatch>, name: String, index: usize) {
+    matches
+        .entry(name)
+        .and_modify(|candidate| *candidate = MemberMatch::Ambiguous)
+        .or_insert(MemberMatch::Unique(index));
 }
 
 fn is_safe_member_name(name: &str) -> bool {
@@ -289,17 +349,30 @@ mod tests {
     }
 
     #[test]
-    fn writes_only_the_exact_or_unique_nested_member() -> io::Result<()> {
+    fn reuses_one_zip_for_exact_and_nested_members() -> io::Result<()> {
+        let second_bytes = b"another ROM";
         let file = zip_file(&[
             ("first/requested.rom", ROM_BYTES),
+            ("second/another.rom", second_bytes),
             ("extra.txt", b"must not be copied"),
             ("../requested.rom", b"unsafe path"),
         ])?;
         let stopped = AtomicBool::new(false);
-        for name in ["first/requested.rom", "requested.rom"] {
+        let mut package = PreparedDownload::open(file.path(), true, &stopped)?;
+        let mut second = test_rom("another.rom");
+        second.size = Some(second_bytes.len() as u64);
+        second.hashes = Hashes {
+            sha256: Some(hex::encode(Sha256::digest(second_bytes))),
+            ..Hashes::default()
+        };
+        for (rom, expected) in [
+            (test_rom("first/requested.rom"), ROM_BYTES),
+            (second, second_bytes.as_slice()),
+            (test_rom("requested.rom"), ROM_BYTES),
+        ] {
             let mut output = Vec::new();
-            write_verified(file.path(), true, &test_rom(name), &mut output, &stopped)?;
-            assert_eq!(output, ROM_BYTES);
+            package.write_verified(&rom, &mut output, &stopped)?;
+            assert_eq!(output, expected);
         }
         Ok(())
     }

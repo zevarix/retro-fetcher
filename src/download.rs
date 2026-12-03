@@ -8,10 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 
+use crate::directory::{DirectoryAnchor, is_link};
 use crate::plan::{Plan, ProviderLocator, Rom};
-use crate::{safe_diagnostic, transfer, verification};
+use crate::verification::{self, PreparedDownload};
+use crate::{safe_diagnostic, transfer};
 
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_HANDOFF_ENTRIES: usize = 1_000_000;
 
 pub(crate) fn run(
     plan: &Plan,
@@ -27,29 +30,40 @@ pub(crate) fn run(
         .tempfile_in(folder)?;
     let mut outcomes = BufWriter::new(report.as_file_mut());
     let mut counts = RunCounts::default();
+    let mut qualified_paths = HashSet::new();
+    let mut active = None;
 
     'sets: for (index, set) in plan.sets().iter().enumerate() {
-        let directory = workspace.verified.join(set_directory(index, &set.name));
+        writeln!(output, "Set {:?}", set.name)?;
+        let directory = PathBuf::from(set_directory(index, &set.name));
         let mut filenames = HashSet::new();
         for rom in &set.roms {
             if stopped.load(Ordering::Relaxed) {
                 break 'sets;
             }
-            writeln!(output, "Set {:?}, ROM {:?}", set.name, rom.name)?;
+            writeln!(output, "  ROM {:?}", rom.name)?;
+            let relative = portable_relative_path(&rom.name).map(|file| directory.join(file));
             let (outcome, detail) = match rom.review_reason() {
                 Some(reason) => (Outcome::NeedsReview, Some(reason.into())),
                 None => match &rom.source {
-                    Some(_) if !portable_filename(&rom.name) => (
+                    Some(_) if relative.is_none() => (
                         Outcome::NeedsReview,
-                        Some("The ROM name cannot be used as a portable output filename".into()),
+                        Some("The ROM name cannot be used as a portable output path".into()),
                     ),
                     Some(_) if !filenames.insert(rom.name.to_lowercase()) => (
                         Outcome::NeedsReview,
                         Some("Another row uses this output filename in the same set".into()),
                     ),
                     Some(source) => {
-                        match stage_rom(rom, source, &directory, &workspace, stopped, output) {
-                            Ok(outcome) => (outcome, None),
+                        let path = relative.as_deref().ok_or_else(|| {
+                            io::Error::other("The ROM has no portable output path")
+                        })?;
+                        match stage_rom(rom, source, path, &workspace, &mut active, stopped, output)
+                        {
+                            Ok(outcome) => {
+                                qualified_paths.insert(path.to_owned());
+                                (outcome, None)
+                            }
                             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                                 (Outcome::Stopped, Some(error.to_string()))
                             }
@@ -71,7 +85,7 @@ pub(crate) fn run(
             serde_json::to_writer(
                 &mut outcomes,
                 &RowResult {
-                    set: &set.name,
+                    set_index: index + 1,
                     rom: &rom.name,
                     source: rom.source.as_ref(),
                     outcome: &outcome,
@@ -98,8 +112,12 @@ pub(crate) fn run(
     outcomes.flush()?;
     drop(outcomes);
     report.as_file().sync_all()?;
+    workspace.root.verify_current()?;
     let (_, report_path) = report.keep().map_err(|error| error.error)?;
-    writeln!(output, "Verified files in {:?}", workspace.verified)?;
+    let handoff = check_handoff(&workspace.verified, &qualified_paths);
+    if handoff.is_ok() && !qualified_paths.is_empty() {
+        writeln!(output, "Verified files in {:?}", workspace.verified.path())?;
+    }
     writeln!(output, "Results in {report_path:?}")?;
     writeln!(
         output,
@@ -112,6 +130,7 @@ pub(crate) fn run(
             "Stopped. Run the same command to resume the reviewed plan.",
         ));
     }
+    handoff?;
     if counts.failed != 0 {
         return Err(io::Error::other(
             "Some files could not be verified. Check the results before retrying.",
@@ -120,11 +139,12 @@ pub(crate) fn run(
     Ok(())
 }
 
-fn stage_rom(
+fn stage_rom<'a>(
     rom: &Rom,
-    source: &ProviderLocator,
-    directory: &Path,
+    source: &'a ProviderLocator,
+    relative: &Path,
     workspace: &Workspace,
+    active: &mut Option<ActiveTransfer<'a>>,
     stopped: &AtomicBool,
     output: &mut impl Write,
 ) -> io::Result<Outcome> {
@@ -140,8 +160,8 @@ fn stage_rom(
             "A download or verified member may be up to 8 GiB",
         ));
     }
-    let destination = directory.join(&rom.name);
-    ensure_directory(directory)?;
+    let destination = workspace.verified.path().join(relative);
+    let parents = workspace.prepare_parent(relative)?;
     if let Some(existing) = metadata_if_present(&destination)? {
         require_regular(&existing, &destination)?;
         verification::write_verified(&destination, false, rom, &mut io::sink(), stopped).map_err(
@@ -155,30 +175,41 @@ fn stage_rom(
         return Ok(Outcome::AlreadyVerified);
     }
 
-    let mut last_report = None;
-    let download = transfer::fetch(source, &workspace.cache, stopped, &mut |written, total| {
-        if written == total
-            || (last_report == Some(0) && written > 0)
-            || last_report.is_none_or(|last| written.saturating_sub(last) >= 1024 * 1024)
-        {
-            writeln!(
-                output,
-                "  Downloading {file_path:?} — {written}/{total} bytes"
-            )?;
-            output.flush()?;
-            last_report = Some(written);
-        }
-        Ok(())
-    })?;
     let zip_container = has_zip_extension(file_path) && !has_zip_extension(&rom.name);
-    let mut temporary = tempfile::NamedTempFile::new_in(&workspace.cache)?;
-    verification::write_verified(
-        &download,
-        zip_container,
-        rom,
-        temporary.as_file_mut(),
-        stopped,
-    )?;
+    if active
+        .as_ref()
+        .is_none_or(|active| active.source != source || active.zip != zip_container)
+    {
+        *active = None;
+        let mut last_report = None;
+        let download =
+            transfer::fetch(source, &workspace.cache, stopped, &mut |written, total| {
+                if written == total
+                    || (last_report == Some(0) && written > 0)
+                    || last_report.is_none_or(|last| written.saturating_sub(last) >= 1024 * 1024)
+                {
+                    writeln!(
+                        output,
+                        "    Downloading {file_path:?} — {written}/{total} bytes"
+                    )?;
+                    output.flush()?;
+                    last_report = Some(written);
+                }
+                Ok(())
+            })?;
+        *active = Some(ActiveTransfer {
+            source,
+            zip: zip_container,
+            package: PreparedDownload::open(&download, zip_container, stopped)?,
+        });
+    }
+    let package = &mut active
+        .as_mut()
+        .ok_or_else(|| io::Error::other("No prepared download"))?
+        .package;
+    workspace.cache.verify_current()?;
+    let mut temporary = tempfile::NamedTempFile::new_in(workspace.cache.path())?;
+    package.write_verified(rom, temporary.as_file_mut(), stopped)?;
     temporary.as_file().sync_all()?;
     if stopped.load(Ordering::Relaxed) {
         return Err(io::Error::new(
@@ -186,10 +217,22 @@ fn stage_rom(
             "Stopped before publishing",
         ));
     }
+    workspace.root.verify_current()?;
+    workspace.cache.verify_current()?;
+    workspace.verified.verify_current()?;
+    for parent in parents {
+        parent.verify_current()?;
+    }
     temporary
         .persist_noclobber(&destination)
         .map_err(|error| error.error)?;
     Ok(Outcome::Verified)
+}
+
+struct ActiveTransfer<'a> {
+    source: &'a ProviderLocator,
+    zip: bool,
+    package: PreparedDownload,
 }
 
 #[derive(Default)]
@@ -226,7 +269,7 @@ impl Outcome {
 
 #[derive(Serialize)]
 struct RowResult<'a> {
-    set: &'a str,
+    set_index: usize,
     rom: &'a str,
     source: Option<&'a ProviderLocator>,
     outcome: &'a Outcome,
@@ -234,8 +277,9 @@ struct RowResult<'a> {
 }
 
 struct Workspace {
-    cache: PathBuf,
-    verified: PathBuf,
+    root: DirectoryAnchor,
+    cache: DirectoryAnchor,
+    verified: DirectoryAnchor,
     _lock: File,
 }
 
@@ -246,7 +290,7 @@ impl Workspace {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
             Err(error) => return Err(error),
         };
-        require_directory(&fs::symlink_metadata(folder)?, folder)?;
+        let root = DirectoryAnchor::open(folder)?;
         let marker = folder.join("reviewed-plan.sha256");
         if !new {
             let existing = fs::symlink_metadata(&marker).map_err(|error| {
@@ -268,6 +312,7 @@ impl Workspace {
         }
 
         let lock_path = folder.join("run.lock");
+        root.verify_current()?;
         if let Some(existing) = metadata_if_present(&lock_path)? {
             require_regular(&existing, &lock_path)?;
         }
@@ -283,33 +328,91 @@ impl Workspace {
             ))
         })?;
         if new {
+            root.verify_current()?;
             let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
             temporary.write_all(fingerprint.as_bytes())?;
             temporary.as_file().sync_all()?;
+            root.verify_current()?;
             temporary
                 .persist_noclobber(&marker)
                 .map_err(|error| error.error)?;
         }
         let cache = folder.join("downloads");
         let verified = folder.join("verified");
-        ensure_directory(&cache)?;
-        ensure_directory(&verified)?;
+        root.verify_current()?;
+        let cache = ensure_directory(&cache)?;
+        root.verify_current()?;
+        let verified = ensure_directory(&verified)?;
         Ok(Self {
+            root,
             cache,
             verified,
             _lock: lock,
         })
     }
+
+    fn prepare_parent(&self, relative: &Path) -> io::Result<Vec<DirectoryAnchor>> {
+        self.root.verify_current()?;
+        self.verified.verify_current()?;
+        let mut path = self.verified.path().to_owned();
+        let mut parents = Vec::<DirectoryAnchor>::new();
+        if let Some(parent) = relative.parent() {
+            for component in parent {
+                if let Some(previous) = parents.last() {
+                    previous.verify_current()?;
+                }
+                path.push(component);
+                parents.push(ensure_directory(&path)?);
+            }
+        }
+        Ok(parents)
+    }
 }
 
-fn ensure_directory(path: &Path) -> io::Result<()> {
+fn ensure_directory(path: &Path) -> io::Result<DirectoryAnchor> {
     match fs::create_dir(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            require_directory(&fs::symlink_metadata(path)?, path)
-        }
-        Err(error) => Err(error),
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
     }
+    DirectoryAnchor::open(path)
+}
+
+fn check_handoff(verified: &DirectoryAnchor, qualified: &HashSet<PathBuf>) -> io::Result<()> {
+    verified.verify_current()?;
+    let mut directories = vec![PathBuf::new()];
+    let mut encountered = 0;
+    let mut entries_left = MAX_HANDOFF_ENTRIES;
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(verified.path().join(&directory))? {
+            entries_left = entries_left.checked_sub(1).ok_or_else(|| {
+                io::Error::other("The verified folder has too many entries to qualify")
+            })?;
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            let relative = directory.join(entry.file_name());
+            if is_link(&metadata) {
+                return Err(io::Error::other(
+                    "The verified folder contains a link. Check it before import.",
+                ));
+            }
+            if metadata.is_dir() && relative.components().count() <= 17 {
+                directories.push(relative);
+            } else if metadata.is_file() && qualified.contains(&relative) {
+                encountered += 1;
+            } else {
+                return Err(io::Error::other(format!(
+                    "The verified folder has an unqualified entry at {relative:?}. Check existing files before import."
+                )));
+            }
+        }
+    }
+    if encountered != qualified.len() {
+        return Err(io::Error::other(
+            "A verified file is missing. Check the workspace before import.",
+        ));
+    }
+    verified.verify_current()
 }
 
 fn metadata_if_present(path: &Path) -> io::Result<Option<fs::Metadata>> {
@@ -320,15 +423,6 @@ fn metadata_if_present(path: &Path) -> io::Result<Option<fs::Metadata>> {
     }
 }
 
-fn require_directory(metadata: &fs::Metadata, path: &Path) -> io::Result<()> {
-    if !metadata.is_dir() || is_link(metadata) {
-        return Err(io::Error::other(format!(
-            "Choose a real directory at {path:?}"
-        )));
-    }
-    Ok(())
-}
-
 fn require_regular(metadata: &fs::Metadata, path: &Path) -> io::Result<()> {
     if !metadata.is_file() || is_link(metadata) {
         return Err(io::Error::other(format!(
@@ -336,18 +430,6 @@ fn require_regular(metadata: &fs::Metadata, path: &Path) -> io::Result<()> {
         )));
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn is_link(metadata: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-fn is_link(metadata: &fs::Metadata) -> bool {
-    metadata.is_symlink()
 }
 
 fn set_directory(index: usize, set_name: &str) -> String {
@@ -365,7 +447,15 @@ fn set_directory(index: usize, set_name: &str) -> String {
     format!("{:06}-{}", index + 1, label.trim_end())
 }
 
-fn portable_filename(name: &str) -> bool {
+fn portable_relative_path(name: &str) -> Option<PathBuf> {
+    let parts = name.split('/');
+    if name.len() > 1024 || parts.clone().count() > 16 || !parts.clone().all(portable_component) {
+        return None;
+    }
+    Some(parts.collect())
+}
+
+fn portable_component(name: &str) -> bool {
     if name.is_empty()
         || name.len() > 240
         || name.ends_with([' ', '.'])

@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use ureq::http::{HeaderMap, Response, Uri};
 
+use crate::directory::DirectoryAnchor;
 use crate::plan::{
     ProviderLocator, validate_internet_archive_file_path, validate_internet_archive_item_id,
 };
@@ -23,27 +24,30 @@ const BUFFER_BYTES: usize = 32 * 1024;
 
 pub(crate) fn fetch(
     source: &ProviderLocator,
-    cache: &Path,
+    cache: &DirectoryAnchor,
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
 ) -> io::Result<PathBuf> {
     let identity = TransferIdentity::from_source(source)?;
-    require_cache_directory(cache)?;
+    cache.verify_current()?;
     check_stopped(stopped)?;
-    let paths = CachePaths::new(cache, &identity.key);
+    let paths = CachePaths::new(cache.path(), &identity.key);
     if let Some(length) = existing_file_length(&paths.complete)? {
         if length != identity.size {
-            return Err(invalid_data("Cached transfer size disagrees with the plan"));
+            return Err(restart_required(
+                "Cached transfer size disagrees with the plan",
+            ));
         }
         verify_file(&mut File::open(&paths.complete)?, &identity, stopped)?;
         progress(identity.size, identity.size)?;
+        cache.verify_current()?;
         return Ok(paths.complete);
     }
 
     let prior_length = existing_file_length(&paths.partial)?;
     let resume = read_resume(&paths.state, &identity.key)?;
     if prior_length.is_some_and(|length| length > identity.size) {
-        return Err(invalid_data(
+        return Err(restart_required(
             "Partial transfer is larger than the listed file",
         ));
     }
@@ -57,8 +61,11 @@ pub(crate) fn fetch(
     let mut pending_download = if prior_length == Some(identity.size) {
         None
     } else {
+        // A marker can survive alone if the first checkpoint could not be published.
+        // Require its original ETag before pairing it with any bytes from a full request.
         let etag = resume.as_ref().map(|state| state.etag.as_str());
-        let download = request_file(&identity.uri, offset, etag, stopped)?;
+        let (download, resource_uri) = request_file(&identity.uri, offset, etag, stopped)?;
+        let resource_sha256 = checked_resume_resource(&resource_uri, resume.as_ref())?;
         let response_etag = validate_response(
             download.status().as_u16(),
             download.headers(),
@@ -66,12 +73,17 @@ pub(crate) fn fetch(
             offset,
             etag,
         )?;
-        Some((download, response_etag))
+        let state = response_etag.map(|etag| ResumeState {
+            key: identity.key.clone(),
+            etag,
+            resource_sha256,
+        });
+        Some((download, state))
     };
 
     // A fresh file keeps the previous checkpoint intact during a failed continuation.
-    require_cache_directory(cache)?;
-    let mut payload = Payload::new(NamedTempFile::new_in(cache)?);
+    cache.verify_current()?;
+    let mut payload = Payload::new(NamedTempFile::new_in(cache.path())?);
     if prior_length.is_some() {
         payload.read_from(File::open(&paths.partial)?, offset, stopped, |_| Ok(()))?;
     }
@@ -89,25 +101,31 @@ pub(crate) fn fetch(
     if let Err(error) = result {
         if error.kind() != io::ErrorKind::InvalidData
             && payload.bytes > offset
-            && let Some((_, Some(etag))) = pending_download
+            && let Some((_, Some(state))) = pending_download
         {
-            require_cache_directory(cache)?;
-            let state = ResumeState {
-                key: identity.key,
-                etag,
-            };
             save_checkpoint(
                 payload,
                 &paths,
                 &state,
                 resume.is_some(),
                 prior_length.is_some(),
+                cache,
             )?;
+        }
+        if prior_length == Some(identity.size)
+            && matches!(
+                error.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+            )
+        {
+            return Err(restart_required(format!(
+                "Full-size checkpoint could not be verified. {error}"
+            )));
         }
         return Err(error);
     }
 
-    require_cache_directory(cache)?;
+    cache.verify_current()?;
     payload
         .output
         .persist_noclobber(&paths.complete)
@@ -115,11 +133,14 @@ pub(crate) fn fetch(
 
     // The verified file is authoritative even if a separate checkpoint cleanup fails.
     if prior_length.is_some() {
+        cache.verify_current()?;
         let _ = fs::remove_file(&paths.partial);
     }
     if resume.is_some() {
+        cache.verify_current()?;
         let _ = fs::remove_file(&paths.state);
     }
+    cache.verify_current()?;
     Ok(paths.complete)
 }
 
@@ -186,6 +207,7 @@ impl CachePaths {
 struct ResumeState {
     key: String,
     etag: String,
+    resource_sha256: String,
 }
 
 fn read_resume(path: &Path, key: &str) -> io::Result<Option<ResumeState>> {
@@ -204,7 +226,14 @@ fn read_resume(path: &Path, key: &str) -> io::Result<Option<ResumeState>> {
     }
     let state: ResumeState = serde_json::from_slice(&bytes)
         .map_err(|error| invalid_data(format!("Could not read transfer resume state. {error}")))?;
-    if state.key != key || !is_strong_etag(&state.etag) {
+    if state.key != key
+        || !is_strong_etag(&state.etag)
+        || state.resource_sha256.len() != 64
+        || !state
+            .resource_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
         return Err(invalid_data(
             "Transfer resume state disagrees with the plan",
         ));
@@ -218,23 +247,23 @@ fn save_checkpoint(
     state: &ResumeState,
     state_exists: bool,
     partial_exists: bool,
+    cache: &DirectoryAnchor,
 ) -> io::Result<()> {
     let file = payload.output;
     // A failed write may have left part of a chunk beyond the acknowledged count.
     file.as_file().set_len(payload.bytes)?;
     file.as_file().sync_all()?;
     if !state_exists {
-        let directory = paths
-            .state
-            .parent()
-            .ok_or_else(|| invalid_data("Missing transfer cache directory"))?;
-        let mut marker = NamedTempFile::new_in(directory)?;
+        cache.verify_current()?;
+        let mut marker = NamedTempFile::new_in(cache.path())?;
         serde_json::to_writer(&mut marker, state).map_err(io::Error::other)?;
         marker.as_file().sync_all()?;
+        cache.verify_current()?;
         marker
             .persist_noclobber(&paths.state)
             .map_err(|error| error.error)?;
     }
+    cache.verify_current()?;
     if partial_exists {
         // The exclusive run lock protects this known checkpoint, and rename never writes through links.
         file.persist(&paths.partial).map_err(|error| error.error)?;
@@ -319,7 +348,7 @@ fn request_file(
     offset: u64,
     etag: Option<&str>,
     stopped: &AtomicBool,
-) -> io::Result<Response<ureq::Body>> {
+) -> io::Result<(Response<ureq::Body>, Uri)> {
     let config = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(0)
@@ -345,7 +374,7 @@ fn request_file(
             io::Error::other(format!("Internet Archive transfer request failed. {error}"))
         })?;
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-            return Ok(response);
+            return Ok((response, uri));
         }
         if redirects == MAX_REDIRECTS {
             break;
@@ -357,6 +386,17 @@ fn request_file(
     Err(invalid_data(
         "Internet Archive transfer exceeded the redirect limit",
     ))
+}
+
+fn checked_resume_resource(uri: &Uri, resume: Option<&ResumeState>) -> io::Result<String> {
+    // ETags are scoped to a resource. Keep the exact URI identity without storing its query.
+    let resource = hex::encode(Sha256::digest(uri.to_string()));
+    if resume.is_some_and(|state| state.resource_sha256 != resource) {
+        return Err(restart_required(
+            "Internet Archive redirected to a different transfer resource",
+        ));
+    }
+    Ok(resource)
 }
 
 fn validate_response(
@@ -378,8 +418,8 @@ fn validate_response(
         )));
     }
     if offset != 0 && status != 206 {
-        return Err(invalid_data(format!(
-            "Internet Archive returned HTTP {status} for a resume. The partial file was preserved"
+        return Err(restart_required(format!(
+            "Internet Archive returned HTTP {status} for a resume"
         )));
     }
     if one_header(headers, "content-encoding")?
@@ -393,7 +433,7 @@ fn validate_response(
     if offset != 0 {
         let expected = format!("bytes {offset}-{}/{size}", size - 1);
         if range != Some(expected.as_str()) {
-            return Err(invalid_data(
+            return Err(restart_required(
                 "Internet Archive content range disagrees with the requested continuation",
             ));
         }
@@ -411,9 +451,7 @@ fn validate_response(
     }
     let etag = one_header(headers, "etag")?.filter(|etag| is_strong_etag(etag));
     if prior_etag.is_some() && etag != prior_etag {
-        return Err(invalid_data(
-            "Internet Archive ETag changed. The partial file was preserved",
-        ));
+        return Err(restart_required("Internet Archive ETag changed"));
     }
     Ok(etag.map(str::to_owned))
 }
@@ -510,14 +548,6 @@ fn existing_file_length(path: &Path) -> io::Result<Option<u64>> {
     }
 }
 
-fn require_cache_directory(path: &Path) -> io::Result<()> {
-    let directory = fs::symlink_metadata(path)?;
-    if !directory.is_dir() || is_redirected(&directory) {
-        return Err(invalid_data("Choose a regular transfer cache directory"));
-    }
-    Ok(())
-}
-
 #[cfg(windows)]
 fn is_redirected(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -545,6 +575,12 @@ fn invalid_data(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+fn restart_required(reason: impl std::fmt::Display) -> io::Error {
+    invalid_data(format!(
+        "{reason}. Review the source and use a new workspace to restart the download."
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,25 +595,36 @@ mod tests {
             file_md5: Some("12fcfbb9329fc1f1ba4d709bf304762a".into()),
         };
         let cache = tempfile::tempdir()?;
+        let cache_directory = DirectoryAnchor::open(cache.path())?;
         let stopped = AtomicBool::new(false);
         let mut checkpoint = 0;
-        let error = fetch(&source, cache.path(), &stopped, &mut |written, total| {
-            if (1..total).contains(&written) {
-                checkpoint = written;
-                stopped.store(true, Ordering::Relaxed);
-            }
-            Ok(())
-        })
+        let error = fetch(
+            &source,
+            &cache_directory,
+            &stopped,
+            &mut |written, total| {
+                if (1..total).contains(&written) {
+                    checkpoint = written;
+                    stopped.store(true, Ordering::Relaxed);
+                }
+                Ok(())
+            },
+        )
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert!(checkpoint > 0 && checkpoint < 210_975);
 
         stopped.store(false, Ordering::Relaxed);
         let mut resumed_at = None;
-        let completed = fetch(&source, cache.path(), &stopped, &mut |written, _total| {
-            resumed_at.get_or_insert(written);
-            Ok(())
-        })?;
+        let completed = fetch(
+            &source,
+            &cache_directory,
+            &stopped,
+            &mut |written, _total| {
+                resumed_at.get_or_insert(written);
+                Ok(())
+            },
+        )?;
         assert_eq!(resumed_at, Some(checkpoint));
         assert_eq!(
             hex::encode(Sha256::digest(fs::read(completed)?)),
@@ -622,6 +669,67 @@ mod tests {
         assert!(validate_response(206, &headers, 10, 4, Some("\"older\"")).is_err());
         headers.insert("etag", "W/\"revision\"".parse().unwrap());
         assert!(validate_response(206, &headers, 10, 4, Some("\"revision\"")).is_err());
+    }
+
+    #[test]
+    fn a_full_response_must_match_the_etag_from_an_orphan_resume_marker() {
+        let mut headers = HeaderMap::new();
+        headers.insert("content-length", "10".parse().unwrap());
+        headers.insert("etag", "\"current\"".parse().unwrap());
+        let error = validate_response(200, &headers, 10, 0, Some("\"orphaned\"")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("ETag changed"));
+        assert!(error.to_string().contains("use a new workspace"));
+    }
+
+    #[test]
+    fn a_resume_etag_is_scoped_to_the_exact_final_uri() -> io::Result<()> {
+        let original = checked_uri("https://one.archive.org/items/example/file?download=1")?;
+        let moved = checked_uri("https://two.archive.org/items/example/file?download=1")?;
+        let state = ResumeState {
+            key: "example".into(),
+            etag: "\"revision\"".into(),
+            resource_sha256: checked_resume_resource(&original, None)?,
+        };
+        assert_eq!(
+            checked_resume_resource(&original, Some(&state))?,
+            state.resource_sha256
+        );
+        let error = checked_resume_resource(&moved, Some(&state)).unwrap_err();
+        assert!(error.to_string().contains("use a new workspace"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_corrupt_full_size_checkpoint_stays_unpublished() -> io::Result<()> {
+        let source = ProviderLocator::InternetArchive {
+            item_id: "example".into(),
+            file_path: "file".into(),
+            file_size: Some(3),
+            file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+        };
+        let cache = tempfile::tempdir()?;
+        let directory = DirectoryAnchor::open(cache.path())?;
+        let identity = TransferIdentity::from_source(&source)?;
+        let paths = CachePaths::new(directory.path(), &identity.key);
+        fs::write(&paths.partial, b"bad")?;
+        let state = ResumeState {
+            key: identity.key,
+            etag: "\"revision\"".into(),
+            resource_sha256: checked_resume_resource(&identity.uri, None)?,
+        };
+        let marker = serde_json::to_vec(&state).map_err(io::Error::other)?;
+        fs::write(&paths.state, &marker)?;
+
+        let error = fetch(&source, &directory, &AtomicBool::new(false), &mut |_, _| {
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("use a new workspace"));
+        assert_eq!(fs::read(paths.partial)?, b"bad");
+        assert_eq!(fs::read(paths.state)?, marker);
+        assert!(!paths.complete.exists());
+        Ok(())
     }
 
     #[test]

@@ -1,4 +1,5 @@
 mod dat;
+mod directory;
 mod discover_command;
 mod discovery;
 mod download;
