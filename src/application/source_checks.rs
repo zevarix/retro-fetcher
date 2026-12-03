@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
 use crate::discover_command::{DiscoveryProviders, MAX_LISTED_FILES};
+use crate::edgeemu::{EdgeEmu, EdgeEmuAsset};
 use crate::github_releases::{GithubReleaseAsset, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::plan::{Plan, ProviderLocator, Rom};
@@ -35,6 +36,7 @@ enum CheckedScope<'a> {
     InternetArchive(&'a str),
     Github(&'a GithubReleaseScope),
     BitTorrent(&'a TorrentFile),
+    EdgeEmu(&'a EdgeEmuAsset),
 }
 
 impl<'a> From<&'a ProviderLocator> for CheckedScope<'a> {
@@ -43,6 +45,7 @@ impl<'a> From<&'a ProviderLocator> for CheckedScope<'a> {
             ProviderLocator::InternetArchive { item_id, .. } => Self::InternetArchive(item_id),
             ProviderLocator::GithubRelease(asset) => Self::Github(&asset.scope),
             ProviderLocator::BitTorrent(file) => Self::BitTorrent(file),
+            ProviderLocator::EdgeEmu(asset) => Self::EdgeEmu(asset),
         }
     }
 }
@@ -55,6 +58,7 @@ enum ScopeCheck {
         names: HashSet<String>,
     },
     BitTorrent,
+    EdgeEmu(EdgeEmuAsset),
     NeedsReview(SourceReview),
 }
 
@@ -68,6 +72,13 @@ impl ScopeCheck {
         match (self, source) {
             (Self::NeedsReview(issue), _) => Err(*issue),
             (Self::BitTorrent, ProviderLocator::BitTorrent(_)) => Ok(()),
+            (Self::EdgeEmu(current), ProviderLocator::EdgeEmu(saved)) => {
+                if current == saved {
+                    Ok(())
+                } else {
+                    Err(SourceReview::Changed)
+                }
+            }
             (Self::InternetArchive(files), ProviderLocator::InternetArchive { file_path, .. }) => {
                 match files.get(file_path) {
                     Some(file) if source.matches_listing(file.size, file.md5.as_deref()) => Ok(()),
@@ -193,6 +204,8 @@ impl CheckedSources {
         let mut batch = HashMap::new();
         let mut files_left = MAX_LISTED_FILES;
         let mut github_rate_limited = false;
+        let mut edge_emu_rate_limited = false;
+        let edge_emu = EdgeEmu::new();
         for (index, _, source) in saved_locators(plan, saved_sources) {
             if checked.review(index).is_some()
                 || local_review(source.source_id(), preferences).is_some()
@@ -262,6 +275,12 @@ impl CheckedSources {
                     )?;
                     Ok((0, ScopeCheck::BitTorrent))
                 }
+                CheckedScope::EdgeEmu(_) if edge_emu_rate_limited => {
+                    Ok((0, ScopeCheck::NeedsReview(SourceReview::CouldNotCheck)))
+                }
+                CheckedScope::EdgeEmu(saved) => edge_emu
+                    .inspect(&saved.candidate)
+                    .map(|current| (1, ScopeCheck::EdgeEmu(current))),
             };
             let check = match listing {
                 Ok((count, listing)) => {
@@ -278,6 +297,11 @@ impl CheckedSources {
                         && error.kind() == io::ErrorKind::WouldBlock
                     {
                         github_rate_limited = true;
+                    }
+                    if matches!(scope, CheckedScope::EdgeEmu(_))
+                        && error.kind() == io::ErrorKind::WouldBlock
+                    {
+                        edge_emu_rate_limited = true;
                     }
                     ScopeCheck::NeedsReview(SourceReview::from_listing_error(error.kind()))
                 }

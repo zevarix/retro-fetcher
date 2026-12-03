@@ -73,6 +73,7 @@ pub enum TransferCapability {
     InternetArchiveFile,
     GithubReleaseAsset,
     BitTorrentFile,
+    EdgeEmuZip,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -294,13 +295,15 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         "Former HTTP collection spanning many systems",
         Retired("Myrient ended its HTTP download service on 2026-03-31."),
     ),
-    catalog_entry(
-        SourceId::EdgeEmu,
-        ProviderId::EdgeEmu,
-        "EdgeEmu",
-        "Arcade, computers, consoles, and handhelds",
-        Deferred("Two public ZIPs passed standalone checks. The in-app adapter is pending."),
-    ),
+    SourceDefinition {
+        id: SourceId::EdgeEmu,
+        provider: ProviderId::EdgeEmu,
+        name: "EdgeEmu",
+        coverage: "Public ZIP matches for an explicitly reviewed DAT row",
+        availability: SourceAvailability::Available,
+        discovery: None,
+        transfer: Some(TransferCapability::EdgeEmuZip),
+    },
     catalog_entry(
         SourceId::OneFichier,
         ProviderId::OneFichier,

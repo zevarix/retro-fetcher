@@ -21,6 +21,7 @@ pub use crate::download::{
     PartialRestartReview, RecoveryFailure, RowOutcome, VerifiedHandoff, WorkspaceRow,
     WorkspaceStatus,
 };
+use crate::edgeemu::{EdgeEmu, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::minerva;
@@ -106,11 +107,55 @@ impl Session {
         row: usize,
         scope: &str,
     ) -> io::Result<minerva::SearchResults> {
-        let (rom, set) = self.minerva_names(row)?;
+        let (rom, set) = self.reviewable_dat_names(row)?;
         minerva::search(rom, set, scope)
     }
 
-    fn minerva_names(&self, row: usize) -> io::Result<(&str, &str)> {
+    pub(crate) fn search_edge_emu(
+        &self,
+        row: usize,
+        provider: &EdgeEmu,
+    ) -> io::Result<Vec<EdgeEmuCandidate>> {
+        let (rom, set) = self.reviewable_dat_names(row)?;
+        let title = set.split_once(" (").map_or(set, |(title, _)| title).trim();
+        let mut candidates = provider.search(title)?;
+        candidates.retain(|candidate| candidate.matches_component(set, rom));
+        Ok(candidates)
+    }
+
+    pub(crate) fn choose_edge_emu(
+        &mut self,
+        row: usize,
+        candidate: &EdgeEmuCandidate,
+        provider: &EdgeEmu,
+    ) -> io::Result<()> {
+        let (rom, set) = self.reviewable_dat_names(row)?;
+        if !candidate.matches_component(set, rom) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The EdgeEmu ZIP must match the set name or DAT filename",
+            ));
+        }
+        let rom = self
+            .plan
+            .sets_mut()
+            .iter_mut()
+            .flat_map(|set| &mut set.roms)
+            .nth(row)
+            .ok_or_else(dat_row_required)?;
+        if let Some(reason) = rom.edge_emu_review_reason(candidate) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
+        }
+        let asset = provider.inspect(candidate)?;
+        rom.source = Some(ProviderLocator::EdgeEmu(asset));
+        rom.evidence = None;
+        self.plan.upgrade();
+        self.fingerprint = None;
+        self.checked_sources = CheckedSources::default();
+        Ok(())
+    }
+
+    fn reviewable_dat_names(&self, row: usize) -> io::Result<(&str, &str)> {
         self.require_dat()?;
         let (set, rom) = self
             .plan
@@ -611,7 +656,11 @@ impl<'a> ReviewRow<'a> {
                 ..
             }) => (file_size.is_none() || file_md5.is_none())
                 .then_some("The source listing omits the expected size or MD5"),
-            Some(ProviderLocator::GithubRelease(_) | ProviderLocator::BitTorrent(_)) => None,
+            Some(
+                ProviderLocator::GithubRelease(_)
+                | ProviderLocator::BitTorrent(_)
+                | ProviderLocator::EdgeEmu(_),
+            ) => None,
             None => Some("No source selected"),
         };
         let (evidence, listing_review, ambiguity) = match note {

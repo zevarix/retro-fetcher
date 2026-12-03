@@ -144,7 +144,7 @@ impl Session {
         mut search: impl FnMut(&str, &str, &str) -> io::Result<minerva::SearchResults>,
     ) -> io::Result<()> {
         self.comparison = None;
-        let (rom, set) = self.minerva_names(row)?;
+        let (rom, set) = self.reviewable_dat_names(row)?;
         if let Some((listing, source)) = self.minerva_batch_listing(row, preferences) {
             let scope = &listing.scope;
             writeln!(

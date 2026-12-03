@@ -95,6 +95,9 @@ pub(crate) fn fetch(
         };
         let from_github_api = is_github && resource_uri.host() == Some("api.github.com");
         let status = download.status().as_u16();
+        if identity.edge_emu_etag.is_some() && status == 412 {
+            return Err(edge_emu_changed());
+        }
         let rejected_range = status == 416 && response_offset != 0;
         if is_github && !matches!(status, 200 | 206) && !rejected_range {
             let asks_to_wait = download.headers().contains_key("retry-after");
@@ -131,8 +134,20 @@ pub(crate) fn fetch(
             response_offset,
             expected_state.map(|state| state.etag.as_str()),
         )?;
+        if let Some(expected) = &identity.edge_emu_etag {
+            if response_etag.as_ref() != Some(expected) {
+                return Err(edge_emu_changed());
+            }
+            // Transparent decoding removes the length header. Require the
+            // exact identity representation approved in the plan.
+            if one_header(download.headers(), "content-length", identity.provider)?.is_none() {
+                return Err(invalid_data(
+                    "EdgeEmu did not return an exact transfer length",
+                ));
+            }
+        }
         if !is_github {
-            check_archive_resume_resource(&resource_sha256, expected_state)?;
+            check_resume_resource(identity.provider, &resource_sha256, expected_state)?;
         }
         if restart {
             discard_checkpoint(
@@ -328,6 +343,7 @@ struct TransferIdentity {
     uri: Uri,
     size: u64,
     digest: Option<TransferDigest>,
+    edge_emu_etag: Option<String>,
 }
 
 enum TransferDigest {
@@ -361,6 +377,21 @@ impl TransferIdentity {
                 uri,
                 size: asset.size,
                 digest: asset.sha256.clone().map(TransferDigest::GithubSha256),
+                edge_emu_etag: None,
+            });
+        }
+        if let ProviderLocator::EdgeEmu(asset) = source {
+            asset.validate()?;
+            let uri = checked_uri(&asset.candidate.url()?, provider)?;
+            let locator =
+                serde_json::to_vec(&("edge_emu_zip_v1", asset)).map_err(io::Error::other)?;
+            return Ok(Self {
+                provider,
+                key: hex::encode(Sha256::digest(locator)),
+                uri,
+                size: asset.size,
+                digest: None,
+                edge_emu_etag: Some(asset.etag.clone()),
             });
         }
         let ProviderLocator::InternetArchive {
@@ -399,6 +430,7 @@ impl TransferIdentity {
             uri,
             size,
             digest: Some(TransferDigest::ArchiveMd5(md5)),
+            edge_emu_etag: None,
         })
     }
 }
@@ -741,6 +773,9 @@ fn request_file(
 ) -> io::Result<(Response<ureq::Body>, Uri)> {
     let agent = transfer_agent(Duration::from_secs(60 * 60));
     request_resource(&agent, identity, stopped, |mut request, uri| {
+        if let Some(etag) = &identity.edge_emu_etag {
+            request = request.header("If-Match", etag.as_str());
+        }
         if offset != 0 {
             let state = prior.ok_or_else(|| invalid_data("Partial transfer has no strong ETag"))?;
             // For GitHub, request a full body if a new signed location breaks the
@@ -796,6 +831,11 @@ fn request_resource(
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok((response, uri));
         }
+        if identity.provider == TransferCapability::EdgeEmuZip {
+            return Err(invalid_data(
+                "EdgeEmu redirected the reviewed file. Review the source again.",
+            ));
+        }
         if redirects == MAX_REDIRECTS {
             break;
         }
@@ -819,11 +859,16 @@ fn resume_resource(uri: &Uri) -> String {
     hex::encode(Sha256::digest(uri.to_string()))
 }
 
-fn check_archive_resume_resource(resource: &str, resume: Option<&ResumeState>) -> io::Result<()> {
+fn check_resume_resource(
+    provider: TransferCapability,
+    resource: &str,
+    resume: Option<&ResumeState>,
+) -> io::Result<()> {
     if resume.is_some_and(|state| state.resource_sha256 != resource) {
-        return Err(restart_required(
-            "Internet Archive redirected to a different transfer resource",
-        ));
+        return Err(restart_required(format!(
+            "{} redirected to a different transfer resource",
+            provider_name(provider)
+        )));
     }
     Ok(())
 }
@@ -904,7 +949,11 @@ fn validate_response(
     Ok(etag.map(str::to_owned))
 }
 
-fn response_status_error(status: u16, headers: &HeaderMap, message: String) -> io::Error {
+pub(crate) fn response_status_error(
+    status: u16,
+    headers: &HeaderMap,
+    message: String,
+) -> io::Error {
     let asks_to_wait = headers.contains_key("retry-after");
     match status {
         429 => io::Error::new(io::ErrorKind::WouldBlock, retry_message(message, headers)),
@@ -919,6 +968,10 @@ fn response_status_error(status: u16, headers: &HeaderMap, message: String) -> i
         ),
         _ => io::Error::other(message),
     }
+}
+
+fn edge_emu_changed() -> io::Error {
+    invalid_data("The EdgeEmu file changed after review. Choose it again to save a new plan.")
 }
 
 fn retry_message(message: String, headers: &HeaderMap) -> String {
@@ -947,10 +1000,11 @@ fn provider_name(provider: TransferCapability) -> &'static str {
         TransferCapability::InternetArchiveFile => "Internet Archive",
         TransferCapability::GithubReleaseAsset => "GitHub",
         TransferCapability::BitTorrentFile => "BitTorrent",
+        TransferCapability::EdgeEmuZip => "EdgeEmu",
     }
 }
 
-fn one_header<'a>(
+pub(crate) fn one_header<'a>(
     headers: &'a HeaderMap,
     name: &str,
     provider: TransferCapability,
@@ -973,7 +1027,7 @@ fn one_header<'a>(
     })
 }
 
-fn is_strong_etag(etag: &str) -> bool {
+pub(crate) fn is_strong_etag(etag: &str) -> bool {
     etag.len() <= MAX_ETAG_BYTES
         && etag
             .strip_prefix('"')
@@ -1009,6 +1063,9 @@ fn checked_uri(value: &str, provider: TransferCapability) -> io::Result<Uri> {
             ) && !value.contains('#')
         }
         TransferCapability::BitTorrentFile => false,
+        TransferCapability::EdgeEmuZip => {
+            host == "edgeemu.net" && uri.path().starts_with("/download/") && uri.query().is_none()
+        }
     };
     if uri.scheme_str() != Some("https") || !standard_authority || !allowed {
         return Err(invalid_data(match provider {
@@ -1021,6 +1078,7 @@ fn checked_uri(value: &str, provider: TransferCapability) -> io::Result<Uri> {
             TransferCapability::BitTorrentFile => {
                 "BitTorrent sources do not use HTTP transfer URLs"
             }
+            TransferCapability::EdgeEmuZip => "EdgeEmu must use an exact HTTPS file at edgeemu.net",
         }));
     }
     Ok(uri)
@@ -1360,9 +1418,9 @@ mod tests {
             etag: "\"revision\"".into(),
             resource_sha256: resume_resource(&original),
         };
-        check_archive_resume_resource(&resume_resource(&original), Some(&state))?;
+        check_resume_resource(ARCHIVE, &resume_resource(&original), Some(&state))?;
         let error =
-            check_archive_resume_resource(&resume_resource(&moved), Some(&state)).unwrap_err();
+            check_resume_resource(ARCHIVE, &resume_resource(&moved), Some(&state)).unwrap_err();
         assert!(needs_restart(&error));
         Ok(())
     }
