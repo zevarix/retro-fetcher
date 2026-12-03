@@ -11,6 +11,21 @@ use crate::{path_error, safe_diagnostic};
 const MAX_ITEMS: usize = 16;
 const MAX_LISTED_FILES: usize = 100_000;
 const MAX_CANDIDATE_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const AMBIGUOUS_REVIEW: &str =
+    "Multiple equally ranked candidates. Review the item listing or choose a different item.";
+
+/// Listing evidence retained for an unresolved match in desktop review.
+pub struct ItemAmbiguity {
+    pub item_id: String,
+    pub total: usize,
+    pub examples: Vec<String>,
+}
+
+pub(crate) enum SearchNote {
+    Candidate(&'static str),
+    Review(&'static str),
+    Ambiguous(Box<ItemAmbiguity>),
+}
 
 pub(crate) fn validate_settings(items: &[String]) -> io::Result<()> {
     if items.len() > MAX_ITEMS {
@@ -31,19 +46,35 @@ pub(crate) fn validate_settings(items: &[String]) -> io::Result<()> {
 }
 
 pub(crate) fn run(
-    mut plan: Plan,
+    plan: Plan,
     preferences_path: &Path,
     save_to: Option<&Path>,
     output: &mut impl Write,
 ) -> io::Result<()> {
     let preferences = SourcePreferences::open(preferences_path)
         .map_err(|error| path_error("read source preferences", preferences_path, error))?;
-    let review = search(
-        &mut plan,
+    run_items(
+        plan,
         preferences.enabled,
         &preferences.items,
+        save_to,
+        output,
+    )
+}
+
+pub(crate) fn run_items(
+    mut plan: Plan,
+    enabled: bool,
+    items: &[String],
+    save_to: Option<&Path>,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let review = search(
+        &mut plan,
+        enabled,
+        items,
         save_to.is_some(),
-        &mut |_, _| {},
+        &mut |_| {},
         output,
     );
     review.map_err(|error| {
@@ -66,7 +97,7 @@ pub(crate) fn search(
     enabled: bool,
     items: &[String],
     save_candidates: bool,
-    record: &mut impl FnMut(&'static str, bool),
+    record: &mut impl FnMut(SearchNote),
     output: &mut impl Write,
 ) -> io::Result<()> {
     validate_settings(items)?;
@@ -74,66 +105,67 @@ pub(crate) fn search(
         enabled,
         items: items.to_vec(),
     };
-    let listings = load_listings(&preferences, output)?;
-    review_candidates(
-        plan,
-        &preferences,
-        &listings,
-        save_candidates,
-        record,
-        output,
-    )?;
+    let archive = InternetArchive::new();
+    let loaded = load_listings(&preferences, |item| archive.list_item(item), output)?;
+    review_candidates(plan, &preferences, &loaded, save_candidates, record, output)?;
     output.flush()?;
-    if enabled && !items.is_empty() && listings.is_empty() {
+    if enabled && !items.is_empty() && loaded.listings.is_empty() {
         return Err(invalid_data(
-            "No selected Internet Archive item could be read",
+            "No selected Internet Archive item could be read. Retry or choose another public item.",
         ));
     }
     Ok(())
 }
 
+#[derive(Default)]
+struct LoadedListings {
+    listings: Vec<ItemListing>,
+    unavailable: Vec<(String, String)>,
+}
+
 fn load_listings(
     preferences: &SourcePreferences,
+    list_item: impl Fn(&str) -> io::Result<ItemListing>,
     output: &mut impl Write,
-) -> io::Result<Vec<ItemListing>> {
+) -> io::Result<LoadedListings> {
     if !preferences.enabled {
         writeln!(
             output,
             "Internet Archive is disabled in source preferences."
         )?;
-        return Ok(Vec::new());
+        return Ok(LoadedListings::default());
     }
     if preferences.items.is_empty() {
         writeln!(
             output,
             "Choose Internet Archive items in source preferences to find candidates."
         )?;
-        return Ok(Vec::new());
+        return Ok(LoadedListings::default());
     }
 
-    let archive = InternetArchive::new();
-    let mut available = Vec::new();
+    let mut loaded = LoadedListings::default();
     let mut files_left = MAX_LISTED_FILES;
-    for item in &preferences.items {
-        writeln!(output, "Reading Internet Archive item {item:?}")?;
+    let total = preferences.items.len();
+    for (index, item) in preferences.items.iter().enumerate() {
+        writeln!(
+            output,
+            "Reading Internet Archive item {}/{total} {item:?}",
+            index + 1
+        )?;
         output.flush()?;
-        match archive.list_item(item) {
+        match list_item(item) {
             Ok(listing) => {
                 files_left = files_left.checked_sub(listing.files.len()).ok_or_else(|| {
                     invalid_data(format!(
                         "Selected items exceed {MAX_LISTED_FILES} listed files. Choose fewer items."
                     ))
                 })?;
-                available.push(listing);
+                loaded.listings.push(listing);
             }
-            Err(error) => writeln!(
-                output,
-                "  Item {item:?} unavailable — {}",
-                safe_diagnostic(&error.to_string())
-            )?,
+            Err(error) => loaded.unavailable.push((item.clone(), error.to_string())),
         }
     }
-    Ok(available)
+    Ok(loaded)
 }
 
 #[derive(Default)]
@@ -147,14 +179,14 @@ struct ReviewCounts {
 fn review_candidates(
     plan: &mut Plan,
     preferences: &SourcePreferences,
-    listings: &[ItemListing],
+    loaded: &LoadedListings,
     save_candidates: bool,
-    record: &mut impl FnMut(&'static str, bool),
+    record: &mut impl FnMut(SearchNote),
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let mut matches = CatalogMatches::new(listings);
+    let mut matches = CatalogMatches::new(&loaded.listings);
     let mut listed_files = HashMap::new();
-    for item in listings {
+    for item in &loaded.listings {
         for file in &item.files {
             listed_files.insert((item.item_id.as_str(), file.path.as_str()), file);
         }
@@ -162,9 +194,16 @@ fn review_candidates(
     let mut counts = ReviewCounts::default();
     let mut candidate_bytes_left = MAX_CANDIDATE_BYTES;
     writeln!(output, "DAT SHA-256 {}", plan.catalog().sha256)?;
+    let total: usize = plan.sets().iter().map(|set| set.roms.len()).sum();
+    let mut checked = 0;
     for set in plan.sets_mut() {
         writeln!(output, "\nSet {:?}", set.name)?;
         for rom in &mut set.roms {
+            if checked % 100 == 0 {
+                writeln!(output, "Matching ROM rows {checked}/{total}")?;
+                output.flush()?;
+            }
+            checked += 1;
             writeln!(output, "  ROM {:?}", rom.name)?;
             if let Some(source) = &rom.source {
                 let ProviderLocator::InternetArchive {
@@ -178,8 +217,8 @@ fn review_candidates(
                 let source_issue = selected_source_issue(source, preferences, &listed_files);
                 let rom_issue = rom.review_reason();
                 match source_issue.or(rom_issue) {
-                    Some(reason) => record(reason, true),
-                    None => record("Saved source retained", false),
+                    Some(reason) => record(SearchNote::Review(reason)),
+                    None => record(SearchNote::Candidate("Saved source retained")),
                 }
                 if source_issue.is_some() || rom_issue.is_some() {
                     counts.needs_review += 1;
@@ -191,7 +230,7 @@ fn review_candidates(
             }
             if let Some(reason) = rom.review_reason() {
                 counts.needs_review += 1;
-                record(reason, true);
+                record(SearchNote::Review(reason));
                 writeln!(output, "    Source unresolved. Needs review — {reason}")?;
                 continue;
             }
@@ -203,7 +242,7 @@ fn review_candidates(
                 } => {
                     charge_candidate_bytes(&mut candidate_bytes_left, item_id, file)?;
                     counts.proposed += 1;
-                    record(evidence.label(), false);
+                    record(SearchNote::Candidate(evidence.label()));
                     writeln!(
                         output,
                         "    Candidate {} — Internet Archive item {item_id:?}, file {:?}",
@@ -226,29 +265,51 @@ fn review_candidates(
                     examples,
                 } => {
                     counts.needs_review += 1;
-                    record("Multiple equally ranked candidates need review", true);
                     writeln!(
                         output,
                         "    Source unresolved. {total} equally ranked candidates for {} in item {item_id:?}",
                         evidence.label()
                     )?;
-                    for file in examples {
+                    for file in &examples {
                         charge_candidate_bytes(&mut candidate_bytes_left, item_id, file)?;
                         writeln!(output, "      {:?}", file.path)?;
                     }
+                    writeln!(
+                        output,
+                        "    Review the item listing or choose a different item."
+                    )?;
+                    record(SearchNote::Ambiguous(Box::new(ItemAmbiguity {
+                        item_id: item_id.to_owned(),
+                        total,
+                        examples: examples.into_iter().map(|file| file.path.clone()).collect(),
+                    })));
                 }
                 Match::Unresolved => {
                     counts.unresolved += 1;
-                    record("No compatible source in the selected items", true);
-                    writeln!(output, "    Source unresolved")?;
+                    let reason = if loaded.listings.is_empty() && !loaded.unavailable.is_empty() {
+                        "Selected items are unavailable. Retry or choose another public item."
+                    } else if !loaded.unavailable.is_empty() {
+                        "No candidate in the available listings. Retry unavailable items or choose another item."
+                    } else {
+                        "No compatible source in the current listings. Choose another item."
+                    };
+                    record(SearchNote::Review(reason));
+                    writeln!(output, "    Source unresolved. {reason}")?;
                 }
             }
         }
     }
+    for (item, error) in &loaded.unavailable {
+        writeln!(
+            output,
+            "Item {item:?} unavailable. {}",
+            safe_diagnostic(error)
+        )?;
+    }
     writeln!(
         output,
-        "\n{} new candidates, {} retained selections, {} unresolved without candidates, {} rows need review",
-        counts.proposed, counts.retained, counts.unresolved, counts.needs_review,
+        "\nChecked {checked}/{total} ROM rows. {} new candidates, {} retained selections, {} unresolved without candidates, {} rows need review",
+        counts.proposed, counts.retained, counts.unresolved, counts.needs_review
     )
 }
 
@@ -338,6 +399,103 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Other);
         assert!(!destination.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn selected_listings_search_every_requested_row_and_keep_fixdat_subset() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let preferences = SourcePreferences {
+            enabled: true,
+            items: vec!["public-test-item".to_owned(), "unavailable-item".to_owned()],
+        };
+        let mut output = Vec::new();
+        let loaded = load_listings(
+            &preferences,
+            |item_id| {
+                if item_id == "unavailable-item" {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "restricted",
+                    ));
+                }
+                let mut names: Vec<_> = (0..129).map(|index| format!("test-{index}.bin")).collect();
+                names.push("another-folder/test-128.bin".to_owned());
+                Ok(ItemListing {
+                    item_id: item_id.to_owned(),
+                    files: names
+                        .into_iter()
+                        .map(|path| ListedFile {
+                            path,
+                            size: Some(8),
+                            md5: None,
+                            sha1: None,
+                            crc32: None,
+                        })
+                        .collect(),
+                })
+            },
+            &mut output,
+        )?;
+        let rows = (0..130)
+            .map(|index| format!(r#"<rom name="test-{index}.bin" size="8" md5="{index:032x}"/>"#))
+            .collect::<Vec<_>>();
+        for (tag, request, expected_matches) in [
+            ("Full", rows.join(""), 128),
+            ("FixDAT", rows[127..].join(""), 1),
+        ] {
+            let dat = directory.path().join(format!("{tag}.dat"));
+            fs::write(
+                &dat,
+                format!(
+                    r#"<datafile><header><name>{tag}</name></header><game name="example">{request}</game></datafile>"#
+                ),
+            )?;
+            let mut plan = Plan::open_dat(&dat)?;
+            let count = plan.sets()[0].roms.len();
+            assert!(plan.sets()[0].roms.iter().all(|rom| rom.source.is_none()));
+            let mut notes = Vec::new();
+            output.clear();
+            review_candidates(
+                &mut plan,
+                &preferences,
+                &loaded,
+                true,
+                &mut |note| notes.push(note),
+                &mut output,
+            )?;
+            assert_eq!(count, if tag == "Full" { 130 } else { 3 });
+            assert_eq!(notes.len(), count);
+            let SearchNote::Ambiguous(ambiguity) = &notes[count - 2] else {
+                panic!("Expected unresolved ambiguity");
+            };
+            assert_eq!(ambiguity.item_id, "public-test-item");
+            assert_eq!(ambiguity.total, 2);
+            assert_eq!(
+                ambiguity.examples,
+                ["test-128.bin", "another-folder/test-128.bin"]
+            );
+            assert!(
+                matches!(notes[count - 1], SearchNote::Review(reason) if reason.contains("Retry unavailable items"))
+            );
+            let roms = &plan.sets()[0].roms;
+            assert_eq!(
+                roms.iter().filter(|rom| rom.source.is_some()).count(),
+                expected_matches
+            );
+            assert_eq!(
+                roms[0].name,
+                if tag == "Full" {
+                    "test-0.bin"
+                } else {
+                    "test-127.bin"
+                }
+            );
+            assert!(roms[count - 2..].iter().all(|rom| rom.source.is_none()));
+            let report = String::from_utf8(output.clone()).unwrap();
+            assert!(report.contains(&format!("Checked {count}/{count} ROM rows")));
+            assert!(report.contains(r#"Item "unavailable-item" unavailable"#));
+        }
         Ok(())
     }
 }

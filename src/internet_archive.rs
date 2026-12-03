@@ -1,4 +1,4 @@
-//! Public file listings from the Internet Archive Item Metadata API.
+//! Public catalog search and file listings from Internet Archive.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -12,6 +12,9 @@ use crate::plan::{validate_internet_archive_file_path, validate_internet_archive
 
 const MAX_METADATA_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LISTED_FILES: usize = 50_000;
+const MAX_SEARCH_BYTES: u64 = 256 * 1024;
+pub(crate) const MAX_SEARCH_ITEMS: usize = 6;
+pub(crate) const MAX_SEARCH_ITEM_ID_BYTES: usize = 256;
 
 pub(crate) struct InternetArchive {
     agent: ureq::Agent,
@@ -21,6 +24,45 @@ pub(crate) struct InternetArchive {
 pub(crate) struct ItemListing {
     pub item_id: String,
     pub files: Vec<ListedFile>,
+}
+
+#[derive(Debug)]
+pub(crate) struct InspectedItem {
+    pub identity: ItemIdentity,
+    pub listing: ItemListing,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ItemIdentity {
+    #[serde(rename = "identifier")]
+    pub item_id: String,
+    #[serde(default, deserialize_with = "optional_title")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub collection: TextValues,
+    #[serde(default)]
+    pub subject: TextValues,
+}
+
+// Internet Archive metadata can represent a single value as a string or array.
+// Optional display fields can be skipped if an uploader used another shape.
+#[derive(Debug, Default, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum TextValues {
+    One(String),
+    Many(Vec<String>),
+    #[default]
+    Other,
+}
+
+impl TextValues {
+    pub(crate) fn as_slice(&self) -> &[String] {
+        match self {
+            Self::One(value) => std::slice::from_ref(value),
+            Self::Many(values) => values,
+            Self::Other => &[],
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -48,6 +90,53 @@ impl InternetArchive {
     }
 
     pub(crate) fn list_item(&self, item_id: &str) -> io::Result<ItemListing> {
+        Ok(self.inspect_item(item_id)?.listing)
+    }
+
+    pub(crate) fn search_items(&self, query: &str) -> io::Result<Vec<ItemIdentity>> {
+        let mut request = self
+            .agent
+            .get("https://archive.org/advancedsearch.php")
+            .header("Accept", "application/json")
+            .query("q", query)
+            .query("rows", MAX_SEARCH_ITEMS.to_string())
+            .query("page", "1")
+            .query("output", "json");
+        for field in ["identifier", "title", "collection", "subject"] {
+            request = request.query("fl[]", field);
+        }
+        let mut response = request.call().map_err(|error| {
+            io::Error::other(format!(
+                "Could not reach Internet Archive catalog search. {error}"
+            ))
+        })?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(io::Error::other(format!(
+                "Internet Archive catalog search returned HTTP {status}"
+            )));
+        }
+        let mut bytes = Vec::new();
+        response
+            .body_mut()
+            .as_reader()
+            .take(MAX_SEARCH_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("Could not read Internet Archive search results. {error}"),
+                )
+            })?;
+        if bytes.len() as u64 > MAX_SEARCH_BYTES {
+            return Err(invalid_data(
+                "Internet Archive catalog search response is too large".into(),
+            ));
+        }
+        parse_search_results(&bytes)
+    }
+
+    pub(crate) fn inspect_item(&self, item_id: &str) -> io::Result<InspectedItem> {
         validate_internet_archive_item_id(item_id)?;
         let mut response = self
             .agent
@@ -88,11 +177,51 @@ impl InternetArchive {
                 MAX_METADATA_BYTES / (1024 * 1024)
             )));
         }
-        parse_listing(item_id, &bytes)
+        parse_item(item_id, &bytes)
     }
 }
 
-fn parse_listing(item_id: &str, bytes: &[u8]) -> io::Result<ItemListing> {
+fn parse_search_results(bytes: &[u8]) -> io::Result<Vec<ItemIdentity>> {
+    #[derive(Deserialize)]
+    struct SearchResponse {
+        response: SearchPage,
+    }
+
+    #[derive(Deserialize)]
+    struct SearchPage {
+        docs: Vec<ItemIdentity>,
+    }
+
+    let result: SearchResponse = serde_json::from_slice(bytes).map_err(|error| {
+        invalid_data(format!(
+            "Invalid Internet Archive catalog search response. {error}"
+        ))
+    })?;
+    let items = result.response.docs;
+    if items.len() > MAX_SEARCH_ITEMS {
+        return Err(invalid_data(
+            "Internet Archive returned too many search results".into(),
+        ));
+    }
+    let mut seen = HashSet::new();
+    for item in &items {
+        if item.item_id.len() > MAX_SEARCH_ITEM_ID_BYTES
+            || validate_internet_archive_item_id(&item.item_id).is_err()
+        {
+            return Err(invalid_data(
+                "Internet Archive search returned an invalid item ID".into(),
+            ));
+        }
+        if !seen.insert(&item.item_id) {
+            return Err(invalid_data(
+                "Internet Archive search returned a duplicate item ID".into(),
+            ));
+        }
+    }
+    Ok(items)
+}
+
+fn parse_item(item_id: &str, bytes: &[u8]) -> io::Result<InspectedItem> {
     let listing: MetadataResponse = serde_json::from_slice(bytes).map_err(|error| {
         invalid_data(format!(
             "Invalid Internet Archive listing for {item_id:?}. {error}"
@@ -157,9 +286,17 @@ fn parse_listing(item_id: &str, bytes: &[u8]) -> io::Result<ItemListing> {
         })?;
         files.push(file);
     }
-    Ok(ItemListing {
-        item_id: item_id.to_owned(),
-        files,
+    Ok(InspectedItem {
+        identity: ItemIdentity {
+            item_id: metadata.identifier,
+            title: metadata.title,
+            collection: metadata.collection,
+            subject: metadata.subject,
+        },
+        listing: ItemListing {
+            item_id: item_id.to_owned(),
+            files,
+        },
     })
 }
 
@@ -177,10 +314,25 @@ struct MetadataResponse {
 #[derive(Deserialize)]
 struct ItemMetadata {
     identifier: String,
+    #[serde(default, deserialize_with = "optional_title")]
+    title: Option<String>,
+    #[serde(default)]
+    collection: TextValues,
+    #[serde(default)]
+    subject: TextValues,
     #[serde(rename = "access-restricted-item")]
     access_restricted_item: Option<Flag>,
     #[serde(rename = "access-restricted")]
     access_restricted: Option<Flag>,
+}
+
+fn optional_title<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let title = TextValues::deserialize(deserializer)?;
+    Ok(match title {
+        TextValues::One(text) => Some(text),
+        TextValues::Many(text) => text.into_iter().next(),
+        TextValues::Other => None,
+    })
 }
 
 #[derive(Deserialize)]
@@ -353,8 +505,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_bounded_catalog_search_results_with_public_item_identity() -> io::Result<()> {
+        let items = parse_search_results(
+            br#"{"response":{"numFound":23,"docs":[
+                {"identifier":"example-game","title":"Homebrew Example","collection":"software"},
+                {"identifier":"example-collection","subject":["Test System","Homebrew"]}
+            ]}}"#,
+        )?;
+        assert_eq!(items[0].item_id, "example-game");
+        assert_eq!(items[0].title.as_deref(), Some("Homebrew Example"));
+        assert_eq!(items[0].collection.as_slice(), ["software"]);
+        assert_eq!(items[1].subject.as_slice(), ["Test System", "Homebrew"]);
+
+        for docs in [
+            r#"[{"identifier":"../outside"}]"#.to_owned(),
+            r#"[{"identifier":"example"},{"identifier":"example"}]"#.to_owned(),
+            format!(
+                "[{}]",
+                (0..=MAX_SEARCH_ITEMS)
+                    .map(|index| format!(r#"{{"identifier":"example-{index}"}}"#))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        ] {
+            let response = format!(r#"{{"response":{{"docs":{docs}}}}}"#);
+            assert_eq!(
+                parse_search_results(response.as_bytes())
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn reads_public_files_with_exact_paths_and_normalized_hashes() -> io::Result<()> {
-        let listing = parse_listing(
+        let item = parse_item(
             "test-item",
             br#"{
                 "metadata":{"identifier":"test-item","title":"Test"},
@@ -373,6 +560,8 @@ mod tests {
                 ]
             }"#,
         )?;
+        assert_eq!(item.identity.title.as_deref(), Some("Test"));
+        let listing = item.listing;
         assert_eq!(listing.item_id, "test-item");
         assert_eq!(listing.files.len(), 2);
         let first = &listing.files[0];
@@ -408,7 +597,7 @@ mod tests {
             ),
         ];
         for (json, expected) in cases {
-            let error = parse_listing("test-item", json.as_bytes()).unwrap_err();
+            let error = parse_item("test-item", json.as_bytes()).unwrap_err();
             assert_eq!(error.kind(), expected, "{json}");
         }
     }
@@ -446,7 +635,7 @@ mod tests {
             ),
         ];
         for (json, expected) in cases {
-            let error = parse_listing("test-item", json.as_bytes()).unwrap_err();
+            let error = parse_item("test-item", json.as_bytes()).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{json}");
             assert!(error.to_string().contains(expected), "{error}");
         }

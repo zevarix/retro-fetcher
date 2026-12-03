@@ -18,7 +18,17 @@ A plan records the input catalog fingerprint, expected files, and their metadata
 
 ## Find candidates
 
-Create a `sources.json` file listing the Internet Archive items to search, in priority order.
+Start with a full DAT or FixDAT. Preview Internet Archive item suggestions from the DAT's catalog and system terms, then choose the items whose identity and listing evidence you want to use.
+
+```sh
+cargo run --locked -- suggest --dat collection.dat
+cargo run --locked -- discover --dat collection.dat --item ITEM_ID --save candidates.json
+cargo run --locked -- preview candidates.json
+```
+
+`suggest` queries up to six public Internet Archive software items from the DAT header. It shows listing availability and checks up to 128 searchable rows for coverage. Use `suggest --dat collection.dat --item ITEM_ID` to review a known item. `--item` also accepts an Internet Archive item link such as `https://archive.org/details/ITEM_ID`. Repeat `--item` with `discover` to set a search order. `discover` checks every ROM row in its input, including only the missing rows when the input is a FixDAT.
+
+For a reusable list, create a `sources.json` file with the items in priority order.
 
 ```json
 {
@@ -63,5 +73,7 @@ cargo run --locked -p retro-fetcher-desktop
 ```
 
 Open a DAT or saved plan in **Plan**. In **Sources**, enable Internet Archive and order the items you want to search. Save those preferences, find candidates, then save and review the plan before choosing a download workspace. **Activity** shows download progress and verification outcomes. Keep the workspace when you stop a transfer so you can resume it.
+
+Choose **Suggest items** in **Plan** to review Internet Archive items based on the DAT header. The **Internet Archive** screen also accepts an item ID or link for **Review item**. Check the item evidence, select the items you want, and choose **Search selected items** to review their ROM candidates in **Plan**.
 
 See the [design](docs/superpowers/specs/2026-12-02-retro-fetcher-design.md) for the download workflow and [Contributing](CONTRIBUTING.md) for the development checks.

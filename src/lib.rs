@@ -8,6 +8,7 @@ mod download;
 mod internet_archive;
 mod package;
 mod plan;
+mod source_suggestions;
 mod transfer;
 mod verification;
 

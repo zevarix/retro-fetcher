@@ -5,7 +5,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::application::internet_archive_item_id;
 use crate::plan::{PLAN_VERSION, Plan, ProviderLocator};
+use crate::source_suggestions::{self, AlreadySelected};
 use crate::{discover_command, download, path_error, safe_diagnostic};
 
 const APP_VERSION: &str = concat!("Retro Fetcher ", env!("CARGO_PKG_VERSION"));
@@ -16,8 +18,9 @@ Usage:
   retro-fetcher preview-dat <dat>
   retro-fetcher plan <dat> <new-plan.json>
   retro-fetcher preview <plan.json>
-  retro-fetcher discover --dat <dat> --sources <sources.json> [--save <new-plan.json>]
-  retro-fetcher discover --plan <plan.json> --sources <sources.json> [--save <new-plan.json>]
+  retro-fetcher suggest (--dat <dat> | --plan <plan.json>) [--item <item-id-or-link>]
+  retro-fetcher discover (--dat <dat> | --plan <plan.json>) --item <item-id-or-link> [--item <next-item>] [--save <new-plan.json>]
+  retro-fetcher discover (--dat <dat> | --plan <plan.json>) --sources <sources.json> [--save <new-plan.json>]
   retro-fetcher download <plan.json> --workspace <folder> --approve <plan-sha256>
   retro-fetcher --version";
 
@@ -63,25 +66,20 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
             preview(&plan, output)?;
             writeln!(output, "Plan SHA-256 {fingerprint}")
         }
-        [command, kind, input, sources_flag, sources, save @ ..]
-            if command == "discover" && sources_flag == "--sources" =>
-        {
-            let path = Path::new(input);
-            let plan = match kind.to_str() {
-                Some("--dat") => {
-                    Plan::open_dat(path).map_err(|error| path_error("read DAT", path, error))?
-                }
-                Some("--plan") => {
-                    Plan::open(path).map_err(|error| path_error("read plan", path, error))?
-                }
-                _ => return Err(invalid_usage()),
-            };
-            let save_to = match save {
+        [command, kind, input, scope @ ..] if command == "suggest" => {
+            let item = match scope {
                 [] => None,
-                [flag, file] if flag == "--save" => Some(Path::new(file)),
+                [flag, value] if flag == "--item" => Some(scope_item(value)?),
                 _ => return Err(invalid_usage()),
             };
-            discover_command::run(plan, Path::new(sources), save_to, output)
+            let plan = open_discovery_input(kind, Path::new(input))?;
+            let suggestions =
+                source_suggestions::suggest(&plan, item, AlreadySelected::PlanSources, output)?;
+            source_suggestions::report(&suggestions, output)
+        }
+        [command, kind, input, scope @ ..] if command == "discover" => {
+            let plan = open_discovery_input(kind, Path::new(input))?;
+            run_discovery(plan, scope, output)
         }
         [
             command,
@@ -124,6 +122,44 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
         }
         _ => Err(invalid_usage()),
     }
+}
+
+fn open_discovery_input(kind: &OsString, path: &Path) -> io::Result<Plan> {
+    match kind.to_str() {
+        Some("--dat") => Plan::open_dat(path).map_err(|error| path_error("read DAT", path, error)),
+        Some("--plan") => Plan::open(path).map_err(|error| path_error("read plan", path, error)),
+        _ => Err(invalid_usage()),
+    }
+}
+
+fn scope_item(value: &OsString) -> io::Result<&str> {
+    internet_archive_item_id(value.to_str().ok_or_else(invalid_usage)?)
+}
+
+fn run_discovery(plan: Plan, scope: &[OsString], output: &mut impl Write) -> io::Result<()> {
+    let (scope, save_to) = match scope {
+        [scope @ .., flag, file] if flag == "--save" => (scope, Some(Path::new(file))),
+        _ => (scope, None),
+    };
+    if let [flag, file] = scope
+        && flag == "--sources"
+    {
+        return discover_command::run(plan, Path::new(file), save_to, output);
+    }
+    let mut items = Vec::new();
+    for pair in scope.chunks(2) {
+        let [flag, value] = pair else {
+            return Err(invalid_usage());
+        };
+        if flag != "--item" {
+            return Err(invalid_usage());
+        }
+        items.push(scope_item(value)?.to_owned());
+    }
+    if items.is_empty() {
+        return Err(invalid_usage());
+    }
+    discover_command::run_items(plan, true, &items, save_to, output)
 }
 
 fn invalid_usage() -> io::Error {
