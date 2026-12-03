@@ -1,8 +1,8 @@
 # Retro Fetcher
 
-Retro Fetcher is a free, open-source Rust app for finding, downloading, and verifying missing files in retro game collections. It will take a DAT or FixDAT through one reviewable download queue and can share that queue as a portable plan.
+Retro Fetcher is a free, open-source Rust app for finding, downloading, and verifying missing files in retro game collections. The native desktop app and CLI share a Rust core. Both take a DAT or FixDAT through the same reviewable download queue and can save that queue as a portable plan.
 
-Retro Fetcher opens Retro Distro FixDAT exports, finds candidates in selected Internet Archive items and public GitHub releases, and prepares verified files for import back into Retro Distro.
+Built-in adapters handle each source's catalog, file identifiers, and transfer rules. They use the app's shared plan review, Stop and Resume, DAT verification, and handoff. This lets new sources and transfer methods extend the same workflow. Retro Fetcher opens Retro Distro FixDAT exports and prepares verified files for reviewed import back into Retro Distro. [Source catalog](docs/source-catalog.md)
 
 ## Development
 

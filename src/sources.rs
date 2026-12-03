@@ -1,4 +1,7 @@
-//! Known sources, their adapter capabilities, and local search preferences.
+//! Built-in source adapter capabilities and local search preferences.
+//!
+//! Source definitions describe the discovery and transfer operations available to
+//! the shared plan review and download queue used by the desktop and CLI.
 
 use std::io;
 

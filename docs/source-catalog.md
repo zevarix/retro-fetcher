@@ -2,6 +2,8 @@
 
 Reviewed on 2026-12-03 UTC for [issue #9](https://github.com/zevarix/retro-fetcher/issues/9). An HTTP response establishes whether a catalog page or API was reachable from the test environment. Transfer availability, content authorization, and Retro Fetcher support each require separate evidence. Where a transfer has not been qualified, formats and delivery details describe published documentation or the comparison tools' expectations.
 
+Each supported route uses a built-in adapter. Catalog adapters provide candidate metadata and stable file identities, and transfer adapters retrieve the approved files. The same desktop and CLI workflow applies source order, reviews the plan, manages the transfer, and verifies the result before handoff.
+
 ## Release eligibility
 
 - **Supported** — Public, user-selected Internet Archive items. Discovery uses exact item listings and verification supports raw files and requested members in supported ZIP and 7z packages. Item suggestions and direct item or file URLs use the same public listings.
