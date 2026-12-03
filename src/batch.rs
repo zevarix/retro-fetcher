@@ -220,9 +220,9 @@ fn csv_review_row(
             row.item_id.unwrap_or_default(),
             row.file_path.unwrap_or_default(),
             &transfer,
-            row.transfer_md5.unwrap_or_default(),
             row.evidence.unwrap_or_default(),
             detail,
+            row.transfer_md5.unwrap_or_default(),
         ],
     )
 }
@@ -240,9 +240,9 @@ pub(crate) fn csv_header(output: &mut impl Write) -> io::Result<()> {
             "source_item",
             "source_file",
             "transfer_bytes",
-            "listing_md5",
             "evidence",
             "detail",
+            "listing_md5",
         ],
     )
 }
@@ -289,9 +289,9 @@ pub(crate) fn csv_rom(
             item,
             file,
             &transfer,
-            md5,
             evidence,
             detail.unwrap_or_default(),
+            md5,
         ],
     )
 }

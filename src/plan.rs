@@ -1,5 +1,6 @@
 //! Portable metadata for reviewing the same set of ROMs on another installation.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
@@ -344,8 +345,37 @@ impl Plan {
                 }
             }
         }
+        if self.kind == PlanKind::ArchiveFiles {
+            validate_selected_paths(&self.sets[0].roms)?;
+        }
         Ok(())
     }
+}
+
+fn validate_selected_paths(files: &[Rom]) -> io::Result<()> {
+    let mut outputs = BTreeMap::new();
+    for file in files.iter().filter(|file| !file.skipped) {
+        let name = file.name.as_str();
+        if let Some(previous) = outputs.insert(name.to_lowercase(), name) {
+            return Err(output_conflict(previous, name));
+        }
+    }
+    // Compare on a case-insensitive basis so a saved selection remains portable.
+    // Every included path already satisfies the workspace path and depth limits.
+    for (path, name) in &outputs {
+        for (separator, _) in path.match_indices('/') {
+            if let Some(parent) = outputs.get(&path[..separator]) {
+                return Err(output_conflict(parent, name));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn output_conflict(first: &str, second: &str) -> io::Error {
+    invalid_data(format!(
+        "Selected output paths conflict: {first:?} and {second:?}. Exclude one file and review the plan again."
+    ))
 }
 
 struct MetadataWriter<W> {
