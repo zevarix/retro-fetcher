@@ -136,7 +136,7 @@ impl GithubReleaseAsset {
             .iter()
             .find(|asset| self.asset_id == asset.asset_id)
         {
-            return if self.matches_current(current) {
+            return if self == current {
                 Ok(())
             } else {
                 Err(SourceReview::Changed)
@@ -146,16 +146,6 @@ impl GithubReleaseAsset {
             return Err(SourceReview::Changed);
         }
         Err(SourceReview::Unavailable)
-    }
-
-    pub(crate) fn matches_current(&self, current: &Self) -> bool {
-        self.scope == current.scope
-            && self.release_id == current.release_id
-            && self.asset_id == current.asset_id
-            && self.name == current.name
-            && self.size == current.size
-            // A raw asset reviewed without a provider digest is verified against its DAT.
-            && self.sha256.as_ref().is_none_or(|digest| current.sha256.as_ref() == Some(digest))
     }
 }
 
@@ -496,7 +486,7 @@ mod tests {
         let mut saved = listing.assets[0].clone();
         assert_eq!(saved.matches_listing(&listing), Ok(()));
         saved.sha256 = None;
-        assert_eq!(saved.matches_listing(&listing), Ok(()));
+        assert_eq!(saved.matches_listing(&listing), Err(SourceReview::Changed));
         saved.size += 1;
         assert_eq!(saved.matches_listing(&listing), Err(SourceReview::Changed));
         saved.size -= 1;

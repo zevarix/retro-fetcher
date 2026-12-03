@@ -411,8 +411,7 @@ impl<'a> ReleaseIndex<'a> {
         }
         match self.ids.get(&saved.asset_id) {
             Some(current)
-                if saved.matches_current(current)
-                    && !matches!((&rom.hashes.sha256, &current.sha256), (Some(expected), Some(listed)) if !expected.eq_ignore_ascii_case(listed)) =>
+                if saved == *current && rom.github_release_review_reason(current).is_none() =>
             {
                 Ok(())
             }
@@ -567,7 +566,11 @@ mod tests {
         };
         for (name, asset, expected) in [
             ("saved listing", Some(saved), Ok(())),
-            ("matching new digest", Some(matching), Ok(())),
+            (
+                "matching new digest",
+                Some(matching),
+                Err(SourceReview::Changed),
+            ),
             (
                 "conflicting new digest",
                 Some(conflicting),

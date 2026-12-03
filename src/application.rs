@@ -202,7 +202,7 @@ impl Session {
         if !preferences.internet_archive_enabled() {
             return Err(io::Error::other(SourceReview::Disabled.reason()));
         }
-        let scoped = SourcePreferences::from_internet_archive_items(true, items.to_vec())?;
+        let scoped = preferences.for_internet_archive_search(items.to_vec())?;
         self.search(&scoped, output)
     }
 

@@ -110,7 +110,14 @@ impl PreparedDownload {
                     .as_ref()
                     .with_reader(&mut self.file, options)
                     .map_err(zip_failure)?;
-                verify_bytes(&mut member, expected_size, &rom.hashes, output, stopped)
+                verify_bytes(
+                    &mut member,
+                    expected_size,
+                    &rom.hashes,
+                    None,
+                    output,
+                    stopped,
+                )
             }
             Some(ArchiveMembers::SevenZip(members)) => members.write_verified(
                 &mut self.file,
@@ -123,7 +130,18 @@ impl PreparedDownload {
             None => {
                 check_size(expected_size, self.file.metadata()?.len())?;
                 self.file.rewind()?;
-                verify_bytes(&mut self.file, expected_size, &rom.hashes, output, stopped)
+                let listing_sha256 = rom
+                    .source
+                    .as_ref()
+                    .and_then(|source| source.listing_sha256());
+                verify_bytes(
+                    &mut self.file,
+                    expected_size,
+                    &rom.hashes,
+                    listing_sha256,
+                    output,
+                    stopped,
+                )
             }
         }
     }
@@ -243,13 +261,15 @@ fn verify_bytes(
     source: &mut (impl Read + ?Sized),
     expected_size: u64,
     hashes: &Hashes,
+    listing_sha256: Option<&str>,
     output: &mut impl Write,
     stopped: &AtomicBool,
 ) -> io::Result<()> {
     let mut crc32 = hashes.crc32.as_ref().map(|_| Crc32::new());
     let mut md5 = hashes.md5.as_ref().map(|_| Md5::new());
     let mut sha1 = hashes.sha1.as_ref().map(|_| Sha1::new());
-    let mut sha256 = hashes.sha256.as_ref().map(|_| Sha256::new());
+    let expected_sha256 = hashes.sha256.as_deref().or(listing_sha256);
+    let mut sha256 = expected_sha256.map(|_| Sha256::new());
     let mut bytes_written = 0;
     let mut buffer = [0; CHUNK_BYTES];
     loop {
@@ -300,7 +320,7 @@ fn verify_bytes(
     if let Some((expected, hasher)) = hashes.sha1.as_deref().zip(sha1) {
         check_digest("SHA-1", expected, &hex::encode(hasher.finalize()))?;
     }
-    if let Some((expected, hasher)) = hashes.sha256.as_deref().zip(sha256) {
+    if let Some((expected, hasher)) = expected_sha256.zip(sha256) {
         check_digest("SHA-256", expected, &hex::encode(hasher.finalize()))?;
     }
     Ok(())
@@ -647,8 +667,15 @@ mod tests {
         let mut source = &b"ab"[..];
         let mut output = Vec::new();
         let stopped = AtomicBool::new(false);
-        let error = verify_bytes(&mut source, 1, &Hashes::default(), &mut output, &stopped)
-            .expect_err("actual decode output must stay within the byte budget");
+        let error = verify_bytes(
+            &mut source,
+            1,
+            &Hashes::default(),
+            None,
+            &mut output,
+            &stopped,
+        )
+        .expect_err("actual decode output must stay within the byte budget");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(output.is_empty());
     }

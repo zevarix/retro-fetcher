@@ -60,6 +60,8 @@ cargo run --locked -- preview candidates.json
 
 The CLI also reads the earlier Internet Archive settings format. Discovery checks source scopes in priority order and stops at the first listing with a match or a tie that needs review. Saved plans retain the exact source and filename for each selection. Changing search scopes affects new candidates. Existing selections stay in place and can be reviewed for disabled sources or listing changes. The files still need byte verification.
 
+Set `RETRO_FETCHER_SOURCE_PREFERENCES` to the path of this file to also use it for local source enablement in `compare`, `select`, and `download`.
+
 Discovery supports up to 16 Archive items, 16 GitHub releases, and 100,000 listed files in one search. GitHub Releases is disabled by default and uses explicitly selected public repository and tag pairs. It matches standalone files with a DAT size and independent digest, and honors GitHub's public API rate limits. [Source coverage](docs/source-catalog.md)
 
 ## Choose and share a batch

@@ -83,7 +83,7 @@ impl ScopeCheck {
                 }
                 match assets.get(&saved.asset_id) {
                     Some(current)
-                        if saved.matches_current(current)
+                        if saved == current
                             && rom.github_release_review_reason(current).is_none() =>
                     {
                         Ok(())

@@ -171,6 +171,12 @@ impl SourcePreferences {
         Ok(preferences)
     }
 
+    pub(crate) fn for_internet_archive_search(&self, items: Vec<String>) -> io::Result<Self> {
+        let mut preferences = self.with_internet_archive_items(items)?;
+        preferences.github_releases_mut().clear();
+        Ok(preferences)
+    }
+
     fn from_current(file: CurrentFile) -> io::Result<Self> {
         if file.schema_version != PREFERENCES_VERSION {
             return Err(invalid_preferences(
@@ -599,6 +605,10 @@ mod tests {
                 .map(|(source, _)| source.id),
             Some(SourceId::GithubReleases)
         );
+        let targeted = reopened.for_internet_archive_search(vec!["public-item".into()])?;
+        assert!(targeted.is_enabled(SourceId::GithubReleases));
+        assert!(targeted.github_releases().is_empty());
+        assert_eq!(targeted.internet_archive_items(), ["public-item"]);
         Ok(())
     }
 

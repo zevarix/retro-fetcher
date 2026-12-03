@@ -96,6 +96,7 @@ impl SevenZipMembers {
                 &mut io::empty(),
                 expected_size,
                 &rom.hashes,
+                None,
                 output,
                 stopped,
             );
@@ -169,7 +170,7 @@ impl SevenZipMembers {
             .for_each_entries(&mut |entry, reader| {
                 check_stopped(stopped)?;
                 if indices.next() == Some(index) {
-                    verify_bytes(reader, expected_size, &rom.hashes, output, stopped)?;
+                    verify_bytes(reader, expected_size, &rom.hashes, None, output, stopped)?;
                     return Ok(false);
                 }
                 // Drain intervening entries ourselves so Stop and the run budget apply

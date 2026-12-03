@@ -48,7 +48,7 @@ pub(crate) fn run_items(
     if !preferences.internet_archive_enabled() {
         return Err(io::Error::other(SourceReview::Disabled.reason()));
     }
-    let scoped = SourcePreferences::from_internet_archive_items(true, items)?;
+    let scoped = preferences.for_internet_archive_search(items)?;
     run_prepared(plan, &scoped, save_to, output)
 }
 

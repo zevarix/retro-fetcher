@@ -101,7 +101,7 @@ printf '%s  %s\n' "$expected_sha256" "$sample_dir/dmg-acid2.gb" | sha256sum --ch
 
 ### In-app behavior
 
-- Scope discovery to a public repository and release the user explicitly chooses. Bind portable plans to the exact repository, tag, release and asset IDs, filename, and size. Compare current listing evidence to the reviewed plan and surface changed or missing assets for review.
+- Scope discovery to a public repository and release the user explicitly chooses. Portable plans record the exact repository, tag, release and asset IDs, filename, size, and optional SHA-256. Changes to the asset or listing digest require another review.
 - Use the [release and asset APIs][github-assets] with bounded requests and [GitHub's public rate limits][github-rate]. Recognize transient API limits and unavailable assets. Keep signed CDN redirect targets out of plans and limit redirects to expected HTTPS GitHub release hosts. Check resource identity and the complete range before appending to a partial. A renewed redirect may require a safe restart.
 - Check GitHub's asset SHA-256 when the API supplies one. Require an independent DAT size and match each supported DAT digest, including at least one MD5, SHA-1, or SHA-256. CRC-only records, hashless records, and ZIP or 7z assets require review. The sample uses SHA-256.
 - The checks above used standalone HTTPS and hash tools. The in-app route uses the same shared plan review and verified-output workflow as Internet Archive.

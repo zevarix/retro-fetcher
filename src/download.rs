@@ -835,6 +835,53 @@ mod tests {
     }
 
     #[test]
+    fn github_resume_checks_the_listing_digest_on_existing_outputs() -> io::Result<()> {
+        use md5::Md5;
+        use sha2::{Digest, Sha256};
+
+        use crate::github_releases::GithubReleaseAsset;
+
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        let existing_bytes = b"fail";
+        let md5 = hex::encode(Md5::digest(existing_bytes));
+        fs::write(
+            &dat,
+            format!(
+                r#"<datafile><game name="Fixture"><rom name="game.gb" size="4" md5="{md5}"/></game></datafile>"#
+            ),
+        )?;
+        let mut plan = Plan::open_dat(&dat)?;
+        plan.sets_mut()[0].roms[0].source =
+            Some(ProviderLocator::GithubRelease(GithubReleaseAsset {
+                scope: GithubReleaseScope::parse("example/repository@v1")?,
+                release_id: 1,
+                asset_id: 2,
+                name: "game.gb".into(),
+                size: 4,
+                sha256: Some(hex::encode(Sha256::digest(b"good"))),
+            }));
+        let fingerprint = "f".repeat(64);
+        let folder = directory.path().join("workspace");
+        let workspace = Workspace::open(&folder, &fingerprint)?;
+        let relative = Path::new("000001-Fixture/game.gb");
+        let parents = workspace.prepare_parent(relative)?;
+        let existing = workspace.verified.path().join(relative);
+        fs::write(&existing, existing_bytes)?;
+        drop((parents, workspace));
+
+        let mut report = Vec::new();
+        let stopped = AtomicBool::new(false);
+        assert!(run(&plan, &fingerprint, &folder, &stopped, &mut report).is_err());
+        let report = String::from_utf8_lossy(&report);
+        assert!(report.contains("SHA-256 mismatch"));
+        assert!(!report.contains("Already verified"));
+        assert!(!report.contains("Verified files in"));
+        assert_eq!(fs::read(existing)?, existing_bytes);
+        Ok(())
+    }
+
+    #[test]
     fn resumes_staged_seven_zip_and_publishes_only_the_verified_member() -> io::Result<()> {
         use md5::Md5;
         use sha2::{Digest, Sha256};

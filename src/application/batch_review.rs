@@ -264,6 +264,14 @@ mod tests {
             size: 4,
             sha256: Some(digest.clone()),
         };
+        let list_release = |current: &GithubReleaseScope| {
+            assert_eq!(current, &scope);
+            Ok(GithubReleaseListing {
+                scope: scope.clone(),
+                release_id: 10,
+                assets: vec![asset.clone()],
+            })
+        };
         session.compare_row_with(
             0,
             &preferences,
@@ -281,14 +289,7 @@ mod tests {
                         }],
                     })
                 },
-                list_release: |current: &GithubReleaseScope| {
-                    assert_eq!(current, &scope);
-                    Ok(GithubReleaseListing {
-                        scope: scope.clone(),
-                        release_id: 10,
-                        assets: vec![asset.clone()],
-                    })
-                },
+                list_release,
             },
         )?;
         let candidates = &session.comparison().unwrap().candidates;
@@ -300,7 +301,20 @@ mod tests {
             ["Internet Archive", "GitHub Releases"]
         );
         assert_eq!(candidates[1].listing_sha256(), Some(digest.as_str()));
-        session.choose_candidate(0, 1)?;
+        assert!(preferences.set_enabled(SourceId::InternetArchiveItems, false));
+        session.compare_row_with(
+            0,
+            &preferences,
+            &mut Vec::new(),
+            DiscoveryProviders {
+                list_item: |_: &str| panic!("Disabled Internet Archive source was queried"),
+                list_release,
+            },
+        )?;
+        let candidates = &session.comparison().unwrap().candidates;
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].provider, "GitHub Releases");
+        session.choose_candidate(0, 0)?;
         session.save(&reviewed)?;
         let reopened = Session::open_plan(&reviewed)?;
         assert_eq!(
