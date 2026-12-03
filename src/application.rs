@@ -18,7 +18,8 @@ use crate::discover_command::{
 };
 use crate::download;
 pub use crate::download::{
-    PartialRestartReview, RecoveryFailure, RowOutcome, WorkspaceRow, WorkspaceStatus,
+    PartialRestartReview, RecoveryFailure, RowOutcome, VerifiedHandoff, WorkspaceRow,
+    WorkspaceStatus,
 };
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
@@ -380,6 +381,15 @@ impl Session {
 
     pub(crate) fn plan_fingerprint(&self) -> Option<&str> {
         self.fingerprint.as_deref()
+    }
+
+    /// Check the current files in a reviewed workspace for a read-only
+    /// Retro Distro source scan. Retro Distro reviews its import separately.
+    pub fn verified_handoff(&self, workspace: &Path) -> io::Result<VerifiedHandoff> {
+        let fingerprint = self.fingerprint.as_deref().ok_or_else(|| {
+            io::Error::other("Open the saved plan that was used for this workspace")
+        })?;
+        download::verified_handoff(&self.plan, fingerprint, workspace, |_| Ok(()))
     }
 
     pub fn can_download(&self) -> bool {

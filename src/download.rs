@@ -1,5 +1,6 @@
 //! Runs a reviewed plan in a dedicated workspace and publishes verified files.
 
+mod handoff;
 mod recovery;
 
 use std::collections::{HashMap, HashSet};
@@ -9,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
+
+pub use handoff::VerifiedHandoff;
+pub(crate) use handoff::inspect as verified_handoff;
 
 use crate::batch;
 use crate::directory::{DirectoryAnchor, is_link};
@@ -23,7 +27,6 @@ use recovery::RowOutcome as Outcome;
 pub use recovery::{RecoveryFailure, RowOutcome, WorkspaceRow, WorkspaceStatus};
 
 pub(crate) const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-const MAX_HANDOFF_ENTRIES: usize = 1_000_000;
 const MAX_CACHED_GITHUB_RELEASES: usize = 16;
 
 pub(crate) fn run(
@@ -802,51 +805,15 @@ fn check_handoff(
     qualified: &HashMap<PathBuf, &Rom>,
     stopped: &AtomicBool,
 ) -> io::Result<()> {
-    verified.verify_current()?;
-    let mut directories = vec![PathBuf::new()];
-    let mut encountered = 0;
-    let mut entries_left = MAX_HANDOFF_ENTRIES;
-    while let Some(directory) = directories.pop() {
-        for entry in fs::read_dir(verified.path().join(&directory))? {
-            entries_left = entries_left.checked_sub(1).ok_or_else(|| {
-                io::Error::other("The verified folder has too many entries to qualify")
-            })?;
-            let entry = entry?;
-            let metadata = fs::symlink_metadata(entry.path())?;
-            let relative = directory.join(entry.file_name());
-            if is_link(&metadata) {
-                return Err(io::Error::other(
-                    "The verified folder contains a link. Check it before import.",
-                ));
-            }
-            if metadata.is_dir() && relative.components().count() <= 17 {
-                directories.push(relative);
-            } else if metadata.is_file()
-                && let Some(rom) = qualified.get(&entry.path().canonicalize()?)
-            {
-                verification::write_verified(&entry.path(), rom, &mut io::sink(), stopped)
-                    .map_err(|error| {
-                    io::Error::new(
-                        error.kind(),
-                        format!(
-                            "The current file at {relative:?} failed import qualification. {error}"
-                        ),
-                    )
-                })?;
-                encountered += 1;
-            } else {
-                return Err(io::Error::other(format!(
-                    "The verified folder has an unqualified entry at {relative:?}. Check existing files before import."
-                )));
-            }
-        }
-    }
+    let encountered = handoff::check_files(verified, stopped, |_, path| {
+        Ok(qualified.get(&path.canonicalize()?).copied())
+    })?;
     if encountered != qualified.len() {
         return Err(io::Error::other(
             "A verified file is missing. Check the workspace before import.",
         ));
     }
-    verified.verify_current()
+    Ok(())
 }
 
 fn metadata_if_present(path: &Path) -> io::Result<Option<fs::Metadata>> {

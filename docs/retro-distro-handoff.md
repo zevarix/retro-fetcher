@@ -1,0 +1,60 @@
+# Bring verified files into Retro Distro
+
+## Start with your collection gaps
+
+1. In Retro Distro, open **Catalogs → Overview → Collection completeness** for the catalog and scope you want to complete. Use **Preview FixDAT → Save FixDAT…** to save the missing ROM list. Keep the original full DAT that produced the catalog.
+2. In Retro Fetcher, open the FixDAT and review exact sources before saving a plan. If you already have a saved plan from this FixDAT, open it and review its catalog identity and file selections. Choose a workspace and download the reviewed selection.
+3. Finish or stop the download before checking the handoff. Keep the exact saved plan and its workspace together so you can recheck them later.
+
+You can also prepare and review the plan from a terminal. Replace `ITEM_ID` with an authorized Internet Archive item ID and `PLAN_SHA256` with the digest from `preview`.
+
+```sh
+retro-fetcher discover --dat "missing.dat" --item ITEM_ID --save "reviewed.json"
+retro-fetcher preview "reviewed.json"
+retro-fetcher download "reviewed.json" --workspace "fetch-workspace" --approve PLAN_SHA256
+```
+
+## Check the handoff
+
+In Retro Fetcher, open **Retro Distro handoff** with the saved plan, enter its workspace, and select **Recheck verified folder**. From a terminal, run the following commands.
+
+```sh
+retro-fetcher handoff "reviewed.json" --workspace "fetch-workspace"
+retro-fetcher workspace-status "reviewed.json" --workspace "fetch-workspace"
+```
+
+The handoff check gives you the verified source folder, the input DAT identity, and the currently verified and remaining ROM rows. The CLI also shows the exact ROM sizes and hashes alongside their reviewed provider and file locators. Workspace status and the workspace's result files record previous attempts and reasons for failures, skips, or unresolved rows.
+
+Use the reported `verified` folder for import. The workspace's `downloads` folder holds transfers and partial files. Keep both folders out of your archive target. If a check rejects the handoff, read the reported path or row and resolve it before scanning. Files in the verified folder must match the selected plan rows and their DAT hashes.
+
+For a handoff on a different machine, copy the verified folder with its contents and relative paths intact. Keep the plan, FixDAT, and result files outside the verified folder for reference. Use the copied folder's local path in Retro Distro.
+
+## Scan and review in Retro Distro
+
+1. Open **Setup → Sources → Add source** and select the verified folder as a directory source.
+2. Scan that source and open **Catalogs → Import DAT**. Match the original full DAT to the source using the same system, DAT provider, and content convention as the catalog that generated the FixDAT.
+3. Open the collection archive workflow and select the verified source and intended archive target. Review the draft's exact source, target paths, and files. Apply it only after confirming the changes you want.
+4. Return to **Catalogs → Overview → Collection completeness**, select the same catalog and scope, and choose **Refresh completeness**. Compare the remaining gaps with the FixDAT. Retro Distro retains the verified source files when applying its collection import.
+
+### Retro Distro CLI
+
+Run these commands against the archive that produced the FixDAT. Replace the names in capitals with your local values. `SOURCE_ID` comes from `source add`. The `source bind` prompts let you confirm the physical folder. The example uses a No-Intro catalog with raw file matching and a flat layout. Use the provider, content convention, and layout for your own collection.
+
+```sh
+retro-distro --archive "ARCHIVE" source add --name fetcher-verified --kind directory --label "Retro Fetcher verified"
+retro-distro --archive "ARCHIVE" source bind SOURCE_ID --path "VERIFIED_FOLDER"
+retro-distro --archive "ARCHIVE" scan start --source SOURCE_ID
+retro-distro --archive "ARCHIVE" catalog import no-intro --system SYSTEM --source SOURCE_ID --file "ORIGINAL_FULL_DAT" --content-convention raw
+retro-distro --archive "ARCHIVE" target list
+retro-distro --archive "ARCHIVE" plan create collection --system SYSTEM --target TARGET_ID --source SOURCE_ID --layout flat
+retro-distro --archive "ARCHIVE" plan review PLAN_ID --verify-current
+```
+
+If the reviewed import should create missing target directories, include `--create-directories` when creating the draft. Check the planned files and targets, then use the approval fingerprint from that exact review.
+
+```sh
+retro-distro --archive "ARCHIVE" plan apply PLAN_ID --approve REVIEWED_FINGERPRINT
+retro-distro --archive "ARCHIVE" plan review PLAN_ID --verify-current
+```
+
+Refresh completeness in the Retro Distro desktop app to see which gaps closed.

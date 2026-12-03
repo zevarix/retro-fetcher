@@ -21,9 +21,11 @@ use crate::review::{PAGE_SIZE, ReviewEntry, ReviewTable};
 
 mod batch;
 mod catalog;
+mod handoff;
 mod recovery;
 
 use batch::ReviewExport;
+use handoff::HandoffReview;
 use recovery::{DownloadAction, WorkspaceReview};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,6 +33,7 @@ enum Section {
     Plan,
     Catalog,
     Sources,
+    Handoff,
     Activity,
 }
 
@@ -80,6 +83,7 @@ enum Work {
     Save,
     ExportCsv,
     CheckWorkspace(PathBuf),
+    VerifyHandoff,
     Download {
         folder: PathBuf,
         stop: Arc<AtomicBool>,
@@ -104,6 +108,7 @@ impl Work {
             Self::Save => "Saving plan",
             Self::ExportCsv => "Exporting review CSV",
             Self::CheckWorkspace(_) => "Reading workspace outcomes",
+            Self::VerifyHandoff => "Rechecking verified files",
             Self::Download { stop, .. } if stop.load(Ordering::Relaxed) => "Stopping",
             Self::Download { action, .. } => action.running_label(),
         }
@@ -154,6 +159,7 @@ pub(crate) struct FetcherWindow {
     last_download_workspace: Option<PathBuf>,
     workspace_review: Option<WorkspaceReview>,
     restart_review: Option<retro_fetcher::application::PartialRestartReview>,
+    handoff: Option<HandoffReview>,
     activity: Vec<String>,
     activity_revision: u64,
     status: String,
@@ -200,6 +206,10 @@ impl FetcherWindow {
             if this.workspace_review.is_some() && this.current_workspace_review(cx).is_none() {
                 this.clear_workspace_review();
                 this.update_review_rows(cx);
+            }
+            if this.handoff.is_some() && this.current_handoff(cx).is_none() {
+                this.handoff = None;
+                this.status = "Workspace changed".into();
             }
             cx.notify();
         });
@@ -249,6 +259,7 @@ impl FetcherWindow {
             last_download_workspace: None,
             workspace_review: None,
             restart_review: None,
+            handoff: None,
             activity: Vec::new(),
             activity_revision: 0,
             status: "Ready".into(),
@@ -512,6 +523,20 @@ impl FetcherWindow {
     }
 
     fn begin(&mut self, work: Work, cx: &mut Context<Self>) -> ActivityWriter {
+        if matches!(
+            work,
+            Work::Open
+                | Work::OpenArchiveUrl
+                | Work::Search
+                | Work::Choose
+                | Work::Skip(_)
+                | Work::Save
+                | Work::ExportCsv
+                | Work::VerifyHandoff
+                | Work::Download { .. }
+        ) {
+            self.handoff = None;
+        }
         let reports_activity = work.reports_activity();
         let output = ActivityWriter::default();
         if reports_activity {
@@ -766,6 +791,7 @@ impl FetcherWindow {
                         (Section::Plan, "Plan"),
                         (Section::Catalog, "Internet Archive"),
                         (Section::Sources, "Sources"),
+                        (Section::Handoff, "Retro Distro handoff"),
                         (Section::Activity, "Activity"),
                     ]
                     .into_iter()
@@ -1349,6 +1375,7 @@ impl Render for FetcherWindow {
             Section::Plan => self.render_plan(cx).into_any_element(),
             Section::Catalog => self.render_catalog(cx).into_any_element(),
             Section::Sources => self.render_sources(cx).into_any_element(),
+            Section::Handoff => self.render_handoff(cx).into_any_element(),
             Section::Activity => self.render_activity(cx).into_any_element(),
         };
         h_flex()
