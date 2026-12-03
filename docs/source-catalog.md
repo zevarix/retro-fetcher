@@ -36,6 +36,26 @@ The [240p Test Suite v1.07 listing][ia-sample] belongs to `sega_genesis_library`
 
 The [comparator's PlayStation groups][groups] include `sony_playstation_part1`, `sony_playstation2_a`, and `sony_playstation3_numberssymbols`. Their metadata is visible and reports `access-restricted-item=true`. They are outside the mapped public scopes.
 
+## Console package assessment
+
+[#33](https://github.com/zevarix/retro-fetcher/issues/33) assessed public documentation and DAT metadata on December 3, 2026.
+
+- **NoPayStation PKG.** Its TSV catalogs describe PlayStation-hosted packages. The PSP, Vita, and PS3 package headers expose the format revision, content ID, declared size, and data extent. Packaged filenames and data can be encrypted. The provider documents platform-specific unpacking and license handling. Sony documents an account requirement for Store downloads and device activation for some content. Keep account and license material outside plans and results. [Provider FAQ][nopaystation] · [PKG header notes][pkg-header] · [Sony Store manual][sony-store]
+- **hShop CIA.** Its catalog exposes direct CIA downloads, QR codes, and the 3hs installation client. The CIA header describes section sizes and content indices. The title metadata supplies the title ID, version, and per-content records. The provider lists custom firmware as an installation prerequisite and documents console-side ticket and title metadata handling. [Download methods][hshop] · [3hs documentation][hshop-client] · [CIA reader format][cia-reader] · [Title metadata][cia-tmd]
+
+The existing raw file verifier can check the byte identity of a whole package from an authorized supported source when an independent DAT row gives the exact package size and MD5, SHA-1, or SHA-256. A content or title ID is a catalog lead. The complete package hash includes its container metadata, so a CIA with a different ticket or layout can differ even if it contains the same title. A DAT targeting disc images, installed files, or extracted members needs those exact representations. Retro Fetcher currently reads members of ZIP and 7z packages. [Verifier](../src/verification.rs) · [Supported archive formats](../src/package.rs)
+
+In the [pinned Libretro No-Intro metadata][tobu-dats], every package row counted below carried a byte size, CRC32, MD5, and SHA-1. The comparison DATs use ClrMamePro text. Retro Fetcher consumes equivalent rows in Logiqx XML.
+
+| Comparison DAT | Package rows | Other representations observed |
+| --- | ---: | --- |
+| Sony PlayStation 3 PSN | 5,540 PKG | BIN, EDAT, ISO |
+| Sony PlayStation Vita | 17,085 PKG | BIN, VPK |
+| Sony PlayStation Portable PSN | 0 PKG | ISO, PBP, and component files |
+| Nintendo 3DS Digital | 57 CIA | 890 3DS rows |
+
+Both adapters remain disabled. The assessment found no authorized provider fixture verified end to end against independent metadata for the exact package. hShop publishes its own 3hs CIA and the sampled 3DS Digital DAT has no matching 3hs row. Qualification used documentation and DAT metadata only. [3hs release page][hshop-client]
+
 ## Comparison catalogs
 
 The names and candidate methods below follow the [registry][registry] and [scrapers][scrapers]. Each listed disposition applies to Retro Fetcher. A provider that lists a system may offer only part of its catalog for public transfer. The checks queried public catalogs or documentation without requesting any commercial collection payloads.
@@ -46,8 +66,8 @@ The names and candidate methods below follow the [registry][registry] and [scrap
 | [RomHustler][romhustler] | Public index returned 200. Search returned no results for Tobu Tobu Girl. | System and title pages. The [provider][romhustler-access] documents one connection and limits on downloads and speed for normal members. Premium offers direct downloading. | **Deferred** — An authorized sample and supported transfer path still need qualification. |
 | [CoolROM][coolrom] | The ROM index returned 200. Search returned no results for 240p Test Suite or Tobu Tobu Girl. | The [provider][coolrom-access] describes one simultaneous guest transfer at up to 1 MB/s and direct premium downloads. Exact packaging and transfer identity remain unverified. | **Deferred** — An authorized sample and supported transfer path still need qualification. |
 | [RomsXISOs][romsxisos] | GitHub Pages index returned 200. Covers Atari, arcade, Nintendo, Sega, and other cartridge, disc and computer systems. Availability depends on the linked host. | Comparator parses per-system JavaScript listings and follows third-party or direct HTTPS links. File sharing permissions and quotas can vary by host, including Google Drive. Listed items are ROMs or disc images. ZIP is a comparator fallback name and the actual wrapper depends on the link. | **Deferred** — Linked hosts, packaging, and an authorized download still need qualification. |
-| [NoPayStation][nopaystation] | Provider FAQ returned 200. It documents Vita, PlayStation Mobile, PSP, PSX, and PS3. The site also advertises PS2 package links. | Public TSV indexes point to PlayStation-hosted PKG packages. The provider documents system-specific licensing and unpacking requirements, including zRIF and RAP. A listing or title download URL does not establish the user's entitlement. | **Unsupported** — The catalog requires a PlayStation package and entitlement workflow outside the supported DAT path. |
-| [hShop][hshop] | Provider documentation returned 200. Covers 3DS-family software, including games, updates, DLC, and other categories. | Browse or search the catalog. Provider documents direct CIA links, QR codes, and its 3hs installation client. Direct links may expire and on-device installation has separate requirements. CIA packages require a distinct format and an authorized sample. | **Unsupported** — 3DS CIA packages and the provider's installation workflow fall outside the supported DAT path. |
+| [NoPayStation][nopaystation] | Provider FAQ returned 200. It documents Vita, PlayStation Mobile, PSP, PSX, and PS3. The site also advertises PS2 package links. | Public TSV indexes point to PlayStation-hosted PKG packages. The [assessment](#console-package-assessment) records package identity and platform access requirements. | **Unsupported** — An authorized PKG transfer with exact DAT verification has yet to qualify. |
+| [hShop][hshop] | Provider documentation returned 200. Covers 3DS-family software, including games, updates, DLC, and other categories. | Catalog pages offer direct CIA links, QR codes, and a 3hs installation route. The [assessment](#console-package-assessment) records whole-package and content verification boundaries. | **Unsupported** — An authorized CIA transfer with exact DAT verification has yet to qualify. |
 | [Vimm's Lair][vimm] | The Vault returned 200. The tested Genesis and Game Boy family searches found neither 240p Test Suite nor Tobu Tobu Girl in their respective systems. | System and title search with media selection. Exact packaging and transfer requirements vary with the media offered. | **Deferred** — Selectable media and an authorized transfer still need qualification. |
 | [LoLROMs][lolroms] | The home page and public Dreamcast Aftermarket catalog both returned 403 from the test host. The indexed catalog shows computers, arcade, consoles and handhelds. | The comparator reports directory listings and HTTPS delivery. Package format and transfer access remain unverified. | **Unavailable in our check** — Access to the catalog was blocked. |
 | [RetroGameSets][retrogamesets] | Catalog returned 200 and listed many arcade, computer and console collections, including Nintendo, Sega and Sony. | Search packs or use the comparator's parsed JSON metadata. The provider advertises 1fichier and other hosts. Pack formats vary and actual packaging is unverified. HTTPS transfer access follows the selected host's policy. | **Deferred** — This catalog needs a qualified file host route and an authorized pack. |
@@ -165,7 +185,12 @@ printf '%s  %s\n' "$expected_sha256" "$sample_dir/dmg-acid2.gb" | sha256sum --ch
 [coolrom]: https://coolrom.com/roms/
 [romsxisos]: https://romsxisos.github.io/
 [nopaystation]: https://nopaystation.com/faq
+[pkg-header]: https://github.com/hrydgard/ppsspp/blob/44ba2a1c939da566894f8b80a09a425e58280720/docs/pkg_notes.md#header
+[sony-store]: https://manuals.playstation.net/document/en/ps3/current/store/store.html
 [hshop]: https://hshop.erista.me/wiki/using-hshop
+[hshop-client]: https://hshop.erista.me/3hs
+[cia-reader]: https://pyctr.readthedocs.io/en/stable/pyctr.type.cia.html
+[cia-tmd]: https://pyctr.readthedocs.io/en/stable/pyctr.type.tmd.html
 [vimm]: https://vimm.net/vault
 [lolroms]: https://lolroms.com/
 [retrogamesets]: https://retrogamesets.fr/

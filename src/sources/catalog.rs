@@ -225,18 +225,14 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         ProviderId::NoPayStation,
         "NoPayStation",
         "PlayStation Vita, Mobile, PSP, PSX, PS3, and PS2 package links",
-        Unsupported(
-            "PlayStation packages require an entitlement workflow outside the supported DAT path.",
-        ),
+        Unsupported("An authorized PKG transfer with exact DAT verification has yet to qualify."),
     ),
     catalog_entry(
         SourceId::HShop,
         ProviderId::HShop,
         "hShop",
         "Nintendo 3DS",
-        Unsupported(
-            "3DS CIA packages and the installation workflow fall outside the supported DAT path.",
-        ),
+        Unsupported("An authorized CIA transfer with exact DAT verification has yet to qualify."),
     ),
     catalog_entry(
         SourceId::VimmsLair,
