@@ -1,5 +1,6 @@
 //! Portable metadata for reviewing the same set of ROMs on another installation.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
@@ -12,7 +13,9 @@ use sha2::{Digest, Sha256};
 
 use crate::dat;
 use crate::discovery::Evidence;
+use crate::github_releases::GithubReleaseAsset;
 use crate::internet_archive::ItemListing;
+use crate::package::ArchiveFormat;
 use crate::sources::SourceId;
 
 pub(crate) const PLAN_VERSION: u32 = 2;
@@ -136,6 +139,7 @@ pub(crate) enum ProviderLocator {
         )]
         file_md5: Option<String>,
     },
+    GithubRelease(GithubReleaseAsset),
 }
 
 fn read_file_md5<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -324,6 +328,13 @@ impl Plan {
                         "Version 1 plans cannot contain batch selection fields",
                     ));
                 }
+                if self.schema_version == 1
+                    && matches!(rom.source, Some(ProviderLocator::GithubRelease(_)))
+                {
+                    return Err(invalid_data(
+                        "Version 1 plans cannot contain GitHub releases",
+                    ));
+                }
                 rom.validate().map_err(|error| {
                     invalid_data(format!("Set {:?}, ROM {:?}. {error}", set.name, rom.name))
                 })?;
@@ -468,6 +479,11 @@ impl Rom {
         if let Some(source) = &self.source {
             source.validate()?;
         }
+        if let Some(ProviderLocator::GithubRelease(asset)) = &self.source
+            && let Some(reason) = self.github_release_review_reason(asset)
+        {
+            return Err(invalid_data(reason));
+        }
         Ok(())
     }
 
@@ -514,6 +530,27 @@ impl Rom {
         }
         None
     }
+
+    pub(crate) fn github_release_review_reason(
+        &self,
+        asset: &GithubReleaseAsset,
+    ) -> Option<&'static str> {
+        if ArchiveFormat::from_name(&asset.name).is_some() {
+            return Some("GitHub Releases supports standalone files");
+        }
+        if Some(asset.size) != self.size || asset.size > crate::download::MAX_FILE_BYTES {
+            return Some("The GitHub asset needs a matching DAT size within the download limit");
+        }
+        if !self.hashes.has_verification_digest() {
+            return Some("GitHub assets require a DAT MD5, SHA-1, or SHA-256 digest");
+        }
+        if let (Some(expected), Some(listed)) = (&self.hashes.sha256, &asset.sha256)
+            && !expected.eq_ignore_ascii_case(listed)
+        {
+            return Some("The GitHub listing SHA-256 disagrees with the DAT");
+        }
+        None
+    }
 }
 
 impl Hashes {
@@ -539,6 +576,49 @@ impl ProviderLocator {
     pub(crate) fn source_id(&self) -> SourceId {
         match self {
             Self::InternetArchive { .. } => SourceId::InternetArchiveItems,
+            Self::GithubRelease(_) => SourceId::GithubReleases,
+        }
+    }
+
+    pub(crate) fn provider_name(&self) -> &'static str {
+        match self {
+            Self::InternetArchive { .. } => "Internet Archive",
+            Self::GithubRelease(_) => "GitHub Releases",
+        }
+    }
+
+    pub(crate) fn scope_label(&self) -> Cow<'_, str> {
+        match self {
+            Self::InternetArchive { item_id, .. } => Cow::Borrowed(item_id),
+            Self::GithubRelease(asset) => Cow::Owned(asset.scope.to_string()),
+        }
+    }
+
+    pub(crate) fn file_path(&self) -> &str {
+        match self {
+            Self::InternetArchive { file_path, .. } => file_path,
+            Self::GithubRelease(asset) => &asset.name,
+        }
+    }
+
+    pub(crate) fn file_size(&self) -> Option<u64> {
+        match self {
+            Self::InternetArchive { file_size, .. } => *file_size,
+            Self::GithubRelease(asset) => Some(asset.size),
+        }
+    }
+
+    pub(crate) fn listing_md5(&self) -> Option<&str> {
+        match self {
+            Self::InternetArchive { file_md5, .. } => file_md5.as_deref(),
+            Self::GithubRelease(_) => None,
+        }
+    }
+
+    pub(crate) fn listing_sha256(&self) -> Option<&str> {
+        match self {
+            Self::InternetArchive { .. } => None,
+            Self::GithubRelease(asset) => asset.sha256.as_deref(),
         }
     }
 
@@ -554,20 +634,25 @@ impl ProviderLocator {
                         md5.is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
                     })
             }
+            Self::GithubRelease(_) => false,
         }
     }
 
     fn validate(&self) -> io::Result<()> {
-        let Self::InternetArchive {
+        if let Self::InternetArchive {
             item_id,
             file_path,
             file_md5,
             ..
-        } = self;
-        validate_internet_archive_item_id(item_id)?;
-        validate_internet_archive_file_path(file_path)?;
-        if let Some(digest) = file_md5 {
-            validate_hex("Internet Archive file MD5", digest, 32)?;
+        } = self
+        {
+            validate_internet_archive_item_id(item_id)?;
+            validate_internet_archive_file_path(file_path)?;
+            if let Some(digest) = file_md5 {
+                validate_hex("Internet Archive file MD5", digest, 32)?;
+            }
+        } else if let Self::GithubRelease(asset) = self {
+            asset.validate()?;
         }
         Ok(())
     }

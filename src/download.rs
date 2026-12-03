@@ -10,13 +10,16 @@ use serde::Serialize;
 
 use crate::batch;
 use crate::directory::{DirectoryAnchor, is_link};
+use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::package::ArchiveFormat;
 use crate::plan::{Hashes, Plan, PlanKind, ProviderLocator, Rom};
+use crate::sources::SourceReview;
 use crate::verification::{self, PreparedDownload, SevenZipBudget};
 use crate::{safe_diagnostic, transfer};
 
 pub(crate) const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_HANDOFF_ENTRIES: usize = 1_000_000;
+const MAX_CACHED_GITHUB_RELEASES: usize = 16;
 
 pub(crate) fn run(
     plan: &Plan,
@@ -51,6 +54,7 @@ pub(crate) fn run(
         prepared_archives: HashSet::new(),
         repeat_bytes_left: MAX_FILE_BYTES,
         seven_zip_budget: SevenZipBudget::default(),
+        github: GithubTransfers::default(),
     };
 
     'sets: for (index, set) in plan.sets().iter().enumerate() {
@@ -91,8 +95,9 @@ pub(crate) fn run(
                         })?;
                         // An ordinary file is checked against its transport evidence
                         // without borrowing any DAT expectations.
-                        let listing_expectation =
-                            ordinary.then(|| transport_expectation(rom, source));
+                        let listing_expectation = ordinary
+                            .then(|| transport_expectation(rom, source))
+                            .transpose()?;
                         let expectation = listing_expectation.as_ref().unwrap_or(rom);
                         match stage_rom(
                             expectation,
@@ -232,13 +237,18 @@ pub(crate) fn run(
     Ok(())
 }
 
-fn transport_expectation(row: &Rom, source: &ProviderLocator) -> Rom {
+fn transport_expectation(row: &Rom, source: &ProviderLocator) -> io::Result<Rom> {
     let ProviderLocator::InternetArchive {
         file_size,
         file_md5,
         ..
-    } = source;
-    Rom {
+    } = source
+    else {
+        return Err(io::Error::other(
+            "Ordinary downloads require an Internet Archive file",
+        ));
+    };
+    Ok(Rom {
         name: row.name.clone(),
         size: *file_size,
         hashes: Hashes {
@@ -250,7 +260,7 @@ fn transport_expectation(row: &Rom, source: &ProviderLocator) -> Rom {
         source: None,
         skipped: false,
         evidence: None,
-    }
+    })
 }
 
 fn open_results_csv(folder: &Path) -> io::Result<(impl Write, tempfile::NamedTempFile)> {
@@ -272,11 +282,18 @@ fn stage_rom<'a>(
     stopped: &AtomicBool,
     output: &mut impl Write,
 ) -> io::Result<Outcome> {
-    let ProviderLocator::InternetArchive {
-        file_path,
-        file_size,
-        ..
-    } = source;
+    let (file_path, file_size, format) = match source {
+        ProviderLocator::InternetArchive {
+            file_path,
+            file_size,
+            ..
+        } => (
+            file_path,
+            *file_size,
+            ArchiveFormat::for_member(file_path, &rom.name),
+        ),
+        ProviderLocator::GithubRelease(asset) => (&asset.name, Some(asset.size), None),
+    };
     if rom.size.is_some_and(|size| size > MAX_FILE_BYTES)
         || file_size.is_some_and(|size| size > MAX_FILE_BYTES)
     {
@@ -299,7 +316,6 @@ fn stage_rom<'a>(
         return Ok(Outcome::AlreadyVerified);
     }
 
-    let format = ArchiveFormat::for_member(file_path, &rom.name);
     // A standalone file between two package members does not evict the archive.
     let slot = &mut active.current[usize::from(format.is_some())];
     if slot.as_ref().is_none_or(|active| active.source != source) {
@@ -309,21 +325,34 @@ fn stage_rom<'a>(
                 .ok_or_else(|| io::Error::other("Repeated archive preparation exceeds 8 GiB. Group rows by package or split the plan."))?;
         }
         let mut last_report = None;
-        let package = transfer::fetch(source, &workspace.cache, stopped, &mut |written, total| {
-            if written == total
-                || (last_report == Some(0) && written > 0)
-                || last_report.is_none_or(|last| written.saturating_sub(last) >= 1024 * 1024)
-            {
-                writeln!(
-                    output,
-                    "    Downloading {file_path:?} — {written}/{total} bytes"
-                )?;
-                output.flush()?;
-                last_report = Some(written);
-            }
-            Ok(())
-        })
-        .and_then(|file| PreparedDownload::from_file(file, format, stopped));
+        let file = transfer::fetch(
+            source,
+            &workspace.cache,
+            stopped,
+            || active.github.check_listing(source),
+            &mut |written, total| {
+                if written == total
+                    || written == 0
+                    || (last_report == Some(0) && written > 0)
+                    || last_report.is_none_or(|last| written.saturating_sub(last) >= 1024 * 1024)
+                {
+                    writeln!(
+                        output,
+                        "    Downloading {file_path:?} — {written}/{total} bytes"
+                    )?;
+                    output.flush()?;
+                    last_report = Some(written);
+                }
+                Ok(())
+            },
+        );
+        if matches!(source, ProviderLocator::GithubRelease(_))
+            && let Err(error) = &file
+            && error.kind() == io::ErrorKind::WouldBlock
+        {
+            active.github.rate_limit = Some(error.to_string());
+        }
+        let package = file.and_then(|file| PreparedDownload::from_file(file, format, stopped));
         *slot = Some(ActiveTransfer { source, package });
     }
     let package = slot
@@ -368,6 +397,53 @@ struct ActiveTransfers<'a> {
     prepared_archives: HashSet<&'a ProviderLocator>,
     repeat_bytes_left: u64,
     seven_zip_budget: SevenZipBudget,
+    github: GithubTransfers<'a>,
+}
+
+#[derive(Default)]
+struct GithubTransfers<'a> {
+    client: Option<GithubReleases>,
+    listings: HashMap<&'a GithubReleaseScope, io::Result<GithubReleaseListing>>,
+    rate_limit: Option<String>,
+}
+
+impl<'a> GithubTransfers<'a> {
+    fn check_listing(&mut self, source: &'a ProviderLocator) -> io::Result<()> {
+        let ProviderLocator::GithubRelease(asset) = source else {
+            return Ok(());
+        };
+        if let Some(error) = &self.rate_limit {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, error.clone()));
+        }
+        if self.listings.len() >= MAX_CACHED_GITHUB_RELEASES
+            && !self.listings.contains_key(&asset.scope)
+        {
+            self.listings.clear();
+        }
+        let listing = self
+            .listings
+            .entry(&asset.scope)
+            .or_insert_with(|| {
+                self.client
+                    .get_or_insert_with(GithubReleases::new)
+                    .list_release(&asset.scope)
+            })
+            .as_ref()
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        asset.matches_listing(listing).map_err(|reason| {
+            let (kind, message) = match reason {
+                SourceReview::Unavailable => (
+                    io::ErrorKind::NotFound,
+                    "The saved GitHub asset is missing from the current public release. Review the source.",
+                ),
+                _ => (
+                    io::ErrorKind::InvalidData,
+                    "The current GitHub release does not confirm the saved asset identity. Review the source.",
+                ),
+            };
+            io::Error::new(kind, message)
+        })
+    }
 }
 
 struct ActiveTransfer<'a> {
@@ -701,6 +777,107 @@ mod tests {
         fs::write(&output, b"old")?;
         assert!(run(&plan, &fingerprint, &folder, &stopped, &mut io::sink()).is_err());
         assert_eq!(fs::read(output)?, b"old");
+        Ok(())
+    }
+
+    #[test]
+    fn a_github_asset_without_a_provider_digest_can_retry_after_dat_mismatch() -> io::Result<()> {
+        use sha2::{Digest, Sha256};
+
+        use crate::github_releases::GithubReleaseAsset;
+
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        let expected_bytes = b"good";
+        let sha256 = hex::encode(Sha256::digest(expected_bytes));
+        fs::write(
+            &dat,
+            format!(
+                r#"<datafile><game name="Fixture"><rom name="game.gb" size="4" sha256="{sha256}"/></game></datafile>"#,
+            ),
+        )?;
+        let mut plan = Plan::open_dat(&dat)?;
+        let source = ProviderLocator::GithubRelease(GithubReleaseAsset {
+            scope: GithubReleaseScope::parse("example/repository@v1")?,
+            release_id: 1,
+            asset_id: 2,
+            name: "game.gb".to_owned(),
+            size: 4,
+            sha256: None,
+        });
+        plan.sets_mut()[0].roms[0].source = Some(source.clone());
+        let fingerprint = "f".repeat(64);
+        let folder = directory.path().join("workspace");
+        let stopped = AtomicBool::new(false);
+
+        let workspace = Workspace::open(&folder, &fingerprint)?;
+        transfer::checkpoint_fixture(&source, &workspace.cache, b"fail")?;
+        drop(workspace);
+
+        let mut report = Vec::new();
+        run(&plan, &fingerprint, &folder, &stopped, &mut report)
+            .expect_err("same-size mismatched bytes must fail DAT verification");
+        assert!(String::from_utf8_lossy(&report).contains("SHA-256 mismatch"));
+        let output = folder.join("verified/000001-Fixture/game.gb");
+        assert!(!output.exists());
+        assert_eq!(fs::read_dir(folder.join("downloads"))?.count(), 0);
+
+        let workspace = Workspace::open(&folder, &fingerprint)?;
+        transfer::checkpoint_fixture(&source, &workspace.cache, expected_bytes)?;
+        drop(workspace);
+
+        run(&plan, &fingerprint, &folder, &stopped, &mut io::sink())?;
+        assert_eq!(fs::read(&output)?, expected_bytes);
+        assert_eq!(fs::read_dir(folder.join("downloads"))?.count(), 0);
+        run(&plan, &fingerprint, &folder, &stopped, &mut io::sink())?;
+        assert_eq!(fs::read(&output)?, expected_bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn github_resume_checks_the_listing_digest_on_existing_outputs() -> io::Result<()> {
+        use md5::Md5;
+        use sha2::{Digest, Sha256};
+
+        use crate::github_releases::GithubReleaseAsset;
+
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        let existing_bytes = b"fail";
+        let md5 = hex::encode(Md5::digest(existing_bytes));
+        fs::write(
+            &dat,
+            format!(
+                r#"<datafile><game name="Fixture"><rom name="game.gb" size="4" md5="{md5}"/></game></datafile>"#
+            ),
+        )?;
+        let mut plan = Plan::open_dat(&dat)?;
+        plan.sets_mut()[0].roms[0].source =
+            Some(ProviderLocator::GithubRelease(GithubReleaseAsset {
+                scope: GithubReleaseScope::parse("example/repository@v1")?,
+                release_id: 1,
+                asset_id: 2,
+                name: "game.gb".into(),
+                size: 4,
+                sha256: Some(hex::encode(Sha256::digest(b"good"))),
+            }));
+        let fingerprint = "f".repeat(64);
+        let folder = directory.path().join("workspace");
+        let workspace = Workspace::open(&folder, &fingerprint)?;
+        let relative = Path::new("000001-Fixture/game.gb");
+        let parents = workspace.prepare_parent(relative)?;
+        let existing = workspace.verified.path().join(relative);
+        fs::write(&existing, existing_bytes)?;
+        drop((parents, workspace));
+
+        let mut report = Vec::new();
+        let stopped = AtomicBool::new(false);
+        assert!(run(&plan, &fingerprint, &folder, &stopped, &mut report).is_err());
+        let report = String::from_utf8_lossy(&report);
+        assert!(report.contains("SHA-256 mismatch"));
+        assert!(!report.contains("Already verified"));
+        assert!(!report.contains("Verified files in"));
+        assert_eq!(fs::read(existing)?, existing_bytes);
         Ok(())
     }
 

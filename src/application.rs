@@ -3,6 +3,7 @@
 mod batch_review;
 mod source_checks;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::Path;
@@ -12,8 +13,11 @@ use source_checks::{CheckedSources, local_review};
 
 pub use crate::batch::{BatchEstimate, CandidateChoice, RowComparison};
 pub use crate::discover_command::ItemAmbiguity;
-use crate::discover_command::{AMBIGUOUS_REVIEW, SearchNote, search_with_listings};
+use crate::discover_command::{
+    AMBIGUOUS_REVIEW, DiscoveryProviders, SearchNote, search_with_providers,
+};
 use crate::download;
+use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
 
@@ -114,14 +118,42 @@ impl Session {
         output: &mut impl Write,
     ) -> io::Result<()> {
         let archive = InternetArchive::new();
-        self.search_with(preferences, output, |id| archive.list_item(id))
+        let github = GithubReleases::new();
+        self.search_providers(
+            preferences,
+            output,
+            DiscoveryProviders {
+                list_item: |id: &str| archive.list_item(id),
+                list_release: |scope: &GithubReleaseScope| github.list_release(scope),
+            },
+        )
     }
 
+    #[cfg(test)]
     fn search_with(
         &mut self,
         preferences: &SourcePreferences,
         output: &mut impl Write,
         list_item: impl FnMut(&str) -> io::Result<ItemListing>,
+    ) -> io::Result<()> {
+        self.search_providers(
+            preferences,
+            output,
+            DiscoveryProviders {
+                list_item,
+                list_release: |_: &GithubReleaseScope| Err(io::ErrorKind::NotFound.into()),
+            },
+        )
+    }
+
+    fn search_providers(
+        &mut self,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+        providers: DiscoveryProviders<
+            impl FnMut(&str) -> io::Result<ItemListing>,
+            impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
+        >,
     ) -> io::Result<()> {
         self.require_dat()?;
         for (index, rom) in self
@@ -143,7 +175,7 @@ impl Session {
         self.last_items = preferences.internet_archive_items().to_vec();
         let evidence = &mut self.evidence;
         let checked = &mut self.checked_sources;
-        let result = search_with_listings(
+        let result = search_with_providers(
             &mut self.plan,
             preferences,
             true,
@@ -154,7 +186,7 @@ impl Session {
                 evidence.push(note);
             },
             output,
-            list_item,
+            providers,
         );
         checked.update_pending_after_search(&self.saved_sources);
         result
@@ -170,7 +202,7 @@ impl Session {
         if !preferences.internet_archive_enabled() {
             return Err(io::Error::other(SourceReview::Disabled.reason()));
         }
-        let scoped = SourcePreferences::from_internet_archive_items(true, items.to_vec())?;
+        let scoped = preferences.for_internet_archive_search(items.to_vec())?;
         self.search(&scoped, output)
     }
 
@@ -335,11 +367,12 @@ pub struct ReviewRow<'a> {
     pub provider: Option<&'static str>,
     pub set: &'a str,
     pub rom: &'a str,
-    pub item_id: Option<&'a str>,
+    pub item_id: Option<Cow<'a, str>>,
     pub file_path: Option<&'a str>,
     pub size: Option<u64>,
     pub transfer_size: Option<u64>,
     pub transfer_md5: Option<&'a str>,
+    pub source_listing_sha256: Option<&'a str>,
     pub md5: Option<&'a str>,
     pub sha1: Option<&'a str>,
     pub sha256: Option<&'a str>,
@@ -359,21 +392,16 @@ impl<'a> ReviewRow<'a> {
         note: Option<&'a SearchNote>,
         source_review: Option<SourceReview>,
     ) -> Self {
-        let (item_id, file_path, transfer_size, transfer_md5, source_issue) = match &rom.source {
+        let source = rom.source.as_ref();
+        let source_issue = match source {
             Some(ProviderLocator::InternetArchive {
-                item_id,
-                file_path,
                 file_size,
                 file_md5,
-            }) => (
-                Some(item_id.as_str()),
-                Some(file_path.as_str()),
-                *file_size,
-                file_md5.as_deref(),
-                (file_size.is_none() || file_md5.is_none())
-                    .then_some("The source listing omits the expected size or MD5"),
-            ),
-            None => (None, None, None, None, Some("No source selected")),
+                ..
+            }) => (file_size.is_none() || file_md5.is_none())
+                .then_some("The source listing omits the expected size or MD5"),
+            Some(ProviderLocator::GithubRelease(_)) => None,
+            None => Some("No source selected"),
         };
         let (evidence, listing_review, ambiguity) = match note {
             Some(SearchNote::Candidate(evidence)) => (Some(*evidence), None, None),
@@ -390,14 +418,15 @@ impl<'a> ReviewRow<'a> {
         Self {
             index: Some(index),
             skipped: rom.skipped,
-            provider: item_id.map(|_| "Internet Archive"),
+            provider: source.map(ProviderLocator::provider_name),
             set,
             rom: &rom.name,
-            item_id,
-            file_path,
+            item_id: source.map(ProviderLocator::scope_label),
+            file_path: source.map(ProviderLocator::file_path),
             size: rom.size,
-            transfer_size,
-            transfer_md5,
+            transfer_size: source.and_then(ProviderLocator::file_size),
+            transfer_md5: source.and_then(ProviderLocator::listing_md5),
+            source_listing_sha256: source.and_then(ProviderLocator::listing_sha256),
             md5: rom.hashes.md5.as_deref(),
             sha1: rom.hashes.sha1.as_deref(),
             sha256: rom.hashes.sha256.as_deref(),
@@ -427,6 +456,7 @@ impl<'a> ReviewRow<'a> {
             size: None,
             transfer_size: None,
             transfer_md5: None,
+            source_listing_sha256: None,
             md5: None,
             sha1: None,
             sha256: None,

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::catalog::{DiscoveryCapability, SOURCE_CATALOG, SourceDefinition, SourceId};
 use crate::directory::{DirectoryAnchor, is_link};
+use crate::github_releases::GithubReleaseScope;
 use crate::path_error;
 use crate::plan::validate_internet_archive_item_id;
 
@@ -17,6 +18,7 @@ const PREFERENCES_VERSION: u32 = 1;
 const MAX_PREFERENCES_BYTES: usize = 32 * 1024;
 const MAX_ITEM_BYTES: usize = 16 * 1024;
 const MAX_ITEMS: usize = 16;
+const MAX_GITHUB_RELEASES: usize = 16;
 
 /// Source order, toggles, and scopes for one installation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -37,6 +39,7 @@ struct SourceSetting {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SourceScope {
     InternetArchiveItems(Vec<String>),
+    GithubReleases(Vec<GithubReleaseScope>),
 }
 
 #[derive(Deserialize)]
@@ -84,8 +87,11 @@ fn default_setting(source: &SourceDefinition) -> SourceSetting {
     SourceSetting {
         id: source.id,
         enabled: source.id == SourceId::InternetArchiveItems,
-        scope: (source.id == SourceId::InternetArchiveItems)
-            .then(|| SourceScope::InternetArchiveItems(Vec::new())),
+        scope: match source.id {
+            SourceId::InternetArchiveItems => Some(SourceScope::InternetArchiveItems(Vec::new())),
+            SourceId::GithubReleases => Some(SourceScope::GithubReleases(Vec::new())),
+            _ => None,
+        },
     }
 }
 
@@ -152,11 +158,22 @@ impl SourcePreferences {
         enabled: bool,
         items: Vec<String>,
     ) -> io::Result<Self> {
+        let mut preferences = Self::default().with_internet_archive_items(items)?;
+        preferences.internet_archive_setting().enabled = enabled;
+        Ok(preferences)
+    }
+
+    pub(crate) fn with_internet_archive_items(&self, items: Vec<String>) -> io::Result<Self> {
         validate_internet_archive_items(&items)?;
-        let mut preferences = Self::default();
-        let source = preferences.internet_archive_setting();
-        source.enabled = enabled;
-        source.scope = Some(SourceScope::InternetArchiveItems(items));
+        let mut preferences = self.clone();
+        preferences.internet_archive_setting().scope =
+            Some(SourceScope::InternetArchiveItems(items));
+        Ok(preferences)
+    }
+
+    pub(crate) fn for_internet_archive_search(&self, items: Vec<String>) -> io::Result<Self> {
+        let mut preferences = self.with_internet_archive_items(items)?;
+        preferences.github_releases_mut().clear();
         Ok(preferences)
     }
 
@@ -179,10 +196,12 @@ impl SourcePreferences {
                 ) => {
                     validate_internet_archive_items(items)?;
                 }
-                (None, SourceId::InternetArchiveItems) => {
-                    source.scope = Some(SourceScope::InternetArchiveItems(Vec::new()));
+                (Some(SourceScope::GithubReleases(releases)), SourceId::GithubReleases) => {
+                    validate_github_releases(releases)?;
                 }
-                (None, _) => {}
+                (None, id) => {
+                    source.scope = default_setting(id.definition()).scope;
+                }
                 _ => {
                     return Err(invalid_preferences(
                         "Source preferences use an incompatible scope",
@@ -259,13 +278,10 @@ impl SourcePreferences {
     }
 
     pub fn has_configured_discovery(&self) -> bool {
-        self.discovery_routes()
-            .any(|(capability, scope)| match (capability, scope) {
-                (
-                    DiscoveryCapability::InternetArchiveItems,
-                    SourceScope::InternetArchiveItems(items),
-                ) => !items.is_empty(),
-            })
+        self.discovery_routes().any(|(_, scope)| match scope {
+            SourceScope::InternetArchiveItems(items) => !items.is_empty(),
+            SourceScope::GithubReleases(releases) => !releases.is_empty(),
+        })
     }
 
     pub fn internet_archive_enabled(&self) -> bool {
@@ -275,11 +291,9 @@ impl SourcePreferences {
     pub fn internet_archive_items(&self) -> &[String] {
         self.sources
             .iter()
-            .find_map(|source| {
-                source
-                    .scope
-                    .as_ref()
-                    .map(|SourceScope::InternetArchiveItems(items)| items.as_slice())
+            .find_map(|source| match &source.scope {
+                Some(SourceScope::InternetArchiveItems(items)) => Some(items.as_slice()),
+                _ => None,
             })
             .unwrap_or_default()
     }
@@ -322,8 +336,61 @@ impl SourcePreferences {
     fn internet_archive_items_mut(&mut self) -> &mut Vec<String> {
         match &mut self.internet_archive_setting().scope {
             Some(SourceScope::InternetArchiveItems(items)) => items,
-            None => unreachable!("Internet Archive item preferences always have an item scope"),
+            _ => unreachable!("Internet Archive item preferences always have an item scope"),
         }
+    }
+
+    pub fn github_releases(&self) -> &[GithubReleaseScope] {
+        self.sources
+            .iter()
+            .find_map(|source| match &source.scope {
+                Some(SourceScope::GithubReleases(releases)) => Some(releases.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn add_github_release(&mut self, scope: GithubReleaseScope) -> io::Result<()> {
+        let releases = self.github_releases_mut();
+        scope.validate()?;
+        if releases.len() >= MAX_GITHUB_RELEASES {
+            return Err(invalid_preferences("Choose up to 16 GitHub releases"));
+        }
+        if releases.contains(&scope) {
+            return Err(invalid_preferences("This GitHub release is already listed"));
+        }
+        releases.push(scope);
+        Ok(())
+    }
+
+    pub fn remove_github_release(&mut self, scope: &GithubReleaseScope) -> bool {
+        let releases = self.github_releases_mut();
+        let before = releases.len();
+        releases.retain(|release| release != scope);
+        releases.len() != before
+    }
+
+    pub fn move_github_release(&mut self, scope: &GithubReleaseScope, target: usize) -> bool {
+        let releases = self.github_releases_mut();
+        let Some(from) = releases.iter().position(|release| release == scope) else {
+            return false;
+        };
+        if from == target || target >= releases.len() {
+            return false;
+        }
+        let release = releases.remove(from);
+        releases.insert(target, release);
+        true
+    }
+
+    fn github_releases_mut(&mut self) -> &mut Vec<GithubReleaseScope> {
+        self.sources
+            .iter_mut()
+            .find_map(|source| match &mut source.scope {
+                Some(SourceScope::GithubReleases(releases)) => Some(releases),
+                _ => None,
+            })
+            .expect("preferences contain a GitHub Releases scope")
     }
 
     /// Save only if the on-disk settings still match the last settings read.
@@ -381,6 +448,20 @@ fn validate_internet_archive_items(items: &[String]) -> io::Result<()> {
             return Err(invalid_preferences(&format!(
                 "Duplicate Internet Archive item {item:?}"
             )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_github_releases(releases: &[GithubReleaseScope]) -> io::Result<()> {
+    if releases.len() > MAX_GITHUB_RELEASES {
+        return Err(invalid_preferences("Choose up to 16 GitHub releases"));
+    }
+    let mut seen = HashSet::new();
+    for release in releases {
+        release.validate()?;
+        if !seen.insert(release) {
+            return Err(invalid_preferences("Duplicate GitHub release"));
         }
     }
     Ok(())
@@ -470,7 +551,7 @@ mod tests {
         let mut edited = original.clone();
         assert!(edited.set_enabled(SourceId::InternetArchiveItems, true));
         assert!(edited.move_internet_archive_item("first", 0));
-        assert!(!edited.set_enabled(SourceId::GithubReleases, true));
+        assert!(!edited.is_enabled(SourceId::GithubReleases));
         edited.save(&path, Some(&original))?;
 
         let reopened = SourcePreferences::open(&path)?;
@@ -493,6 +574,41 @@ mod tests {
         let stale = SourcePreferences::from_internet_archive_items(false, vec!["stale".into()])?;
         assert!(stale.save(&path, Some(&original)).is_err());
         assert_eq!(SourcePreferences::open(&path)?, recent);
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_github_releases_round_trip_in_source_and_scope_order() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sources.json");
+        let first = GithubReleaseScope::parse("Example/Project@v1")?;
+        let second = GithubReleaseScope::parse("example/project@builds/v2")?;
+        let mut preferences = SourcePreferences::default();
+        assert!(!preferences.is_enabled(SourceId::GithubReleases));
+        preferences.add_github_release(first.clone())?;
+        preferences.add_github_release(second.clone())?;
+        assert!(!preferences.has_configured_discovery());
+        assert!(preferences.add_github_release(first.clone()).is_err());
+        assert!(preferences.set_enabled(SourceId::GithubReleases, true));
+        assert!(preferences.move_github_release(&second, 0));
+        assert!(preferences.move_source(SourceId::GithubReleases, SourceId::InternetArchiveItems));
+        assert!(preferences.has_configured_discovery());
+        preferences.save(&path, None)?;
+
+        let reopened = SourcePreferences::open(&path)?;
+        assert_eq!(reopened, preferences);
+        assert_eq!(reopened.github_releases(), &[second, first]);
+        assert_eq!(
+            reopened
+                .ordered_sources()
+                .next()
+                .map(|(source, _)| source.id),
+            Some(SourceId::GithubReleases)
+        );
+        let targeted = reopened.for_internet_archive_search(vec!["public-item".into()])?;
+        assert!(targeted.is_enabled(SourceId::GithubReleases));
+        assert!(targeted.github_releases().is_empty());
+        assert_eq!(targeted.internet_archive_items(), ["public-item"]);
         Ok(())
     }
 

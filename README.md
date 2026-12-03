@@ -2,7 +2,7 @@
 
 Retro Fetcher is a free, open-source Rust app for finding, downloading, and verifying missing files in retro game collections. It will take a DAT or FixDAT through one reviewable download queue and can share that queue as a portable plan.
 
-Retro Fetcher opens Retro Distro FixDAT exports, finds candidates in selected Internet Archive items, and prepares verified files for import back into Retro Distro.
+Retro Fetcher opens Retro Distro FixDAT exports, finds candidates in selected Internet Archive items and public GitHub releases, and prepares verified files for import back into Retro Distro.
 
 ## Development
 
@@ -28,7 +28,7 @@ cargo run --locked -- preview candidates.json
 
 `suggest` queries up to six public Internet Archive software items from the DAT header. It shows listing availability and checks up to 128 searchable rows for coverage. Use `suggest --dat collection.dat --item ITEM_ID` to review a known item. `--item` also accepts an Internet Archive item link such as `https://archive.org/details/ITEM_ID`. Repeat `--item` with `discover` to set a search order. `discover` checks every ROM row in its input, including only the missing rows when the input is a FixDAT.
 
-For a reusable list, create a `sources.json` file with the items in priority order.
+For a reusable list, create a `sources.json` file with the providers and their scopes in priority order.
 
 ```json
 {
@@ -39,6 +39,13 @@ For a reusable list, create a `sources.json` file with the items in priority ord
       "enabled": true,
       "scope": {
         "internet_archive_items": ["240p_Test_Suite_v1.07_by_Artemio_Ua_PD"]
+      }
+    },
+    {
+      "id": "github_releases",
+      "enabled": true,
+      "scope": {
+        "github_releases": [{"repository": "mattcurrie/dmg-acid2", "tag": "v1.0"}]
       }
     }
   ]
@@ -51,9 +58,11 @@ cargo run --locked -- discover --plan plan.json --sources sources.json --save ca
 cargo run --locked -- preview candidates.json
 ```
 
-The CLI also reads the earlier Internet Archive settings format. Discovery reads file listings for standalone files and ZIP or 7z packages and reports the evidence for each candidate. It searches the first item with a usable match and leaves equally ranked matches unresolved. Saved plans retain the exact item and file for each selected candidate. Changing search scopes affects new candidates. Existing selections stay in place and can be reviewed for disabled sources or listing changes. The files still need byte verification.
+The CLI also reads the earlier Internet Archive settings format. Discovery checks source scopes in priority order and stops at the first listing with a match or a tie that needs review. Saved plans retain the exact source and filename for each selection. Changing search scopes affects new candidates. Existing selections stay in place and can be reviewed for disabled sources or listing changes. The files still need byte verification.
 
-Discovery supports up to 16 items and 100,000 listed files in one search. Split large catalogs or choose fewer items if candidate matching exceeds its working limits.
+Set `RETRO_FETCHER_SOURCE_PREFERENCES` to the path of this file to also use it for local source enablement in `compare`, `select`, and `download`.
+
+Discovery supports up to 16 Archive items, 16 GitHub releases, and 100,000 listed files in one search. GitHub Releases is disabled by default and uses explicitly selected public repository and tag pairs. It matches standalone files with a DAT size and independent digest, and honors GitHub's public API rate limits. [Source coverage](docs/source-catalog.md)
 
 ## Choose and share a batch
 
@@ -66,6 +75,8 @@ cargo run --locked -- export-csv reviewed.json review.csv
 ```
 
 Use `--keep 1,3,8` to skip all other ROM rows in the new plan. `--restore 2` returns a skipped row to the unresolved queue for a new search or selection. Candidate evidence comes from listings. File contents are verified during the download.
+
+For a GitHub release, enable GitHub Releases in local preferences, then use `compare … --release owner/repo@tag` and `select … --choose-release 1 owner/repo@tag exact-file.gb`.
 
 The review shows known transfer and verified-output bytes for a new workspace. It counts shared transfers with the same item, file, size, and digest once and reports unknown sizes separately. Share the reviewed JSON to carry exact selections, skipped rows, and unresolved rows to another installation. Version 1 plans remain readable. Version 2 can save explicit skips and matching evidence. Download approval uses the fingerprint of the exact file being run. A replacement or skip changes that fingerprint when saved. Recipients choose their own workspace.
 
@@ -80,7 +91,7 @@ cargo run --locked -- download candidates.json --workspace collection-download -
 
 Choose a new workspace folder. The CLI reads the same local source settings as the desktop app. It asks you to review a saved plan's disabled sources before starting a transfer. Press Ctrl+C to stop and rerun the same command to resume. The workspace keeps partial transfers in `downloads` and publishes files to `verified` after their DAT size and digests match. When Retro Fetcher reports the verified folder, add it as a directory source in Retro Distro. The JSON Lines results record each reviewed row's one-based set index, source, and outcome. The results CSV includes the catalog hash, expected ROM, source evidence, and outcome for spreadsheet review. Keep files from other jobs outside the verified folder.
 
-This version handles standalone files and ZIP or 7z members up to 8 GiB. Selected transfers need a listed size and MD5 for the file or package being downloaded. Resuming a partial transfer requires a strong server ETag. Keep the reviewed plan and workspace together between runs.
+Internet Archive supports standalone files and ZIP or 7z members up to 8 GiB. Its transfers need a listed size and MD5. GitHub Releases supports standalone files and uses the listing size and any published SHA-256. A partial transfer needs a strong server ETag and the same transfer resource to resume. A renewed GitHub redirect can restart the transfer. Keep the reviewed plan and workspace together between runs.
 
 7z verification supports stored, LZMA, and LZMA2 members. It reports encrypted packages or members, unsupported codecs, and packages that exceed processing limits. Solid packages may require decoding earlier members to reach the requested one. This work is limited to 8 GiB per run. A DAT can also request an archive itself. When the listed file uses a different archive format, Retro Fetcher checks its requested member.
 
@@ -92,7 +103,7 @@ Build with stable Rust on the Windows MSVC toolchain and the Visual Studio deskt
 cargo run --locked -p retro-fetcher-desktop
 ```
 
-Open a DAT or saved plan in **Plan**. In **Sources**, browse coverage and availability, enable supported sources, and set search priority. Drag rows or use their Move up and Move down buttons. Add public Internet Archive item IDs or links to choose their search scope. Save preferences to keep them between sessions. Find candidates, then save and review the plan before choosing a download workspace. Use **Check saved sources** to review current public listings for a saved plan's exact selections. **Activity** shows download progress and verification outcomes. Keep the workspace when you stop a transfer so you can resume it.
+Open a DAT or saved plan in **Plan**. In **Sources**, browse coverage and availability, enable supported sources, and set search priority. Drag rows or use their Move up and Move down buttons. Add public Internet Archive item IDs or links, or add public GitHub releases as `owner/repo@tag`. Save preferences to keep them between sessions. Find candidates, then save and review the plan before choosing a download workspace. Use **Check saved sources** to review current public listings for a saved plan's exact selections. **Activity** shows download progress and verification outcomes. Keep the workspace when you stop a transfer so you can resume it.
 
 Choose **Suggest items** in **Plan** to review Internet Archive items based on the DAT header. The **Internet Archive** screen also accepts an item ID or link for **Review item**. Check the item evidence, select the items you want, and choose **Search selected items** to review their ROM candidates in **Plan**.
 

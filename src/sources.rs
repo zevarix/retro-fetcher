@@ -5,6 +5,7 @@ use std::io;
 mod catalog;
 mod preferences;
 
+pub use crate::github_releases::GithubReleaseScope;
 pub use catalog::{
     DiscoveryCapability, ProviderId, SourceAvailability, SourceDefinition, SourceId,
     TransferCapability,
@@ -37,7 +38,9 @@ impl SourceReview {
             Self::Unavailable => {
                 "The saved file is missing from the public listing or requires access."
             }
-            Self::NeedsAccess => "The saved item requires access. This adapter uses public items.",
+            Self::NeedsAccess => {
+                "The saved source requires access. This adapter uses public files."
+            }
             Self::Changed => "The current listing does not confirm the saved file identity.",
             Self::CouldNotCheck => {
                 "The current public listing could not be checked. See Activity for details."

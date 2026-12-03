@@ -4,9 +4,11 @@ use std::path::Path;
 
 use super::{BatchEstimate, RowComparison, Session, SourcePreferences, SourceReview};
 use crate::batch;
-use crate::discover_command::SearchNote;
+use crate::discover_command::{DiscoveryProviders, SearchNote};
+use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::plan::ProviderLocator;
+use crate::sources::SourceId;
 
 impl Session {
     pub fn estimate(&self) -> BatchEstimate {
@@ -40,7 +42,16 @@ impl Session {
         output: &mut impl Write,
     ) -> io::Result<()> {
         let archive = InternetArchive::new();
-        self.compare_row_with(row, preferences, output, |id| archive.list_item(id))
+        let github = GithubReleases::new();
+        self.compare_row_with(
+            row,
+            preferences,
+            output,
+            DiscoveryProviders {
+                list_item: |id: &str| archive.list_item(id),
+                list_release: |scope: &GithubReleaseScope| github.list_release(scope),
+            },
+        )
     }
 
     fn compare_row_with(
@@ -48,11 +59,16 @@ impl Session {
         row: usize,
         preferences: &SourcePreferences,
         output: &mut impl Write,
-        list_item: impl FnMut(&str) -> io::Result<ItemListing>,
+        providers: DiscoveryProviders<
+            impl FnMut(&str) -> io::Result<ItemListing>,
+            impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
+        >,
     ) -> io::Result<()> {
         self.require_dat()?;
         self.comparison = None;
-        if !preferences.internet_archive_enabled() {
+        if !preferences.internet_archive_enabled()
+            && !preferences.is_enabled(SourceId::GithubReleases)
+        {
             return Err(io::Error::other(SourceReview::Disabled.reason()));
         }
         let (set, rom) = self
@@ -74,8 +90,8 @@ impl Session {
         } else {
             Vec::new()
         };
-        let scoped = SourcePreferences::from_internet_archive_items(true, items)?;
-        self.comparison = Some(batch::compare(row, set, rom, &scoped, output, list_item)?);
+        let scoped = preferences.with_internet_archive_items(items)?;
+        self.comparison = Some(batch::compare(row, set, rom, &scoped, output, providers)?);
         Ok(())
     }
 
@@ -215,7 +231,104 @@ fn invalid_row() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::discover_command::unexpected_release;
+    use crate::github_releases::GithubReleaseAsset;
     use crate::internet_archive::ListedFile;
+
+    #[test]
+    fn row_comparison_keeps_both_providers_and_saves_the_exact_chosen_asset() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let dat = root.path().join("sample.dat");
+        let reviewed = root.path().join("reviewed.json");
+        let report = root.path().join("review.csv");
+        let digest = "a".repeat(64);
+        std::fs::write(
+            &dat,
+            format!(
+                r#"<datafile><game name="Example">
+            <rom name="test.gb" size="4" sha256="{digest}"/>
+            </game></datafile>"#
+            ),
+        )?;
+        let mut session = Session::open_dat(&dat)?;
+        let mut preferences =
+            SourcePreferences::from_internet_archive_items(true, vec!["archive-item".into()])?;
+        let scope = GithubReleaseScope::parse("owner/game@v1")?;
+        preferences.add_github_release(scope.clone())?;
+        assert!(preferences.set_enabled(SourceId::GithubReleases, true));
+        let asset = GithubReleaseAsset {
+            scope: scope.clone(),
+            release_id: 10,
+            asset_id: 20,
+            name: "renamed.gb".into(),
+            size: 4,
+            sha256: Some(digest.clone()),
+        };
+        let list_release = |current: &GithubReleaseScope| {
+            assert_eq!(current, &scope);
+            Ok(GithubReleaseListing {
+                scope: scope.clone(),
+                release_id: 10,
+                assets: vec![asset.clone()],
+            })
+        };
+        session.compare_row_with(
+            0,
+            &preferences,
+            &mut Vec::new(),
+            DiscoveryProviders {
+                list_item: |item: &str| {
+                    Ok(ItemListing {
+                        item_id: item.into(),
+                        files: vec![ListedFile {
+                            path: "test.gb".into(),
+                            size: Some(4),
+                            md5: None,
+                            sha1: None,
+                            crc32: None,
+                        }],
+                    })
+                },
+                list_release,
+            },
+        )?;
+        let candidates = &session.comparison().unwrap().candidates;
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|candidate| candidate.provider)
+                .collect::<Vec<_>>(),
+            ["Internet Archive", "GitHub Releases"]
+        );
+        assert_eq!(candidates[1].listing_sha256(), Some(digest.as_str()));
+        assert!(preferences.set_enabled(SourceId::InternetArchiveItems, false));
+        session.compare_row_with(
+            0,
+            &preferences,
+            &mut Vec::new(),
+            DiscoveryProviders {
+                list_item: |_: &str| panic!("Disabled Internet Archive source was queried"),
+                list_release,
+            },
+        )?;
+        let candidates = &session.comparison().unwrap().candidates;
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].provider, "GitHub Releases");
+        session.choose_candidate(0, 0)?;
+        session.save(&reviewed)?;
+        let reopened = Session::open_plan(&reviewed)?;
+        assert_eq!(
+            reopened.plan.sets()[0].roms[0].source,
+            Some(ProviderLocator::GithubRelease(asset))
+        );
+        reopened.export_csv(&report)?;
+        let report = std::fs::read_to_string(report)?;
+        assert!(report.contains(
+            r#""GitHub Releases","owner/game@v1","renamed.gb","4","listing SHA-256 matches""#
+        ));
+        assert!(report.contains(&format!("\"{digest}\"\r\n")));
+        Ok(())
+    }
 
     #[test]
     fn competing_candidates_replace_only_the_reviewed_row_and_require_a_new_fingerprint()
@@ -241,18 +354,26 @@ mod tests {
             true,
             vec!["first".into(), "second".into()],
         )?;
-        session.compare_row_with(0, &preferences, &mut Vec::new(), |item| {
-            Ok(ItemListing {
-                item_id: item.to_owned(),
-                files: vec![ListedFile {
-                    path: format!("{item}/test.bin"),
-                    size: Some(4),
-                    md5: Some(digest.into()),
-                    sha1: None,
-                    crc32: None,
-                }],
-            })
-        })?;
+        session.compare_row_with(
+            0,
+            &preferences,
+            &mut Vec::new(),
+            DiscoveryProviders {
+                list_item: |item: &str| {
+                    Ok(ItemListing {
+                        item_id: item.to_owned(),
+                        files: vec![ListedFile {
+                            path: format!("{item}/test.bin"),
+                            size: Some(4),
+                            md5: Some(digest.into()),
+                            sha1: None,
+                            crc32: None,
+                        }],
+                    })
+                },
+                list_release: unexpected_release,
+            },
+        )?;
         let comparison = session.comparison().unwrap();
         assert_eq!(comparison.candidates.len(), 2);
         assert_eq!(comparison.candidates[1].file_path, "second/test.bin");

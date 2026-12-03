@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::application::{Session, internet_archive_item_id};
 use crate::plan::{Plan, PlanKind, ProviderLocator};
 use crate::source_suggestions::{self, AlreadySelected};
-use crate::sources::{SourcePreferences, SourceReview};
+use crate::sources::{GithubReleaseScope, SourceId, SourcePreferences, SourceReview};
 use crate::{discover_command, path_error, safe_diagnostic};
 
 const APP_VERSION: &str = concat!("Retro Fetcher ", env!("CARGO_PKG_VERSION"));
@@ -21,9 +21,10 @@ Usage:
   retro-fetcher plan <dat> <new-plan.json>
   retro-fetcher plan-url <archive-url> <new-plan.json>
   retro-fetcher preview <plan.json>
-  retro-fetcher compare <plan.json> <row> [--item <item-id-or-link>]
+  retro-fetcher compare <plan.json> <row> [--item <item-id-or-link> | --release <owner/repo@tag>]
   retro-fetcher select <plan.json> <new-plan.json> [--skip <row>] [--restore <row>]
                        [--keep <row,row,...>] [--choose <row> <item> <exact-file-path>]
+                       [--choose-release <row> <owner/repo@tag> <asset-name>]
   retro-fetcher export-csv <plan.json> <new-review.csv>
   retro-fetcher suggest (--dat <dat> | --plan <plan.json>) [--item <item-id-or-link>]
   retro-fetcher discover (--dat <dat> | --plan <plan.json>) --item <item-id-or-link> [--item <next-item>] [--save <new-plan.json>]
@@ -92,6 +93,7 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
             let preferences = match scope {
                 [] => SourcePreferences::open_local()?,
                 [flag, value] if flag == "--item" => comparison_scope(value)?,
+                [flag, value] if flag == "--release" => comparison_release(value)?,
                 _ => return Err(invalid_usage()),
             };
             session.compare_row(row, &preferences, output)?;
@@ -108,12 +110,12 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                         .unwrap_or_else(|| "unknown size".into());
                     writeln!(
                         output,
-                        "  Internet Archive {:?}, file {:?}, {size} — {}",
-                        choice.item_id, choice.file_path, choice.evidence
+                        "  {} {:?}, file {:?}, {size} — {}",
+                        choice.provider, choice.item_id, choice.file_path, choice.evidence
                     )?;
                 }
                 if comparison.candidates.is_empty() {
-                    writeln!(output, "No compatible candidates in the listed items")?;
+                    writeln!(output, "No compatible candidates in the selected sources")?;
                 }
             }
             Ok(())
@@ -227,6 +229,19 @@ fn comparison_scope(item: &OsString) -> io::Result<SourcePreferences> {
     SourcePreferences::from_internet_archive_items(true, vec![scope_item(item)?.to_owned()])
 }
 
+fn comparison_release(release: &OsString) -> io::Result<SourcePreferences> {
+    if !SourcePreferences::open_local()?.is_enabled(SourceId::GithubReleases) {
+        return Err(io::Error::other(SourceReview::Disabled.reason()));
+    }
+    let mut preferences = SourcePreferences::default();
+    preferences.set_enabled(SourceId::InternetArchiveItems, false);
+    preferences.set_enabled(SourceId::GithubReleases, true);
+    preferences.add_github_release(GithubReleaseScope::parse(
+        release.to_str().ok_or_else(invalid_usage)?,
+    )?)?;
+    Ok(preferences)
+}
+
 fn review_row(value: &OsStr) -> io::Result<usize> {
     value
         .to_str()
@@ -256,9 +271,15 @@ fn edit_selection(
                 session.select_only(&keep)?;
                 rest
             }
-            [flag, row, item, file, rest @ ..] if flag == "--choose" => {
+            [flag, row, scope, file, rest @ ..]
+                if flag == "--choose" || flag == "--choose-release" =>
+            {
                 let row = review_row(row)?;
-                let preferences = comparison_scope(item)?;
+                let preferences = if flag == "--choose" {
+                    comparison_scope(scope)?
+                } else {
+                    comparison_release(scope)?
+                };
                 let file = file.to_str().ok_or_else(invalid_usage)?;
                 session.compare_row(row, &preferences, output)?;
                 let index = session
@@ -401,17 +422,31 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
                 writeln!(output, "    Merges from {merge:?}")?;
             }
             if let Some(source) = &rom.source {
-                let ProviderLocator::InternetArchive {
-                    item_id,
-                    file_path,
-                    file_md5,
-                    ..
-                } = source;
-                writeln!(
-                    output,
-                    "    Internet Archive item {item_id:?}, file {file_path:?}"
-                )?;
-                if ordinary && let Some(md5) = file_md5 {
+                match source {
+                    ProviderLocator::InternetArchive {
+                        item_id, file_path, ..
+                    } => {
+                        writeln!(
+                            output,
+                            "    Internet Archive item {item_id:?}, file {file_path:?}"
+                        )?;
+                    }
+                    ProviderLocator::GithubRelease(asset) => {
+                        writeln!(
+                            output,
+                            "    GitHub release {:?}, release ID {}, asset {:?} (ID {}, {} bytes)",
+                            asset.scope.to_string(),
+                            asset.release_id,
+                            asset.name,
+                            asset.asset_id,
+                            asset.size
+                        )?;
+                        if let Some(sha256) = &asset.sha256 {
+                            writeln!(output, "    GitHub listed SHA-256 {sha256}")?;
+                        }
+                    }
+                }
+                if ordinary && let Some(md5) = source.listing_md5() {
                     writeln!(output, "    Internet Archive listed MD5 {md5}")?;
                 }
                 if let Some(evidence) = rom.evidence {
