@@ -1,4 +1,6 @@
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -6,6 +8,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{CandidateChoice, RowComparison, Session};
+use retro_fetcher::sources::SourceId;
 
 use crate::review::{ReviewEntry, display_text};
 
@@ -71,12 +74,42 @@ impl FetcherWindow {
         });
     }
 
+    fn find_in_minerva(&mut self, row: usize, cx: &mut Context<Self>) {
+        if self.busy() || self.is_archive_review(cx) || !self.preferences_ready() {
+            return;
+        }
+        if self.preferences.minerva_scopes().next().is_none() {
+            self.error = Some("Set up a MiNERVA catalog in Sources before searching.".into());
+            self.open_source_settings(cx);
+            return;
+        }
+        let preferences = self.preferences.clone();
+        self.run_session(Work::FindMinerva, cx, move |session, output| {
+            session.compare_minerva(row, &preferences, output)
+        });
+    }
+
     fn choose_candidate(&mut self, row: usize, candidate: usize, cx: &mut Context<Self>) {
         if self.is_archive_review(cx) {
             return;
         }
         self.run_session(Work::Choose, cx, move |session, _| {
             session.choose_candidate(row, candidate)
+        });
+    }
+
+    fn check_torrent(&mut self, row: usize, candidate: usize, cx: &mut Context<Self>) {
+        if self.busy()
+            || self.is_archive_review(cx)
+            || !self.preferences_ready()
+            || !self.preferences.is_enabled(SourceId::BitTorrentMagnet)
+        {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let preferences = self.preferences.clone();
+        self.run_session(Work::CheckTorrent(stop.clone()), cx, move |session, _| {
+            session.choose_minerva_candidate(row, candidate, &preferences, &stop)
         });
     }
 
@@ -144,18 +177,29 @@ impl FetcherWindow {
     ) -> impl IntoElement {
         let busy = self.busy();
         let archive_download = self.is_archive_review(cx);
+        let discovery_disabled = busy || skipped || !self.preferences_ready();
         h_flex()
             .gap_2()
             .when(!archive_download, |actions| {
-                actions.child(
-                    Button::new("compare-row-candidates")
-                        .small()
-                        .label("Compare candidates")
-                        .disabled(busy || skipped || !self.preferences_ready())
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.compare_candidates(row, cx)),
-                        ),
-                )
+                actions
+                    .child(
+                        Button::new("compare-row-candidates")
+                            .small()
+                            .label("Compare candidates")
+                            .disabled(discovery_disabled)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.compare_candidates(row, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("find-in-minerva")
+                            .small()
+                            .label("Find in MiNERVA")
+                            .disabled(discovery_disabled)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.find_in_minerva(row, cx)),
+                            ),
+                    )
             })
             .child(
                 Button::new("skip-or-restore-row")
@@ -180,6 +224,10 @@ impl FetcherWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let row = comparison.row;
+        let has_torrent_candidates = comparison
+            .candidates
+            .iter()
+            .any(CandidateChoice::requires_peers);
         v_flex()
             .gap_1()
             .child(
@@ -217,6 +265,13 @@ impl FetcherWindow {
             .when(comparison.candidates.is_empty(), |view| {
                 view.child("No compatible candidates. See Activity for listing details.")
             })
+            .when(has_torrent_candidates, |view| {
+                view.child(if self.preferences.is_enabled(SourceId::BitTorrentMagnet) {
+                    "Check torrent contacts BitTorrent peers for file metadata."
+                } else {
+                    "Enable BitTorrent magnet links in Sources to check a torrent."
+                })
+            })
             .when(!comparison.candidates.is_empty(), |view| {
                 view.child("Listing matches are tentative until the ROM bytes are verified.")
                     .child(
@@ -243,6 +298,15 @@ impl FetcherWindow {
         let file = display_text(&candidate.file_path);
         let scope = display_text(&candidate.item_id);
         let provider = candidate.provider;
+        let requires_peers = candidate.requires_peers();
+        let choose_label = if requires_peers {
+            "Check torrent"
+        } else {
+            "Choose"
+        };
+        let choose_disabled = self.busy()
+            || !self.preferences_ready()
+            || (requires_peers && !self.preferences.is_enabled(SourceId::BitTorrentMagnet));
         let size = candidate.size.map_or_else(
             || "size unknown".to_owned(),
             |bytes| format!("{bytes} listed bytes"),
@@ -281,11 +345,15 @@ impl FetcherWindow {
                 Button::new(("choose-candidate", index))
                     .small()
                     .primary()
-                    .label("Choose")
-                    .accessibility_label(format!("Choose {file} in {scope}"))
-                    .disabled(self.busy() || !self.preferences_ready())
+                    .label(choose_label)
+                    .accessibility_label(format!("{choose_label} for {file} in {scope}"))
+                    .disabled(choose_disabled)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.choose_candidate(row, index, cx);
+                        if requires_peers {
+                            this.check_torrent(row, index, cx);
+                        } else {
+                            this.choose_candidate(row, index, cx);
+                        }
                     })),
             )
             .into_any_element()

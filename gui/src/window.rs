@@ -79,7 +79,9 @@ enum Work {
     Suggest,
     Search,
     Compare,
+    FindMinerva,
     Choose,
+    CheckTorrent(Arc<AtomicBool>),
     Skip(bool),
     CheckSources,
     Save,
@@ -101,7 +103,14 @@ impl Work {
             Self::Suggest => "Checking Internet Archive items",
             Self::Search => "Finding candidates",
             Self::Compare => "Comparing candidates",
+            Self::FindMinerva => "Searching MiNERVA catalogs",
             Self::Choose => "Selecting candidate",
+            Self::Download { stop, .. } | Self::CheckTorrent(stop)
+                if stop.load(Ordering::Relaxed) =>
+            {
+                "Stopping"
+            }
+            Self::CheckTorrent(_) => "Checking torrent metadata",
             Self::Skip(true) if archive_review => "Excluding file",
             Self::Skip(false) if archive_review => "Including file",
             Self::Skip(true) => "Skipping row",
@@ -111,8 +120,14 @@ impl Work {
             Self::ExportCsv => "Exporting review CSV",
             Self::CheckWorkspace(_) => "Reading workspace outcomes",
             Self::VerifyHandoff => "Rechecking verified files",
-            Self::Download { stop, .. } if stop.load(Ordering::Relaxed) => "Stopping",
             Self::Download { action, .. } => action.running_label(),
+        }
+    }
+
+    fn stop_flag(&self) -> Option<&AtomicBool> {
+        match self {
+            Self::Download { stop, .. } | Self::CheckTorrent(stop) => Some(stop),
+            _ => None,
         }
     }
 
@@ -123,6 +138,7 @@ impl Work {
                 | Self::Suggest
                 | Self::Search
                 | Self::Compare
+                | Self::FindMinerva
                 | Self::CheckSources
                 | Self::Download { .. }
         )
@@ -137,6 +153,7 @@ pub(crate) struct FetcherWindow {
     workspace: Entity<InputState>,
     new_source: Entity<InputState>,
     github_release: Entity<InputState>,
+    minerva_scope: Entity<InputState>,
     catalog_item: Entity<InputState>,
     catalog_selection: Vec<String>,
     session: Option<Session>,
@@ -197,6 +214,8 @@ impl FetcherWindow {
         let new_source = cx
             .new(|cx| InputState::new(window, cx).placeholder("Internet Archive item ID or link"));
         let github_release = cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo@tag"));
+        let minerva_scope =
+            cx.new(|cx| InputState::new(window, cx).placeholder("path:TOSEC/Directory"));
         let catalog_item = cx
             .new(|cx| InputState::new(window, cx).placeholder("Internet Archive item ID or link"));
         let table = cx.new(|cx| TableState::new(ReviewTable::default(), window, cx));
@@ -228,7 +247,7 @@ impl FetcherWindow {
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |this, cx| {
-                if matches!(this.work, Some(Work::Download { .. })) {
+                if this.work.as_ref().and_then(Work::stop_flag).is_some() {
                     this.request_stop(cx);
                     false
                 } else {
@@ -246,6 +265,7 @@ impl FetcherWindow {
             workspace,
             new_source,
             github_release,
+            minerva_scope,
             catalog_item,
             catalog_selection: Vec::new(),
             session: None,
@@ -528,7 +548,7 @@ impl FetcherWindow {
     }
 
     fn request_stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(Work::Download { stop, .. }) = &self.work {
+        if let Some(stop) = self.work.as_ref().and_then(Work::stop_flag) {
             stop.store(true, Ordering::Relaxed);
             cx.notify();
         }
@@ -587,6 +607,7 @@ impl FetcherWindow {
             return;
         };
         let changes_selection = matches!(work, Work::Search | Work::Choose | Work::Skip(_));
+        let checks_torrent = matches!(work, Work::CheckTorrent(_));
         let workspace_to_check = match &work {
             Work::CheckWorkspace(folder) => Some(folder.clone()),
             Work::Download { folder, .. } => {
@@ -599,7 +620,8 @@ impl FetcherWindow {
         let mut writer = output.clone();
         let task = cx.background_spawn(async move {
             let result = run(&mut session, &mut writer);
-            let estimate = changes_selection.then(|| session.estimate());
+            let estimate = (changes_selection || (checks_torrent && result.is_ok()))
+                .then(|| session.estimate());
             let review = workspace_to_check.map(|folder| {
                 let status = session.workspace_status(&folder);
                 status.map(|status| WorkspaceReview { folder, status })
@@ -628,9 +650,23 @@ impl FetcherWindow {
                         this.comparison_open = true;
                         this.status = "Candidate comparison ready".into();
                     }
+                    (Some(Work::FindMinerva), Ok(())) => {
+                        this.comparison_open = true;
+                        this.status = "MiNERVA search complete".into();
+                    }
                     (Some(Work::Choose), Ok(())) => {
                         this.comparison_open = false;
                         this.status = "Candidate selected".into();
+                    }
+                    (Some(Work::CheckTorrent(_)), Ok(())) => {
+                        this.comparison_open = false;
+                        this.handoff = None;
+                        this.status = "Torrent file selected".into();
+                    }
+                    (Some(Work::CheckTorrent(_)), Err(error))
+                        if error.kind() == io::ErrorKind::Interrupted =>
+                    {
+                        this.status = "Torrent check stopped".into();
                     }
                     (Some(Work::Skip(skipped)), Ok(())) => {
                         this.comparison_open = false;
@@ -1361,13 +1397,12 @@ impl FetcherWindow {
                             .child(status),
                     )
                     .when_some(
-                        active.and_then(|work| match work {
-                            Work::Download { stop, .. } => Some(stop.load(Ordering::Relaxed)),
-                            _ => None,
-                        }),
+                        active
+                            .and_then(Work::stop_flag)
+                            .map(|stop| stop.load(Ordering::Relaxed)),
                         |row, stopping| {
                             row.child(
-                                Button::new("stop-download")
+                                Button::new("stop-current-work")
                                     .label(if stopping { "Stopping" } else { "Stop" })
                                     .disabled(stopping)
                                     .on_click(cx.listener(|this, _, _, cx| this.request_stop(cx))),

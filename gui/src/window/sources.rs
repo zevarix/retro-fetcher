@@ -156,6 +156,27 @@ impl FetcherWindow {
         cx.notify();
     }
 
+    fn set_minerva_scope(
+        &mut self,
+        scope: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preferences_busy() {
+            return;
+        }
+        match self.preferences.set_minerva_custom_scope(scope) {
+            Ok(changed) => {
+                self.preferences_dirty |= changed;
+                self.error = None;
+                self.minerva_scope
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
     fn move_catalog_source(&mut self, id: SourceId, target: SourceId, cx: &mut Context<Self>) {
         if !self.preferences_busy() && self.preferences.move_source(id, target) {
             self.preferences_dirty = true;
@@ -367,6 +388,65 @@ impl FetcherWindow {
             })
             .when(id == SourceId::GithubReleases, |row| {
                 row.child(self.render_github_releases(cx))
+            })
+            .when(id == SourceId::MinervaCustom, |row| {
+                row.child(self.render_minerva_scope(cx))
+            })
+    }
+
+    fn render_minerva_scope(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.preferences_busy();
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().min_w_0().flex_1().child(
+                            Input::new(&self.minerva_scope)
+                                .aria_label("MiNERVA custom scope (path:<group>/<directory>)")
+                                .disabled(busy),
+                        ),
+                    )
+                    .child(
+                        Button::new("set-minerva-directory")
+                            .label("Set directory")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let scope = this.minerva_scope.read(cx).value();
+                                this.set_minerva_scope(Some(&scope), window, cx);
+                            })),
+                    ),
+            )
+            .when_some(self.preferences.minerva_custom_scope(), |section, scope| {
+                let label = SharedString::from(scope.to_owned());
+                section.child(
+                    h_flex()
+                        .px_3()
+                        .py_1()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().line_clamp(2).child(label.clone()))
+                        .child(
+                            Button::new("edit-minerva-directory")
+                                .label("Edit")
+                                .small()
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.minerva_scope.update(cx, |input, cx| {
+                                        input.set_value(label.clone(), window, cx);
+                                    });
+                                })),
+                        )
+                        .child(
+                            Button::new("clear-minerva-directory")
+                                .label("Clear directory")
+                                .small()
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_minerva_scope(None, window, cx);
+                                })),
+                        ),
+                )
             })
     }
 

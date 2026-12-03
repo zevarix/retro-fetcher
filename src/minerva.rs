@@ -23,7 +23,7 @@ pub(crate) struct SearchResults {
     pub(crate) truncated: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Candidate {
     pub(crate) path: String,
     pub(crate) info_hash: String,
@@ -39,6 +39,13 @@ impl Candidate {
     pub(crate) fn basename(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
+}
+
+pub(crate) fn validate_custom_scope(input: &str) -> io::Result<()> {
+    if Scope::parse(input)?.directory.is_none() {
+        return Err(invalid_scope());
+    }
+    Ok(())
 }
 
 /// Search catalog metadata for a DAT row without resolving or contacting peers.
