@@ -32,9 +32,11 @@ CLI, open PowerShell in the same folder and run `./retro-fetcher.exe --help`.
 
 ## Linux on x86-64
 
-Use the `x86_64-unknown-linux-gnu` archive on a distribution with glibc 2.34 or
-newer and `libgcc_s.so.1`. The archive contains the CLI. Replace
-`retro-fetcher-candidate.tar.gz` with the actual filename.
+Use the `x86_64-unknown-linux-gnu` archive on a distribution with
+`libgcc_s.so.1` and at least the glibc version recorded as `glibc_minimum` in
+the archive's `VERSION.json`. This requirement comes from the executable's
+imported symbols and can vary with the builder. The archive contains the CLI.
+Replace `retro-fetcher-candidate.tar.gz` with the actual filename.
 
 ```sh
 archive=retro-fetcher-candidate.tar.gz

@@ -4,8 +4,10 @@ Build from a clean checkout at the exact commit under review. The packager uses
 Git, Python 3.12 or newer, and an installed, versioned Rust toolchain selected
 through `rustup`. The target is native to the build host. Windows requires the
 MSVC Rust target, the Visual Studio Desktop development with C++ workload, and
-a Windows SDK. Linux uses the GNU Rust target and a C compiler/linker. Use the
-same builder OS, native tools, Rust, and Python when checking reproducibility.
+a Windows SDK. Linux uses the GNU Rust target, a C compiler/linker, and GNU
+`readelf` from binutils. The Linux packager reads the built executable's
+glibc symbol requirements for `VERSION.json`. Use the same builder OS,
+native tools, Rust, and Python when checking reproducibility.
 
 On x64 Windows, with the reviewed commit checked out, run this in the repository
 root. Use the exact Rust toolchain used in the candidate review.
@@ -39,8 +41,8 @@ uses the archive filename. Keep it alongside the archive.
    Coding Standards revision, and commands run.
 2. Package the same commit a second time with the same tools. Compare the
    archive SHA-256 and `VERSION.json` entries. Record the actual builder OS,
-   native tool versions, and hashes. The Linux archive also uses the host's
-   zlib, whose version is recorded in `VERSION.json`.
+   native tool versions, and hashes. For Linux, record the minimum glibc version
+   required by the executable and the builder's zlib version from `VERSION.json`.
 3. Follow [the install instructions](install.md) on a fresh x64 Windows 11
    system with the documented runtime. Open the extracted desktop binary in an
    interactive session, record the default Sources state, save updated source
