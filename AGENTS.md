@@ -4,6 +4,8 @@
 
 Read the owning GitHub issue and the [design](docs/superpowers/specs/2026-12-02-retro-fetcher-design.md) before changing behavior. Retro Fetcher owns discovery, reviewed plans, downloads, and verification in one installation. Retro Distro can send a FixDAT and review the verified results through its existing import workflow.
 
+Keep provider-specific discovery, file identity, and transfer behavior in built-in adapters. Extend the shared Rust core where behavior applies across sources or to both interfaces. In code and documentation, name the adapter's responsibility and describe how the feature participates in the existing review, queue, recovery, and verification workflow.
+
 Keep credentials, user collection files, output paths, and host-specific data local. Keep existing files intact when running reviewed plans and treat remote metadata, plans, and archive entries as untrusted input. Check current authority for merges, releases, and deployment.
 
 ## Rust Coding Standards
