@@ -113,10 +113,19 @@ impl Plan {
     }
 
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        let input = read_metadata(path)?;
+        Self::from_json(&read_metadata(path)?)
+    }
+
+    pub(crate) fn open_with_fingerprint(path: &Path) -> io::Result<(Self, String)> {
+        let bytes = read_metadata(path)?;
+        let plan = Self::from_json(&bytes)?;
+        Ok((plan, hex::encode(Sha256::digest(bytes))))
+    }
+
+    fn from_json(input: &[u8]) -> io::Result<Self> {
         // Check the cumulative record budget before allocating sets and ROMs.
-        let plan: Self = serde_json::from_slice::<PlanRecordCheck>(&input)
-            .and_then(|_| serde_json::from_slice(&input))
+        let plan: Self = serde_json::from_slice::<PlanRecordCheck>(input)
+            .and_then(|_| serde_json::from_slice(input))
             .map_err(|error| invalid_data(format!("Invalid plan JSON. {error}")))?;
         plan.validate()?;
         Ok(plan)
