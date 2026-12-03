@@ -377,13 +377,20 @@ struct CatalogRow {
 }
 
 impl CatalogRow {
-    fn candidate(&self, scope: &Scope<'_>, names: &SearchNames<'_>) -> Option<Candidate> {
-        let path = self.full_path.strip_prefix("./")?;
-        let (_, basename) = path.rsplit_once('/')?;
-        if self.id == 0 || !scope.contains(path) || !names.matches(basename) {
-            return None;
-        }
-        portable_relative_path(path)?;
+    fn matches(&self, scope: &Scope<'_>, names: &SearchNames<'_>) -> bool {
+        let Some(path) = self.full_path.strip_prefix("./") else {
+            return false;
+        };
+        let Some((_, basename)) = path.rsplit_once('/') else {
+            return false;
+        };
+        self.id != 0
+            && scope.contains(path)
+            && names.matches(basename)
+            && portable_relative_path(path).is_some()
+    }
+
+    fn candidate(&self) -> Option<Candidate> {
         let explicit_index = match self.so_id {
             Some(index) => Some(usize::try_from(index).ok()?),
             None => None,
@@ -408,20 +415,17 @@ struct SearchMatches {
 impl SearchMatches {
     fn add_page(&mut self, page: &CatalogPage, scope: &Scope<'_>, names: &SearchNames<'_>) {
         self.truncated |= page.truncated;
-        for candidate in page
-            .rows
-            .iter()
-            .filter_map(|row| row.candidate(scope, names))
-        {
-            // An ID can repeat across queries. Retire it when its evidence disagrees.
+        for row in page.rows.iter().filter(|row| row.matches(scope, names)) {
+            let candidate = row.candidate();
+            // Repeated in-scope rows must all supply the same valid selection.
             self.candidates
-                .entry(candidate.id)
+                .entry(row.id)
                 .and_modify(|prior| {
-                    if prior.as_ref() != Some(&candidate) {
+                    if *prior != candidate {
                         *prior = None;
                     }
                 })
-                .or_insert(Some(candidate));
+                .or_insert(candidate);
         }
     }
 
@@ -590,6 +594,43 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1]
         );
+    }
+
+    #[test]
+    fn conflicting_selection_retires_a_duplicate_catalog_id_in_either_order() {
+        let magnet = format!("magnet:?xt=urn:btih:{HASH}");
+        let path = "./Redump/System/Entry.bin";
+        let valid =
+            json!({"id": 1, "full_path": path, "magnet": format!("{magnet}&so=4"), "so_id": 4});
+        let conflict =
+            json!({"id": 1, "full_path": path, "magnet": format!("{magnet}&so=5"), "so_id": 4});
+        let unaffected = candidate_fixture(2, path, 6);
+        let outside = json!({"id": 2, "full_path": "./Redump/System Two/Entry.bin", "magnet": format!("{magnet}&so=7"), "so_id": 6});
+        let scope = Scope::parse("path:Redump/System").unwrap();
+        let names = SearchNames::new("Entry.bin", "Set").unwrap();
+
+        for (first, next) in [(&valid, &conflict), (&conflict, &valid)] {
+            let mut matches = SearchMatches::default();
+            matches.add_page(
+                &parse_page(&[first.clone(), unaffected.clone()]),
+                &scope,
+                &names,
+            );
+            matches.add_page(
+                &parse_page(&[next.clone(), outside.clone()]),
+                &scope,
+                &names,
+            );
+            assert_eq!(
+                matches
+                    .into_results()
+                    .candidates
+                    .iter()
+                    .map(|candidate| candidate.id)
+                    .collect::<Vec<_>>(),
+                [2],
+            );
+        }
     }
 
     #[test]
