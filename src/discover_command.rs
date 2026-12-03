@@ -1,62 +1,33 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::Path;
 
-use serde::Deserialize;
-
+use crate::application::SourcePreferences;
 use crate::discovery::{CatalogMatches, Match};
 use crate::internet_archive::{InternetArchive, ItemListing, ListedFile};
 use crate::plan::{Plan, ProviderLocator, validate_internet_archive_item_id};
 use crate::{path_error, safe_diagnostic};
 
-const MAX_PREFERENCES_BYTES: usize = 16 * 1024;
 const MAX_ITEMS: usize = 16;
 const MAX_LISTED_FILES: usize = 100_000;
 const MAX_CANDIDATE_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SourcePreferences {
-    internet_archive: ArchivePreferences,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ArchivePreferences {
-    enabled: bool,
-    items: Vec<String>,
-}
-
-impl SourcePreferences {
-    fn open(path: &Path) -> io::Result<Self> {
-        if !path.metadata()?.is_file() {
-            return Err(invalid_data("Choose a regular source preferences file"));
-        }
-        let mut json = Vec::new();
-        File::open(path)?
-            .take(MAX_PREFERENCES_BYTES as u64 + 1)
-            .read_to_end(&mut json)?;
-        if json.len() > MAX_PREFERENCES_BYTES {
-            return Err(invalid_data("Source preferences may be up to 16 KiB"));
-        }
-        let preferences: Self = serde_json::from_slice(&json).map_err(io::Error::other)?;
-        if preferences.internet_archive.items.len() > MAX_ITEMS {
+pub(crate) fn validate_settings(items: &[String]) -> io::Result<()> {
+    if items.len() > MAX_ITEMS {
+        return Err(invalid_data(format!(
+            "Choose up to {MAX_ITEMS} Internet Archive items"
+        )));
+    }
+    let mut seen = HashSet::new();
+    for item in items {
+        validate_internet_archive_item_id(item)?;
+        if !seen.insert(item) {
             return Err(invalid_data(format!(
-                "Choose up to {MAX_ITEMS} Internet Archive items"
+                "Duplicate Internet Archive item {item:?}"
             )));
         }
-        let mut seen = HashSet::new();
-        for item in &preferences.internet_archive.items {
-            validate_internet_archive_item_id(item)?;
-            if !seen.insert(item) {
-                return Err(invalid_data(format!(
-                    "Duplicate Internet Archive item {item:?}"
-                )));
-            }
-        }
-        Ok(preferences)
     }
+    Ok(())
 }
 
 pub(crate) fn run(
@@ -67,26 +38,14 @@ pub(crate) fn run(
 ) -> io::Result<()> {
     let preferences = SourcePreferences::open(preferences_path)
         .map_err(|error| path_error("read source preferences", preferences_path, error))?;
-    let review = (|| {
-        let listings = load_listings(&preferences.internet_archive, output)?;
-        review_candidates(
-            &mut plan,
-            &preferences.internet_archive,
-            &listings,
-            save_to.is_some(),
-            output,
-        )?;
-        output.flush()?;
-        if preferences.internet_archive.enabled
-            && !preferences.internet_archive.items.is_empty()
-            && listings.is_empty()
-        {
-            return Err(invalid_data(
-                "No selected Internet Archive item could be read",
-            ));
-        }
-        Ok(())
-    })();
+    let review = search(
+        &mut plan,
+        preferences.enabled,
+        &preferences.items,
+        save_to.is_some(),
+        &mut |_, _| {},
+        output,
+    );
     review.map_err(|error| {
         if save_to.is_some() && error.kind() == io::ErrorKind::BrokenPipe {
             io::Error::other("Output closed before the candidate plan could be saved")
@@ -102,8 +61,39 @@ pub(crate) fn run(
     Ok(())
 }
 
+pub(crate) fn search(
+    plan: &mut Plan,
+    enabled: bool,
+    items: &[String],
+    save_candidates: bool,
+    record: &mut impl FnMut(&'static str, bool),
+    output: &mut impl Write,
+) -> io::Result<()> {
+    validate_settings(items)?;
+    let preferences = SourcePreferences {
+        enabled,
+        items: items.to_vec(),
+    };
+    let listings = load_listings(&preferences, output)?;
+    review_candidates(
+        plan,
+        &preferences,
+        &listings,
+        save_candidates,
+        record,
+        output,
+    )?;
+    output.flush()?;
+    if enabled && !items.is_empty() && listings.is_empty() {
+        return Err(invalid_data(
+            "No selected Internet Archive item could be read",
+        ));
+    }
+    Ok(())
+}
+
 fn load_listings(
-    preferences: &ArchivePreferences,
+    preferences: &SourcePreferences,
     output: &mut impl Write,
 ) -> io::Result<Vec<ItemListing>> {
     if !preferences.enabled {
@@ -156,9 +146,10 @@ struct ReviewCounts {
 
 fn review_candidates(
     plan: &mut Plan,
-    preferences: &ArchivePreferences,
+    preferences: &SourcePreferences,
     listings: &[ItemListing],
     save_candidates: bool,
+    record: &mut impl FnMut(&'static str, bool),
     output: &mut impl Write,
 ) -> io::Result<()> {
     let mut matches = CatalogMatches::new(listings);
@@ -186,6 +177,10 @@ fn review_candidates(
                 )?;
                 let source_issue = selected_source_issue(source, preferences, &listed_files);
                 let rom_issue = rom.review_reason();
+                match source_issue.or(rom_issue) {
+                    Some(reason) => record(reason, true),
+                    None => record("Saved source retained", false),
+                }
                 if source_issue.is_some() || rom_issue.is_some() {
                     counts.needs_review += 1;
                 }
@@ -196,6 +191,7 @@ fn review_candidates(
             }
             if let Some(reason) = rom.review_reason() {
                 counts.needs_review += 1;
+                record(reason, true);
                 writeln!(output, "    Source unresolved. Needs review — {reason}")?;
                 continue;
             }
@@ -207,6 +203,7 @@ fn review_candidates(
                 } => {
                     charge_candidate_bytes(&mut candidate_bytes_left, item_id, file)?;
                     counts.proposed += 1;
+                    record(evidence.label(), false);
                     writeln!(
                         output,
                         "    Candidate {} — Internet Archive item {item_id:?}, file {:?}",
@@ -229,6 +226,7 @@ fn review_candidates(
                     examples,
                 } => {
                     counts.needs_review += 1;
+                    record("Multiple equally ranked candidates need review", true);
                     writeln!(
                         output,
                         "    Source unresolved. {total} equally ranked candidates for {} in item {item_id:?}",
@@ -241,6 +239,7 @@ fn review_candidates(
                 }
                 Match::Unresolved => {
                     counts.unresolved += 1;
+                    record("No compatible source in the selected items", true);
                     writeln!(output, "    Source unresolved")?;
                 }
             }
@@ -268,7 +267,7 @@ fn charge_candidate_bytes(
 
 fn selected_source_issue(
     source: &ProviderLocator,
-    preferences: &ArchivePreferences,
+    preferences: &SourcePreferences,
     listed_files: &HashMap<(&str, &str), &ListedFile>,
 ) -> Option<&'static str> {
     let ProviderLocator::InternetArchive {

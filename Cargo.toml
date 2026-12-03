@@ -1,8 +1,18 @@
-[package]
-name = "retro-fetcher"
+[workspace]
+members = ["gui"]
+default-members = ["."]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0-dev"
 edition = "2024"
 license = "Apache-2.0"
+
+[package]
+name = "retro-fetcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 description = "Find, download, and verify missing files in retro game collections."
 repository = "https://github.com/zevarix/retro-fetcher"
 publish = false

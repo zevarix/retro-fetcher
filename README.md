@@ -52,4 +52,14 @@ Choose a new workspace folder. Press Ctrl+C to stop and rerun the same command t
 
 This version handles raw files and ZIP members up to 8 GiB. Selected files need a listed size and MD5. Resuming a partial transfer requires a strong server ETag. Keep the reviewed plan and workspace together between runs.
 
+## Windows desktop
+
+Build with stable Rust on the Windows MSVC toolchain and the Visual Studio desktop C++ workload.
+
+```sh
+cargo run --locked -p retro-fetcher-desktop
+```
+
+Open a DAT or saved plan in **Plan**. In **Sources**, enable Internet Archive and order the items you want to search. Save those preferences, find candidates, then save and review the plan before choosing a download workspace. **Activity** shows download progress and verification outcomes. Keep the workspace when you stop a transfer so you can resume it.
+
 See the [design](docs/superpowers/specs/2026-12-02-retro-fetcher-design.md) for the download workflow and [Contributing](CONTRIBUTING.md) for the development checks.

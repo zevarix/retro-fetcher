@@ -1,0 +1,37 @@
+pub mod application;
+mod cli;
+mod dat;
+mod directory;
+mod discover_command;
+mod discovery;
+mod download;
+mod internet_archive;
+mod plan;
+mod transfer;
+mod verification;
+
+use std::io;
+use std::path::Path;
+
+#[cfg(test)]
+pub(crate) use cli::preview;
+pub use cli::run_cli;
+
+pub(crate) fn path_error(action: &str, path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("Could not {action} at {path:?}. {error}"),
+    )
+}
+
+pub(crate) fn safe_diagnostic(message: &str) -> String {
+    let mut safe = String::new();
+    for character in message.chars() {
+        if character.is_control() {
+            safe.extend(character.escape_default());
+        } else {
+            safe.push(character);
+        }
+    }
+    safe
+}
