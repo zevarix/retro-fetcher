@@ -14,7 +14,19 @@ impl Session {
     }
 
     pub fn export_csv(&self, path: &Path) -> io::Result<()> {
-        batch::export_csv(&self.plan, path)
+        self.export_csv_with_preferences(path, None)
+    }
+
+    pub fn export_csv_with_preferences(
+        &self,
+        path: &Path,
+        preferences: Option<&SourcePreferences>,
+    ) -> io::Result<()> {
+        batch::export_csv(
+            self.plan.catalog(),
+            self.review_rows_with_preferences(preferences),
+            path,
+        )
     }
 
     pub fn comparison(&self) -> Option<&RowComparison> {
@@ -234,6 +246,52 @@ mod tests {
         assert_eq!(rows[0].file_path, Some("second/test.bin"));
         assert_eq!(rows[0].evidence, Some("listing MD5 matches"));
         assert!(rows[1].skipped);
+        let report = root.path().join("disabled.csv");
+        let mut disabled = preferences;
+        assert!(disabled.set_enabled(crate::sources::SourceId::InternetArchiveItems, false));
+        reopened.export_csv_with_preferences(&report, Some(&disabled))?;
+        let text = std::fs::read_to_string(report)?;
+        assert!(text.contains("\"needs_review\",\"Internet Archive\",\"second\""));
+        assert!(text.contains(SourceReview::Disabled.reason()));
+        assert!(text.contains("listing MD5 matches"));
+        Ok(())
+    }
+
+    #[test]
+    fn csv_reports_the_item_and_reason_for_a_live_tie() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let dat = root.path().join("sample.dat");
+        let digest = "098f6bcd4621d373cade4e832627b4f6";
+        std::fs::write(
+            &dat,
+            format!(
+                r#"<datafile><game name="Example"><rom name="test.bin" size="4" md5="{digest}"/></game></datafile>"#
+            ),
+        )?;
+        let mut session = Session::open_dat(&dat)?;
+        let preferences =
+            SourcePreferences::from_internet_archive_items(true, vec!["item".into()])?;
+        session.search_with(&preferences, &mut Vec::new(), |id| {
+            Ok(ItemListing {
+                item_id: id.to_owned(),
+                files: ["one", "two"]
+                    .into_iter()
+                    .map(|folder| ListedFile {
+                        path: format!("{folder}/test.bin"),
+                        size: Some(4),
+                        md5: Some(digest.into()),
+                        sha1: None,
+                        crc32: None,
+                    })
+                    .collect(),
+            })
+        })?;
+        let report = root.path().join("review.csv");
+        session.export_csv(&report)?;
+        let text = std::fs::read_to_string(report)?;
+        assert!(text.contains("\"ambiguous\""));
+        assert!(text.contains("2 equally ranked candidates in"));
+        assert!(text.contains("item"));
         Ok(())
     }
 }

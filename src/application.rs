@@ -294,6 +294,7 @@ pub struct ReviewRow<'a> {
     pub item_id: Option<&'a str>,
     pub file_path: Option<&'a str>,
     pub size: Option<u64>,
+    pub transfer_size: Option<u64>,
     pub md5: Option<&'a str>,
     pub sha1: Option<&'a str>,
     pub sha256: Option<&'a str>,
@@ -312,7 +313,7 @@ impl<'a> ReviewRow<'a> {
         note: Option<&'a SearchNote>,
         source_review: Option<SourceReview>,
     ) -> Self {
-        let (item_id, file_path, source_issue) = match &rom.source {
+        let (item_id, file_path, transfer_size, source_issue) = match &rom.source {
             Some(ProviderLocator::InternetArchive {
                 item_id,
                 file_path,
@@ -321,10 +322,11 @@ impl<'a> ReviewRow<'a> {
             }) => (
                 Some(item_id.as_str()),
                 Some(file_path.as_str()),
+                *file_size,
                 (file_size.is_none() || file_md5.is_none())
                     .then_some("The source listing omits the expected size or MD5"),
             ),
-            None => (None, None, Some("No source selected")),
+            None => (None, None, None, Some("No source selected")),
         };
         let (evidence, listing_review, ambiguity) = match note {
             Some(SearchNote::Candidate(evidence)) => (Some(*evidence), None, None),
@@ -346,6 +348,7 @@ impl<'a> ReviewRow<'a> {
             item_id,
             file_path,
             size: rom.size,
+            transfer_size,
             md5: rom.hashes.md5.as_deref(),
             sha1: rom.hashes.sha1.as_deref(),
             sha256: rom.hashes.sha256.as_deref(),
@@ -370,6 +373,7 @@ impl<'a> ReviewRow<'a> {
             item_id: None,
             file_path: None,
             size: None,
+            transfer_size: None,
             md5: None,
             sha1: None,
             sha256: None,

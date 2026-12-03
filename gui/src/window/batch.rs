@@ -43,8 +43,9 @@ impl FetcherWindow {
                             this.run_session(Work::Save, cx, move |session, _| session.save(&path));
                         }
                         ReviewExport::Csv => {
+                            let preferences = this.preferences.clone();
                             this.run_session(Work::ExportCsv, cx, move |session, _| {
-                                session.export_csv(&path)
+                                session.export_csv_with_preferences(&path, Some(&preferences))
                             });
                         }
                     },

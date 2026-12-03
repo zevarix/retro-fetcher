@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
+use crate::application::ReviewRow;
 use crate::discover_command::{MAX_CANDIDATE_BYTES, charge_candidate_bytes};
 use crate::discovery::{CatalogMatches, Evidence, Match};
 use crate::internet_archive::ListedFile;
@@ -147,7 +148,11 @@ pub(crate) fn compare(
     Ok(RowComparison { row, candidates })
 }
 
-pub(crate) fn export_csv(plan: &Plan, path: &Path) -> io::Result<()> {
+pub(crate) fn export_csv<'a>(
+    catalog: &Catalog,
+    rows: impl Iterator<Item = ReviewRow<'a>>,
+    path: &Path,
+) -> io::Result<()> {
     let directory = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -156,38 +161,8 @@ pub(crate) fn export_csv(plan: &Plan, path: &Path) -> io::Result<()> {
     {
         let mut writer = csv_writer(BufWriter::new(temporary.as_file_mut()));
         csv_header(&mut writer)?;
-        for set in plan.sets() {
-            for rom in &set.roms {
-                let issue = rom.review_reason();
-                let status = if rom.skipped {
-                    "skipped"
-                } else if issue.is_some() {
-                    "needs_review"
-                } else if rom.source.is_some() {
-                    "selected"
-                } else {
-                    "unresolved"
-                };
-                csv_rom(&mut writer, plan.catalog(), &set.name, rom, status, issue)?;
-            }
-            for note in &set.unsupported {
-                csv_fields(
-                    &mut writer,
-                    &[
-                        &plan.catalog().sha256,
-                        &set.name,
-                        note,
-                        "",
-                        "needs_review",
-                        "",
-                        "",
-                        "",
-                        "",
-                        "",
-                        "Unsupported component",
-                    ],
-                )?;
-            }
+        for row in rows {
+            csv_review_row(&mut writer, catalog, &row)?;
         }
         writer.flush()?;
     }
@@ -196,6 +171,59 @@ pub(crate) fn export_csv(plan: &Plan, path: &Path) -> io::Result<()> {
         .persist_noclobber(path)
         .map_err(|failure| failure.error)?;
     Ok(())
+}
+
+fn csv_review_row(
+    output: &mut impl Write,
+    catalog: &Catalog,
+    row: &ReviewRow<'_>,
+) -> io::Result<()> {
+    let status = if row.skipped {
+        "skipped"
+    } else if row.ambiguity.is_some() {
+        "ambiguous"
+    } else if row.warning
+        || row.source_review.is_some()
+        || (row.provider.is_some() && row.review_reason.is_some())
+    {
+        "needs_review"
+    } else if row.provider.is_some() {
+        "selected"
+    } else {
+        "unresolved"
+    };
+    let ambiguity = row.ambiguity.map(|details| {
+        format!(
+            "{} equally ranked candidates in {:?}",
+            details.total, details.item_id
+        )
+    });
+    let detail = ambiguity
+        .as_deref()
+        .or_else(|| row.source_review.map(|status| status.reason()))
+        .or(row.review_reason)
+        .unwrap_or_default();
+    let expected = row.size.map(|bytes| bytes.to_string()).unwrap_or_default();
+    let transfer = row
+        .transfer_size
+        .map(|bytes| bytes.to_string())
+        .unwrap_or_default();
+    csv_fields(
+        output,
+        &[
+            &catalog.sha256,
+            row.set,
+            row.rom,
+            &expected,
+            status,
+            row.provider.unwrap_or_default(),
+            row.item_id.unwrap_or_default(),
+            row.file_path.unwrap_or_default(),
+            &transfer,
+            row.evidence.unwrap_or_default(),
+            detail,
+        ],
+    )
 }
 
 pub(crate) fn csv_header(output: &mut impl Write) -> io::Result<()> {

@@ -30,13 +30,8 @@ pub(crate) fn run(
         .prefix("results-")
         .suffix(".jsonl")
         .tempfile_in(folder)?;
-    let mut csv_report = tempfile::Builder::new()
-        .prefix("results-")
-        .suffix(".csv")
-        .tempfile_in(folder)?;
     let mut outcomes = BufWriter::new(report.as_file_mut());
-    let mut csv = batch::csv_writer(BufWriter::new(csv_report.as_file_mut()));
-    batch::csv_header(&mut csv)?;
+    let mut csv_report = open_results_csv(folder);
     let mut counts = RunCounts::default();
     let mut qualified_paths = HashMap::new();
     let mut active = ActiveTransfers {
@@ -110,14 +105,20 @@ pub(crate) fn run(
             )
             .map_err(io::Error::other)?;
             writeln!(outcomes)?;
-            batch::csv_rom(
-                &mut csv,
-                plan.catalog(),
-                &set.name,
-                rom,
-                outcome.label(),
-                detail.as_deref(),
-            )?;
+            // A spreadsheet export failure must not interrupt the queue or
+            // discard the authoritative JSON Lines result.
+            if let Ok((csv, _)) = &mut csv_report
+                && let Err(error) = batch::csv_rom(
+                    csv,
+                    plan.catalog(),
+                    &set.name,
+                    rom,
+                    outcome.label(),
+                    detail.as_deref(),
+                )
+            {
+                csv_report = Err(error);
+            }
             if let Some(detail) = &detail {
                 writeln!(
                     output,
@@ -135,19 +136,31 @@ pub(crate) fn run(
     }
     outcomes.flush()?;
     drop(outcomes);
-    csv.flush()?;
-    drop(csv);
     report.as_file().sync_all()?;
-    csv_report.as_file().sync_all()?;
     workspace.root.verify_current()?;
     let (_, report_path) = report.keep().map_err(|error| error.error)?;
-    let (_, csv_path) = csv_report.keep().map_err(|error| error.error)?;
+    let csv_path = csv_report.and_then(|(mut writer, file)| {
+        writer.flush()?;
+        drop(writer);
+        file.as_file().sync_all()?;
+        workspace.root.verify_current()?;
+        file.keep()
+            .map(|(_, path)| path)
+            .map_err(|error| error.error)
+    });
     let handoff = check_handoff(&workspace.verified, &qualified_paths, stopped);
     if handoff.is_ok() && !qualified_paths.is_empty() {
         writeln!(output, "Verified files in {:?}", workspace.verified.path())?;
     }
     writeln!(output, "Results in {report_path:?}")?;
-    writeln!(output, "Results CSV in {csv_path:?}")?;
+    match csv_path {
+        Ok(path) => writeln!(output, "Results CSV in {path:?}")?,
+        Err(error) => writeln!(
+            output,
+            "Results CSV could not be saved. {}",
+            safe_diagnostic(&error.to_string())
+        )?,
+    }
     writeln!(
         output,
         "{} verified, {} skipped, {} failed",
@@ -166,6 +179,16 @@ pub(crate) fn run(
         ));
     }
     Ok(())
+}
+
+fn open_results_csv(folder: &Path) -> io::Result<(impl Write, tempfile::NamedTempFile)> {
+    let file = tempfile::Builder::new()
+        .prefix("results-")
+        .suffix(".csv")
+        .tempfile_in(folder)?;
+    let mut writer = batch::csv_writer(BufWriter::new(file.reopen()?));
+    batch::csv_header(&mut writer)?;
+    Ok((writer, file))
 }
 
 fn stage_rom<'a>(
