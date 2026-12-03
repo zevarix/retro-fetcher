@@ -106,6 +106,11 @@ impl Session {
         row: usize,
         scope: &str,
     ) -> io::Result<minerva::SearchResults> {
+        let (rom, set) = self.minerva_names(row)?;
+        minerva::search(rom, set, scope)
+    }
+
+    fn minerva_names(&self, row: usize) -> io::Result<(&str, &str)> {
         self.require_dat()?;
         let (set, rom) = self
             .plan
@@ -117,7 +122,7 @@ impl Session {
         if let Some(reason) = rom.review_reason() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
         }
-        minerva::search(&rom.name, &set.name, scope)
+        Ok((&rom.name, &set.name))
     }
 
     pub(crate) fn choose_minerva(

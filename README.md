@@ -111,6 +111,8 @@ Use `--allow-peers` for the CLI run or enable **BitTorrent magnet links** in Sou
 
 ### Search MiNERVA for one DAT row
 
+On the desktop, enable the MiNERVA catalogs you want in **Sources** and arrange them in search order. Save those settings to reuse them after reopening the app. Open a DAT or FixDAT, select a row in **Plan**, and click **Find in MiNERVA**. The results are catalog listings. To resolve a specific file, enable **BitTorrent magnet links** in Sources and choose **Check torrent** on that result. Review the file and save a new plan before starting its download.
+
 Run a metadata-only search in `no-intro`, `redump`, `tosec`, or a directory such as `path:No-Intro/Nintendo - Game Boy`. The search sends the selected row's filename stem and, if different, the set name to MiNERVA. Review any matching paths before copying a candidate key.
 
 ```sh

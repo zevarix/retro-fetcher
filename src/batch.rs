@@ -11,8 +11,9 @@ use crate::discover_command::{
 use crate::discovery::{CatalogMatches, Evidence, ListedCandidate, Match};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope};
 use crate::internet_archive::ItemListing;
+use crate::minerva;
 use crate::plan::{Catalog, Plan, PlanKind, ProviderLocator, Rom};
-use crate::sources::SourcePreferences;
+use crate::sources::{SourceDefinition, SourceId, SourcePreferences};
 
 /// New workspace payload estimates, before reuse of existing files.
 #[derive(Default)]
@@ -64,8 +65,12 @@ pub struct CandidateChoice {
     pub file_path: String,
     pub size: Option<u64>,
     pub evidence: &'static str,
-    pub(crate) method: Evidence,
-    source: ProviderLocator,
+    pub(crate) source: CandidateSource,
+}
+
+pub(crate) enum CandidateSource {
+    Listed(ProviderLocator, Evidence),
+    Minerva(SourceId, minerva::Candidate),
 }
 
 impl CandidateChoice {
@@ -77,17 +82,35 @@ impl CandidateChoice {
             file_path: source.file_path().to_owned(),
             size: source.file_size(),
             evidence: method.label(),
-            method,
-            source,
+            source: CandidateSource::Listed(source, method),
         }
     }
 
-    pub(crate) fn locator(&self) -> ProviderLocator {
-        self.source.clone()
+    pub(crate) fn minerva(
+        source: &'static SourceDefinition,
+        scope: &str,
+        candidate: minerva::Candidate,
+    ) -> Self {
+        Self {
+            provider: source.name,
+            item_id: scope.to_owned(),
+            file_path: candidate.path.clone(),
+            size: None,
+            evidence: "Catalog filename match",
+            source: CandidateSource::Minerva(source.id, candidate),
+        }
+    }
+
+    /// This catalog candidate needs user approval to contact BitTorrent peers.
+    pub fn requires_peers(&self) -> bool {
+        matches!(self.source, CandidateSource::Minerva(..))
     }
 
     pub fn listing_sha256(&self) -> Option<&str> {
-        self.source.listing_sha256()
+        match &self.source {
+            CandidateSource::Listed(source, _) => source.listing_sha256(),
+            CandidateSource::Minerva(..) => None,
+        }
     }
 }
 

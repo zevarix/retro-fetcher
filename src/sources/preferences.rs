@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::catalog::{DiscoveryCapability, SOURCE_CATALOG, SourceDefinition, SourceId};
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::github_releases::GithubReleaseScope;
+use crate::minerva::validate_custom_scope;
 use crate::path_error;
 use crate::plan::validate_internet_archive_item_id;
 
@@ -40,6 +41,7 @@ struct SourceSetting {
 pub(crate) enum SourceScope {
     InternetArchiveItems(Vec<String>),
     GithubReleases(Vec<GithubReleaseScope>),
+    MinervaCustom(String),
 }
 
 #[derive(Deserialize)]
@@ -199,6 +201,9 @@ impl SourcePreferences {
                 (Some(SourceScope::GithubReleases(releases)), SourceId::GithubReleases) => {
                     validate_github_releases(releases)?;
                 }
+                (Some(SourceScope::MinervaCustom(scope)), SourceId::MinervaCustom) => {
+                    validate_custom_scope(scope)?;
+                }
                 (None, id) => {
                     source.scope = default_setting(id.definition()).scope;
                 }
@@ -281,7 +286,49 @@ impl SourcePreferences {
         self.discovery_routes().any(|(_, scope)| match scope {
             SourceScope::InternetArchiveItems(items) => !items.is_empty(),
             SourceScope::GithubReleases(releases) => !releases.is_empty(),
+            SourceScope::MinervaCustom(_) => false,
         })
+    }
+
+    /// Enabled MiNERVA scopes for selected-row search, in source priority order.
+    pub fn minerva_scopes(&self) -> impl Iterator<Item = (&'static SourceDefinition, &str)> {
+        self.sources.iter().filter_map(|source| {
+            if !source.enabled {
+                return None;
+            }
+            let scope = match (source.id, &source.scope) {
+                (SourceId::MinervaNoIntro, _) => "no-intro",
+                (SourceId::MinervaRedump, _) => "redump",
+                (SourceId::MinervaTosec, _) => "tosec",
+                (SourceId::MinervaCustom, Some(SourceScope::MinervaCustom(scope))) => scope,
+                _ => return None,
+            };
+            Some((source.id.definition(), scope))
+        })
+    }
+
+    pub fn minerva_custom_scope(&self) -> Option<&str> {
+        self.sources.iter().find_map(|source| match &source.scope {
+            Some(SourceScope::MinervaCustom(scope)) => Some(scope.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Set or clear the custom directory, returning whether the preference changed.
+    pub fn set_minerva_custom_scope(&mut self, scope: Option<&str>) -> io::Result<bool> {
+        if let Some(scope) = scope {
+            validate_custom_scope(scope)?;
+        }
+        if self.minerva_custom_scope() == scope {
+            return Ok(false);
+        }
+        let source = self
+            .sources
+            .iter_mut()
+            .find(|source| source.id == SourceId::MinervaCustom)
+            .expect("preferences contain the complete source catalog");
+        source.scope = scope.map(|scope| SourceScope::MinervaCustom(scope.to_owned()));
+        Ok(true)
     }
 
     pub fn internet_archive_enabled(&self) -> bool {
@@ -543,6 +590,7 @@ mod tests {
         )?;
         let original = SourcePreferences::open(&path)?;
         assert!(!original.internet_archive_enabled());
+        assert!(original.minerva_scopes().next().is_none());
         assert_eq!(
             original.internet_archive_items(),
             [long_item.as_str(), "first"]
@@ -613,6 +661,91 @@ mod tests {
     }
 
     #[test]
+    fn minerva_scopes_follow_priority_and_require_enabled_configured_sources() -> io::Result<()> {
+        let mut preferences = SourcePreferences::default();
+        assert!(preferences.minerva_scopes().next().is_none());
+        for id in [
+            SourceId::MinervaNoIntro,
+            SourceId::MinervaRedump,
+            SourceId::MinervaTosec,
+            SourceId::MinervaCustom,
+        ] {
+            assert!(preferences.set_enabled(id, true));
+        }
+        assert_eq!(
+            preferences
+                .minerva_scopes()
+                .map(|(source, scope)| (source.id, scope))
+                .collect::<Vec<_>>(),
+            [
+                (SourceId::MinervaNoIntro, "no-intro"),
+                (SourceId::MinervaRedump, "redump"),
+                (SourceId::MinervaTosec, "tosec"),
+            ]
+        );
+
+        let custom = "path:TOSEC/Vendor/System";
+        assert!(preferences.set_minerva_custom_scope(Some(custom))?);
+        assert!(preferences.move_source(SourceId::MinervaCustom, SourceId::MinervaNoIntro));
+        assert!(preferences.set_enabled(SourceId::MinervaRedump, false));
+        assert_eq!(
+            preferences
+                .minerva_scopes()
+                .map(|(source, scope)| (source.id, scope))
+                .collect::<Vec<_>>(),
+            [
+                (SourceId::MinervaCustom, custom),
+                (SourceId::MinervaNoIntro, "no-intro"),
+                (SourceId::MinervaTosec, "tosec"),
+            ]
+        );
+        assert_eq!(preferences.discovery_routes().count(), 1);
+        assert!(!preferences.has_configured_discovery());
+        Ok(())
+    }
+
+    #[test]
+    fn minerva_custom_scope_can_be_edited_and_cleared_in_existing_preferences() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sources.json");
+        fs::write(
+            &path,
+            r#"{"schema_version":1,"sources":[{"id":"minerva_custom","enabled":false},{"id":"github_releases","enabled":true}]}"#,
+        )?;
+        let original = SourcePreferences::open(&path)?;
+        assert_eq!(original.minerva_custom_scope(), None);
+        assert!(original.is_enabled(SourceId::GithubReleases));
+        let mut edited = original.clone();
+        let first = "path:No-Intro/Demo System";
+        assert!(edited.set_minerva_custom_scope(Some(first))?);
+        assert!(!edited.set_minerva_custom_scope(Some(first))?);
+        assert!(
+            edited
+                .set_minerva_custom_scope(Some("path:TOSEC/../outside"))
+                .is_err()
+        );
+        assert_eq!(edited.minerva_custom_scope(), Some(first));
+        assert!(edited.minerva_scopes().next().is_none());
+
+        let replacement = "path:Redump/Demo System";
+        assert!(edited.set_minerva_custom_scope(Some(replacement))?);
+        assert!(edited.set_enabled(SourceId::MinervaCustom, true));
+        edited.save(&path, Some(&original))?;
+        let saved = SourcePreferences::open(&path)?;
+        assert_eq!(saved, edited);
+        assert_eq!(saved.minerva_custom_scope(), Some(replacement));
+
+        assert!(edited.set_minerva_custom_scope(None)?);
+        assert!(!edited.set_minerva_custom_scope(None)?);
+        edited.save(&path, Some(&saved))?;
+        let cleared = SourcePreferences::open(&path)?;
+        assert_eq!(cleared, edited);
+        assert!(cleared.is_enabled(SourceId::MinervaCustom));
+        assert!(cleared.minerva_scopes().next().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn invalid_settings_never_become_a_usable_search_configuration() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("sources.json");
@@ -624,6 +757,14 @@ mod tests {
             (
                 "wrong scope",
                 r#"{"schema_version":1,"sources":[{"id":"github_releases","enabled":true,"scope":{"internet_archive_items":["other-item"]}}]}"#,
+            ),
+            (
+                "MiNERVA custom directory on the wrong source",
+                r#"{"schema_version":1,"sources":[{"id":"minerva_tosec","enabled":true,"scope":{"minerva_custom":"path:TOSEC/Demo"}}]}"#,
+            ),
+            (
+                "MiNERVA custom directory requires a directory",
+                r#"{"schema_version":1,"sources":[{"id":"minerva_custom","enabled":true,"scope":{"minerva_custom":"tosec"}}]}"#,
             ),
             ("future version", r#"{"schema_version":2,"sources":[]}"#),
             (
