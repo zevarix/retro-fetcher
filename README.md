@@ -2,7 +2,7 @@
 
 Retro Fetcher is a free, open-source Rust app for finding, downloading, and verifying missing files in retro game collections. It will take a DAT or FixDAT through one reviewable download queue and can share that queue as a portable plan.
 
-Retro Fetcher opens Retro Distro FixDAT exports and finds candidate files in selected Internet Archive items. The download and verification workflow will prepare files for import back into Retro Distro.
+Retro Fetcher opens Retro Distro FixDAT exports, finds candidates in selected Internet Archive items, and prepares verified files for import back into Retro Distro.
 
 ## Development
 
@@ -38,5 +38,18 @@ cargo run --locked -- preview candidates.json
 Discovery reads file listings and reports the evidence for each candidate. It searches the first item with a usable match and leaves equally ranked matches unresolved. Saved plans retain the exact item and file for each selected candidate. Existing selections stay in place and are flagged for review if their source is disabled, outside the search scopes, or unavailable. The files still need byte verification.
 
 Discovery supports up to 16 items and 100,000 listed files in one search. Split large catalogs or choose fewer items if candidate matching exceeds its working limits.
+
+## Download a reviewed plan
+
+Run `preview` on the saved candidate plan and review the item and file shown for each ROM. Copy the plan SHA-256 printed at the end into the download command.
+
+```sh
+cargo run --locked -- preview candidates.json
+cargo run --locked -- download candidates.json --workspace collection-download --approve <plan-sha256>
+```
+
+Choose a new workspace folder. Press Ctrl+C to stop and rerun the same command to resume. The workspace keeps partial transfers in `downloads` and publishes files to `verified` after their DAT size and digests match. When Retro Fetcher reports the verified folder, add it as a directory source in Retro Distro. The results file records each reviewed row's one-based set index, source, and outcome. Keep files from other jobs outside the verified folder.
+
+This version handles raw files and ZIP members up to 8 GiB. Selected files need a listed size and MD5. Resuming a partial transfer requires a strong server ETag. Keep the reviewed plan and workspace together between runs.
 
 See the [design](docs/superpowers/specs/2026-12-02-retro-fetcher-design.md) for the download workflow and [Contributing](CONTRIBUTING.md) for the development checks.

@@ -1,0 +1,443 @@
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crc32fast::Hasher as Crc32;
+use md5::Md5;
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use zip::read::{Config, OwnedZipFileEntry, ZipReadOptions};
+use zip::result::ZipError;
+use zip::unstable::read::ZipIterable;
+
+use crate::plan::{Hashes, Rom};
+
+const MAX_ZIP_ENTRIES: usize = 50_000;
+const MAX_ZIP_DIRECTORY_BYTES: u64 = 32 * 1024 * 1024;
+const CHUNK_BYTES: usize = 64 * 1024;
+
+/// Write a verified raw file or ZIP member to a disposable output.
+///
+/// The caller publishes the output only on success and discards it on error.
+pub(crate) fn write_verified(
+    download: &Path,
+    zip_container: bool,
+    rom: &Rom,
+    output: &mut impl Write,
+    stopped: &AtomicBool,
+) -> io::Result<()> {
+    PreparedDownload::open(download, zip_container, stopped)?.write_verified(rom, output, stopped)
+}
+
+/// Holds one download and its member index across verifications from the same package.
+pub(crate) struct PreparedDownload {
+    file: File,
+    members: Option<ZipMembers>,
+}
+
+impl PreparedDownload {
+    pub(crate) fn open(path: &Path, zip_container: bool, stopped: &AtomicBool) -> io::Result<Self> {
+        check_stopped(stopped)?;
+        if !fs::symlink_metadata(path)?.is_file() {
+            return Err(invalid_data("The downloaded file must be a regular file"));
+        }
+        Self::from_file(File::open(path)?, zip_container, stopped)
+    }
+
+    pub(crate) fn from_file(
+        mut file: File,
+        zip_container: bool,
+        stopped: &AtomicBool,
+    ) -> io::Result<Self> {
+        check_stopped(stopped)?;
+        if !file.metadata()?.is_file() {
+            return Err(invalid_data("The downloaded file must be a regular file"));
+        }
+        let members = if zip_container {
+            Some(ZipMembers::read(&mut file, stopped)?)
+        } else {
+            None
+        };
+        Ok(Self { file, members })
+    }
+
+    /// The caller publishes this output only if verification succeeds.
+    pub(crate) fn write_verified(
+        &mut self,
+        rom: &Rom,
+        output: &mut impl Write,
+        stopped: &AtomicBool,
+    ) -> io::Result<()> {
+        check_stopped(stopped)?;
+        if let Some(reason) = rom.review_reason() {
+            return Err(invalid_data(reason));
+        }
+        let expected_size = rom
+            .size
+            .ok_or_else(|| invalid_data("The DAT omits the expected file size"))?;
+
+        if let Some(members) = &self.members {
+            let entry = members.lookup(&rom.name)?;
+            if !entry.is_file() || entry.encrypted() {
+                return Err(invalid_data(
+                    "The requested ZIP member must be a regular, unencrypted file",
+                ));
+            }
+            check_size(expected_size, entry.size())?;
+            let options = ZipReadOptions::new().enforce_header_consistency(true);
+            let mut member = entry
+                .as_ref()
+                .with_reader(&mut self.file, options)
+                .map_err(zip_failure)?;
+            verify_bytes(&mut member, expected_size, &rom.hashes, output, stopped)
+        } else {
+            check_size(expected_size, self.file.metadata()?.len())?;
+            self.file.rewind()?;
+            verify_bytes(&mut self.file, expected_size, &rom.hashes, output, stopped)
+        }
+    }
+}
+
+#[derive(Default)]
+struct ZipMembers {
+    entries: Vec<OwnedZipFileEntry>,
+    exact_paths: HashMap<String, MemberMatch>,
+    basenames: HashMap<String, MemberMatch>,
+}
+
+enum MemberMatch {
+    Unique(usize),
+    Ambiguous,
+}
+
+impl ZipMembers {
+    fn read(file: &mut File, stopped: &AtomicBool) -> io::Result<Self> {
+        // Stream the central directory and check its size before retaining each record.
+        let mut archive = ZipIterable::try_new(file, Config::default()).map_err(zip_failure)?;
+        if archive.len() > MAX_ZIP_ENTRIES {
+            return Err(invalid_data(format!(
+                "The ZIP package exceeds {MAX_ZIP_ENTRIES} entries"
+            )));
+        }
+        let records = archive.files().map_err(zip_failure)?;
+        let directory_start = records.reader_mut().stream_position()?;
+        let mut members = Self::default();
+        loop {
+            check_stopped(stopped)?;
+            let Some(record) = records.next() else {
+                break;
+            };
+            let entry = record.map_err(zip_failure)?;
+            let record_end = records.reader_mut().stream_position()?;
+            if record_end
+                .checked_sub(directory_start)
+                .is_none_or(|bytes| bytes > MAX_ZIP_DIRECTORY_BYTES)
+            {
+                return Err(invalid_data(format!(
+                    "The ZIP central directory exceeds {} MiB",
+                    MAX_ZIP_DIRECTORY_BYTES / (1024 * 1024)
+                )));
+            }
+
+            let name = entry.name().map_err(zip_failure)?.into_owned();
+            if !is_safe_member_name(&name) {
+                continue;
+            }
+            let index = members.entries.len();
+            if let Some((_, basename)) = name.rsplit_once('/') {
+                record_match(&mut members.basenames, basename.to_owned(), index);
+            }
+            record_match(&mut members.exact_paths, name, index);
+            members.entries.push(entry.into());
+        }
+        Ok(members)
+    }
+
+    fn lookup(&self, requested: &str) -> io::Result<&OwnedZipFileEntry> {
+        if !is_safe_member_name(requested) {
+            return Err(invalid_data("The DAT names an invalid ZIP member path"));
+        }
+        match self.exact_paths.get(requested) {
+            Some(MemberMatch::Unique(index)) => return Ok(&self.entries[*index]),
+            Some(MemberMatch::Ambiguous) => {
+                return Err(invalid_data(format!(
+                    "The ZIP package contains duplicate entries named {requested:?}"
+                )));
+            }
+            None => {}
+        }
+        match self.basenames.get(requested) {
+            Some(MemberMatch::Unique(index)) => Ok(&self.entries[*index]),
+            Some(MemberMatch::Ambiguous) => Err(invalid_data(format!(
+                "More than one ZIP member has the filename {requested:?}"
+            ))),
+            None => Err(invalid_data(format!(
+                "The ZIP package is missing the requested member {requested:?}"
+            ))),
+        }
+    }
+}
+
+fn record_match(matches: &mut HashMap<String, MemberMatch>, name: String, index: usize) {
+    matches
+        .entry(name)
+        .and_modify(|candidate| *candidate = MemberMatch::Ambiguous)
+        .or_insert(MemberMatch::Unique(index));
+}
+
+fn is_safe_member_name(name: &str) -> bool {
+    !name
+        .chars()
+        .any(|c| matches!(c, '\\' | ':') || c.is_control())
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && !matches!(part, "." | ".."))
+}
+
+fn verify_bytes(
+    source: &mut impl Read,
+    expected_size: u64,
+    hashes: &Hashes,
+    output: &mut impl Write,
+    stopped: &AtomicBool,
+) -> io::Result<()> {
+    let mut crc32 = hashes.crc32.as_ref().map(|_| Crc32::new());
+    let mut md5 = hashes.md5.as_ref().map(|_| Md5::new());
+    let mut sha1 = hashes.sha1.as_ref().map(|_| Sha1::new());
+    let mut sha256 = hashes.sha256.as_ref().map(|_| Sha256::new());
+    let mut bytes_written = 0;
+    let mut buffer = [0; CHUNK_BYTES];
+    loop {
+        check_stopped(stopped)?;
+        let remaining = expected_size - bytes_written;
+        let to_read = remaining.saturating_add(1).min(CHUNK_BYTES as u64) as usize;
+        let read = match source.read(&mut buffer[..to_read]) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if read == 0 {
+            break;
+        }
+        if read as u64 > remaining {
+            return Err(invalid_data(format!(
+                "The file is larger than the expected {expected_size} bytes"
+            )));
+        }
+        let chunk = &buffer[..read];
+        if let Some(hasher) = &mut crc32 {
+            hasher.update(chunk);
+        }
+        if let Some(hasher) = &mut md5 {
+            hasher.update(chunk);
+        }
+        if let Some(hasher) = &mut sha1 {
+            hasher.update(chunk);
+        }
+        if let Some(hasher) = &mut sha256 {
+            hasher.update(chunk);
+        }
+        output.write_all(chunk)?;
+        bytes_written += read as u64;
+    }
+    check_stopped(stopped)?;
+    check_size(expected_size, bytes_written)?;
+
+    if let Some((expected, hasher)) = hashes.crc32.as_deref().zip(crc32) {
+        check_digest(
+            "CRC32",
+            expected,
+            &hex::encode(hasher.finalize().to_be_bytes()),
+        )?;
+    }
+    if let Some((expected, hasher)) = hashes.md5.as_deref().zip(md5) {
+        check_digest("MD5", expected, &hex::encode(hasher.finalize()))?;
+    }
+    if let Some((expected, hasher)) = hashes.sha1.as_deref().zip(sha1) {
+        check_digest("SHA-1", expected, &hex::encode(hasher.finalize()))?;
+    }
+    if let Some((expected, hasher)) = hashes.sha256.as_deref().zip(sha256) {
+        check_digest("SHA-256", expected, &hex::encode(hasher.finalize()))?;
+    }
+    Ok(())
+}
+
+fn check_digest(label: &str, expected: &str, actual: &str) -> io::Result<()> {
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(invalid_data(format!(
+            "{label} mismatch. Expected {expected}, calculated {actual}"
+        )));
+    }
+    Ok(())
+}
+
+fn check_size(expected: u64, actual: u64) -> io::Result<()> {
+    if actual != expected {
+        return Err(invalid_data(format!(
+            "Size mismatch. Expected {expected} bytes, found {actual}"
+        )));
+    }
+    Ok(())
+}
+
+fn check_stopped(stopped: &AtomicBool) -> io::Result<()> {
+    if stopped.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Verification stopped",
+        ));
+    }
+    Ok(())
+}
+
+fn zip_failure(error: ZipError) -> io::Error {
+    match error {
+        ZipError::Io(error) => error,
+        other => invalid_data(format!("Could not read ZIP package. {other}")),
+    }
+}
+
+fn invalid_data(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    const ROM_BYTES: &[u8] = b"hello world";
+
+    fn test_rom(name: &str) -> Rom {
+        Rom {
+            name: name.to_owned(),
+            size: Some(ROM_BYTES.len() as u64),
+            hashes: Hashes {
+                crc32: Some("0d4a1185".to_owned()),
+                md5: Some("5eb63bbbe01eeed093cb22bb8f5acdc3".to_owned()),
+                sha1: Some("2AAE6C35C94FCFB415DBE95F408B9CE91EE846ED".to_owned()),
+                sha256: Some(
+                    "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9".to_owned(),
+                ),
+            },
+            merge: None,
+            status: None,
+            source: None,
+        }
+    }
+
+    fn zip_file(entries: &[(&str, &[u8])]) -> io::Result<tempfile::NamedTempFile> {
+        let file = tempfile::NamedTempFile::new()?;
+        let mut writer = ZipWriter::new(file.reopen()?);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for &(name, content) in entries {
+            writer.start_file(name, options).map_err(zip_failure)?;
+            writer.write_all(content)?;
+        }
+        writer.finish().map_err(zip_failure)?;
+        Ok(file)
+    }
+
+    #[test]
+    fn verifies_every_supplied_digest_for_a_raw_file() -> io::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        fs::write(file.path(), ROM_BYTES)?;
+        let mut rom = test_rom("requested.rom");
+        let stopped = AtomicBool::new(false);
+        let mut downloaded = file.reopen()?;
+        downloaded.seek(io::SeekFrom::End(0))?;
+        let mut prepared = PreparedDownload::from_file(downloaded, false, &stopped)?;
+        for _ in 0..2 {
+            let mut output = Vec::new();
+            prepared.write_verified(&rom, &mut output, &stopped)?;
+            assert_eq!(output, ROM_BYTES);
+        }
+
+        rom.hashes.sha256 = Some("0".repeat(64));
+        let error = write_verified(file.path(), false, &rom, &mut io::sink(), &stopped)
+            .expect_err("a mismatched digest invalidates the output");
+        assert!(error.to_string().contains("SHA-256 mismatch"));
+        Ok(())
+    }
+
+    #[test]
+    fn reuses_one_zip_for_exact_and_nested_members() -> io::Result<()> {
+        let second_bytes = b"another ROM";
+        let file = zip_file(&[
+            ("first/requested.rom", ROM_BYTES),
+            ("second/another.rom", second_bytes),
+            ("extra.txt", b"must not be copied"),
+            ("../requested.rom", b"unsafe path"),
+        ])?;
+        let stopped = AtomicBool::new(false);
+        let mut package = PreparedDownload::open(file.path(), true, &stopped)?;
+        let mut second = test_rom("another.rom");
+        second.size = Some(second_bytes.len() as u64);
+        second.hashes = Hashes {
+            sha256: Some(hex::encode(Sha256::digest(second_bytes))),
+            ..Hashes::default()
+        };
+        for (rom, expected) in [
+            (test_rom("first/requested.rom"), ROM_BYTES),
+            (second, second_bytes.as_slice()),
+            (test_rom("requested.rom"), ROM_BYTES),
+        ] {
+            let mut output = Vec::new();
+            package.write_verified(&rom, &mut output, &stopped)?;
+            assert_eq!(output, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_zip_member_writes_nothing() -> io::Result<()> {
+        let file = zip_file(&[
+            ("first/requested.rom", ROM_BYTES),
+            ("second/requested.rom", ROM_BYTES),
+        ])?;
+        let mut output = Vec::new();
+        let stopped = AtomicBool::new(false);
+        let error = write_verified(
+            file.path(),
+            true,
+            &test_rom("requested.rom"),
+            &mut output,
+            &stopped,
+        )
+        .expect_err("a basename match must be unique");
+        assert!(error.to_string().contains("More than one ZIP member"));
+        assert!(output.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_extra_decoded_bytes_before_writing_them() {
+        let mut source = &b"ab"[..];
+        let mut output = Vec::new();
+        let stopped = AtomicBool::new(false);
+        let error = verify_bytes(&mut source, 1, &Hashes::default(), &mut output, &stopped)
+            .expect_err("actual decode output must stay within the byte budget");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn stopped_verification_writes_nothing() -> io::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        fs::write(file.path(), ROM_BYTES)?;
+        let mut output = Vec::new();
+        let stopped = AtomicBool::new(true);
+        let error = write_verified(
+            file.path(),
+            false,
+            &test_rom("requested.rom"),
+            &mut output,
+            &stopped,
+        )
+        .expect_err("verification must honor stop");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(output.is_empty());
+        Ok(())
+    }
+}

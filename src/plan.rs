@@ -77,7 +77,7 @@ pub(crate) struct Hashes {
     pub sha256: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ProviderLocator {
     InternetArchive {
@@ -86,9 +86,21 @@ pub(crate) enum ProviderLocator {
         file_path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         file_size: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "read_file_md5"
+        )]
         file_md5: Option<String>,
     },
+}
+
+fn read_file_md5<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let mut digest = Option::<String>::deserialize(input)?;
+    if let Some(digest) = &mut digest {
+        digest.make_ascii_lowercase();
+    }
+    Ok(digest)
 }
 
 impl Plan {
@@ -113,10 +125,19 @@ impl Plan {
     }
 
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        let input = read_metadata(path)?;
+        Self::from_json(&read_metadata(path)?)
+    }
+
+    pub(crate) fn open_with_fingerprint(path: &Path) -> io::Result<(Self, String)> {
+        let bytes = read_metadata(path)?;
+        let plan = Self::from_json(&bytes)?;
+        Ok((plan, hex::encode(Sha256::digest(bytes))))
+    }
+
+    fn from_json(input: &[u8]) -> io::Result<Self> {
         // Check the cumulative record budget before allocating sets and ROMs.
-        let plan: Self = serde_json::from_slice::<PlanRecordCheck>(&input)
-            .and_then(|_| serde_json::from_slice(&input))
+        let plan: Self = serde_json::from_slice::<PlanRecordCheck>(input)
+            .and_then(|_| serde_json::from_slice(input))
             .map_err(|error| invalid_data(format!("Invalid plan JSON. {error}")))?;
         plan.validate()?;
         Ok(plan)
@@ -427,6 +448,14 @@ mod tests {
         let restored = Plan::open(&path)?;
 
         assert_eq!(restored, plan);
+        let mut uppercase = json;
+        uppercase["sets"][0]["roms"][0]["source"]["internet_archive"]["file_md5"] =
+            "0123456789ABCDEF0123456789ABCDEF".into();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&uppercase).map_err(io::Error::other)?,
+        )?;
+        assert_eq!(Plan::open(&path)?, plan);
         assert_eq!(
             restored.catalog.sha256,
             "e341d8b6121999623860d81566404aacdf1c3ed063249eb4a190c79092f903bb"

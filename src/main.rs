@@ -1,19 +1,25 @@
 mod dat;
+mod directory;
 mod discover_command;
 mod discovery;
+mod download;
 mod internet_archive;
 mod plan;
+mod transfer;
+mod verification;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use plan::{PLAN_VERSION, Plan, ProviderLocator};
 
 const APP_VERSION: &str = concat!("Retro Fetcher ", env!("CARGO_PKG_VERSION"));
 const HELP: &str = "\
-Read a DAT or FixDAT, find candidates, and review a portable download plan.
+Find, download, and verify files from a portable plan.
 
 Usage:
   retro-fetcher preview-dat <dat>
@@ -21,6 +27,7 @@ Usage:
   retro-fetcher preview <plan.json>
   retro-fetcher discover --dat <dat> --sources <sources.json> [--save <new-plan.json>]
   retro-fetcher discover --plan <plan.json> --sources <sources.json> [--save <new-plan.json>]
+  retro-fetcher download <plan.json> --workspace <folder> --approve <plan-sha256>
   retro-fetcher --version";
 
 fn main() -> ExitCode {
@@ -30,7 +37,11 @@ fn main() -> ExitCode {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Retro Fetcher: {}", safe_diagnostic(&error.to_string()));
-            ExitCode::FAILURE
+            if error.kind() == io::ErrorKind::Interrupted {
+                ExitCode::from(130)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -56,8 +67,10 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
         }
         [command, input] if command == "preview" => {
             let path = Path::new(input);
-            let plan = Plan::open(path).map_err(|error| path_error("read plan", path, error))?;
-            preview(&plan, output)
+            let (plan, fingerprint) = Plan::open_with_fingerprint(path)
+                .map_err(|error| path_error("read plan", path, error))?;
+            preview(&plan, output)?;
+            writeln!(output, "Plan SHA-256 {fingerprint}")
         }
         [command, kind, input, sources_flag, sources, save @ ..]
             if command == "discover" && sources_flag == "--sources" =>
@@ -78,6 +91,45 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 _ => return Err(invalid_usage()),
             };
             discover_command::run(plan, Path::new(sources), save_to, output)
+        }
+        [
+            command,
+            input,
+            workspace_flag,
+            workspace,
+            approve_flag,
+            approval,
+        ] if command == "download"
+            && workspace_flag == "--workspace"
+            && approve_flag == "--approve" =>
+        {
+            let path = Path::new(input);
+            let (plan, fingerprint) = Plan::open_with_fingerprint(path)
+                .map_err(|error| path_error("read plan", path, error))?;
+            if approval
+                .to_str()
+                .is_none_or(|approval| !approval.eq_ignore_ascii_case(&fingerprint))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Plan SHA-256 differs from the approval. Preview this plan again before downloading.",
+                ));
+            }
+            let stopped = Arc::new(AtomicBool::new(false));
+            let signal = Arc::clone(&stopped);
+            ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
+                .map_err(io::Error::other)?;
+            download::run(&plan, &fingerprint, Path::new(workspace), &stopped, output).map_err(
+                |error| {
+                    if error.kind() == io::ErrorKind::BrokenPipe {
+                        io::Error::other(
+                            "Output closed during download. Reopen the workspace to resume.",
+                        )
+                    } else {
+                        error
+                    }
+                },
+            )
         }
         _ => Err(invalid_usage()),
     }
