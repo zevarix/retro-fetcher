@@ -196,21 +196,21 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         ProviderId::PlanetEmu,
         "PlanetEmu",
         "Retro consoles, computers, and arcade",
-        Deferred("Provider download controls and an authorized package still need qualification."),
+        Deferred("The provider currently supports browser downloads only."),
     ),
     catalog_entry(
         SourceId::RomHustler,
         ProviderId::RomHustler,
         "RomHustler",
         "Retro consoles, handhelds, and arcade",
-        Deferred("Guest transfer and an authorized ZIP still need qualification."),
+        Deferred("An authorized sample and supported transfer path still need qualification."),
     ),
     catalog_entry(
         SourceId::CoolRom,
         ProviderId::CoolRom,
         "CoolROM",
         "Retro consoles, handhelds, computers, and arcade",
-        Deferred("Provider tokens and an authorized download still need qualification."),
+        Deferred("An authorized sample and supported transfer path still need qualification."),
     ),
     catalog_entry(
         SourceId::RomsXisos,
@@ -249,9 +249,7 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         ProviderId::LolRoms,
         "LoLROMs",
         "Computers, arcade, consoles, and handhelds",
-        Unavailable(
-            "The catalog blocked direct access during qualification. Its hosted 7z route needs an authorized transfer sample.",
-        ),
+        Unavailable("The public catalog returned HTTP 403 during qualification."),
     ),
     catalog_entry(
         SourceId::RetroGameSets,
@@ -301,7 +299,7 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         ProviderId::EdgeEmu,
         "EdgeEmu",
         "Arcade, computers, consoles, and handhelds",
-        Deferred("Provider limits and an authorized file transfer still need qualification."),
+        Deferred("Two public ZIPs passed standalone checks. The in-app adapter is pending."),
     ),
     catalog_entry(
         SourceId::OneFichier,
