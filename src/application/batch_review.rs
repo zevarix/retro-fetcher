@@ -50,6 +50,7 @@ impl Session {
         output: &mut impl Write,
         list_item: impl FnMut(&str) -> io::Result<ItemListing>,
     ) -> io::Result<()> {
+        self.require_dat()?;
         self.comparison = None;
         if !preferences.internet_archive_enabled() {
             return Err(io::Error::other(SourceReview::Disabled.reason()));
@@ -113,6 +114,7 @@ impl Session {
     }
 
     pub fn set_skipped(&mut self, row: usize, skipped: bool) -> io::Result<()> {
+        let kind = self.plan.kind();
         let rom = self
             .plan
             .sets_mut()
@@ -121,8 +123,15 @@ impl Session {
             .nth(row)
             .ok_or_else(invalid_row)?;
         if rom.skipped != skipped {
-            skip(rom, skipped);
-            self.forget_row(row);
+            if kind == crate::plan::PlanKind::ArchiveFiles {
+                if !skipped && let Some(reason) = kind.review_reason(rom) {
+                    return Err(io::Error::other(reason));
+                }
+                rom.skipped = skipped;
+            } else {
+                skip(rom, skipped);
+                self.forget_row(row);
+            }
             self.mark_selection_changed();
         }
         Ok(())
@@ -137,6 +146,20 @@ impl Session {
             .sum::<usize>();
         if keep.is_empty() || keep.iter().any(|row| *row >= count) {
             return Err(invalid_row());
+        }
+        if self.is_archive_download() {
+            let files = &mut self.plan.sets_mut()[0].roms;
+            for &row in keep {
+                if let Some(reason) = crate::plan::PlanKind::ArchiveFiles.review_reason(&files[row])
+                {
+                    return Err(io::Error::other(reason));
+                }
+            }
+            for (row, file) in files.iter_mut().enumerate() {
+                file.skipped = !keep.contains(&row);
+            }
+            self.mark_selection_changed();
+            return Ok(());
         }
         let mut changes = Vec::new();
         for (row, rom) in self

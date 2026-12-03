@@ -8,7 +8,7 @@ use crate::application::ReviewRow;
 use crate::discover_command::{MAX_CANDIDATE_BYTES, charge_candidate_bytes};
 use crate::discovery::{CatalogMatches, Evidence, Match};
 use crate::internet_archive::ListedFile;
-use crate::plan::{Catalog, Plan, ProviderLocator, Rom};
+use crate::plan::{Catalog, Plan, PlanKind, ProviderLocator, Rom};
 use crate::sources::SourcePreferences;
 
 /// New workspace payload estimates, before reuse of existing files.
@@ -220,6 +220,7 @@ fn csv_review_row(
             row.item_id.unwrap_or_default(),
             row.file_path.unwrap_or_default(),
             &transfer,
+            row.transfer_md5.unwrap_or_default(),
             row.evidence.unwrap_or_default(),
             detail,
         ],
@@ -239,6 +240,7 @@ pub(crate) fn csv_header(output: &mut impl Write) -> io::Result<()> {
             "source_item",
             "source_file",
             "transfer_bytes",
+            "listing_md5",
             "evidence",
             "detail",
         ],
@@ -252,23 +254,29 @@ pub(crate) fn csv_rom(
     rom: &Rom,
     status: &str,
     detail: Option<&str>,
+    kind: PlanKind,
 ) -> io::Result<()> {
-    let (provider, item, file, transfer) = match &rom.source {
+    let (provider, item, file, transfer, md5) = match &rom.source {
         Some(ProviderLocator::InternetArchive {
             item_id,
             file_path,
             file_size,
-            ..
+            file_md5,
         }) => (
             "Internet Archive",
             item_id.as_str(),
             file_path.as_str(),
             file_size.map(|bytes| bytes.to_string()).unwrap_or_default(),
+            file_md5.as_deref().unwrap_or_default(),
         ),
-        None => ("", "", "", String::new()),
+        None => ("", "", "", String::new(), ""),
     };
     let expected = rom.size.map(|bytes| bytes.to_string()).unwrap_or_default();
-    let evidence = rom.evidence.map(Evidence::label).unwrap_or_default();
+    let evidence = if kind == PlanKind::ArchiveFiles && kind.review_reason(rom).is_none() {
+        "Internet Archive listing size and MD5"
+    } else {
+        rom.evidence.map(Evidence::label).unwrap_or_default()
+    };
     csv_fields(
         output,
         &[
@@ -281,6 +289,7 @@ pub(crate) fn csv_rom(
             item,
             file,
             &transfer,
+            md5,
             evidence,
             detail.unwrap_or_default(),
         ],
