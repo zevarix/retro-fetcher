@@ -1,0 +1,529 @@
+//! Portable metadata for reviewing the same set of ROMs on another installation.
+
+use std::fmt;
+use std::fs::File;
+use std::io::{self, BufWriter, Read, Write};
+use std::path::Path;
+
+use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::dat;
+
+pub(crate) const PLAN_VERSION: u32 = 1;
+pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
+const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Plan {
+    schema_version: u32,
+    catalog: Catalog,
+    sets: Vec<GameSet>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Catalog {
+    pub sha256: String,
+    pub header: CatalogHeader,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CatalogHeader {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub version: Option<String>,
+    pub author: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GameSet {
+    pub name: String,
+    pub description: Option<String>,
+    pub clone_of: Option<String>,
+    pub rom_of: Option<String>,
+    pub sample_of: Option<String>,
+    pub roms: Vec<Rom>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Rom {
+    pub name: String,
+    pub size: Option<u64>,
+    pub hashes: Hashes,
+    pub merge: Option<String>,
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<ProviderLocator>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Hashes {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crc32: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub md5: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha1: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ProviderLocator {
+    InternetArchive {
+        item_id: String,
+        /// The remote file name from the item listing, with slash-separated components.
+        file_path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        file_size: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        file_md5: Option<String>,
+    },
+}
+
+impl Plan {
+    pub(crate) fn open_dat(path: &Path) -> io::Result<Self> {
+        Self::from_dat(&read_metadata(path)?)
+    }
+
+    fn from_dat(bytes: &[u8]) -> io::Result<Self> {
+        let xml = std::str::from_utf8(bytes)
+            .map_err(|error| invalid_data(format!("DAT must be UTF-8 XML. {error}")))?;
+        let parsed = dat::parse(xml)?;
+        let plan = Self {
+            schema_version: PLAN_VERSION,
+            catalog: Catalog {
+                sha256: hex::encode(Sha256::digest(bytes)),
+                header: parsed.header,
+            },
+            sets: parsed.sets,
+        };
+        plan.validate()?;
+        Ok(plan)
+    }
+
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        let input = read_metadata(path)?;
+        // Check the cumulative record budget before allocating sets and ROMs.
+        let plan: Self = serde_json::from_slice::<PlanRecordCheck>(&input)
+            .and_then(|_| serde_json::from_slice(&input))
+            .map_err(|error| invalid_data(format!("Invalid plan JSON. {error}")))?;
+        plan.validate()?;
+        Ok(plan)
+    }
+
+    pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
+        let directory = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+        {
+            let mut writer = MetadataWriter {
+                output: BufWriter::new(temporary.as_file_mut()),
+                remaining: MAX_METADATA_BYTES,
+            };
+            serde_json::to_writer_pretty(&mut writer, self).map_err(io::Error::other)?;
+            writer.write_all(b"\n")?;
+            writer.flush()?;
+        }
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist_noclobber(path)
+            .map_err(|failure| failure.error)?;
+        Ok(())
+    }
+
+    pub(crate) fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub(crate) fn sets(&self) -> &[GameSet] {
+        &self.sets
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        if self.schema_version != PLAN_VERSION {
+            return Err(invalid_data(format!(
+                "Unsupported plan version {}. This version of Retro Fetcher reads version {PLAN_VERSION}.",
+                self.schema_version
+            )));
+        }
+        validate_hex("catalog SHA-256", &self.catalog.sha256, 64)?;
+
+        for set in &self.sets {
+            require_name("set", &set.name)?;
+            for rom in &set.roms {
+                rom.validate().map_err(|error| {
+                    invalid_data(format!("Set {:?}, ROM {:?}. {error}", set.name, rom.name))
+                })?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct MetadataWriter<W> {
+    output: W,
+    remaining: usize,
+}
+
+impl<W: Write> Write for MetadataWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.remaining {
+            return Err(metadata_too_large());
+        }
+        let written = self.output.write(bytes)?;
+        self.remaining -= written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.output.flush()
+    }
+}
+
+#[derive(Deserialize)]
+struct PlanRecordCheck {
+    #[serde(rename = "sets", deserialize_with = "count_sets")]
+    _records: usize,
+}
+
+#[derive(Deserialize)]
+struct SetRecordCount {
+    #[serde(deserialize_with = "count_rows")]
+    roms: usize,
+    #[serde(default, deserialize_with = "count_rows")]
+    unsupported: usize,
+}
+
+fn count_sets<'de, D: Deserializer<'de>>(input: D) -> Result<usize, D::Error> {
+    input.deserialize_seq(RecordCounter {
+        limit: MAX_PLAN_RECORDS,
+        count: count_set_records,
+    })
+}
+
+fn count_rows<'de, D: Deserializer<'de>>(input: D) -> Result<usize, D::Error> {
+    input.deserialize_seq(RecordCounter {
+        limit: MAX_PLAN_RECORDS,
+        count: |_: IgnoredAny| 1,
+    })
+}
+
+fn count_set_records(set: SetRecordCount) -> usize {
+    // A set uses one record plus its ROM and unsupported component records.
+    1 + set.roms + set.unsupported
+}
+
+struct RecordCounter<T> {
+    limit: usize,
+    count: fn(T) -> usize,
+}
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for RecordCounter<T> {
+    type Value = usize;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an array of plan records")
+    }
+
+    fn visit_seq<S: SeqAccess<'de>>(self, mut sequence: S) -> Result<Self::Value, S::Error> {
+        let mut remaining = self.limit;
+        while let Some(record) = sequence.next_element()? {
+            remaining = remaining.checked_sub((self.count)(record)).ok_or_else(|| {
+                S::Error::custom(format!("Plan record limit of {} exceeded", self.limit))
+            })?;
+        }
+        Ok(self.limit - remaining)
+    }
+}
+
+impl Rom {
+    fn validate(&self) -> io::Result<()> {
+        require_name("ROM", &self.name)?;
+        for (label, digest, width) in self.hashes.digests() {
+            validate_hex(label, digest, width)?;
+        }
+        if let Some(source) = &self.source {
+            source.validate()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn review_reason(&self) -> Option<&'static str> {
+        if self.merge.is_some() {
+            return Some("This ROM uses a merged set relationship");
+        }
+        match self.status.as_deref() {
+            Some("nodump") => return Some("The DAT records an undumped ROM"),
+            Some("baddump") => return Some("The DAT marks this ROM as a bad dump"),
+            Some("good" | "verified") | None => {}
+            Some(_) => return Some("The DAT uses an unrecognized ROM status"),
+        }
+        if self.size.is_none() {
+            return Some("The DAT omits the expected file size");
+        }
+        if !self.hashes.has_verification_digest() {
+            return Some("Verification needs an MD5, SHA-1, or SHA-256 digest");
+        }
+        None
+    }
+}
+
+impl Hashes {
+    pub(crate) fn digests(&self) -> impl Iterator<Item = (&'static str, &str, usize)> {
+        [
+            ("CRC32", self.crc32.as_deref(), 8),
+            ("MD5", self.md5.as_deref(), 32),
+            ("SHA-1", self.sha1.as_deref(), 40),
+            ("SHA-256", self.sha256.as_deref(), 64),
+        ]
+        .into_iter()
+        .filter_map(|(label, value, width)| value.map(|digest| (label, digest, width)))
+    }
+
+    fn has_verification_digest(&self) -> bool {
+        self.md5.is_some() || self.sha1.is_some() || self.sha256.is_some()
+    }
+}
+
+impl ProviderLocator {
+    fn validate(&self) -> io::Result<()> {
+        let Self::InternetArchive {
+            item_id,
+            file_path,
+            file_md5,
+            ..
+        } = self;
+        if item_id.is_empty()
+            || matches!(item_id.as_str(), "." | "..")
+            || !item_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
+        {
+            return Err(invalid_data("Invalid Internet Archive item ID"));
+        }
+
+        let has_drive_prefix = matches!(
+            file_path.as_bytes(),
+            [letter, b':', ..] if letter.is_ascii_alphabetic()
+        );
+        if has_drive_prefix
+            || file_path
+                .chars()
+                .any(|character| character == '\\' || character.is_control())
+            || file_path
+                .split('/')
+                .any(|part| part.is_empty() || matches!(part, "." | ".."))
+        {
+            return Err(invalid_data(
+                "Internet Archive file names must be relative and use slash-separated components",
+            ));
+        }
+        if let Some(digest) = file_md5 {
+            validate_hex("Internet Archive file MD5", digest, 32)?;
+        }
+        Ok(())
+    }
+}
+
+fn read_metadata(path: &Path) -> io::Result<Vec<u8>> {
+    if !path.metadata()?.is_file() {
+        return Err(invalid_data("Choose a regular DAT or plan file"));
+    }
+    let mut input = Vec::new();
+    File::open(path)?
+        .take(MAX_METADATA_BYTES as u64 + 1)
+        .read_to_end(&mut input)?;
+    if input.len() > MAX_METADATA_BYTES {
+        return Err(metadata_too_large());
+    }
+    Ok(input)
+}
+
+fn require_name(field: &str, value: &str) -> io::Result<()> {
+    if value.trim().is_empty() {
+        return Err(invalid_data(format!("Expected a {field} name")));
+    }
+    Ok(())
+}
+
+fn validate_hex(field: &str, value: &str, width: usize) -> io::Result<()> {
+    if value.len() != width || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(invalid_data(format!(
+            "Expected {width} hexadecimal digits for {field}"
+        )));
+    }
+    Ok(())
+}
+
+fn metadata_too_large() -> io::Error {
+    invalid_data(format!(
+        "DAT and plan files may be up to {} MiB",
+        MAX_METADATA_BYTES / (1024 * 1024)
+    ))
+}
+
+fn invalid_data(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAT: &[u8] = br#"
+<datafile>
+  <header><name>Example FixDAT</name><version>2026.1</version></header>
+  <game name="Two Parts" romof="Parent">
+    <rom name="part2.bin" size="23" sha1="0123456789abcdef0123456789abcdef01234567"/>
+  </game>
+</datafile>"#;
+
+    #[test]
+    fn plan_round_trip_preserves_catalog_identity_and_exact_source() -> io::Result<()> {
+        let mut plan = Plan::from_dat(DAT)?;
+        plan.sets[0].roms[0].source = Some(ProviderLocator::InternetArchive {
+            item_id: "example.item-1".to_owned(),
+            file_path: "folder name/package.zip".to_owned(),
+            file_size: Some(128),
+            file_md5: Some("0123456789abcdef0123456789abcdef".to_owned()),
+        });
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("plan.json");
+        plan.save(&path)?;
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path)?).map_err(io::Error::other)?;
+        assert_eq!(
+            json["sets"][0]["roms"][0]["source"]["internet_archive"]["file_path"],
+            "folder name/package.zip"
+        );
+        let restored = Plan::open(&path)?;
+
+        assert_eq!(restored, plan);
+        assert_eq!(
+            restored.catalog.sha256,
+            "e341d8b6121999623860d81566404aacdf1c3ed063249eb4a190c79092f903bb"
+        );
+        assert_eq!(restored.sets[0].rom_of.as_deref(), Some("Parent"));
+        assert_eq!(restored.sets[0].roms[0].size, Some(23));
+        Ok(())
+    }
+
+    #[test]
+    fn existing_plan_is_preserved() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("plan.json");
+        std::fs::write(&path, b"preserve this")?;
+
+        let error = Plan::from_dat(DAT)?.save(&path).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path)?, b"preserve this");
+        assert_eq!(directory.path().read_dir()?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn import_rejects_unknown_version_and_non_relative_source() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("plan.json");
+        let mut plan = Plan::from_dat(DAT)?;
+        plan.schema_version = 2;
+        std::fs::write(&path, serde_json::to_vec(&plan).map_err(io::Error::other)?)?;
+        assert!(
+            Plan::open(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("version 2")
+        );
+
+        plan.schema_version = PLAN_VERSION;
+        plan.sets[0].roms[0].source = Some(ProviderLocator::InternetArchive {
+            item_id: "example".to_owned(),
+            file_path: "../another-item/file.zip".to_owned(),
+            file_size: None,
+            file_md5: None,
+        });
+        std::fs::write(&path, serde_json::to_vec(&plan).map_err(io::Error::other)?)?;
+        let error = Plan::open(&path).unwrap_err();
+        assert!(error.to_string().contains("relative"));
+        assert!(error.to_string().contains("part2.bin"));
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_digest_names_the_rom() {
+        let dat = br#"<datafile><game name="Example"><rom name="bad.bin" size="1" md5="0"/></game></datafile>"#;
+        let error = Plan::from_dat(dat).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("bad.bin"));
+        assert!(error.to_string().contains("32 hexadecimal digits"));
+    }
+
+    #[test]
+    fn sample_parent_survives_plan_round_trip_and_needs_review() -> io::Result<()> {
+        let dat = br#"<datafile><game name="Example" sampleof="Shared"><rom name="example.bin"/></game></datafile>"#;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("plan.json");
+        Plan::from_dat(dat)?.save(&path)?;
+        let restored = Plan::open(&path)?;
+        assert_eq!(restored.sets[0].sample_of.as_deref(), Some("Shared"));
+
+        let mut output = Vec::new();
+        crate::preview(&restored, &mut output)?;
+        let output = String::from_utf8_lossy(&output);
+        assert!(output.contains("Needs review — inherits samples from \"Shared\""));
+        assert!(output.contains("Source unresolved"));
+        Ok(())
+    }
+
+    #[test]
+    fn json_set_budget_counts_sets_roms_and_unsupported_rows() -> io::Result<()> {
+        let dat = br#"<datafile><game name="Example"><rom name="example.bin"/><sample name="example.wav"/></game></datafile>"#;
+        let plan = Plan::from_dat(dat)?;
+        let json = serde_json::to_vec(&plan.sets).map_err(io::Error::other)?;
+        let read_sets = |limit| {
+            serde_json::Deserializer::from_slice(&json).deserialize_seq(RecordCounter {
+                limit,
+                count: count_set_records,
+            })
+        };
+
+        let error = read_sets(2).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Plan record limit of 2 exceeded")
+        );
+        assert_eq!(read_sets(3).map_err(io::Error::other)?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn export_writer_stops_at_the_byte_limit() -> io::Result<()> {
+        let mut writer = MetadataWriter {
+            output: Vec::new(),
+            remaining: 2,
+        };
+        writer.write_all(b"ab")?;
+        assert_eq!(
+            writer.write_all(b"c").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(writer.output, b"ab");
+        Ok(())
+    }
+}
