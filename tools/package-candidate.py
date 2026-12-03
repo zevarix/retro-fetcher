@@ -25,7 +25,7 @@ NOTICE_NAME = re.compile(r"(?:licen[cs]es?|copying|copyright|notice|unlicense)(?
 
 
 def command_output(command, directory, env=None):
-    return subprocess.check_output(command, cwd=directory, env=env, text=True).strip()
+    return subprocess.check_output(command, cwd=directory, env=env, encoding="utf-8").strip()
 
 
 def sha256(path):
