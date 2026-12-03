@@ -178,14 +178,6 @@ impl FetcherWindow {
             }
             ItemAvailability::Unavailable(error) => (format!("Listing unavailable. {error}"), None),
         };
-        let system = if item.matching_terms.is_empty() {
-            String::from("No DAT terms found in item metadata.")
-        } else {
-            format!(
-                "DAT terms in item metadata: {}",
-                item.matching_terms.join(", ")
-            )
-        };
         v_flex()
             .gap_1()
             .p_3()
@@ -213,7 +205,21 @@ impl FetcherWindow {
             .when(!item.collections.is_empty(), |view| {
                 view.child(div().child(format!("Collections: {}", item.collections.join(", "))))
             })
-            .child(div().child(system))
+            .when(!item.matching_terms.is_empty(), |view| {
+                view.child(div().child(format!(
+                    "DAT terms in item metadata: {}",
+                    item.matching_terms.join(", ")
+                )))
+            })
+            .when_some(item.system_collection, |view, collection| {
+                view.child(div().child(format!(
+                    "DAT system collection in current listing: {collection}"
+                )))
+            })
+            .when(
+                item.matching_terms.is_empty() && item.system_collection.is_none(),
+                |view| view.child(div().child("No DAT system evidence in item metadata.")),
+            )
             .child(div().child(availability))
             .when_some(coverage, |view, coverage| view.child(div().child(coverage)))
             .into_any_element()

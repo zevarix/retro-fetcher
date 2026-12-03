@@ -28,7 +28,7 @@ cargo run --locked -- discover --dat collection.dat --item ITEM_ID --save candid
 cargo run --locked -- preview candidates.json
 ```
 
-`suggest` queries up to six public Internet Archive software items from the DAT header. It shows listing availability and checks up to 128 searchable rows for coverage. Use `suggest --dat collection.dat --item ITEM_ID` to review a known item. `--item` also accepts an Internet Archive item link such as `https://archive.org/details/ITEM_ID`. Repeat `--item` with `discover` to set a search order. `discover` checks every ROM row in its input, including only the missing rows when the input is a FixDAT.
+`suggest` checks listings for up to six Internet Archive software items and samples up to 128 searchable DAT rows for coverage. For Sega Mega Drive / Genesis and Atari 2600, 5200, and 7800 DATs, up to three suggestions can come from the mapped system collection. The listing shows when the item still belongs to that collection. Use `suggest --dat collection.dat --item ITEM_ID` to review a known item directly. `--item` also accepts an Internet Archive item link such as `https://archive.org/details/ITEM_ID`. Repeat `--item` with `discover` to set a search order. `discover` checks every ROM row in its input, including only the missing rows when the input is a FixDAT.
 
 For a reusable list, create a `sources.json` file with the providers and their scopes in priority order.
 

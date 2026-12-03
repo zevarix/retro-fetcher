@@ -13,6 +13,7 @@ use crate::safe_diagnostic;
 const MAX_SCOPE_TERMS: usize = 8;
 const MAX_TERM_BYTES: usize = 32;
 const MAX_COVERAGE_ROWS: usize = 128;
+const MAX_COLLECTION_SUGGESTIONS: usize = 3;
 
 /// The contents of an Internet Archive listing can still change before transfer.
 pub enum ItemAvailability {
@@ -38,6 +39,7 @@ pub struct ItemSuggestion {
     pub title: Option<String>,
     pub collections: Vec<String>,
     pub matching_terms: Vec<String>,
+    pub system_collection: Option<&'static str>,
     pub availability: ItemAvailability,
 }
 
@@ -130,10 +132,11 @@ fn suggest_with(
     item: Option<&str>,
     selected: AlreadySelected<'_>,
     output: &mut impl Write,
-    search: impl FnOnce(&str) -> io::Result<Vec<ItemIdentity>>,
+    mut search: impl FnMut(&str) -> io::Result<Vec<ItemIdentity>>,
     inspect: impl Fn(&str) -> io::Result<InspectedItem>,
 ) -> io::Result<ItemSuggestions> {
     let scopes = catalog_scopes(&plan.catalog().header);
+    let system_collection = system_collection(&scopes);
     let identities = if let Some(item) = item {
         let item_id = internet_archive_item_id(item)?.to_owned();
         vec![ItemIdentity {
@@ -159,7 +162,12 @@ fn suggest_with(
             "Searching Internet Archive software items for {scope} (up to {MAX_SEARCH_ITEMS} items)",
         )?;
         output.flush()?;
-        search(&search_query(&scopes))?
+        let general = search(&search_query(&scopes))?;
+        if let Some(collection) = system_collection {
+            suggest_from_collection(collection, general, output, &mut search)?
+        } else {
+            general
+        }
     };
     let mut catalog_terms = Vec::new();
     for term in scopes.into_iter().flatten() {
@@ -204,7 +212,12 @@ fn suggest_with(
             }
             Err(error) => (identity, ItemAvailability::Unavailable(error.to_string())),
         };
-        items.push(item_suggestion(identity, &catalog_terms, availability));
+        items.push(item_suggestion(
+            identity,
+            &catalog_terms,
+            system_collection,
+            availability,
+        ));
     }
     Ok(ItemSuggestions {
         catalog_terms,
@@ -212,6 +225,49 @@ fn suggest_with(
         sampled_rows: sample.len(),
         items,
     })
+}
+
+fn suggest_from_collection(
+    collection: &str,
+    general: Vec<ItemIdentity>,
+    output: &mut impl Write,
+    search: impl FnOnce(&str) -> io::Result<Vec<ItemIdentity>>,
+) -> io::Result<Vec<ItemIdentity>> {
+    writeln!(
+        output,
+        "Checking Internet Archive system collection {collection}"
+    )?;
+    output.flush()?;
+    let items = match search(&format!(
+        "mediatype:software AND collection:\"{collection}\""
+    )) {
+        Ok(items) => items,
+        Err(error) => {
+            writeln!(
+                output,
+                "System collection search unavailable. {}",
+                safe_diagnostic(&error.to_string())
+            )?;
+            return Ok(general);
+        }
+    };
+    let mut suggestions: Vec<_> = items
+        .into_iter()
+        .filter(|item| has_collection(item, collection))
+        .take(MAX_COLLECTION_SUGGESTIONS)
+        .collect();
+    for item in general {
+        if suggestions.len() == MAX_SEARCH_ITEMS {
+            break;
+        }
+        if !suggestions
+            .iter()
+            .any(|suggestion| suggestion.item_id == item.item_id)
+        {
+            suggestions.push(item);
+        }
+    }
+    Ok(suggestions)
 }
 
 fn catalog_scopes(header: &CatalogHeader) -> Vec<Vec<String>> {
@@ -232,6 +288,20 @@ fn catalog_scopes(header: &CatalogHeader) -> Vec<Vec<String>> {
         }
     }
     scopes
+}
+
+fn system_collection(scopes: &[Vec<String>]) -> Option<&'static str> {
+    scopes
+        .iter()
+        .find_map(|terms| match terms.join(" ").as_str() {
+            "sega mega drive genesis" | "sega mega drive" | "sega genesis" | "sega megadrive" => {
+                Some("sega_genesis_library")
+            }
+            "atari 2600" => Some("atari_2600_library"),
+            "atari 5200" => Some("atari_5200_library"),
+            "atari 7800" => Some("atari_7800_library"),
+            _ => None,
+        })
 }
 
 fn scope_terms(text: &str) -> Vec<String> {
@@ -312,8 +382,13 @@ fn search_query(scopes: &[Vec<String>]) -> String {
 fn item_suggestion(
     identity: ItemIdentity,
     terms: &[String],
+    system_collection: Option<&'static str>,
     availability: ItemAvailability,
 ) -> ItemSuggestion {
+    let system_collection = system_collection.filter(|collection| {
+        matches!(availability, ItemAvailability::Listed { .. })
+            && has_collection(&identity, collection)
+    });
     let metadata = std::iter::once(identity.item_id.as_str())
         .chain(identity.title.as_deref())
         .chain(identity.collection.as_slice().iter().map(String::as_str))
@@ -345,8 +420,16 @@ fn item_suggestion(
             .filter(|(_, matched)| *matched)
             .map(|(term, _)| term.clone())
             .collect(),
+        system_collection,
         availability,
     }
+}
+
+fn has_collection(item: &ItemIdentity, collection: &str) -> bool {
+    item.collection
+        .as_slice()
+        .iter()
+        .any(|value| value == collection)
 }
 
 fn display_value(text: &str) -> String {
@@ -399,17 +482,20 @@ pub(crate) fn report(suggestions: &ItemSuggestions, output: &mut impl Write) -> 
         if !item.collections.is_empty() {
             writeln!(output, "  Collections {}", item.collections.join(", "))?;
         }
-        if item.matching_terms.is_empty() {
+        if let Some(collection) = item.system_collection {
             writeln!(
                 output,
-                "  Catalog/system evidence: no DAT terms found in item metadata"
+                "  DAT system collection in current listing: {collection}"
             )?;
-        } else {
+        }
+        if !item.matching_terms.is_empty() {
             writeln!(
                 output,
                 "  Catalog/system terms in item metadata: {}",
                 item.matching_terms.join(", ")
             )?;
+        } else if item.system_collection.is_none() {
+            writeln!(output, "  Catalog/system evidence: none in item metadata")?;
         }
         match &item.availability {
             ItemAvailability::Listed {
@@ -631,6 +717,140 @@ mod tests {
             suggestions.items[0].availability,
             ItemAvailability::Unavailable(_)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn genesis_dat_and_fixdat_can_review_an_item_with_only_collection_evidence() -> io::Result<()> {
+        const ITEM: &str = "240p_Test_Suite_v1.07_by_Artemio_Ua_PD";
+        const FILE: &str = "240p_Test_Suite_v1.07_by_Artemio_Urbina_PD.bin";
+        const MD5: &str = "46e3997a8fb86634a2091df467295e79";
+        const COLLECTION: &str = "sega_genesis_library";
+        let identity = || ItemIdentity {
+            item_id: ITEM.to_owned(),
+            title: Some("240p Test Suite v1.07 by Artemio Ua (PD)".to_owned()),
+            collection: TextValues::One(COLLECTION.to_owned()),
+            subject: TextValues::default(),
+        };
+        let directory = tempfile::tempdir()?;
+        for (filename, header) in [
+            ("full.dat", "<name>Sega - Mega Drive - Genesis</name>"),
+            (
+                "missing.dat",
+                "<name>Missing ROM Catalog FixDAT</name><description>No-Intro · Sega - Mega Drive - Genesis</description><author>Retro Distro</author>",
+            ),
+        ] {
+            let path = directory.path().join(filename);
+            std::fs::write(
+                &path,
+                format!(
+                    r#"
+                <datafile><header>{header}</header>
+                    <game name="240p Test Suite"><rom name="{FILE}" size="262144" md5="{MD5}"/></game>
+                </datafile>
+            "#
+                ),
+            )?;
+            let plan = Plan::open_dat(&path)?;
+            let mut output = Vec::new();
+            let suggestions = suggest_with(
+                &plan,
+                None,
+                AlreadySelected::PlanSources,
+                &mut output,
+                |query| {
+                    if query == "mediatype:software AND collection:\"sega_genesis_library\"" {
+                        return Ok(vec![identity()]);
+                    }
+                    assert!(query.contains("title:\"genesis\""), "{filename}");
+                    assert!(!query.contains(FILE), "{filename}");
+                    assert!(!query.contains(MD5), "{filename}");
+                    Ok(vec![test_identity("inactive-example")])
+                },
+                |item_id| {
+                    if item_id != ITEM {
+                        return Err(io::Error::new(io::ErrorKind::NotFound, "Missing item"));
+                    }
+                    Ok(InspectedItem {
+                        identity: identity(),
+                        listing: ItemListing {
+                            item_id: ITEM.to_owned(),
+                            files: vec![ListedFile {
+                                path: FILE.to_owned(),
+                                size: Some(262_144),
+                                md5: Some(MD5.to_owned()),
+                                sha1: None,
+                                crc32: None,
+                            }],
+                        },
+                    })
+                },
+            )?;
+            assert_eq!(suggestions.sampled_rows, 1, "{filename}");
+            let item = &suggestions.items[0];
+            assert_eq!(item.item_id, ITEM, "{filename}");
+            assert_eq!(item.system_collection, Some(COLLECTION), "{filename}");
+            let ItemAvailability::Listed {
+                coverage: Ok(coverage),
+                ..
+            } = &item.availability
+            else {
+                panic!("Expected public listing coverage for {filename}");
+            };
+            assert_eq!(coverage.digest_matches, 1, "{filename}");
+            assert!(!suggestions.items[1].is_selectable(), "{filename}");
+            assert!(plan.sets()[0].roms[0].source.is_none(), "{filename}");
+            report(&suggestions, &mut output)?;
+            assert!(
+                String::from_utf8(output)
+                    .unwrap()
+                    .contains("DAT system collection in current listing: sega_genesis_library"),
+                "{filename}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn collection_search_reserves_three_distinct_slots_and_keeps_general_results() -> io::Result<()>
+    {
+        let general = || {
+            (0..MAX_SEARCH_ITEMS)
+                .map(|index| test_identity(&format!("item-{index}")))
+                .collect()
+        };
+        let mut output = Vec::new();
+        let suggestions =
+            suggest_from_collection("system-library", general(), &mut output, |_| {
+                Ok((1..7)
+                    .map(|index| ItemIdentity {
+                        collection: TextValues::One("system-library".to_owned()),
+                        ..test_identity(&format!("item-{index}"))
+                    })
+                    .collect())
+            })?;
+        let ids: Vec<_> = suggestions
+            .iter()
+            .map(|item| item.item_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["item-1", "item-2", "item-3", "item-0", "item-4", "item-5"]
+        );
+
+        let fallback = suggest_from_collection("system-library", general(), &mut output, |_| {
+            Err(io::Error::other("listing service unavailable"))
+        })?;
+        let ids: Vec<_> = fallback.iter().map(|item| item.item_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["item-0", "item-1", "item-2", "item-3", "item-4", "item-5"]
+        );
+        assert!(
+            String::from_utf8(output)
+                .unwrap()
+                .contains("System collection search unavailable.")
+        );
         Ok(())
     }
 

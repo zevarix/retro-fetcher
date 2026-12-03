@@ -17,8 +17,23 @@ Internet Archive [item search][ia-search] finds item-level metadata. Its [metada
 | Source | Availability and coverage | Discovery, transfer, access, and formats | Sources screen |
 | --- | --- | --- | --- |
 | [Internet Archive general search][ia-search] | Public search responded. Coverage spans Archive software across systems and depends on item metadata. | Search for candidate items, then choose an item, read its JSON listing, and download the exact file over HTTPS. Public files require no login. File formats depend on the item. The transfer path supports raw files and supported ZIP and 7z packages. | **Item suggestions** — Use Suggest items in Plan to review a public listing before searching its files. |
-| [Internet Archive targeted system catalogs][groups] | Comparator scope includes named PlayStation, PlayStation 2 and 3, No-Intro and Redump items, among others. Availability and coverage are per item. The comparison mapping has not been qualified as a default catalog. | Use system-scoped item suggestions or explicit item IDs, then the same Archive listing and HTTPS file transfer. Use authorized public files with listed sizes and MD5. Raw files and supported ZIP and 7z packages use the same transfer path. | **Item suggestions** — Suggest items in Plan uses the DAT catalog and system terms. Review the selected public item before searching. |
+| [Internet Archive targeted system catalogs][groups] | The [system collection checks](#internet-archive-system-collections) confirmed searchable Genesis and Atari collections. Representative PlayStation, PlayStation 2, and PlayStation 3 comparator items exposed metadata with restricted access. | Use system-scoped item suggestions or explicit item IDs, then the same Archive listing and HTTPS file transfer. Use authorized public files with listed sizes and MD5. Raw files and supported ZIP and 7z packages use the same transfer path. | **Item suggestions** — Review collection membership and listing coverage before selecting an item. |
 | [Internet Archive user-supplied items][ia-metadata] | Built-in and available for reachable public items. Coverage is the files in each item the user chooses. | Enter exact item IDs in source settings. Review the chosen file before HTTPS transfer. Public files need no login. At the reviewed baseline a listed size and MD5 are required for transfer, and a strong ETag is required to resume a partial. Raw files and requested ZIP or 7z members must independently satisfy the DAT. | **Supported** — Search and download authorized files from public items you specify. |
+
+### Internet Archive system collections
+
+The catalog search combines up to three results from a mapped system collection with results from the usual DAT header search. Retro Fetcher checks up to six distinct item listings. It reports system collection membership when the current item listing confirms it.
+
+| DAT system | Collection | Software items reported on 2026-12-03 UTC |
+| --- | --- | ---: |
+| Sega Mega Drive / Genesis | [sega_genesis_library](https://archive.org/details/sega_genesis_library) | 12,386 |
+| Atari 2600 | [atari_2600_library](https://archive.org/details/atari_2600_library) | 3,011 |
+| Atari 5200 | [atari_5200_library](https://archive.org/details/atari_5200_library) | 213 |
+| Atari 7800 | [atari_7800_library](https://archive.org/details/atari_7800_library) | 715 |
+
+The [240p Test Suite v1.07 listing][ia-sample] belongs to `sega_genesis_library`. Its item title and subject omit the system name. The exact file listing returned a public 262,144-byte `.bin` with MD5 `46e3997a8fb86634a2091df467295e79`.
+
+The [comparator's PlayStation groups][groups] include `sony_playstation_part1`, `sony_playstation2_a`, and `sony_playstation3_numberssymbols`. Their metadata is visible and reports `access-restricted-item=true`. They are outside the mapped public scopes.
 
 ## Comparison catalogs
 
@@ -60,7 +75,7 @@ A supported gateway would still need a qualified upstream locator and package, a
 | --- | --- | --- | --- |
 | [Public GitHub Releases][github-releases] | Candidate coverage follows the user-selected public repository and tag. | Query the exact public release and download the reviewed asset ID through GitHub over HTTPS. No local credentials. Supports standalone DAT-verified assets. | **Available** — Add an explicit public release and enable the provider. |
 | [Other user-configured HTTP(S) sources][custom] | No generic Retro Fetcher route. Availability, system coverage, and entitlement depend on the configured endpoint. | A future route needs a bounded listing or manifest, a durable exact file identity, and documented access, which may require local credentials. The existing verifier handles raw files and supported ZIP and 7z packages. Other formats and hosts need separate qualification. | **Deferred** — Add public Internet Archive items today. Other hosts need a supported listing and transfer adapter. |
-| [ROM Downloader local checksum lookup][checksum-db] | Available in the comparator's local SQLite catalog. Coverage follows its indexed DATs and stored provider records, including No-Intro and Redump. | A checksum query returns known candidates or cached locator metadata. Lookup needs local database access. Any later transfer follows the referenced provider's access and format rules. | **Reference only** — A local checksum lookup supplies candidate metadata. Any referenced file still needs a supported provider. |
+| [ROM Downloader local checksum lookup][checksum-db] | Available in the comparator's local SQLite catalog. Coverage follows its indexed DATs and stored provider records, including No-Intro and Redump. | The database combines DAT checksums, provider candidates, and local download history. Its [success records][checksum-success-records] can carry the DAT's expected game digest, and provider candidate rows can hold expiring URLs. | **Reference only** — A portable lead would need a stable locator for an enabled provider, fresh listing evidence, and separate DAT verification. |
 | [RomGoGetter local directories][romgogetter-local] | Available in RomGoGetter for systems and files in the directory the user selects. | Scan local directories and copy selected local files to a destination. Local read/write access applies, and formats follow the existing files. For the companion workflow, use Retro Distro's source scan and reviewed import directly with files already on disk. | **Local workflow** — Scan existing folders in Retro Distro. Use Retro Fetcher to retrieve and verify missing files. |
 
 ## GitHub Releases qualification
@@ -113,6 +128,7 @@ printf '%s  %s\n' "$expected_sha256" "$sample_dir/dmg-acid2.gb" | sha256sum --ch
 [scrapers]: https://github.com/Balrog57/rom_downloader/blob/28ad44a59f16c6d3295c31f43e3c0c9d810183cb/src/core/scrapers.py
 [premium]: https://github.com/Balrog57/rom_downloader/blob/28ad44a59f16c6d3295c31f43e3c0c9d810183cb/src/core/premium_downloads.py
 [checksum-db]: https://github.com/Balrog57/rom_downloader/blob/28ad44a59f16c6d3295c31f43e3c0c9d810183cb/src/core/local_database.py
+[checksum-success-records]: https://github.com/Balrog57/rom_downloader/blob/28ad44a59f16c6d3295c31f43e3c0c9d810183cb/src/core/local_database.py#L1366-L1423
 [romgogetter]: https://github.com/shokoe/RomGoGetter#sources
 [romgogetter-local]: https://github.com/shokoe/RomGoGetter#smart-copy-from-local-collection
 [ia-search]: https://archive.org/advancedsearch.php

@@ -168,9 +168,9 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         SourceId::InternetArchiveTargeted,
         ProviderId::InternetArchive,
         "Internet Archive targeted system catalogs",
-        "System-scoped items, including PlayStation, No-Intro, and Redump collections",
+        "Sega Mega Drive / Genesis and Atari 2600, 5200, and 7800 collections",
         ItemSuggestions(
-            "Suggest items in Plan uses DAT catalog and system terms. Review the selected public item before searching.",
+            "Use Suggest from DAT to review system collection membership and listing coverage.",
         ),
     ),
     SourceDefinition {
