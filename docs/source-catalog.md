@@ -88,10 +88,40 @@ The check used HTTPS metadata only. Windows transfer evidence appears in the tab
 | [MiNERVA TOSEC][minerva-tosec] | Vendor and platform groups including historical computer formats. | The Windows CLI found, downloaded and verified a TOSEC ZIP using the matching file index in a nested collection. [Live transfer evidence](https://github.com/zevarix/retro-fetcher/pull/39#issuecomment-7390432454) | Enable **MiNERVA TOSEC**. |
 | [MiNERVA custom catalog scopes][minerva] | One chosen directory within No-Intro, Redump, or TOSEC. | Catalog search limits results to the selected directory and its descendants. Transfer still requires a specific approved torrent file. The live TOSEC test used a custom directory. | Set a directory and enable **MiNERVA custom directory**. |
 | [Myrient HTTP][myrient] | Provider reports shutdown on 2026-03-31. The remaining status page returned 200. The former site covered No-Intro, Redump, TOSEC, and other organized collections. | Formerly HTTP(S) directory listing and direct file transfer, typically archive or disc packages by collection. The retired route has no current download access. | **Retired** — Myrient ended its HTTP download service on 2026-03-31. |
-| [1fichier legacy gateway][fichier] | Host homepage and public API documentation were blocked in the direct check. Catalogs can link to it. It hosts files and has no system catalog of its own. | The exact hosted file link comes from another source. The [comparator][premium] supports a browser-style free path with wait limits or a local account API key. [Rclone's integration docs][fichier-access] describe premium access for the API. Payload format is set by the uploader. | **Transfer only** — 1fichier handles links from other catalogs. No hosted transfer is qualified. |
+| [1fichier legacy gateway][fichier] | The homepage and [official API documentation][fichier-api] returned HTTP 200 in the Windows recheck. It hosts files linked from other catalogs. | The provider documents short-lived download tokens for paying customers and a maximum of three API requests per second. Payload format depends on the uploader. The [comparator][premium] also reports a browser path with wait limits. | **Transfer only** — A separate authorized transfer is needed to qualify this host. |
 | [AllDebrid][alldebrid] and [Real-Debrid][realdebrid] | Official API documentation was reachable. These are optional hosted-link intermediaries, with no independent system catalog. | The comparator accepts a local token and uses the service's link API to obtain a temporary transfer URL where supported. Account access and host coverage vary. Payload format comes from the original host. | **Deferred** — Optional account-backed transfer services are outside the supported public routes. |
 
 A supported gateway would still need a qualified upstream locator and package, a documented provider access path, expiring URLs kept outside the plan, and byte verification. An optional debrid account adds provider credentials and an external service dependency even if the app owns the transfer. The initial HTTPS routes have no gateway or debrid dependency.
+
+## Hosted download qualification
+
+The December 3, 2026 Windows recheck for [#32](https://github.com/zevarix/retro-fetcher/issues/32) separated catalog reachability, documented transfer access, and verified payloads.
+
+| Route | Evidence | Qualification |
+| --- | --- | --- |
+| [RomsXISOs][romsxisos] | The index returned HTTP 200. The comparator reports per-system listings and links served by external hosts. | Deferred until an authorized listed file can be matched to an exact host and DAT digest. |
+| [RetroGameSets][retrogamesets] | The index returned HTTP 200 and names 1fichier among its transfer hosts. | Deferred until an authorized pack and its actual transfer host are qualified together. |
+| [StartGame][startgame] | The prior check returned HTTP 503. The Windows recheck failed to connect before reaching HTTP. | Unavailable in our checks. |
+| [1fichier][fichier-api] | The official API documents a customer download token valid for five minutes. It supports ranges with recovery for up to 30 minutes in some cases. | Transfer only. The test checked public documentation. Account access, link renewal, and an authorized file transfer still need qualification. |
+| [AllDebrid][alldebrid] | The public docs describe account-scoped link resolution and limits of 12 requests per second and 600 per minute. | Deferred. Transfer access and package verification depend on an authorized fixture and an optional account. |
+| [Real-Debrid][realdebrid] | The public time endpoint returned HTTP 200. The API docs describe authenticated link resolution and a limit of 250 requests per minute, including refused requests. | Deferred. The public time response establishes reachability. Account access and payload verification need separate qualification. |
+
+### Public cross-host reference
+
+The existing GitHub Releases adapter provides a reference for [#32](https://github.com/zevarix/retro-fetcher/issues/32). A Windows HTTPS recheck used the MIT-licensed [dmg-acid2 v1.0][acid2-release] fixture and the [documented release asset API][github-assets].
+
+| Check | Observation |
+| --- | --- |
+| Stable catalog identity | The public by-tag listing returned HTTP 200 with release `25637964` and asset `19942984` for `dmg-acid2.gb`. |
+| Cross-host verification | The exact asset endpoint returned HTTP 302 to the approved CDN origin. The complete CDN response returned HTTP 200 and 32,768 bytes matching the independent SHA-256 recorded below. |
+| Range and link reuse | The same CDN link and strong ETag returned HTTP 206 for bytes 16384 through 32767. The suffix matched the complete asset byte for byte. A second lookup by asset ID resolved to the same CDN link during this check. |
+| Missing catalog entry | A request for an unlisted tag in the same repository returned HTTP 404 without a CDN redirect. |
+
+The recheck covered a complete public transfer and a range request. App Stop/Resume across a changed CDN link requires separate evidence. The existing GitHub adapter scopes a checkpoint to the exact transfer resource and starts from byte zero if the signed location changes.
+
+### Requirements for a manifest route
+
+A user-approved manifest would need a bounded versioned listing, stable asset identity, expected transfer length, and an explicit set of approved HTTPS hosts. Review must show the selected entry and its transfer host. Validate the initial host and each redirect before requesting bytes. Resolve temporary links locally from the stable identity after approval, and keep them and any credentials out of the shared plan. Resume requires the same resource, a strong ETag, and the exact remaining byte range. The existing verifier must independently check the requested DAT component before handoff. Enable a route after demonstrating an authorized transfer, a failed or unavailable asset, and its actual Stop/Resume and rate-limit behavior.
 
 ## User-configured sources and local workflows
 
@@ -183,7 +213,7 @@ printf '%s  %s\n' "$expected_sha256" "$sample_dir/dmg-acid2.gb" | sha256sum --ch
 [minerva-tosec]: https://minerva-archive.org/browse/TOSEC/
 [myrient]: https://myrient.erista.me/
 [fichier]: https://1fichier.com/
-[fichier-access]: https://rclone.org/fichier/
+[fichier-api]: https://1fichier.com/api.html
 [alldebrid]: https://docs.alldebrid.com/
 [realdebrid]: https://api.real-debrid.com/
 [github-releases]: https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name
