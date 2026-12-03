@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::internet_archive_item_id;
-use retro_fetcher::sources::{SourceDefinition, SourceId, SourcePreferences};
+use retro_fetcher::sources::{GithubReleaseScope, SourceDefinition, SourceId, SourcePreferences};
 
 use super::FetcherWindow;
 
@@ -136,6 +136,26 @@ impl FetcherWindow {
         cx.notify();
     }
 
+    fn add_github_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preferences_busy() {
+            return;
+        }
+        let value = self.github_release.read(cx).value();
+        match GithubReleaseScope::parse(&value)
+            .and_then(|scope| self.preferences.add_github_release(scope))
+        {
+            Ok(()) => {
+                self.preferences_dirty = true;
+                self.error = None;
+                self.github_release
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.update_review_rows(cx);
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
     fn move_catalog_source(&mut self, id: SourceId, target: SourceId, cx: &mut Context<Self>) {
         if !self.preferences_busy() && self.preferences.move_source(id, target) {
             self.preferences_dirty = true;
@@ -145,6 +165,18 @@ impl FetcherWindow {
 
     fn move_item(&mut self, item: &str, target: usize, cx: &mut Context<Self>) {
         if !self.preferences_busy() && self.preferences.move_internet_archive_item(item, target) {
+            self.preferences_dirty = true;
+            cx.notify();
+        }
+    }
+
+    fn move_github_release(
+        &mut self,
+        scope: &GithubReleaseScope,
+        target: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.preferences_busy() && self.preferences.move_github_release(scope, target) {
             self.preferences_dirty = true;
             cx.notify();
         }
@@ -333,6 +365,86 @@ impl FetcherWindow {
             .when(id == SourceId::InternetArchiveItems, |row| {
                 row.child(self.render_internet_archive_items(cx))
             })
+            .when(id == SourceId::GithubReleases, |row| {
+                row.child(self.render_github_releases(cx))
+            })
+    }
+
+    fn render_github_releases(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.preferences_busy();
+        let releases = self.preferences.github_releases();
+        let rows = releases.iter().enumerate().map(|(index, scope)| {
+            let label = SharedString::from(scope.to_string());
+            let up = scope.clone();
+            let down = scope.clone();
+            let remove = scope.clone();
+            h_flex()
+                .id(SharedString::from(format!("github-release-{label}")))
+                .px_3()
+                .py_1()
+                .gap_2()
+                .child(div().flex_1().min_w_0().line_clamp(2).child(label.clone()))
+                .when(releases.len() > 1, |row| {
+                    row.child(
+                        Button::new("github-release-up")
+                            .label("Move up")
+                            .accessibility_label(format!("Move {label} up"))
+                            .small()
+                            .disabled(busy || index == 0)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.move_github_release(&up, index.saturating_sub(1), cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("github-release-down")
+                            .label("Move down")
+                            .accessibility_label(format!("Move {label} down"))
+                            .small()
+                            .disabled(busy || index + 1 == releases.len())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.move_github_release(&down, index + 1, cx);
+                            })),
+                    )
+                })
+                .child(
+                    Button::new("remove-github-release")
+                        .label("Remove")
+                        .accessibility_label(format!("Remove {label}"))
+                        .small()
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.preferences_busy()
+                                && this.preferences.remove_github_release(&remove)
+                            {
+                                this.preferences_dirty = true;
+                                this.update_review_rows(cx);
+                                cx.notify();
+                            }
+                        })),
+                )
+        });
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().min_w_0().flex_1().child(
+                            Input::new(&self.github_release)
+                                .aria_label("GitHub release (owner/repo@tag)")
+                                .disabled(busy),
+                        ),
+                    )
+                    .child(
+                        Button::new("add-github-release")
+                            .label("Add release")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.add_github_release(window, cx);
+                            })),
+                    ),
+            )
+            .children(rows)
     }
 
     fn render_internet_archive_items(&self, cx: &mut Context<Self>) -> impl IntoElement {

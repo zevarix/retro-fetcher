@@ -191,7 +191,7 @@ impl FetcherWindow {
                             .min_w_0()
                             .font_bold()
                             .truncate()
-                            .child(format!("Internet Archive candidates for {}", entry.rom)),
+                            .child(format!("Candidates for {}", entry.rom)),
                     )
                     .child(
                         Button::new("close-candidate-comparison")
@@ -205,11 +205,12 @@ impl FetcherWindow {
             )
             .when_some(
                 entry.item_id.as_ref().zip(entry.file_path.as_ref()),
-                |view, (item, file)| {
+                |view, (scope, file)| {
+                    let provider = entry.provider.as_deref().unwrap_or("Source");
                     view.child(
                         div()
                             .truncate()
-                            .child(format!("Current source · {item} · {file}")),
+                            .child(format!("Current source · {provider} · {scope} · {file}")),
                     )
                 },
             )
@@ -240,7 +241,8 @@ impl FetcherWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let file = display_text(&candidate.file_path);
-        let item = display_text(&candidate.item_id);
+        let scope = display_text(&candidate.item_id);
+        let provider = candidate.provider;
         let size = candidate.size.map_or_else(
             || "size unknown".to_owned(),
             |bytes| format!("{bytes} listed bytes"),
@@ -256,17 +258,21 @@ impl FetcherWindow {
                     .flex_1()
                     .min_w_0()
                     .child(div().line_clamp(2).child(file.clone()))
+                    .child(div().truncate().child(format!("{provider} · {scope}")))
                     .child(
                         div()
                             .truncate()
-                            .child(format!("{item} · {} · {size}", candidate.evidence,)),
-                    ),
+                            .child(format!("{} · {size}", candidate.evidence)),
+                    )
+                    .when_some(candidate.listing_sha256(), |entry, hash| {
+                        entry.child(div().truncate().child(format!("Listing SHA-256 {hash}")))
+                    }),
             )
             .child(
                 Button::new(("copy-candidate-path", index))
                     .small()
                     .label("Copy path")
-                    .accessibility_label(format!("Copy path for {file} in {item}"))
+                    .accessibility_label(format!("Copy path for {file} in {scope}"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.copy_candidate_path(row, index, cx);
                     })),
@@ -276,7 +282,7 @@ impl FetcherWindow {
                     .small()
                     .primary()
                     .label("Choose")
-                    .accessibility_label(format!("Choose {file} in {item}"))
+                    .accessibility_label(format!("Choose {file} in {scope}"))
                     .disabled(self.busy() || !self.preferences_ready())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.choose_candidate(row, index, cx);

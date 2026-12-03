@@ -23,6 +23,7 @@ pub(crate) struct ReviewEntry {
     pub(crate) size: Option<u64>,
     pub(crate) transfer_size: Option<u64>,
     pub(crate) transfer_md5: Option<SharedString>,
+    pub(crate) source_listing_sha256: Option<SharedString>,
     pub(crate) md5: Option<SharedString>,
     pub(crate) sha1: Option<SharedString>,
     pub(crate) sha256: Option<SharedString>,
@@ -36,6 +37,7 @@ pub(crate) struct ReviewEntry {
 
 #[derive(Clone)]
 pub(crate) struct AmbiguityDetails {
+    pub(crate) provider: &'static str,
     pub(crate) item_id: SharedString,
     pub(crate) total: usize,
     pub(crate) examples: Vec<SharedString>,
@@ -48,17 +50,19 @@ impl From<ReviewRow<'_>> for ReviewEntry {
             set: display_text(row.set),
             rom: display_text(row.rom),
             provider: row.provider.map(display_text),
-            item_id: row.item_id.map(display_text),
+            item_id: row.item_id.as_deref().map(display_text),
             file_path: row.file_path.map(display_text),
             size: row.size,
             transfer_size: row.transfer_size,
             transfer_md5: row.transfer_md5.map(display_text),
+            source_listing_sha256: row.source_listing_sha256.map(display_text),
             md5: row.md5.map(display_text),
             sha1: row.sha1.map(display_text),
             sha256: row.sha256.map(display_text),
             evidence: row.evidence.map(display_text),
             reason: row.review_reason.map(display_text),
             ambiguity: row.ambiguity.map(|ambiguity| AmbiguityDetails {
+                provider: ambiguity.provider,
                 item_id: ambiguity.item_id.clone().into(),
                 total: ambiguity.total,
                 examples: ambiguity.examples.iter().cloned().map(Into::into).collect(),
@@ -173,7 +177,7 @@ impl ReviewTable {
                 ("set", "Set", 150.),
                 ("rom", "ROM", 150.),
                 ("provider", "Provider", 126.),
-                ("item", "Source item", 146.),
+                ("item", "Source scope", 146.),
                 ("file", "Source file", 156.),
                 ("status", "Status", 108.),
             ]

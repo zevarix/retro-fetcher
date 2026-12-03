@@ -1,20 +1,20 @@
-use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::Path;
 
-use crate::discovery::{CatalogMatches, Match};
-use crate::internet_archive::{InternetArchive, ItemListing, ListedFile};
-use crate::plan::{Plan, ProviderLocator};
+use crate::discovery::{CatalogMatches, ListedCandidate, ListedScope, Match};
+use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
+use crate::internet_archive::{InternetArchive, ItemListing};
+use crate::plan::{Plan, ProviderLocator, Rom};
 use crate::sources::{DiscoveryCapability, SourcePreferences, SourceReview, SourceScope};
 use crate::{path_error, safe_diagnostic};
 
 pub(crate) const MAX_LISTED_FILES: usize = 100_000;
 pub(crate) const MAX_CANDIDATE_BYTES: usize = 16 * 1024 * 1024;
-pub(crate) const AMBIGUOUS_REVIEW: &str =
-    "Multiple equally ranked candidates. Review the item listing or choose a different item.";
+pub(crate) const AMBIGUOUS_REVIEW: &str = "Multiple equally ranked candidates. Compare the candidates or choose a different source scope.";
 
 /// Listing evidence retained for an unresolved match in desktop review.
 pub struct ItemAmbiguity {
+    pub provider: &'static str,
     pub item_id: String,
     pub total: usize,
     pub examples: Vec<String>,
@@ -88,11 +88,21 @@ pub(crate) fn search_preferences(
     output: &mut impl Write,
 ) -> io::Result<()> {
     let archive = InternetArchive::new();
-    search_with_listings(plan, preferences, save_candidates, record, output, |id| {
-        archive.list_item(id)
-    })
+    let github = GithubReleases::new();
+    search_with_providers(
+        plan,
+        preferences,
+        save_candidates,
+        record,
+        output,
+        DiscoveryProviders {
+            list_item: |id: &str| archive.list_item(id),
+            list_release: |scope: &GithubReleaseScope| github.list_release(scope),
+        },
+    )
 }
 
+#[cfg(test)]
 pub(crate) fn search_with_listings(
     plan: &mut Plan,
     preferences: &SourcePreferences,
@@ -101,7 +111,41 @@ pub(crate) fn search_with_listings(
     output: &mut impl Write,
     list_item: impl FnMut(&str) -> io::Result<ItemListing>,
 ) -> io::Result<()> {
-    let loaded = load_listings(preferences, list_item, output)?;
+    search_with_providers(
+        plan,
+        preferences,
+        save_candidates,
+        record,
+        output,
+        DiscoveryProviders {
+            list_item,
+            list_release: unexpected_release,
+        },
+    )
+}
+
+pub(crate) struct DiscoveryProviders<Item, Release> {
+    pub(crate) list_item: Item,
+    pub(crate) list_release: Release,
+}
+
+#[cfg(test)]
+pub(crate) fn unexpected_release(_: &GithubReleaseScope) -> io::Result<GithubReleaseListing> {
+    panic!("Unexpected GitHub Releases request in Internet Archive test")
+}
+
+pub(crate) fn search_with_providers(
+    plan: &mut Plan,
+    preferences: &SourcePreferences,
+    save_candidates: bool,
+    record: &mut impl FnMut(SearchNote),
+    output: &mut impl Write,
+    providers: DiscoveryProviders<
+        impl FnMut(&str) -> io::Result<ItemListing>,
+        impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
+    >,
+) -> io::Result<()> {
+    let loaded = load_listings(preferences, providers, output)?;
     if save_candidates {
         plan.upgrade();
     }
@@ -109,7 +153,7 @@ pub(crate) fn search_with_listings(
     output.flush()?;
     if !loaded.unavailable.is_empty() && loaded.listings.is_empty() {
         return Err(invalid_data(
-            "No selected source scope could be read. Retry or choose another public item.",
+            "No selected source scope could be read. Retry or choose another public source scope.",
         ));
     }
     Ok(())
@@ -117,13 +161,21 @@ pub(crate) fn search_with_listings(
 
 #[derive(Default)]
 pub(crate) struct LoadedListings {
-    pub(crate) listings: Vec<ItemListing>,
-    pub(crate) unavailable: Vec<(String, io::Error)>,
+    pub(crate) listings: Vec<ListedScope>,
+    unavailable: Vec<(UnavailableScope, io::Error)>,
+}
+
+enum UnavailableScope {
+    InternetArchive(String),
+    GithubRelease(GithubReleaseScope),
 }
 
 pub(crate) fn load_listings(
     preferences: &SourcePreferences,
-    mut list_item: impl FnMut(&str) -> io::Result<ItemListing>,
+    mut providers: DiscoveryProviders<
+        impl FnMut(&str) -> io::Result<ItemListing>,
+        impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
+    >,
     output: &mut impl Write,
 ) -> io::Result<LoadedListings> {
     let mut loaded = LoadedListings::default();
@@ -143,18 +195,56 @@ pub(crate) fn load_listings(
                         items.len(),
                     )?;
                     output.flush()?;
-                    match list_item(item) {
+                    match (providers.list_item)(item) {
                         Ok(listing) => {
-                            files_left = files_left.checked_sub(listing.files.len()).ok_or_else(|| {
-                                invalid_data(format!(
-                                    "Selected items exceed {MAX_LISTED_FILES} listed files. Choose fewer items."
-                                ))
-                            })?;
-                            loaded.listings.push(listing);
+                            charge_listed_files(&mut files_left, listing.files.len())?;
+                            loaded.listings.push(ListedScope::InternetArchive(listing));
                         }
-                        Err(error) => loaded.unavailable.push((item.clone(), error)),
+                        Err(error) => loaded
+                            .unavailable
+                            .push((UnavailableScope::InternetArchive(item.clone()), error)),
                     }
                 }
+            }
+            (DiscoveryCapability::GithubReleases, SourceScope::GithubReleases(releases)) => {
+                let mut rate_limited = false;
+                for (index, release) in releases.iter().enumerate() {
+                    if rate_limited {
+                        loaded.unavailable.push((
+                            UnavailableScope::GithubRelease(release.clone()),
+                            io::Error::new(
+                                io::ErrorKind::WouldBlock,
+                                "Skipped after a GitHub rate limit",
+                            ),
+                        ));
+                        continue;
+                    }
+                    writeln!(
+                        output,
+                        "Reading GitHub release {}/{} {:?}",
+                        index + 1,
+                        releases.len(),
+                        release.to_string()
+                    )?;
+                    output.flush()?;
+                    match (providers.list_release)(release) {
+                        Ok(listing) => {
+                            charge_listed_files(&mut files_left, listing.assets.len())?;
+                            loaded.listings.push(ListedScope::GithubRelease(listing));
+                        }
+                        Err(error) => {
+                            rate_limited = error.kind() == io::ErrorKind::WouldBlock;
+                            loaded
+                                .unavailable
+                                .push((UnavailableScope::GithubRelease(release.clone()), error));
+                        }
+                    }
+                }
+            }
+            _ => {
+                return Err(invalid_data(
+                    "The configured scope is incompatible with the discovery provider",
+                ));
             }
         }
     }
@@ -165,6 +255,34 @@ pub(crate) fn load_listings(
         )?;
     }
     Ok(loaded)
+}
+
+fn charge_listed_files(remaining: &mut usize, files: usize) -> io::Result<()> {
+    *remaining = remaining.checked_sub(files).ok_or_else(|| {
+        invalid_data(format!(
+            "Selected source scopes exceed {MAX_LISTED_FILES} listed files. Choose fewer scopes."
+        ))
+    })?;
+    Ok(())
+}
+
+impl LoadedListings {
+    pub(crate) fn write_unavailable(&self, output: &mut impl Write) -> io::Result<()> {
+        for (scope, error) in &self.unavailable {
+            let diagnostic = safe_diagnostic(&error.to_string());
+            match scope {
+                UnavailableScope::InternetArchive(item) => {
+                    writeln!(output, "Item {item:?} unavailable. {diagnostic}")?
+                }
+                UnavailableScope::GithubRelease(release) => writeln!(
+                    output,
+                    "GitHub release {:?} unavailable. {diagnostic}",
+                    release.to_string()
+                )?,
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -184,12 +302,6 @@ fn review_candidates(
     output: &mut impl Write,
 ) -> io::Result<()> {
     let mut matches = CatalogMatches::new(&loaded.listings);
-    let mut listed_files = HashMap::new();
-    for item in &loaded.listings {
-        for file in &item.files {
-            listed_files.insert((item.item_id.as_str(), file.path.as_str()), file);
-        }
-    }
     let mut counts = ReviewCounts::default();
     let mut candidate_bytes_left = MAX_CANDIDATE_BYTES;
     writeln!(output, "DAT SHA-256 {}", plan.catalog().sha256)?;
@@ -205,16 +317,16 @@ fn review_candidates(
             checked += 1;
             writeln!(output, "  ROM {:?}", rom.name)?;
             if let Some(source) = &rom.source {
-                let ProviderLocator::InternetArchive {
-                    item_id, file_path, ..
-                } = source;
                 counts.retained += 1;
                 writeln!(
                     output,
-                    "    Retained Internet Archive item {item_id:?}, file {file_path:?}"
+                    "    Retained {} scope {:?}, file {:?}",
+                    source.provider_name(),
+                    source.scope_label(),
+                    source.file_path()
                 )?;
                 let source_check =
-                    selected_source_check(source, preferences, &listed_files, &loaded.unavailable);
+                    selected_source_check(source, preferences, &matches, &loaded.unavailable, rom);
                 let rom_issue = rom.review_reason();
                 if let Some(check) =
                     source_check.filter(|check| *check != Err(SourceReview::Disabled))
@@ -244,64 +356,68 @@ fn review_candidates(
                 continue;
             }
             match matches.find(&set.name, rom)? {
-                Match::Candidate {
-                    item_id,
-                    file,
-                    evidence,
-                } => {
-                    charge_candidate_bytes(&mut candidate_bytes_left, item_id, file)?;
+                Match::Candidate { file, evidence } => {
+                    let scope = file.scope_label();
+                    charge_candidate_bytes(&mut candidate_bytes_left, &scope, file)?;
                     counts.proposed += 1;
                     record(SearchNote::Candidate(evidence.label()));
                     writeln!(
                         output,
-                        "    Candidate {} — Internet Archive item {item_id:?}, file {:?}",
+                        "    Candidate {} — {} scope {scope:?}, file {:?}",
                         evidence.label(),
-                        file.path
+                        file.provider_name(),
+                        file.file_path(),
                     )?;
                     if save_candidates {
-                        rom.source = Some(ProviderLocator::InternetArchive {
-                            item_id: item_id.to_owned(),
-                            file_path: file.path.clone(),
-                            file_size: file.size,
-                            file_md5: file.md5.clone(),
-                        });
+                        rom.source = Some(file.locator());
                         rom.evidence = Some(evidence);
                     }
                 }
                 Match::Ambiguous {
-                    item_id,
+                    first,
                     evidence,
                     total,
                     examples,
                 } => {
                     counts.needs_review += 1;
+                    let scope = first.scope_label();
+                    let provider = first.provider_name();
                     writeln!(
                         output,
-                        "    Source unresolved. {total} equally ranked candidates for {} in item {item_id:?}",
-                        evidence.label()
+                        "    Source unresolved. {total} equally ranked candidates for {} in {provider} scope {scope:?}",
+                        evidence.label(),
                     )?;
-                    for file in &examples {
-                        charge_candidate_bytes(&mut candidate_bytes_left, item_id, file)?;
-                        writeln!(output, "      {:?}", file.path)?;
+                    for &file in &examples {
+                        charge_candidate_bytes(&mut candidate_bytes_left, &scope, file)?;
+                        writeln!(output, "      {:?}", file.file_path())?;
                     }
                     writeln!(
                         output,
-                        "    Review the item listing or choose a different item."
+                        "    Compare the candidates or choose a different source scope."
                     )?;
                     record(SearchNote::Ambiguous(Box::new(ItemAmbiguity {
-                        item_id: item_id.to_owned(),
+                        provider,
+                        item_id: scope.into_owned(),
                         total,
-                        examples: examples.into_iter().map(|file| file.path.clone()).collect(),
+                        examples: examples
+                            .into_iter()
+                            .map(|file| file.file_path().to_owned())
+                            .collect(),
                     })));
+                }
+                Match::Review(reason) => {
+                    counts.needs_review += 1;
+                    record(SearchNote::Review(reason));
+                    writeln!(output, "    Source unresolved. Needs review — {reason}")?;
                 }
                 Match::Unresolved => {
                     counts.unresolved += 1;
                     let reason = if loaded.listings.is_empty() && !loaded.unavailable.is_empty() {
-                        "Selected items are unavailable. Retry or choose another public item."
+                        "Selected source scopes are unavailable. Retry or choose another public source scope."
                     } else if !loaded.unavailable.is_empty() {
-                        "No candidate in the available listings. Retry unavailable items or choose another item."
+                        "No candidate in the available listings. Retry unavailable scopes or choose another source scope."
                     } else {
-                        "No compatible source in the current listings. Choose another item."
+                        "No compatible source in the current listings. Choose another source scope."
                     };
                     record(SearchNote::Review(reason));
                     writeln!(output, "    Source unresolved. {reason}")?;
@@ -309,13 +425,7 @@ fn review_candidates(
             }
         }
     }
-    for (item, error) in &loaded.unavailable {
-        writeln!(
-            output,
-            "Item {item:?} unavailable. {}",
-            safe_diagnostic(&error.to_string())
-        )?;
-    }
+    loaded.write_unavailable(output)?;
     writeln!(
         output,
         "\nChecked {checked}/{total} ROM rows. {} new candidates, {} retained selections, {} unresolved without candidates, {} rows need review",
@@ -325,13 +435,15 @@ fn review_candidates(
 
 pub(crate) fn charge_candidate_bytes(
     remaining: &mut usize,
-    item_id: &str,
-    file: &ListedFile,
+    scope: &str,
+    file: ListedCandidate<'_>,
 ) -> io::Result<()> {
     // The same locator can be proposed for many ROMs, even within one set.
-    let bytes = item_id.len() + file.path.len() + file.md5.as_ref().map_or(0, String::len);
+    let bytes = scope.len() + file.file_path().len() + file.digest().map_or(0, str::len);
     *remaining = remaining.checked_sub(bytes).ok_or_else(|| {
-        invalid_data("Candidate locators exceed 16 MiB. Choose fewer items or split the DAT.")
+        invalid_data(
+            "Candidate locators exceed 16 MiB. Choose fewer source scopes or split the DAT.",
+        )
     })?;
     Ok(())
 }
@@ -339,29 +451,27 @@ pub(crate) fn charge_candidate_bytes(
 fn selected_source_check(
     source: &ProviderLocator,
     preferences: &SourcePreferences,
-    listed_files: &HashMap<(&str, &str), &ListedFile>,
-    unavailable: &[(String, io::Error)],
+    matches: &CatalogMatches<'_>,
+    unavailable: &[(UnavailableScope, io::Error)],
+    rom: &Rom,
 ) -> Option<Result<(), SourceReview>> {
-    let ProviderLocator::InternetArchive {
-        item_id, file_path, ..
-    } = source;
-    if !preferences.internet_archive_enabled() {
+    if !preferences.is_enabled(source.source_id()) {
         return Some(Err(SourceReview::Disabled));
     }
-    if !preferences.internet_archive_items().contains(item_id) {
-        // Saved selections outside this search's scope are eligible for an exact check.
-        return None;
-    }
-    if let Some((_, error)) = unavailable.iter().find(|(id, _)| id == item_id) {
+    if let Some((_, error)) = unavailable.iter().find(|(scope, _)| match (scope, source) {
+        (
+            UnavailableScope::InternetArchive(item),
+            ProviderLocator::InternetArchive { item_id, .. },
+        ) => item == item_id,
+        (UnavailableScope::GithubRelease(scope), ProviderLocator::GithubRelease(asset)) => {
+            *scope == asset.scope
+        }
+        _ => false,
+    }) {
         return Some(Err(SourceReview::from_listing_error(error.kind())));
     }
-    let Some(file) = listed_files.get(&(item_id.as_str(), file_path.as_str())) else {
-        return Some(Err(SourceReview::Unavailable));
-    };
-    if !source.matches_listing(file.size, file.md5.as_deref()) {
-        return Some(Err(SourceReview::Changed));
-    }
-    Some(Ok(()))
+    // Saved selections outside this search's scopes remain eligible for an exact check.
+    matches.check_selection(source, rom)
 }
 
 fn invalid_data(message: impl Into<String>) -> io::Error {
@@ -372,6 +482,157 @@ fn invalid_data(message: impl Into<String>) -> io::Error {
 mod tests {
     use super::*;
     use std::fs;
+
+    use crate::github_releases::GithubReleaseAsset;
+    use crate::internet_archive::ListedFile;
+    use crate::sources::SourceId;
+
+    #[test]
+    fn github_rate_limit_skips_later_releases_and_keeps_archive_available() -> io::Result<()> {
+        let mut preferences =
+            SourcePreferences::from_internet_archive_items(true, vec!["archive-item".into()])?;
+        let first = GithubReleaseScope::parse("owner/game@v1")?;
+        let skipped = GithubReleaseScope::parse("owner/game@v2")?;
+        preferences.add_github_release(first.clone())?;
+        preferences.add_github_release(skipped.clone())?;
+        assert!(preferences.set_enabled(SourceId::GithubReleases, true));
+        assert!(preferences.move_source(SourceId::GithubReleases, SourceId::InternetArchiveItems));
+        let mut output = Vec::new();
+        let loaded = load_listings(
+            &preferences,
+            DiscoveryProviders {
+                list_item: |item: &str| {
+                    Ok(ItemListing {
+                        item_id: item.into(),
+                        files: Vec::new(),
+                    })
+                },
+                list_release: |scope: &GithubReleaseScope| {
+                    assert_eq!(scope, &first);
+                    Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "GitHub rate limit",
+                    ))
+                },
+            },
+            &mut output,
+        )?;
+        loaded.write_unavailable(&mut output)?;
+        assert!(matches!(
+            loaded.listings.as_slice(),
+            [ListedScope::InternetArchive(_)]
+        ));
+        assert!(
+            matches!(loaded.unavailable.as_slice(), [(_, _), (UnavailableScope::GithubRelease(scope), error)]
+            if scope == &skipped && SourceReview::from_listing_error(error.kind()) == SourceReview::CouldNotCheck)
+        );
+        assert!(String::from_utf8_lossy(&output).contains("Skipped after a GitHub rate limit"));
+        Ok(())
+    }
+
+    #[test]
+    fn ordered_search_skips_unavailable_scopes_but_preserves_the_first_tie() -> io::Result<()> {
+        use std::cell::RefCell;
+
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        let digest = "a".repeat(64);
+        let tied_digest = "b".repeat(64);
+        let fallback_digest = "c".repeat(64);
+        fs::write(
+            &dat,
+            format!(
+                r#"<datafile><game name="Sample">
+            <rom name="sample.gb" size="4" sha256="{digest}"/>
+            <rom name="tied.gb" size="8" sha256="{tied_digest}"/>
+            <rom name="fallback.gb" size="12" sha256="{fallback_digest}"/>
+        </game></datafile>"#
+            ),
+        )?;
+        let mut preferences =
+            SourcePreferences::from_internet_archive_items(true, vec!["archive-item".into()])?;
+        let unavailable = GithubReleaseScope::parse("owner/game@missing")?;
+        let reachable = GithubReleaseScope::parse("owner/game@v1")?;
+        preferences.add_github_release(unavailable.clone())?;
+        preferences.add_github_release(reachable.clone())?;
+        assert!(preferences.set_enabled(SourceId::GithubReleases, true));
+        assert!(preferences.move_source(SourceId::GithubReleases, SourceId::InternetArchiveItems));
+        let requested = RefCell::new(Vec::new());
+        let mut plan = Plan::open_dat(&dat)?;
+        let mut notes = Vec::new();
+        let mut output = Vec::new();
+        search_with_providers(
+            &mut plan,
+            &preferences,
+            true,
+            &mut |note| notes.push(note),
+            &mut output,
+            DiscoveryProviders {
+                list_item: |item: &str| {
+                    requested.borrow_mut().push(item.to_owned());
+                    Ok(ItemListing {
+                        item_id: item.into(),
+                        files: [("sample.gb", 4), ("tied.gb", 8), ("fallback.gb", 12)]
+                            .into_iter()
+                            .map(|(path, size)| ListedFile {
+                                path: path.into(),
+                                size: Some(size),
+                                md5: None,
+                                sha1: None,
+                                crc32: None,
+                            })
+                            .collect(),
+                    })
+                },
+                list_release: |scope: &GithubReleaseScope| {
+                    requested.borrow_mut().push(scope.to_string());
+                    if *scope == unavailable {
+                        return Err(io::ErrorKind::NotFound.into());
+                    }
+                    Ok(GithubReleaseListing {
+                        scope: scope.clone(),
+                        release_id: 40,
+                        assets: [
+                            (1, "renamed.gb", 4, digest.clone()),
+                            (2, "tied.gb", 8, tied_digest.clone()),
+                            (3, "other.gb", 8, tied_digest.clone()),
+                            (4, "fallback.gb", 12, "d".repeat(64)),
+                        ]
+                        .into_iter()
+                        .map(|(asset_id, name, size, sha256)| GithubReleaseAsset {
+                            scope: scope.clone(),
+                            release_id: 40,
+                            asset_id,
+                            name: name.into(),
+                            size,
+                            sha256: Some(sha256),
+                        })
+                        .collect(),
+                    })
+                },
+            },
+        )?;
+        assert_eq!(
+            requested.into_inner(),
+            ["owner/game@missing", "owner/game@v1", "archive-item"]
+        );
+        let roms = &plan.sets()[0].roms;
+        assert!(
+            matches!(&roms[0].source, Some(ProviderLocator::GithubRelease(asset)) if asset.asset_id == 1 && asset.scope == reachable)
+        );
+        assert!(roms[1].source.is_none());
+        assert!(
+            matches!(&roms[2].source, Some(ProviderLocator::InternetArchive { item_id, .. }) if item_id == "archive-item")
+        );
+        assert!(
+            matches!(notes.as_slice(), [SearchNote::Candidate("listing SHA-256 matches"), SearchNote::Ambiguous(ambiguity), SearchNote::Candidate(_)] if ambiguity.provider == "GitHub Releases" && ambiguity.total == 2)
+        );
+        assert!(
+            String::from_utf8_lossy(&output)
+                .contains(r#"GitHub release "owner/game@missing" unavailable"#)
+        );
+        Ok(())
+    }
 
     #[test]
     fn closing_review_output_does_not_report_an_unsaved_plan_as_success() -> io::Result<()> {
@@ -418,28 +679,32 @@ mod tests {
         let mut output = Vec::new();
         let loaded = load_listings(
             &preferences,
-            |item_id| {
-                if item_id == "unavailable-item" {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "restricted",
-                    ));
-                }
-                let mut names: Vec<_> = (0..129).map(|index| format!("test-{index}.bin")).collect();
-                names.push("another-folder/test-128.bin".to_owned());
-                Ok(ItemListing {
-                    item_id: item_id.to_owned(),
-                    files: names
-                        .into_iter()
-                        .map(|path| ListedFile {
-                            path,
-                            size: Some(8),
-                            md5: None,
-                            sha1: None,
-                            crc32: None,
-                        })
-                        .collect(),
-                })
+            DiscoveryProviders {
+                list_item: |item_id: &str| {
+                    if item_id == "unavailable-item" {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "restricted",
+                        ));
+                    }
+                    let mut names: Vec<_> =
+                        (0..129).map(|index| format!("test-{index}.bin")).collect();
+                    names.push("another-folder/test-128.bin".to_owned());
+                    Ok(ItemListing {
+                        item_id: item_id.to_owned(),
+                        files: names
+                            .into_iter()
+                            .map(|path| ListedFile {
+                                path,
+                                size: Some(8),
+                                md5: None,
+                                sha1: None,
+                                crc32: None,
+                            })
+                            .collect(),
+                    })
+                },
+                list_release: unexpected_release,
             },
             &mut output,
         )?;
@@ -482,7 +747,7 @@ mod tests {
                 ["test-128.bin", "another-folder/test-128.bin"]
             );
             assert!(
-                matches!(notes[count - 1], SearchNote::Review(reason) if reason.contains("Retry unavailable items"))
+                matches!(notes[count - 1], SearchNote::Review(reason) if reason.contains("Retry unavailable scopes"))
             );
             let roms = &plan.sets()[0].roms;
             assert_eq!(

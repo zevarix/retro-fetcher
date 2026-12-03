@@ -1,4 +1,4 @@
-//! Retrieve an exact Internet Archive file before verifying its DAT contents.
+//! Retrieve an exact provider file before verifying its DAT contents.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
@@ -14,6 +14,7 @@ use tempfile::NamedTempFile;
 use ureq::http::{HeaderMap, Response, Uri};
 
 use crate::directory::{DirectoryAnchor, is_link};
+use crate::github_releases::github_status_error;
 use crate::plan::{
     ProviderLocator, validate_internet_archive_file_path, validate_internet_archive_item_id,
 };
@@ -28,20 +29,16 @@ pub(crate) fn fetch(
     source: &ProviderLocator,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
+    before_request: impl FnOnce() -> io::Result<()>,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
 ) -> io::Result<File> {
-    let identity = match source.source_id().definition().transfer {
-        Some(TransferCapability::InternetArchiveFile) => TransferIdentity::from_source(source)?,
-        None => {
-            return Err(io::Error::other(
-                "The selected source has no transfer adapter",
-            ));
-        }
-    };
+    let identity = TransferIdentity::from_source(source)?;
     cache.verify_current()?;
     check_stopped(stopped)?;
     let paths = CachePaths::new(cache.path(), &identity.key);
-    if let Some(mut completed) = open_existing_file(&paths.complete)? {
+    if identity.digest.is_some()
+        && let Some(mut completed) = open_existing_file(&paths.complete)?
+    {
         if completed.metadata()?.len() != identity.size {
             return Err(restart_required(
                 "Cached transfer size disagrees with the plan",
@@ -53,14 +50,14 @@ pub(crate) fn fetch(
         return Ok(completed);
     }
 
-    let partial = open_existing_file(&paths.partial)?
+    let mut partial = open_existing_file(&paths.partial)?
         .map(Handle::from_file)
         .transpose()?;
     let prior_length = partial
         .as_ref()
         .map(|held| held.as_file().metadata().map(|metadata| metadata.len()))
         .transpose()?;
-    let resume = read_resume(&paths.state, &identity.key)?;
+    let mut resume = read_resume(&paths.state, &identity.key)?;
     if prior_length.is_some_and(|length| length > identity.size) {
         return Err(restart_required(
             "Partial transfer is larger than the listed file",
@@ -69,26 +66,67 @@ pub(crate) fn fetch(
     if prior_length.is_some() && resume.is_none() {
         return Err(invalid_data("Partial transfer is missing its resume state"));
     }
-    let offset = prior_length.unwrap_or(0);
+    let mut offset = prior_length.unwrap_or(0);
     progress(offset, identity.size)?;
     check_stopped(stopped)?;
 
     let mut pending_download = if prior_length == Some(identity.size) {
         None
     } else {
+        before_request()?;
         // A marker can survive alone if the first checkpoint could not be published.
         // Require its original ETag before pairing it with any bytes from a full request.
         let prior_state = resume.as_ref().map(|(state, _)| state);
-        let etag = prior_state.map(|state| state.etag.as_str());
-        let (download, resource_uri) = request_file(&identity.uri, offset, etag, stopped)?;
-        let resource_sha256 = checked_resume_resource(&resource_uri, prior_state)?;
+        let (mut download, resource_uri) = request_file(&identity, offset, prior_state, stopped)?;
+        let resource_sha256 = resume_resource(&resource_uri);
+        let is_github = identity.provider == TransferCapability::GithubReleaseAsset;
+        let restart = is_github
+            && prior_state.is_some_and(|state| {
+                state.resource_sha256 != resource_sha256
+                    || (offset != 0 && download.status().as_u16() == 200)
+            });
+        let (response_offset, expected_state) = if restart {
+            (0, None)
+        } else {
+            (offset, prior_state)
+        };
+        if !is_github {
+            check_archive_resume_resource(&resource_sha256, expected_state)?;
+        }
+        let from_github_api = is_github && resource_uri.host() == Some("api.github.com");
+        if is_github && !matches!(download.status().as_u16(), 200 | 206) {
+            let error = github_status_error("release asset download", &mut download);
+            if !from_github_api
+                && matches!(
+                    error.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+                )
+            {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{error} The temporary download link may have expired. Resume to request a fresh link."
+                    ),
+                ));
+            }
+            return Err(error);
+        }
+        if from_github_api {
+            validate_github_api_body(download.headers())?;
+        }
         let response_etag = validate_response(
+            identity.provider,
             download.status().as_u16(),
             download.headers(),
             identity.size,
-            offset,
-            etag,
+            response_offset,
+            expected_state.map(|state| state.etag.as_str()),
         )?;
+        if restart {
+            discard_checkpoint(&paths, partial.take(), resume.take(), cache)?;
+            offset = 0;
+            progress(offset, identity.size)?;
+        }
         let state = response_etag.map(|etag| ResumeState {
             key: identity.key.clone(),
             etag,
@@ -105,7 +143,10 @@ pub(crate) fn fetch(
     }
     let result = (|| {
         if let Some((response, _)) = &mut pending_download {
-            let reader = response.body_mut().as_reader();
+            let reader = TransferReader {
+                body: response.body_mut().as_reader(),
+                provider: identity.provider,
+            };
             payload.read_from(reader, identity.size, stopped, |done| {
                 progress(done, identity.size)
             })?;
@@ -141,6 +182,13 @@ pub(crate) fn fetch(
         return Err(error);
     }
 
+    if identity.digest.is_none() {
+        // The existing DAT verifier will check these bytes before staging them.
+        // A disposable file leaves future retries free to attempt a new transfer.
+        discard_checkpoint(&paths, partial, resume, cache)?;
+        cache.verify_current()?;
+        return Ok(payload.output.into_file());
+    }
     cache.verify_current()?;
     let completed = payload
         .output
@@ -170,21 +218,68 @@ pub(crate) fn cache_fixture(
     fs::write(CachePaths::new(cache.path(), &identity.key).complete, bytes)
 }
 
+#[cfg(test)]
+pub(crate) fn checkpoint_fixture(
+    source: &ProviderLocator,
+    cache: &DirectoryAnchor,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let identity = TransferIdentity::from_source(source)?;
+    let paths = CachePaths::new(cache.path(), &identity.key);
+    fs::write(paths.partial, bytes)?;
+    let marker = serde_json::to_vec(&ResumeState {
+        key: identity.key,
+        etag: "\"fixture\"".to_owned(),
+        resource_sha256: resume_resource(&identity.uri),
+    })
+    .map_err(io::Error::other)?;
+    fs::write(paths.state, marker)
+}
+
 struct TransferIdentity {
+    provider: TransferCapability,
     key: String,
     uri: Uri,
     size: u64,
-    md5: String,
+    digest: Option<TransferDigest>,
+}
+
+enum TransferDigest {
+    ArchiveMd5(String),
+    GithubSha256(String),
 }
 
 impl TransferIdentity {
     fn from_source(source: &ProviderLocator) -> io::Result<Self> {
+        let provider = source
+            .source_id()
+            .definition()
+            .transfer
+            .ok_or_else(|| io::Error::other("The selected source has no transfer adapter"))?;
+        if let ProviderLocator::GithubRelease(asset) = source {
+            let uri = asset
+                .asset_url()?
+                .parse()
+                .map_err(|_| invalid_data("Invalid GitHub release asset API URL"))?;
+            let locator = serde_json::to_vec(&("github_release_asset_v1", asset))
+                .map_err(io::Error::other)?;
+            return Ok(Self {
+                provider,
+                key: hex::encode(Sha256::digest(locator)),
+                uri,
+                size: asset.size,
+                digest: asset.sha256.clone().map(TransferDigest::GithubSha256),
+            });
+        }
         let ProviderLocator::InternetArchive {
             item_id,
             file_path,
             file_size,
             file_md5,
-        } = source;
+        } = source
+        else {
+            return Err(invalid_data("Invalid Internet Archive transfer locator"));
+        };
         let size =
             file_size.ok_or_else(|| invalid_data("The selected file needs a listed size"))?;
         let md5 = file_md5
@@ -199,15 +294,19 @@ impl TransferIdentity {
         let locator = serde_json::to_vec(&("internet_archive_v1", item_id, file_path, size, &md5))
             .map_err(io::Error::other)?;
         let key = hex::encode(Sha256::digest(locator));
-        let uri = checked_uri(&format!(
-            "https://archive.org/download/{item_id}/{}",
-            encode_file_path(file_path)
-        ))?;
+        let uri = checked_uri(
+            &format!(
+                "https://archive.org/download/{item_id}/{}",
+                encode_file_path(file_path)
+            ),
+            provider,
+        )?;
         Ok(Self {
+            provider,
             key,
             uri,
             size,
-            md5,
+            digest: Some(TransferDigest::ArchiveMd5(md5)),
         })
     }
 }
@@ -263,6 +362,26 @@ fn read_resume(path: &Path, key: &str) -> io::Result<Option<(ResumeState, Handle
         ));
     }
     Ok(Some((state, Handle::from_file(file)?)))
+}
+
+fn discard_checkpoint(
+    paths: &CachePaths,
+    partial: Option<Handle>,
+    resume: Option<(ResumeState, Handle)>,
+    cache: &DirectoryAnchor,
+) -> io::Result<()> {
+    // Removing the partial first leaves a valid orphan marker if interrupted.
+    if let Some(held) = partial {
+        cache.verify_current()?;
+        verify_checkpoint(&paths.partial, &held)?;
+        fs::remove_file(&paths.partial)?;
+    }
+    if let Some((_, held)) = resume {
+        cache.verify_current()?;
+        verify_checkpoint(&paths.state, &held)?;
+        fs::remove_file(&paths.state)?;
+    }
+    Ok(())
 }
 
 fn save_checkpoint(
@@ -345,9 +464,9 @@ impl<W: Write> Payload<W> {
     }
 }
 
-struct Checksum(Md5);
+struct Checksum<D>(D);
 
-impl Write for Checksum {
+impl<D: Digest> Write for Checksum<D> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0.update(bytes);
         Ok(bytes.len())
@@ -363,21 +482,68 @@ fn verify_file(
     identity: &TransferIdentity,
     stopped: &AtomicBool,
 ) -> io::Result<()> {
-    file.rewind()?;
-    let mut verification = Payload::new(Checksum(Md5::new()));
-    verification.read_from(&mut *file, identity.size, stopped, |_| Ok(()))?;
-    if hex::encode(verification.output.0.finalize()) != identity.md5 {
-        return Err(invalid_data(
+    match &identity.digest {
+        Some(TransferDigest::ArchiveMd5(expected)) => verify_checksum::<Md5>(
+            file,
+            identity.size,
+            expected,
             "Transfer MD5 disagrees with the Internet Archive listing",
-        ));
+            stopped,
+        ),
+        Some(TransferDigest::GithubSha256(expected)) => verify_checksum::<Sha256>(
+            file,
+            identity.size,
+            expected,
+            "Transfer SHA-256 disagrees with the GitHub release listing",
+            stopped,
+        ),
+        None => {
+            if file.metadata()?.len() != identity.size {
+                return Err(invalid_data(
+                    "Transfer size disagrees with the GitHub release listing",
+                ));
+            }
+            file.rewind()
+        }
+    }
+}
+
+fn verify_checksum<D: Digest>(
+    file: &mut File,
+    size: u64,
+    expected: &str,
+    mismatch: &str,
+    stopped: &AtomicBool,
+) -> io::Result<()> {
+    file.rewind()?;
+    let mut verification = Payload::new(Checksum(D::new()));
+    verification.read_from(&mut *file, size, stopped, |_| Ok(()))?;
+    if !hex::encode(verification.output.0.finalize()).eq_ignore_ascii_case(expected) {
+        return Err(invalid_data(mismatch));
     }
     file.rewind()
 }
 
+struct TransferReader<R> {
+    body: R,
+    provider: TransferCapability,
+}
+
+impl<R: Read> Read for TransferReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.body.read(buffer).map_err(|error| match self.provider {
+            TransferCapability::InternetArchiveFile => error,
+            TransferCapability::GithubReleaseAsset => {
+                io::Error::new(error.kind(), "Could not read the GitHub release asset body")
+            }
+        })
+    }
+}
+
 fn request_file(
-    uri: &Uri,
+    identity: &TransferIdentity,
     offset: u64,
-    etag: Option<&str>,
+    prior: Option<&ResumeState>,
     stopped: &AtomicBool,
 ) -> io::Result<(Response<ureq::Body>, Uri)> {
     let config = ureq::Agent::config_builder()
@@ -391,18 +557,33 @@ fn request_file(
         .user_agent(concat!("retro-fetcher/", env!("CARGO_PKG_VERSION")))
         .build();
     let agent = ureq::Agent::new_with_config(config);
-    let mut uri = uri.clone();
+    let mut uri = identity.uri.clone();
+    let is_github = identity.provider == TransferCapability::GithubReleaseAsset;
     for redirects in 0..=MAX_REDIRECTS {
         check_stopped(stopped)?;
         let mut request = agent.get(uri.clone()).header("Accept-Encoding", "identity");
-        if offset != 0 {
-            let etag = etag.ok_or_else(|| invalid_data("Partial transfer has no strong ETag"))?;
+        if is_github && redirects == 0 {
             request = request
-                .header("Range", format!("bytes={offset}-"))
-                .header("If-Range", etag);
+                .header("Accept", "application/octet-stream")
+                .header("X-GitHub-Api-Version", "2022-11-28");
         }
-        let response = request.call().map_err(|error| {
-            io::Error::other(format!("Internet Archive transfer request failed. {error}"))
+        if offset != 0 {
+            let state = prior.ok_or_else(|| invalid_data("Partial transfer has no strong ETag"))?;
+            // For GitHub, request a full body if a new signed location breaks the
+            // exact resource match. The caller can use it to restart immediately.
+            if !is_github || state.resource_sha256 == resume_resource(&uri) {
+                request = request
+                    .header("Range", format!("bytes={offset}-"))
+                    .header("If-Range", state.etag.as_str());
+            }
+        }
+        let response = request.call().map_err(|error| match identity.provider {
+            TransferCapability::InternetArchiveFile => {
+                io::Error::other(format!("Internet Archive transfer request failed. {error}"))
+            }
+            TransferCapability::GithubReleaseAsset => {
+                io::Error::other("GitHub release asset transfer request failed")
+            }
         })?;
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok((response, uri));
@@ -410,33 +591,59 @@ fn request_file(
         if redirects == MAX_REDIRECTS {
             break;
         }
-        let location = one_header(response.headers(), "location")?
-            .ok_or_else(|| invalid_data("Internet Archive redirect has no location"))?;
-        uri = redirect_uri(&uri, location)?;
+        let location =
+            one_header(response.headers(), "location", identity.provider)?.ok_or_else(|| {
+                invalid_data(format!(
+                    "{} redirect has no location",
+                    provider_name(identity.provider)
+                ))
+            })?;
+        uri = redirect_uri(&uri, location, identity.provider)?;
     }
-    Err(invalid_data(
-        "Internet Archive transfer exceeded the redirect limit",
-    ))
+    Err(invalid_data(format!(
+        "{} transfer exceeded the redirect limit",
+        provider_name(identity.provider)
+    )))
 }
 
-fn checked_resume_resource(uri: &Uri, resume: Option<&ResumeState>) -> io::Result<String> {
+fn resume_resource(uri: &Uri) -> String {
     // ETags are scoped to a resource. Keep the exact URI identity without storing its query.
-    let resource = hex::encode(Sha256::digest(uri.to_string()));
+    hex::encode(Sha256::digest(uri.to_string()))
+}
+
+fn check_archive_resume_resource(resource: &str, resume: Option<&ResumeState>) -> io::Result<()> {
     if resume.is_some_and(|state| state.resource_sha256 != resource) {
         return Err(restart_required(
             "Internet Archive redirected to a different transfer resource",
         ));
     }
-    Ok(resource)
+    Ok(())
+}
+
+fn validate_github_api_body(headers: &HeaderMap) -> io::Result<()> {
+    let provider = TransferCapability::GithubReleaseAsset;
+    if let Some(media_type) = one_header(headers, "content-type", provider)? {
+        let media_type = media_type.split(';').next().unwrap_or_default().trim();
+        if media_type.eq_ignore_ascii_case("application/json")
+            || media_type.to_ascii_lowercase().ends_with("+json")
+        {
+            return Err(invalid_data(
+                "The GitHub API returned asset metadata instead of download bytes. Review the public release and try again.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_response(
+    provider: TransferCapability,
     status: u16,
     headers: &HeaderMap,
     size: u64,
     offset: u64,
     prior_etag: Option<&str>,
 ) -> io::Result<Option<String>> {
+    let name = provider_name(provider);
     let remaining = size
         .checked_sub(offset)
         .ok_or_else(|| invalid_data("Resume offset exceeds the listed size"))?;
@@ -445,62 +652,76 @@ fn validate_response(
     }
     if offset == 0 && status != 200 {
         return Err(io::Error::other(format!(
-            "Internet Archive returned HTTP {status} for the selected file"
+            "{name} returned HTTP {status} for the selected file"
         )));
     }
     if offset != 0 && status != 206 {
         return Err(restart_required(format!(
-            "Internet Archive returned HTTP {status} for a resume"
+            "{name} returned HTTP {status} for a resume"
         )));
     }
-    if one_header(headers, "content-encoding")?
+    if one_header(headers, "content-encoding", provider)?
         .is_some_and(|coding| !coding.eq_ignore_ascii_case("identity"))
     {
-        return Err(invalid_data(
-            "Internet Archive returned an unsupported transfer content encoding",
-        ));
+        return Err(invalid_data(format!(
+            "{name} returned an unsupported transfer content encoding"
+        )));
     }
-    let range = one_header(headers, "content-range")?;
+    let range = one_header(headers, "content-range", provider)?;
     if offset != 0 {
         let expected = format!("bytes {offset}-{}/{size}", size - 1);
         if range != Some(expected.as_str()) {
-            return Err(restart_required(
-                "Internet Archive content range disagrees with the requested continuation",
-            ));
+            return Err(restart_required(format!(
+                "{name} content range disagrees with the requested continuation"
+            )));
         }
     } else if range.is_some() {
-        return Err(invalid_data(
-            "Internet Archive returned a content range for a full transfer",
-        ));
+        return Err(invalid_data(format!(
+            "{name} returned a content range for a full transfer"
+        )));
     }
-    if let Some(length) = one_header(headers, "content-length")?
+    if let Some(length) = one_header(headers, "content-length", provider)?
         && length.parse::<u64>().ok() != Some(remaining)
     {
-        return Err(invalid_data(
-            "Internet Archive response length disagrees with the listing",
-        ));
+        return Err(invalid_data(format!(
+            "{name} response length disagrees with the listing"
+        )));
     }
-    let etag = one_header(headers, "etag")?.filter(|etag| is_strong_etag(etag));
+    let etag = one_header(headers, "etag", provider)?.filter(|etag| is_strong_etag(etag));
     if prior_etag.is_some() && etag != prior_etag {
-        return Err(restart_required("Internet Archive ETag changed"));
+        return Err(restart_required(format!("{name} ETag changed")));
     }
     Ok(etag.map(str::to_owned))
 }
 
-fn one_header<'a>(headers: &'a HeaderMap, name: &str) -> io::Result<Option<&'a str>> {
+fn provider_name(provider: TransferCapability) -> &'static str {
+    match provider {
+        TransferCapability::InternetArchiveFile => "Internet Archive",
+        TransferCapability::GithubReleaseAsset => "GitHub",
+    }
+}
+
+fn one_header<'a>(
+    headers: &'a HeaderMap,
+    name: &str,
+    provider: TransferCapability,
+) -> io::Result<Option<&'a str>> {
     let mut values = headers.get_all(name).iter();
     let Some(value) = values.next() else {
         return Ok(None);
     };
     if values.next().is_some() {
         return Err(invalid_data(format!(
-            "Internet Archive sent repeated {name} headers"
+            "{} sent repeated {name} headers",
+            provider_name(provider)
         )));
     }
-    value
-        .to_str()
-        .map(Some)
-        .map_err(|_| invalid_data(format!("Internet Archive sent a malformed {name} header")))
+    value.to_str().map(Some).map_err(|_| {
+        invalid_data(format!(
+            "{} sent a malformed {name} header",
+            provider_name(provider)
+        ))
+    })
 }
 
 fn is_strong_etag(etag: &str) -> bool {
@@ -515,42 +736,57 @@ fn is_strong_etag(etag: &str) -> bool {
             })
 }
 
-fn checked_uri(value: &str) -> io::Result<Uri> {
+fn checked_uri(value: &str, provider: TransferCapability) -> io::Result<Uri> {
+    let name = provider_name(provider);
     let uri: Uri = value
         .parse()
-        .map_err(|_| invalid_data("Invalid Internet Archive transfer URL"))?;
+        .map_err(|_| invalid_data(format!("Invalid {name} transfer URL")))?;
     let Some(authority) = uri.authority() else {
-        return Err(invalid_data(
-            "Internet Archive transfer URL requires a host",
-        ));
+        return Err(invalid_data(format!("{name} transfer URL requires a host")));
     };
     let host = authority.host().to_ascii_lowercase();
     let standard_authority = authority.as_str().eq_ignore_ascii_case(&host)
         || authority
             .as_str()
             .eq_ignore_ascii_case(&format!("{host}:443"));
-    if uri.scheme_str() != Some("https")
-        || !standard_authority
-        || (host != "archive.org" && !host.ends_with(".archive.org"))
-    {
-        return Err(invalid_data(
-            "Internet Archive transfer URL must use HTTPS at archive.org or its CDN",
-        ));
+    let allowed = match provider {
+        TransferCapability::InternetArchiveFile => {
+            host == "archive.org" || host.ends_with(".archive.org")
+        }
+        TransferCapability::GithubReleaseAsset => {
+            matches!(
+                host.as_str(),
+                "release-assets.githubusercontent.com" | "objects.githubusercontent.com"
+            ) && !value.contains('#')
+        }
+    };
+    if uri.scheme_str() != Some("https") || !standard_authority || !allowed {
+        return Err(invalid_data(match provider {
+            TransferCapability::InternetArchiveFile => {
+                "Internet Archive transfer URL must use HTTPS at archive.org or its CDN"
+            }
+            TransferCapability::GithubReleaseAsset => {
+                "GitHub release asset redirect must use HTTPS at a GitHub release asset host"
+            }
+        }));
     }
     Ok(uri)
 }
 
-fn redirect_uri(current: &Uri, location: &str) -> io::Result<Uri> {
+fn redirect_uri(current: &Uri, location: &str, provider: TransferCapability) -> io::Result<Uri> {
     if location.starts_with("//") {
-        return checked_uri(&format!("https:{location}"));
+        return checked_uri(&format!("https:{location}"), provider);
     }
     if location.starts_with('/') {
-        let authority = current
-            .authority()
-            .ok_or_else(|| invalid_data("Internet Archive transfer URL requires a host"))?;
-        return checked_uri(&format!("https://{authority}{location}"));
+        let authority = current.authority().ok_or_else(|| {
+            invalid_data(format!(
+                "{} transfer URL requires a host",
+                provider_name(provider)
+            ))
+        })?;
+        return checked_uri(&format!("https://{authority}{location}"), provider);
     }
-    checked_uri(location)
+    checked_uri(location, provider)
 }
 
 fn encode_file_path(path: &str) -> String {
@@ -630,6 +866,10 @@ fn restart_required(reason: impl std::fmt::Display) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::github_releases::{GithubReleaseAsset, GithubReleaseScope};
+
+    const ARCHIVE: TransferCapability = TransferCapability::InternetArchiveFile;
+    const GITHUB: TransferCapability = TransferCapability::GithubReleaseAsset;
 
     #[test]
     #[ignore = "requires the public Internet Archive 240p Test Suite fixture"]
@@ -648,6 +888,7 @@ mod tests {
             &source,
             &cache_directory,
             &stopped,
+            || Ok(()),
             &mut |written, total| {
                 if (1..total).contains(&written) {
                     checkpoint = written;
@@ -666,6 +907,7 @@ mod tests {
             &source,
             &cache_directory,
             &stopped,
+            || Ok(()),
             &mut |written, _total| {
                 resumed_at.get_or_insert(written);
                 Ok(())
@@ -685,9 +927,16 @@ mod tests {
     fn encodes_file_names_and_limits_redirects_to_internet_archive() -> io::Result<()> {
         let path = encode_file_path("folder/a #?%é.zip");
         assert_eq!(path, "folder/a%20%23%3F%25%C3%A9.zip");
-        let origin = checked_uri("https://archive.org/download/item/file")?;
-        assert!(redirect_uri(&origin, "https://dn710206.ca.archive.org/item/file").is_ok());
-        assert!(redirect_uri(&origin, "/new/file").is_ok());
+        let origin = checked_uri("https://archive.org/download/item/file", ARCHIVE)?;
+        assert!(
+            redirect_uri(
+                &origin,
+                "https://dn710206.ca.archive.org/item/file",
+                ARCHIVE
+            )
+            .is_ok()
+        );
+        assert!(redirect_uri(&origin, "/new/file", ARCHIVE).is_ok());
         for target in [
             "http://archive.org/file",
             "https://archive.org.invalid/file",
@@ -695,7 +944,7 @@ mod tests {
             "https://account@archive.org/file",
             "https://archive.org:8443/file",
         ] {
-            assert!(redirect_uri(&origin, target).is_err(), "{target}");
+            assert!(redirect_uri(&origin, target, ARCHIVE).is_err(), "{target}");
         }
         Ok(())
     }
@@ -707,16 +956,16 @@ mod tests {
         headers.insert("content-length", "6".parse().unwrap());
         headers.insert("etag", "\"revision\"".parse().unwrap());
         assert_eq!(
-            validate_response(206, &headers, 10, 4, Some("\"revision\""))
+            validate_response(ARCHIVE, 206, &headers, 10, 4, Some("\"revision\""))
                 .unwrap()
                 .as_deref(),
             Some("\"revision\"")
         );
-        assert!(validate_response(200, &headers, 10, 4, Some("\"revision\"")).is_err());
-        assert!(validate_response(206, &headers, 10, 3, Some("\"revision\"")).is_err());
-        assert!(validate_response(206, &headers, 10, 4, Some("\"older\"")).is_err());
+        assert!(validate_response(ARCHIVE, 200, &headers, 10, 4, Some("\"revision\"")).is_err());
+        assert!(validate_response(ARCHIVE, 206, &headers, 10, 3, Some("\"revision\"")).is_err());
+        assert!(validate_response(ARCHIVE, 206, &headers, 10, 4, Some("\"older\"")).is_err());
         headers.insert("etag", "W/\"revision\"".parse().unwrap());
-        assert!(validate_response(206, &headers, 10, 4, Some("\"revision\"")).is_err());
+        assert!(validate_response(ARCHIVE, 206, &headers, 10, 4, Some("\"revision\"")).is_err());
     }
 
     #[test]
@@ -724,7 +973,8 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("content-length", "10".parse().unwrap());
         headers.insert("etag", "\"current\"".parse().unwrap());
-        let error = validate_response(200, &headers, 10, 0, Some("\"orphaned\"")).unwrap_err();
+        let error =
+            validate_response(ARCHIVE, 200, &headers, 10, 0, Some("\"orphaned\"")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("ETag changed"));
         assert!(error.to_string().contains("use a new workspace"));
@@ -732,18 +982,22 @@ mod tests {
 
     #[test]
     fn a_resume_etag_is_scoped_to_the_exact_final_uri() -> io::Result<()> {
-        let original = checked_uri("https://one.archive.org/items/example/file?download=1")?;
-        let moved = checked_uri("https://two.archive.org/items/example/file?download=1")?;
+        let original = checked_uri(
+            "https://one.archive.org/items/example/file?download=1",
+            ARCHIVE,
+        )?;
+        let moved = checked_uri(
+            "https://two.archive.org/items/example/file?download=1",
+            ARCHIVE,
+        )?;
         let state = ResumeState {
             key: "example".into(),
             etag: "\"revision\"".into(),
-            resource_sha256: checked_resume_resource(&original, None)?,
+            resource_sha256: resume_resource(&original),
         };
-        assert_eq!(
-            checked_resume_resource(&original, Some(&state))?,
-            state.resource_sha256
-        );
-        let error = checked_resume_resource(&moved, Some(&state)).unwrap_err();
+        check_archive_resume_resource(&resume_resource(&original), Some(&state))?;
+        let error =
+            check_archive_resume_resource(&resume_resource(&moved), Some(&state)).unwrap_err();
         assert!(error.to_string().contains("use a new workspace"));
         Ok(())
     }
@@ -764,19 +1018,112 @@ mod tests {
         let state = ResumeState {
             key: identity.key,
             etag: "\"revision\"".into(),
-            resource_sha256: checked_resume_resource(&identity.uri, None)?,
+            resource_sha256: resume_resource(&identity.uri),
         };
         let marker = serde_json::to_vec(&state).map_err(io::Error::other)?;
         fs::write(&paths.state, &marker)?;
 
-        let error = fetch(&source, &directory, &AtomicBool::new(false), &mut |_, _| {
-            Ok(())
-        })
+        let error = fetch(
+            &source,
+            &directory,
+            &AtomicBool::new(false),
+            || Ok(()),
+            &mut |_, _| Ok(()),
+        )
         .unwrap_err();
         assert!(error.to_string().contains("use a new workspace"));
         assert_eq!(fs::read(paths.partial)?, b"bad");
         assert_eq!(fs::read(paths.state)?, marker);
         assert!(!paths.complete.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_github_release_redirect_uses_only_known_cdn_hosts() -> io::Result<()> {
+        let origin: Uri = "https://api.github.com/repos/owner/repo/releases/assets/3"
+            .parse()
+            .unwrap();
+        let original = redirect_uri(
+            &origin,
+            "https://release-assets.githubusercontent.com/fixture?signature=one",
+            GITHUB,
+        )?;
+        let renewed = redirect_uri(&original, "/fixture?signature=two", GITHUB)?;
+        assert_ne!(resume_resource(&original), resume_resource(&renewed));
+        for target in [
+            "http://release-assets.githubusercontent.com/file",
+            "https://release-assets.githubusercontent.com.invalid/file",
+            "//other.githubusercontent.com/file",
+            "https://account@release-assets.githubusercontent.com/file",
+            "https://release-assets.githubusercontent.com:8443/file",
+            "https://github.com/owner/repo/releases/download/v1/file",
+            "/repos/other/release/assets/3",
+        ] {
+            let error = redirect_uri(&origin, target, GITHUB).unwrap_err();
+            assert!(!error.to_string().contains(target));
+        }
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "content-type",
+            "application/vnd.github+json; charset=utf-8"
+                .parse()
+                .unwrap(),
+        );
+        assert!(validate_github_api_body(&headers).is_err());
+        headers.insert("content-type", "application/octet-stream".parse().unwrap());
+        validate_github_api_body(&headers)
+    }
+
+    #[test]
+    fn github_caches_only_transfers_with_verified_provider_digests() -> io::Result<()> {
+        let mut asset = GithubReleaseAsset {
+            scope: GithubReleaseScope::parse("example/repository@v1")?,
+            release_id: 3,
+            asset_id: 4,
+            name: "file.gb".to_owned(),
+            size: 3,
+            sha256: None,
+        };
+        let cache = tempfile::tempdir()?;
+        let directory = DirectoryAnchor::open(cache.path())?;
+        let stopped = AtomicBool::new(false);
+        let source = ProviderLocator::GithubRelease(asset.clone());
+        cache_fixture(&source, &directory, b"bad")?;
+        let error = fetch(
+            &source,
+            &directory,
+            &stopped,
+            || Err(io::Error::other("About to use the network")),
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "About to use the network");
+
+        asset.sha256 = Some(hex::encode(Sha256::digest(b"abc")));
+        let source = ProviderLocator::GithubRelease(asset);
+        cache_fixture(&source, &directory, b"bad")?;
+        let error = fetch(
+            &source,
+            &directory,
+            &stopped,
+            || panic!("A digest-backed cache is verified before the network"),
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Transfer SHA-256 disagrees"));
+
+        cache_fixture(&source, &directory, b"abc")?;
+        let mut verified = fetch(
+            &source,
+            &directory,
+            &stopped,
+            || panic!("A verified digest-backed cache can be used directly"),
+            &mut |_, _| Ok(()),
+        )?;
+        let mut bytes = Vec::new();
+        verified.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, b"abc");
         Ok(())
     }
 

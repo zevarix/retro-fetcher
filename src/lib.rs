@@ -7,6 +7,7 @@ mod directory;
 mod discover_command;
 mod discovery;
 mod download;
+mod github_releases;
 mod internet_archive;
 mod package;
 mod plan;

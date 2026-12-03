@@ -1,35 +1,99 @@
 //! Ranks the evidence in ordered provider listings without reading file contents.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 
 use serde::{Deserialize, Serialize};
 
+use crate::github_releases::{GithubReleaseAsset, GithubReleaseListing};
 use crate::internet_archive::{ItemListing, ListedFile};
 use crate::package::ArchiveFormat;
-use crate::plan::Rom;
+use crate::plan::{ProviderLocator, Rom};
+use crate::sources::SourceReview;
 
 const MAX_AMBIGUITY_EXAMPLES: usize = 5;
 const MAX_RAW_COMPARISONS: usize = 5_000_000;
 
 pub(crate) struct CatalogMatches<'a> {
-    items: Vec<ItemIndex<'a>>,
+    scopes: Vec<ScopeIndex<'a>>,
     remaining_raw_comparisons: usize,
+}
+
+pub(crate) enum ListedScope {
+    InternetArchive(ItemListing),
+    GithubRelease(GithubReleaseListing),
+}
+
+enum ScopeIndex<'a> {
+    InternetArchive(ItemIndex<'a>),
+    GithubRelease(ReleaseIndex<'a>),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ListedCandidate<'a> {
+    InternetArchive {
+        item_id: &'a str,
+        file: &'a ListedFile,
+    },
+    GithubRelease(&'a GithubReleaseAsset),
+}
+
+impl<'a> ListedCandidate<'a> {
+    pub(crate) fn provider_name(self) -> &'static str {
+        match self {
+            Self::InternetArchive { .. } => "Internet Archive",
+            Self::GithubRelease(_) => "GitHub Releases",
+        }
+    }
+
+    pub(crate) fn scope_label(self) -> Cow<'a, str> {
+        match self {
+            Self::InternetArchive { item_id, .. } => Cow::Borrowed(item_id),
+            Self::GithubRelease(asset) => Cow::Owned(asset.scope.to_string()),
+        }
+    }
+
+    pub(crate) fn file_path(self) -> &'a str {
+        match self {
+            Self::InternetArchive { file, .. } => &file.path,
+            Self::GithubRelease(asset) => &asset.name,
+        }
+    }
+
+    pub(crate) fn digest(self) -> Option<&'a str> {
+        match self {
+            Self::InternetArchive { file, .. } => file.md5.as_deref(),
+            Self::GithubRelease(asset) => asset.sha256.as_deref(),
+        }
+    }
+
+    pub(crate) fn locator(self) -> ProviderLocator {
+        match self {
+            Self::InternetArchive { item_id, file } => ProviderLocator::InternetArchive {
+                item_id: item_id.to_owned(),
+                file_path: file.path.clone(),
+                file_size: file.size,
+                file_md5: file.md5.clone(),
+            },
+            Self::GithubRelease(asset) => ProviderLocator::GithubRelease(asset.clone()),
+        }
+    }
 }
 
 pub(crate) enum Match<'a> {
     Candidate {
-        item_id: &'a str,
-        file: &'a ListedFile,
+        file: ListedCandidate<'a>,
         evidence: Evidence,
     },
     Ambiguous {
-        item_id: &'a str,
+        first: ListedCandidate<'a>,
         evidence: Evidence,
         total: usize,
-        examples: Vec<&'a ListedFile>,
+        examples: Vec<ListedCandidate<'a>>,
     },
+    Review(&'static str),
     Unresolved,
 }
 
@@ -42,6 +106,7 @@ pub(crate) enum Evidence {
     NameAndSize,
     Md5,
     Sha1,
+    Sha256,
 }
 
 impl Evidence {
@@ -53,22 +118,59 @@ impl Evidence {
             Self::NameAndSize => "filename and listing size match",
             Self::Md5 => "listing MD5 matches",
             Self::Sha1 => "listing SHA-1 matches",
+            Self::Sha256 => "listing SHA-256 matches",
         }
     }
 }
 
 impl<'a> CatalogMatches<'a> {
-    pub(crate) fn new(listings: &'a [ItemListing]) -> Self {
+    pub(crate) fn archive(listing: &'a ItemListing) -> Self {
         Self {
-            items: listings.iter().map(ItemIndex::new).collect(),
+            scopes: vec![ScopeIndex::InternetArchive(ItemIndex::new(listing))],
+            remaining_raw_comparisons: MAX_RAW_COMPARISONS,
+        }
+    }
+
+    pub(crate) fn new(listings: &'a [ListedScope]) -> Self {
+        Self {
+            scopes: listings
+                .iter()
+                .map(|listing| match listing {
+                    ListedScope::InternetArchive(item) => {
+                        ScopeIndex::InternetArchive(ItemIndex::new(item))
+                    }
+                    ListedScope::GithubRelease(release) => {
+                        ScopeIndex::GithubRelease(ReleaseIndex::new(release))
+                    }
+                })
+                .collect(),
             remaining_raw_comparisons: MAX_RAW_COMPARISONS,
         }
     }
 
     pub(crate) fn find(&mut self, set_name: &str, rom: &Rom) -> io::Result<Match<'a>> {
+        let mut review = None;
+        for found in self.find_each(set_name, rom) {
+            match found? {
+                Match::Unresolved => {}
+                Match::Review(reason) => {
+                    review.get_or_insert(reason);
+                }
+                matched => return Ok(matched),
+            }
+        }
+        Ok(review.map_or(Match::Unresolved, Match::Review))
+    }
+
+    pub(crate) fn find_each<'query>(
+        &'query mut self,
+        set_name: &str,
+        rom: &'query Rom,
+    ) -> impl Iterator<Item = io::Result<Match<'a>>> + 'query {
         let name = basename(&rom.name).to_ascii_lowercase();
         let sha1 = rom.hashes.sha1.as_deref().map(str::to_ascii_lowercase);
         let md5 = rom.hashes.md5.as_deref().map(str::to_ascii_lowercase);
+        let sha256 = rom.hashes.sha256.as_deref().map(str::to_ascii_lowercase);
         let stem = name
             .rsplit_once('.')
             .filter(|(stem, _)| !stem.is_empty())
@@ -77,27 +179,49 @@ impl<'a> CatalogMatches<'a> {
         let set_packages = package_names(&set_name.to_ascii_lowercase(), standalone_format);
         let rom_packages = package_names(stem, standalone_format);
 
-        for item in &self.items {
-            let raw = item.find_raw(
-                rom,
-                &name,
-                sha1.as_deref(),
-                md5.as_deref(),
-                &mut self.remaining_raw_comparisons,
-            )?;
-            if let Some(found) = raw {
-                return Ok(found);
+        let remaining = &mut self.remaining_raw_comparisons;
+        self.scopes.iter().map(move |scope| match scope {
+            ScopeIndex::InternetArchive(item) => {
+                let raw = item.find_raw(rom, &name, sha1.as_deref(), md5.as_deref(), remaining)?;
+                Ok(raw
+                    .or_else(|| item.find_package(&set_packages, &rom_packages))
+                    .unwrap_or(Match::Unresolved))
             }
-            if let Some(found) = item.find_package(&set_packages, &rom_packages) {
-                return Ok(found);
+            ScopeIndex::GithubRelease(release) => {
+                release.find_raw(rom, &name, sha256.as_deref(), remaining)
             }
-        }
-        Ok(Match::Unresolved)
+        })
+    }
+
+    pub(crate) fn check_selection(
+        &self,
+        source: &ProviderLocator,
+        rom: &Rom,
+    ) -> Option<Result<(), SourceReview>> {
+        self.scopes.iter().find_map(|scope| match (scope, source) {
+            (
+                ScopeIndex::InternetArchive(item),
+                ProviderLocator::InternetArchive {
+                    item_id, file_path, ..
+                },
+            ) if item.item_id == item_id => Some(match item.paths.get(file_path.as_str()) {
+                Some(file) if source.matches_listing(file.size, file.md5.as_deref()) => Ok(()),
+                Some(_) => Err(SourceReview::Changed),
+                None => Err(SourceReview::Unavailable),
+            }),
+            (ScopeIndex::GithubRelease(release), ProviderLocator::GithubRelease(asset))
+                if release.listing.scope == asset.scope =>
+            {
+                Some(release.check_selection(asset, rom))
+            }
+            _ => None,
+        })
     }
 }
 
 struct ItemIndex<'a> {
     item_id: &'a str,
+    paths: HashMap<&'a str, &'a ListedFile>,
     names: HashMap<String, Vec<&'a ListedFile>>,
     sha1: HashMap<&'a str, Vec<&'a ListedFile>>,
     md5: HashMap<&'a str, Vec<&'a ListedFile>>,
@@ -107,11 +231,13 @@ impl<'a> ItemIndex<'a> {
     fn new(listing: &'a ItemListing) -> Self {
         let mut index = Self {
             item_id: &listing.item_id,
+            paths: HashMap::new(),
             names: HashMap::new(),
             sha1: HashMap::new(),
             md5: HashMap::new(),
         };
         for file in &listing.files {
+            index.paths.insert(file.path.as_str(), file);
             let name = basename(&file.path).to_ascii_lowercase();
             index.names.entry(name).or_default().push(file);
             if let Some(digest) = &file.sha1 {
@@ -122,6 +248,13 @@ impl<'a> ItemIndex<'a> {
             }
         }
         index
+    }
+
+    fn candidate(&self, file: &'a ListedFile) -> ListedCandidate<'a> {
+        ListedCandidate::InternetArchive {
+            item_id: self.item_id,
+            file,
+        }
     }
 
     fn find_raw(
@@ -145,8 +278,8 @@ impl<'a> ItemIndex<'a> {
                 .copied()
                 .filter(|file| ArchiveFormat::for_member(&file.path, name).is_none())
                 .filter(|file| compatible_raw_file(rom, file))
-                .map(|file| (file, evidence));
-            if let Some(found) = best_match(self.item_id, candidates) {
+                .map(|file| (self.candidate(file), evidence));
+            if let Some(found) = best_match(candidates) {
                 return Ok(Some(found));
             }
         }
@@ -165,9 +298,9 @@ impl<'a> ItemIndex<'a> {
                 } else {
                     Evidence::Name
                 };
-                (file, evidence)
+                (self.candidate(file), evidence)
             });
-        Ok(best_match(self.item_id, candidates))
+        Ok(best_match(candidates))
     }
 
     fn find_package(
@@ -186,21 +319,17 @@ impl<'a> ItemIndex<'a> {
                     .map_or(&[][..], Vec::as_slice)
             });
             let total = files.iter().map(|files| files.len()).sum::<usize>();
-            let mut candidates = files.into_iter().flatten().copied();
+            let mut candidates = files.into_iter().flatten().map(|file| self.candidate(file));
             if let Some(file) = candidates.next() {
                 return if total == 1 {
-                    Some(Match::Candidate {
-                        item_id: self.item_id,
-                        file,
-                        evidence,
-                    })
+                    Some(Match::Candidate { file, evidence })
                 } else {
                     let examples = std::iter::once(file)
                         .chain(candidates)
                         .take(MAX_AMBIGUITY_EXAMPLES)
                         .collect();
                     Some(Match::Ambiguous {
-                        item_id: self.item_id,
+                        first: file,
                         evidence,
                         total,
                         examples,
@@ -209,6 +338,88 @@ impl<'a> ItemIndex<'a> {
             }
         }
         None
+    }
+}
+
+struct ReleaseIndex<'a> {
+    listing: &'a GithubReleaseListing,
+    ids: HashMap<u64, &'a GithubReleaseAsset>,
+    exact_names: HashSet<&'a str>,
+    names: HashMap<String, Vec<&'a GithubReleaseAsset>>,
+    sha256: HashMap<&'a str, Vec<&'a GithubReleaseAsset>>,
+}
+
+impl<'a> ReleaseIndex<'a> {
+    fn new(listing: &'a GithubReleaseListing) -> Self {
+        let mut index = Self {
+            listing,
+            ids: HashMap::new(),
+            exact_names: HashSet::new(),
+            names: HashMap::new(),
+            sha256: HashMap::new(),
+        };
+        for asset in &listing.assets {
+            index.ids.insert(asset.asset_id, asset);
+            index.exact_names.insert(asset.name.as_str());
+            index
+                .names
+                .entry(asset.name.to_ascii_lowercase())
+                .or_default()
+                .push(asset);
+            if let Some(digest) = &asset.sha256 {
+                index.sha256.entry(digest).or_default().push(asset);
+            }
+        }
+        index
+    }
+
+    fn find_raw(
+        &self,
+        rom: &Rom,
+        name: &str,
+        sha256: Option<&str>,
+        remaining: &mut usize,
+    ) -> io::Result<Match<'a>> {
+        let mut review = None;
+        for (files, evidence) in [
+            (
+                sha256.and_then(|digest| self.sha256.get(digest)),
+                Evidence::Sha256,
+            ),
+            (self.names.get(name), Evidence::NameAndSize),
+        ] {
+            let Some(files) = files else { continue };
+            charge_raw_comparisons(remaining, files.len())?;
+            let candidates = files.iter().copied().filter_map(|asset| {
+                if let Some(reason) = rom.github_release_review_reason(asset) {
+                    review.get_or_insert(reason);
+                    None
+                } else {
+                    Some((ListedCandidate::GithubRelease(asset), evidence))
+                }
+            });
+            if let Some(found) = best_match(candidates) {
+                return Ok(found);
+            }
+        }
+        Ok(review.map_or(Match::Unresolved, Match::Review))
+    }
+
+    fn check_selection(&self, saved: &GithubReleaseAsset, rom: &Rom) -> Result<(), SourceReview> {
+        if self.listing.release_id != saved.release_id {
+            return Err(SourceReview::Changed);
+        }
+        match self.ids.get(&saved.asset_id) {
+            Some(current)
+                if saved.matches_current(current)
+                    && !matches!((&rom.hashes.sha256, &current.sha256), (Some(expected), Some(listed)) if !expected.eq_ignore_ascii_case(listed)) =>
+            {
+                Ok(())
+            }
+            Some(_) => Err(SourceReview::Changed),
+            None if self.exact_names.contains(saved.name.as_str()) => Err(SourceReview::Changed),
+            None => Err(SourceReview::Unavailable),
+        }
     }
 }
 
@@ -251,8 +462,7 @@ fn compatible_raw_file(rom: &Rom, file: &ListedFile) -> bool {
 }
 
 fn best_match<'a>(
-    item_id: &'a str,
-    mut candidates: impl Iterator<Item = (&'a ListedFile, Evidence)>,
+    mut candidates: impl Iterator<Item = (ListedCandidate<'a>, Evidence)>,
 ) -> Option<Match<'a>> {
     let (mut best_file, mut best_evidence) = candidates.next()?;
     let mut total = 1;
@@ -279,13 +489,12 @@ fn best_match<'a>(
     }
     if total == 1 {
         Some(Match::Candidate {
-            item_id,
             file: best_file,
             evidence: best_evidence,
         })
     } else {
         Some(Match::Ambiguous {
-            item_id,
+            first: best_file,
             evidence: best_evidence,
             total,
             examples,
@@ -296,6 +505,7 @@ fn best_match<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::github_releases::GithubReleaseScope;
     use crate::plan::Hashes;
 
     const SHA1: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -330,6 +540,61 @@ mod tests {
     }
 
     #[test]
+    fn indexed_release_check_distinguishes_changed_and_missing_saved_assets() -> io::Result<()> {
+        let scope = GithubReleaseScope::parse("owner/game@v1")?;
+        let saved = GithubReleaseAsset {
+            scope: scope.clone(),
+            release_id: 10,
+            asset_id: 20,
+            name: "game.rom".into(),
+            size: 8,
+            sha256: None,
+        };
+        let source = ProviderLocator::GithubRelease(saved.clone());
+        let mut rom = rom();
+        rom.hashes.sha256 = Some("a".repeat(64));
+        let matching = GithubReleaseAsset {
+            sha256: rom.hashes.sha256.clone(),
+            ..saved.clone()
+        };
+        let conflicting = GithubReleaseAsset {
+            sha256: Some("b".repeat(64)),
+            ..saved.clone()
+        };
+        let replacement = GithubReleaseAsset {
+            asset_id: 21,
+            ..saved.clone()
+        };
+        for (name, asset, expected) in [
+            ("saved listing", Some(saved), Ok(())),
+            ("matching new digest", Some(matching), Ok(())),
+            (
+                "conflicting new digest",
+                Some(conflicting),
+                Err(SourceReview::Changed),
+            ),
+            (
+                "replacement with same name",
+                Some(replacement),
+                Err(SourceReview::Changed),
+            ),
+            ("removed asset", None, Err(SourceReview::Unavailable)),
+        ] {
+            let listings = [ListedScope::GithubRelease(GithubReleaseListing {
+                scope: scope.clone(),
+                release_id: 10,
+                assets: asset.into_iter().collect(),
+            })];
+            assert_eq!(
+                CatalogMatches::new(&listings).check_selection(&source, &rom),
+                Some(expected),
+                "{name}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn listing_sha1_can_resolve_a_renamed_file_before_a_name_match() -> io::Result<()> {
         let mut renamed = file("folder/New name.rom", Some(8));
         renamed.sha1 = Some(SHA1.into());
@@ -337,12 +602,13 @@ mod tests {
             item_id: "one".into(),
             files: vec![file("game.rom", Some(8)), renamed],
         }];
+        let listings = listings.map(ListedScope::InternetArchive);
         let mut matches = CatalogMatches::new(&listings);
 
         assert!(matches!(
             matches.find("Set", &rom())?,
-            Match::Candidate { item_id: "one", file, evidence: Evidence::Sha1 }
-                if file.path == "folder/New name.rom"
+            Match::Candidate { file, evidence: Evidence::Sha1 }
+                if file.scope_label() == "one" && file.file_path() == "folder/New name.rom"
         ));
         Ok(())
     }
@@ -361,15 +627,15 @@ mod tests {
                 files: vec![later],
             },
         ];
+        let listings = listings.map(ListedScope::InternetArchive);
         let mut matches = CatalogMatches::new(&listings);
 
         assert!(matches!(
             matches.find("Set", &rom())?,
             Match::Candidate {
-                item_id: "first",
+                file,
                 evidence: Evidence::Name,
-                ..
-            }
+            } if file.scope_label() == "first"
         ));
         Ok(())
     }
@@ -387,12 +653,13 @@ mod tests {
                 file("Set.zip", Some(1000)),
             ],
         }];
+        let listings = listings.map(ListedScope::InternetArchive);
         let mut matches = CatalogMatches::new(&listings);
 
         assert!(matches!(
             matches.find("Set", &rom())?,
             Match::Candidate { file, evidence: Evidence::SetPackage, .. }
-                if file.path == "Set.zip"
+                if file.file_path() == "Set.zip"
         ));
         assert!(matches!(
             matches.find("Other Set", &rom())?,
@@ -412,6 +679,7 @@ mod tests {
             item_id: "one".into(),
             files: vec![package, wrong_name],
         }];
+        let listings = listings.map(ListedScope::InternetArchive);
         let mut matches = CatalogMatches::new(&listings);
 
         for (set, expected) in [
@@ -421,7 +689,7 @@ mod tests {
             assert!(matches!(
                 matches.find(set, &rom())?,
                 Match::Candidate { file, evidence, .. }
-                    if file.path == "nested/GAME.7Z" && evidence == expected
+                    if file.file_path() == "nested/GAME.7Z" && evidence == expected
             ));
         }
         Ok(())
@@ -433,12 +701,13 @@ mod tests {
             item_id: "one".into(),
             files: vec![file("Set.zip", Some(1000)), file("Set.7z", Some(900))],
         }];
+        let listings = listings.map(ListedScope::InternetArchive);
         let mut matches = CatalogMatches::new(&listings);
 
         assert!(matches!(
             matches.find("Set", &rom())?,
             Match::Ambiguous { evidence: Evidence::SetPackage, total: 2, examples, .. }
-                if examples.iter().map(|file| file.path.as_str()).eq(["Set.zip", "Set.7z"])
+                if examples.iter().copied().map(ListedCandidate::file_path).eq(["Set.zip", "Set.7z"])
         ));
         Ok(())
     }
@@ -451,21 +720,22 @@ mod tests {
                 .map(|folder| file(&format!("folder{folder}/game.rom"), Some(8)))
                 .collect(),
         }];
+        let listings = listings.map(ListedScope::InternetArchive);
         let mut matches = CatalogMatches::new(&listings);
         matches.remaining_raw_comparisons = 7;
 
         match matches.find("Set", &rom())? {
             Match::Ambiguous {
-                item_id,
+                first,
                 evidence,
                 total,
                 examples,
             } => {
-                assert_eq!(item_id, "one");
+                assert_eq!(first.scope_label(), "one");
                 assert_eq!(evidence, Evidence::NameAndSize);
                 assert_eq!(total, 7);
                 assert_eq!(examples.len(), MAX_AMBIGUITY_EXAMPLES);
-                assert_eq!(examples[0].path, "folder0/game.rom");
+                assert_eq!(examples[0].file_path(), "folder0/game.rom");
             }
             _ => panic!("expected ambiguous listing"),
         }
@@ -498,17 +768,18 @@ mod tests {
                     file(&format!("Set.{member_ext}"), Some(1000)),
                 ],
             }];
+            let listings = listings.map(ListedScope::InternetArchive);
             let mut matches = CatalogMatches::new(&listings);
 
             assert!(matches!(
                 matches.find("Set", &member)?,
                 Match::Candidate { file, evidence: Evidence::SetPackage, .. }
-                    if file.path == set_package
+                    if file.file_path() == set_package
             ));
             assert!(matches!(
                 matches.find("Unlisted set", &member)?,
                 Match::Candidate { file, evidence: Evidence::RomPackage, .. }
-                    if file.path == rom_package
+                    if file.file_path() == rom_package
             ));
         }
         Ok(())
@@ -525,6 +796,7 @@ mod tests {
                 item_id: "one".into(),
                 files: vec![renamed, file(&expected_path, Some(8))],
             }];
+            let listings = listings.map(ListedScope::InternetArchive);
             let mut matches = CatalogMatches::new(&listings);
             let mut expected = rom();
             expected.name = expected_path.clone();
@@ -532,13 +804,13 @@ mod tests {
             assert!(matches!(
                 matches.find("Set", &expected)?,
                 Match::Candidate { file, evidence: Evidence::Sha1, .. }
-                    if file.path == renamed_path
+                    if file.file_path() == renamed_path
             ));
             expected.hashes = Hashes::default();
             assert!(matches!(
                 matches.find("Set", &expected)?,
                 Match::Candidate { file, evidence: Evidence::NameAndSize, .. }
-                    if file.path == expected_path
+                    if file.file_path() == expected_path
             ));
             assert!(matches!(matches.find("Set", &rom())?, Match::Unresolved));
         }

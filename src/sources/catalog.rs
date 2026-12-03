@@ -62,11 +62,13 @@ pub enum SourceId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiscoveryCapability {
     InternetArchiveItems,
+    GithubReleases,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransferCapability {
     InternetArchiveFile,
+    GithubReleaseAsset,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,7 +138,7 @@ impl SourceId {
 }
 
 use SourceAvailability::{
-    Deferred, Eligible, ItemSuggestions, Reference, Retired, TransferOnly, Unavailable, Unsupported,
+    Deferred, ItemSuggestions, Reference, Retired, TransferOnly, Unavailable, Unsupported,
 };
 
 pub const SOURCE_CATALOG: &[SourceDefinition] = &[
@@ -167,15 +169,15 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
             "Suggest items in Plan uses DAT catalog and system terms. Review the selected public item before searching.",
         ),
     ),
-    catalog_entry(
-        SourceId::GithubReleases,
-        ProviderId::Github,
-        "GitHub Releases",
-        "Public project assets, including homebrew and hardware test suites",
-        Eligible(
-            "An authorized public release asset passed transfer and verification. The in-app adapter is pending.",
-        ),
-    ),
+    SourceDefinition {
+        id: SourceId::GithubReleases,
+        provider: ProviderId::Github,
+        name: "GitHub Releases",
+        coverage: "Standalone files in the public releases you select",
+        availability: SourceAvailability::Available,
+        discovery: Some(DiscoveryCapability::GithubReleases),
+        transfer: Some(TransferCapability::GithubReleaseAsset),
+    },
     catalog_entry(
         SourceId::PlanetEmu,
         ProviderId::PlanetEmu,

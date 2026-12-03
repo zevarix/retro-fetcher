@@ -358,7 +358,7 @@ fn listing_coverage(listing: &ItemListing, rows: &[(&str, &Rom)]) -> io::Result<
     if rows.is_empty() {
         return Ok(coverage);
     }
-    let mut matches = CatalogMatches::new(std::slice::from_ref(listing));
+    let mut matches = CatalogMatches::archive(listing);
     for (set, rom) in rows {
         match matches.find(set, rom)? {
             Match::Candidate {
@@ -369,7 +369,7 @@ fn listing_coverage(listing: &ItemListing, rows: &[(&str, &Rom)]) -> io::Result<
             }
             Match::Candidate { .. } => coverage.name_matches += 1,
             Match::Ambiguous { .. } => coverage.ambiguous += 1,
-            Match::Unresolved => coverage.unresolved += 1,
+            Match::Review(_) | Match::Unresolved => coverage.unresolved += 1,
         }
     }
     Ok(coverage)

@@ -5,9 +5,12 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use crate::application::ReviewRow;
-use crate::discover_command::{MAX_CANDIDATE_BYTES, charge_candidate_bytes};
-use crate::discovery::{CatalogMatches, Evidence, Match};
-use crate::internet_archive::ListedFile;
+use crate::discover_command::{
+    DiscoveryProviders, MAX_CANDIDATE_BYTES, charge_candidate_bytes, load_listings,
+};
+use crate::discovery::{CatalogMatches, Evidence, ListedCandidate, Match};
+use crate::github_releases::{GithubReleaseListing, GithubReleaseScope};
+use crate::internet_archive::ItemListing;
 use crate::plan::{Catalog, Plan, PlanKind, ProviderLocator, Rom};
 use crate::sources::SourcePreferences;
 
@@ -37,9 +40,8 @@ pub(crate) fn estimate(plan: &Plan) -> BatchEstimate {
                 None => result.unknown_outputs += 1,
             }
             if transfers.insert(source) {
-                let ProviderLocator::InternetArchive { file_size, .. } = source;
-                match file_size {
-                    Some(bytes) => result.transfer_bytes += u128::from(*bytes),
+                match source.file_size() {
+                    Some(bytes) => result.transfer_bytes += u128::from(bytes),
                     None => result.unknown_transfers += 1,
                 }
             }
@@ -57,33 +59,35 @@ pub struct RowComparison {
 }
 
 pub struct CandidateChoice {
+    pub provider: &'static str,
     pub item_id: String,
     pub file_path: String,
     pub size: Option<u64>,
     pub evidence: &'static str,
-    pub(crate) file_md5: Option<String>,
     pub(crate) method: Evidence,
+    source: ProviderLocator,
 }
 
 impl CandidateChoice {
-    fn new(item_id: &str, file: &ListedFile, method: Evidence) -> Self {
+    fn new(file: ListedCandidate<'_>, method: Evidence) -> Self {
+        let source = file.locator();
         Self {
-            item_id: item_id.into(),
-            file_path: file.path.clone(),
-            size: file.size,
+            provider: source.provider_name(),
+            item_id: source.scope_label().into_owned(),
+            file_path: source.file_path().to_owned(),
+            size: source.file_size(),
             evidence: method.label(),
-            file_md5: file.md5.clone(),
             method,
+            source,
         }
     }
 
     pub(crate) fn locator(&self) -> ProviderLocator {
-        ProviderLocator::InternetArchive {
-            item_id: self.item_id.clone(),
-            file_path: self.file_path.clone(),
-            file_size: self.size,
-            file_md5: self.file_md5.clone(),
-        }
+        self.source.clone()
+    }
+
+    pub fn listing_sha256(&self) -> Option<&str> {
+        self.source.listing_sha256()
     }
 }
 
@@ -93,55 +97,50 @@ pub(crate) fn compare(
     rom: &Rom,
     preferences: &SourcePreferences,
     output: &mut impl Write,
-    list_item: impl FnMut(&str) -> io::Result<crate::internet_archive::ItemListing>,
+    providers: DiscoveryProviders<
+        impl FnMut(&str) -> io::Result<ItemListing>,
+        impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
+    >,
 ) -> io::Result<RowComparison> {
-    let loaded = crate::discover_command::load_listings(preferences, list_item, output)?;
-    for (id, error) in &loaded.unavailable {
-        writeln!(
-            output,
-            "Item {id:?} unavailable. {}",
-            crate::safe_diagnostic(&error.to_string())
-        )?;
-    }
+    let loaded = load_listings(preferences, providers, output)?;
+    loaded.write_unavailable(output)?;
     if loaded.listings.is_empty() {
         return Err(io::Error::other(
-            "Choose a reachable public item to compare candidates",
+            "Choose a reachable public source scope to compare candidates",
         ));
     }
 
     let mut candidates = Vec::new();
     let mut bytes_left = MAX_CANDIDATE_BYTES;
-    for listing in &loaded.listings {
-        // Compare the best evidence separately in each item so an earlier scope
-        // cannot hide another scope's candidates.
-        let mut matches = CatalogMatches::new(std::slice::from_ref(listing));
-        match matches.find(set, rom)? {
-            Match::Candidate {
-                item_id,
-                file,
-                evidence,
-            } => {
-                charge_candidate_bytes(&mut bytes_left, item_id, file)?;
-                candidates.push(CandidateChoice::new(item_id, file, evidence));
+    let mut matches = CatalogMatches::new(&loaded.listings);
+    // Compare each scope separately so priority does not hide other candidates.
+    for found in matches.find_each(set, rom) {
+        match found? {
+            Match::Candidate { file, evidence } => {
+                charge_candidate_bytes(&mut bytes_left, &file.scope_label(), file)?;
+                candidates.push(CandidateChoice::new(file, evidence));
             }
             Match::Ambiguous {
-                item_id,
+                first,
                 evidence,
                 examples,
                 total,
             } => {
+                let scope = first.scope_label();
                 if total > examples.len() {
                     writeln!(
                         output,
-                        "Showing {} of {total} equally ranked files in item {item_id:?}",
-                        examples.len()
+                        "Showing {} of {total} equally ranked files in {} scope {scope:?}",
+                        examples.len(),
+                        first.provider_name(),
                     )?;
                 }
                 for file in examples {
-                    charge_candidate_bytes(&mut bytes_left, item_id, file)?;
-                    candidates.push(CandidateChoice::new(item_id, file, evidence));
+                    charge_candidate_bytes(&mut bytes_left, &scope, file)?;
+                    candidates.push(CandidateChoice::new(file, evidence));
                 }
             }
+            Match::Review(reason) => writeln!(output, "Needs review — {reason}")?,
             Match::Unresolved => {}
         }
     }
@@ -208,6 +207,13 @@ fn csv_review_row(
         .transfer_size
         .map(|bytes| bytes.to_string())
         .unwrap_or_default();
+    let provider = row
+        .provider
+        .or_else(|| row.ambiguity.map(|details| details.provider));
+    let scope = row
+        .item_id
+        .as_deref()
+        .or_else(|| row.ambiguity.map(|details| details.item_id.as_str()));
     csv_fields(
         output,
         &[
@@ -216,13 +222,14 @@ fn csv_review_row(
             row.rom,
             &expected,
             status,
-            row.provider.unwrap_or_default(),
-            row.item_id.unwrap_or_default(),
+            provider.unwrap_or_default(),
+            scope.unwrap_or_default(),
             row.file_path.unwrap_or_default(),
             &transfer,
             row.evidence.unwrap_or_default(),
             detail,
             row.transfer_md5.unwrap_or_default(),
+            row.source_listing_sha256.unwrap_or_default(),
         ],
     )
 }
@@ -243,6 +250,7 @@ pub(crate) fn csv_header(output: &mut impl Write) -> io::Result<()> {
             "evidence",
             "detail",
             "listing_md5",
+            "listing_sha256",
         ],
     )
 }
@@ -256,21 +264,12 @@ pub(crate) fn csv_rom(
     detail: Option<&str>,
     kind: PlanKind,
 ) -> io::Result<()> {
-    let (provider, item, file, transfer, md5) = match &rom.source {
-        Some(ProviderLocator::InternetArchive {
-            item_id,
-            file_path,
-            file_size,
-            file_md5,
-        }) => (
-            "Internet Archive",
-            item_id.as_str(),
-            file_path.as_str(),
-            file_size.map(|bytes| bytes.to_string()).unwrap_or_default(),
-            file_md5.as_deref().unwrap_or_default(),
-        ),
-        None => ("", "", "", String::new(), ""),
-    };
+    let source = rom.source.as_ref();
+    let scope = source.map(ProviderLocator::scope_label).unwrap_or_default();
+    let transfer = source
+        .and_then(ProviderLocator::file_size)
+        .map(|bytes| bytes.to_string())
+        .unwrap_or_default();
     let expected = rom.size.map(|bytes| bytes.to_string()).unwrap_or_default();
     let evidence = if kind == PlanKind::ArchiveFiles && kind.review_reason(rom).is_none() {
         "Internet Archive listing size and MD5"
@@ -285,13 +284,20 @@ pub(crate) fn csv_rom(
             &rom.name,
             &expected,
             status,
-            provider,
-            item,
-            file,
+            source
+                .map(ProviderLocator::provider_name)
+                .unwrap_or_default(),
+            &scope,
+            source.map(ProviderLocator::file_path).unwrap_or_default(),
             &transfer,
             evidence,
             detail.unwrap_or_default(),
-            md5,
+            source
+                .and_then(ProviderLocator::listing_md5)
+                .unwrap_or_default(),
+            source
+                .and_then(ProviderLocator::listing_sha256)
+                .unwrap_or_default(),
         ],
     )
 }

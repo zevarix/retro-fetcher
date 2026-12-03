@@ -1,11 +1,12 @@
 //! Review the current public listing for exact saved locators, on request.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
-use crate::discover_command::MAX_LISTED_FILES;
+use crate::discover_command::{DiscoveryProviders, MAX_LISTED_FILES};
+use crate::github_releases::{GithubReleaseAsset, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
-use crate::plan::{Plan, ProviderLocator};
+use crate::plan::{Plan, ProviderLocator, Rom};
 use crate::safe_diagnostic;
 use crate::sources::{SourceId, SourcePreferences, SourceReview};
 
@@ -28,8 +29,28 @@ pub(super) struct CheckedSources {
     pending: bool,
 }
 
-enum ItemCheck {
-    Listed(HashMap<String, ExactFile>),
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum CheckedScope<'a> {
+    InternetArchive(&'a str),
+    Github(&'a GithubReleaseScope),
+}
+
+impl<'a> From<&'a ProviderLocator> for CheckedScope<'a> {
+    fn from(source: &'a ProviderLocator) -> Self {
+        match source {
+            ProviderLocator::InternetArchive { item_id, .. } => Self::InternetArchive(item_id),
+            ProviderLocator::GithubRelease(asset) => Self::Github(&asset.scope),
+        }
+    }
+}
+
+enum ScopeCheck {
+    InternetArchive(HashMap<String, ExactFile>),
+    Github {
+        release_id: u64,
+        assets: HashMap<u64, GithubReleaseAsset>,
+        names: HashSet<String>,
+    },
     NeedsReview(SourceReview),
 }
 
@@ -38,16 +59,41 @@ struct ExactFile {
     md5: Option<String>,
 }
 
-impl ItemCheck {
-    fn review(&self, source: &ProviderLocator) -> Result<(), SourceReview> {
-        let ProviderLocator::InternetArchive { file_path, .. } = source;
-        match self {
-            Self::NeedsReview(issue) => Err(*issue),
-            Self::Listed(files) => match files.get(file_path) {
-                Some(file) if source.matches_listing(file.size, file.md5.as_deref()) => Ok(()),
-                Some(_) => Err(SourceReview::Changed),
-                None => Err(SourceReview::Unavailable),
-            },
+impl ScopeCheck {
+    fn review(&self, rom: &Rom, source: &ProviderLocator) -> Result<(), SourceReview> {
+        match (self, source) {
+            (Self::NeedsReview(issue), _) => Err(*issue),
+            (Self::InternetArchive(files), ProviderLocator::InternetArchive { file_path, .. }) => {
+                match files.get(file_path) {
+                    Some(file) if source.matches_listing(file.size, file.md5.as_deref()) => Ok(()),
+                    Some(_) => Err(SourceReview::Changed),
+                    None => Err(SourceReview::Unavailable),
+                }
+            }
+            (
+                Self::Github {
+                    release_id,
+                    assets,
+                    names,
+                },
+                ProviderLocator::GithubRelease(saved),
+            ) => {
+                if *release_id != saved.release_id {
+                    return Err(SourceReview::Changed);
+                }
+                match assets.get(&saved.asset_id) {
+                    Some(current)
+                        if saved.matches_current(current)
+                            && rom.github_release_review_reason(current).is_none() =>
+                    {
+                        Ok(())
+                    }
+                    Some(_) => Err(SourceReview::Changed),
+                    None if names.contains(&saved.name) => Err(SourceReview::Changed),
+                    None => Err(SourceReview::Unavailable),
+                }
+            }
+            _ => Err(SourceReview::CouldNotCheck),
         }
     }
 }
@@ -85,18 +131,50 @@ impl CheckedSources {
         output: &mut impl Write,
     ) -> io::Result<Self> {
         let archive = InternetArchive::new();
-        self.check_with(plan, saved_sources, preferences, output, |id| {
-            archive.list_item(id)
-        })
+        let github = GithubReleases::new();
+        self.check_with_providers(
+            plan,
+            saved_sources,
+            preferences,
+            output,
+            DiscoveryProviders {
+                list_item: |id: &str| archive.list_item(id),
+                list_release: |scope: &GithubReleaseScope| github.list_release(scope),
+            },
+        )
     }
 
+    #[cfg(test)]
     pub(super) fn check_with(
         &self,
         plan: &Plan,
         saved_sources: &[bool],
         preferences: &SourcePreferences,
         output: &mut impl Write,
-        mut list: impl FnMut(&str) -> io::Result<ItemListing>,
+        list_item: impl FnMut(&str) -> io::Result<ItemListing>,
+    ) -> io::Result<Self> {
+        self.check_with_providers(
+            plan,
+            saved_sources,
+            preferences,
+            output,
+            DiscoveryProviders {
+                list_item,
+                list_release: |_: &GithubReleaseScope| Err(io::ErrorKind::NotFound.into()),
+            },
+        )
+    }
+
+    fn check_with_providers(
+        &self,
+        plan: &Plan,
+        saved_sources: &[bool],
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+        mut providers: DiscoveryProviders<
+            impl FnMut(&str) -> io::Result<ItemListing>,
+            impl FnMut(&GithubReleaseScope) -> io::Result<crate::github_releases::GithubReleaseListing>,
+        >,
     ) -> io::Result<Self> {
         let mut checked = Self {
             rows: if self.pending {
@@ -109,14 +187,15 @@ impl CheckedSources {
         checked.rows.resize(saved_sources.len(), None);
         let mut batch = HashMap::new();
         let mut files_left = MAX_LISTED_FILES;
-        for (index, source) in saved_locators(plan, saved_sources) {
+        let mut github_rate_limited = false;
+        for (index, _, source) in saved_locators(plan, saved_sources) {
             if checked.review(index).is_some()
                 || local_review(source.source_id(), preferences).is_some()
             {
                 continue;
             }
-            let ProviderLocator::InternetArchive { item_id, .. } = source;
-            if batch.contains_key(item_id.as_str()) {
+            let scope = CheckedScope::from(source);
+            if batch.contains_key(&scope) {
                 continue;
             }
             if batch.len() >= MAX_CHECKED_ITEMS {
@@ -124,44 +203,85 @@ impl CheckedSources {
                 break;
             }
 
-            writeln!(output, "Checking saved Internet Archive item {item_id:?}")?;
+            writeln!(
+                output,
+                "Checking saved {} scope {:?}",
+                source.provider_name(),
+                source.scope_label()
+            )?;
             output.flush()?;
-            let check = match list(item_id) {
-                Ok(listing) => {
-                    let Some(remaining) = files_left.checked_sub(listing.files.len()) else {
+            let listing = match scope {
+                CheckedScope::InternetArchive(item_id) => {
+                    (providers.list_item)(item_id).map(|listing| {
+                        let count = listing.files.len();
+                        let files = listing.files.into_iter().map(|file| {
+                            (
+                                file.path,
+                                ExactFile {
+                                    size: file.size,
+                                    md5: file.md5,
+                                },
+                            )
+                        });
+                        (count, ScopeCheck::InternetArchive(files.collect()))
+                    })
+                }
+                CheckedScope::Github(_) if github_rate_limited => {
+                    Ok((0, ScopeCheck::NeedsReview(SourceReview::CouldNotCheck)))
+                }
+                CheckedScope::Github(scope) => (providers.list_release)(scope).map(|listing| {
+                    let count = listing.assets.len();
+                    let names = listing
+                        .assets
+                        .iter()
+                        .map(|asset| asset.name.clone())
+                        .collect();
+                    let assets = listing
+                        .assets
+                        .into_iter()
+                        .map(|asset| (asset.asset_id, asset))
+                        .collect();
+                    (
+                        count,
+                        ScopeCheck::Github {
+                            release_id: listing.release_id,
+                            assets,
+                            names,
+                        },
+                    )
+                }),
+            };
+            let check = match listing {
+                Ok((count, listing)) => {
+                    let Some(remaining) = files_left.checked_sub(count) else {
                         checked.pending = true;
                         break;
                     };
                     files_left = remaining;
-                    let files = listing.files.into_iter().map(|file| {
-                        (
-                            file.path,
-                            ExactFile {
-                                size: file.size,
-                                md5: file.md5,
-                            },
-                        )
-                    });
-                    ItemCheck::Listed(files.collect())
+                    listing
                 }
                 Err(error) => {
                     writeln!(output, "  {}", safe_diagnostic(&error.to_string()))?;
-                    ItemCheck::NeedsReview(SourceReview::from_listing_error(error.kind()))
+                    if matches!(scope, CheckedScope::Github(_))
+                        && error.kind() == io::ErrorKind::WouldBlock
+                    {
+                        github_rate_limited = true;
+                    }
+                    ScopeCheck::NeedsReview(SourceReview::from_listing_error(error.kind()))
                 }
             };
-            batch.insert(item_id.as_str(), check);
+            batch.insert(scope, check);
         }
         // Keep per-locator outcomes across batches and release the remote listings.
-        for (index, source) in saved_locators(plan, saved_sources) {
-            let ProviderLocator::InternetArchive { item_id, .. } = source;
-            if let Some(check) = batch.get(item_id.as_str()) {
-                checked.rows[index] = Some(check.review(source));
+        for (index, rom, source) in saved_locators(plan, saved_sources) {
+            if let Some(check) = batch.get(&CheckedScope::from(source)) {
+                checked.rows[index] = Some(check.review(rom, source));
             }
         }
         if checked.pending {
             writeln!(
                 output,
-                "More saved items remain unchecked. Choose Check next saved sources to continue."
+                "More saved scopes remain unchecked. Choose Check next saved sources to continue."
             )?;
         }
         output.flush()?;
@@ -172,7 +292,7 @@ impl CheckedSources {
 fn saved_locators<'a>(
     plan: &'a Plan,
     saved: &'a [bool],
-) -> impl Iterator<Item = (usize, &'a ProviderLocator)> {
+) -> impl Iterator<Item = (usize, &'a Rom, &'a ProviderLocator)> {
     plan.sets()
         .iter()
         .flat_map(|set| &set.roms)
@@ -182,7 +302,7 @@ fn saved_locators<'a>(
             rom.source
                 .as_ref()
                 .filter(|_| *saved)
-                .map(|source| (index, source))
+                .map(|source| (index, rom, source))
         })
 }
 
@@ -311,6 +431,54 @@ mod tests {
         assert_eq!(
             next.review(MAX_CHECKED_ITEMS),
             Some(Err(SourceReview::NeedsAccess))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rechecks_saved_github_asset_identity_without_editing_the_plan() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("catalog.dat");
+        std::fs::write(
+            &path,
+            r#"<datafile><game name="Sample"><rom name="a.bin" size="4" md5="0123456789abcdef0123456789abcdef"/></game></datafile>"#,
+        )?;
+        let mut plan = Plan::open_dat(&path)?;
+        let scope = GithubReleaseScope::parse("example/project@v1")?;
+        let saved = GithubReleaseAsset {
+            scope: scope.clone(),
+            release_id: 12,
+            asset_id: 13,
+            name: "a.bin".into(),
+            size: 4,
+            sha256: None,
+        };
+        plan.sets_mut()[0].roms[0].source = Some(ProviderLocator::GithubRelease(saved.clone()));
+        let mut preferences = SourcePreferences::default();
+        preferences.set_enabled(SourceId::GithubReleases, true);
+        let checked = CheckedSources::default().check_with_providers(
+            &plan,
+            &[true],
+            &preferences,
+            &mut Vec::new(),
+            DiscoveryProviders {
+                list_item: |_: &str| Err(io::ErrorKind::NotFound.into()),
+                list_release: |requested: &GithubReleaseScope| {
+                    assert_eq!(requested, &scope);
+                    let mut replacement = saved.clone();
+                    replacement.asset_id += 1;
+                    Ok(crate::github_releases::GithubReleaseListing {
+                        scope: scope.clone(),
+                        release_id: saved.release_id,
+                        assets: vec![replacement],
+                    })
+                },
+            },
+        )?;
+        assert_eq!(checked.review(0), Some(Err(SourceReview::Changed)));
+        assert_eq!(
+            plan.sets()[0].roms[0].source.as_ref(),
+            Some(&ProviderLocator::GithubRelease(saved))
         );
         Ok(())
     }

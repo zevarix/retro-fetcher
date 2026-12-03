@@ -124,6 +124,7 @@ pub(crate) struct FetcherWindow {
     archive_url: Entity<InputState>,
     workspace: Entity<InputState>,
     new_source: Entity<InputState>,
+    github_release: Entity<InputState>,
     catalog_item: Entity<InputState>,
     catalog_selection: Vec<String>,
     session: Option<Session>,
@@ -171,6 +172,7 @@ impl FetcherWindow {
             cx.new(|cx| InputState::new(window, cx).placeholder("Download workspace folder"));
         let new_source = cx
             .new(|cx| InputState::new(window, cx).placeholder("Internet Archive item ID or link"));
+        let github_release = cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo@tag"));
         let catalog_item = cx
             .new(|cx| InputState::new(window, cx).placeholder("Internet Archive item ID or link"));
         let table = cx.new(|cx| TableState::new(ReviewTable::default(), window, cx));
@@ -208,6 +210,7 @@ impl FetcherWindow {
             archive_url,
             workspace,
             new_source,
+            github_release,
             catalog_item,
             catalog_selection: Vec::new(),
             session: None,
@@ -1079,9 +1082,8 @@ impl FetcherWindow {
                         h_flex()
                             .gap_2()
                             .child(div().flex_1().min_w_0().truncate().child(format!(
-                                "{} equally ranked files in Internet Archive item {}",
-                                ambiguity.total,
-                                item_id.as_ref(),
+                                "{} equally ranked files · {} · {item_id}",
+                                ambiguity.total, ambiguity.provider,
                             )))
                             .child(
                                 Button::new("copy-ambiguous-examples")
@@ -1123,9 +1125,9 @@ impl FetcherWindow {
             })
             .when_some(
                 row.item_id.clone().filter(|_| !archive_download),
-                |panel, item| {
+                |panel, scope| {
                     panel.child(div().truncate().child(format!(
-                        "{} item {item}",
+                        "{} · {scope}",
                         row.provider.as_deref().unwrap_or("Source"),
                     )))
                 },
@@ -1157,6 +1159,9 @@ impl FetcherWindow {
             })
             .when(!archive_download, |panel| {
                 panel
+                    .when_some(row.source_listing_sha256.as_ref(), |panel, hash| {
+                        panel.child(div().truncate().child(format!("Listing SHA-256 {hash}")))
+                    })
                     .when_some(row.size, |panel, bytes| {
                         panel.child(div().child(format!("{bytes} expected bytes")))
                     })
