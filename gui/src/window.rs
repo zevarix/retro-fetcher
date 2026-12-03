@@ -1,4 +1,3 @@
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,14 +6,15 @@ use std::time::{Duration, Instant};
 
 use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{Session, SourcePreferences};
+use retro_fetcher::application::{Session, SourcePreferences, SourceReview};
+
+mod sources;
 
 use crate::activity::ActivityWriter;
 use crate::review::{PAGE_SIZE, ReviewTable};
@@ -59,6 +59,7 @@ enum Work {
     Open,
     Suggest,
     Search,
+    CheckSources,
     Save,
     Download {
         folder: PathBuf,
@@ -72,27 +73,11 @@ impl Work {
             Self::Open => "Opening file",
             Self::Suggest => "Checking Internet Archive items",
             Self::Search => "Finding candidates",
+            Self::CheckSources => "Checking saved sources",
             Self::Save => "Saving plan",
             Self::Download { stop, .. } if stop.load(Ordering::Relaxed) => "Stopping",
             Self::Download { .. } => "Downloading and verifying",
         }
-    }
-}
-
-#[derive(Clone)]
-struct SourceDrag(String);
-
-impl Render for SourceDrag {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_2()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().popover)
-            .text_color(cx.theme().popover_foreground)
-            .child(self.0.clone())
     }
 }
 
@@ -115,6 +100,7 @@ pub(crate) struct FetcherWindow {
     preferences_path: Option<PathBuf>,
     preferences_dirty: bool,
     loading_preferences: bool,
+    preferences_read_failed: bool,
     saving_preferences: bool,
     work: Option<Work>,
     started: Option<Instant>,
@@ -141,8 +127,8 @@ impl FetcherWindow {
             cx.new(|cx| InputState::new(window, cx).placeholder("DAT, FixDAT, or plan path"));
         let workspace =
             cx.new(|cx| InputState::new(window, cx).placeholder("Download workspace folder"));
-        let new_source =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Internet Archive item ID"));
+        let new_source = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Internet Archive item ID or link"));
         let catalog_item = cx
             .new(|cx| InputState::new(window, cx).placeholder("Internet Archive item ID or link"));
         let table = cx.new(|cx| TableState::new(ReviewTable::default(), window, cx));
@@ -185,9 +171,10 @@ impl FetcherWindow {
             row_count: 0,
             preferences: SourcePreferences::default(),
             saved_preferences: None,
-            preferences_path: source_preferences_path(),
+            preferences_path: SourcePreferences::local_path(),
             preferences_dirty: false,
             loading_preferences: false,
+            preferences_read_failed: false,
             saving_preferences: false,
             work: None,
             started: None,
@@ -212,10 +199,6 @@ impl FetcherWindow {
 
     fn busy(&self) -> bool {
         self.work.is_some() || self.picker_open
-    }
-
-    fn preferences_busy(&self) -> bool {
-        self.loading_preferences || self.saving_preferences
     }
 
     fn browse_document(&mut self, cx: &mut Context<Self>) {
@@ -328,12 +311,12 @@ impl FetcherWindow {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
-        if self.loading_preferences {
+        if !self.preferences_ready() {
             return;
         }
-        if !self.preferences.enabled || self.preferences.items.is_empty() {
+        if !self.preferences.has_configured_discovery() {
             self.section = Section::Sources;
-            self.error = Some("Enable Internet Archive and add a source item.".into());
+            self.error = Some("Enable a source and choose where to search.".into());
             cx.notify();
             return;
         }
@@ -343,8 +326,49 @@ impl FetcherWindow {
         });
     }
 
+    fn saved_sources_check_label(&self, default: &'static str) -> &'static str {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(Session::has_more_saved_sources_to_check)
+        {
+            "Check next saved sources"
+        } else {
+            default
+        }
+    }
+
+    fn check_saved_sources(&mut self, cx: &mut Context<Self>) {
+        if !self.preferences_ready()
+            || !self
+                .session
+                .as_ref()
+                .is_some_and(Session::has_saved_sources)
+        {
+            return;
+        }
+        let preferences = self.preferences.clone();
+        self.run_session(Work::CheckSources, cx, move |session, output| {
+            session.check_saved_sources(&preferences, output)
+        });
+    }
+
+    fn open_source_settings(&mut self, cx: &mut Context<Self>) {
+        self.section = Section::Sources;
+        cx.notify();
+    }
+
     fn start_download(&mut self, cx: &mut Context<Self>) {
-        if !self.session.as_ref().is_some_and(Session::can_download) {
+        if !self.preferences_ready() || !self.session.as_ref().is_some_and(Session::can_download) {
+            return;
+        }
+        if let Some(review) = self
+            .session
+            .as_ref()
+            .and_then(|session| session.saved_source_review(&self.preferences))
+        {
+            self.error = Some(review.reason().into());
+            self.open_source_settings(cx);
             return;
         }
         let Some(folder) = input_path(&self.workspace, cx) else {
@@ -355,10 +379,13 @@ impl FetcherWindow {
         let stop = Arc::new(AtomicBool::new(false));
         let download_folder = folder.clone();
         let download_stop = Arc::clone(&stop);
+        let preferences = self.preferences.clone();
         self.run_session(
             Work::Download { folder, stop },
             cx,
-            move |session, output| session.download(&download_folder, &download_stop, output),
+            move |session, output| {
+                session.download(&download_folder, &preferences, &download_stop, output)
+            },
         );
     }
 
@@ -432,10 +459,15 @@ impl FetcherWindow {
                 if matches!(work, Some(Work::Search)) {
                     this.resume_workspace = None;
                     this.reset_review(cx);
+                } else {
+                    this.update_review_rows(cx);
                 }
                 match (work, result) {
                     (Some(Work::Suggest), Ok(())) => this.status = "Item review ready".into(),
                     (Some(Work::Search), Ok(())) => this.status = "Candidate review ready".into(),
+                    (Some(Work::CheckSources), Ok(())) => {
+                        this.status = "Saved source check finished".into()
+                    }
                     (Some(Work::Save), Ok(())) => this.status = "Plan saved".into(),
                     (Some(Work::Download { .. }), Ok(())) => {
                         this.resume_workspace = None;
@@ -507,17 +539,9 @@ impl FetcherWindow {
     }
 
     fn refresh_page(&mut self, cx: &mut Context<Self>) {
-        let rows = self.session.as_ref().map_or_else(Vec::new, |session| {
-            session
-                .review_rows()
-                .skip(self.page * PAGE_SIZE)
-                .take(PAGE_SIZE)
-                .map(Into::into)
-                .collect()
-        });
+        self.update_review_rows(cx);
         self.selected_row = None;
         self.table.update(cx, |table, cx| {
-            table.delegate_mut().rows = rows;
             table.clear_selection(cx);
             if !table.delegate().rows.is_empty() {
                 table.scroll_to_row(0, cx);
@@ -527,111 +551,23 @@ impl FetcherWindow {
         cx.notify();
     }
 
-    fn load_preferences(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.preferences_path.clone() else {
+    fn update_review_rows(&mut self, cx: &mut Context<Self>) {
+        // Background work temporarily owns the session. Keep its displayed rows
+        // until the session returns and can be rendered from current preferences.
+        let Some(session) = &self.session else {
             return;
         };
-        self.loading_preferences = true;
-        let task = cx.background_spawn(async move { SourcePreferences::open(&path) });
-        self._preferences_task = Some(cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.loading_preferences = false;
-                match result {
-                    Ok(preferences) => {
-                        this.saved_preferences = Some(preferences.clone());
-                        this.preferences = preferences;
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => this.error = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    fn save_preferences(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.preferences_path.clone() else {
-            self.error = Some("A local application data folder is unavailable.".into());
+        let rows = session
+            .review_rows_with_preferences(Some(&self.preferences))
+            .skip(self.page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+            .map(Into::into)
+            .collect();
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().rows = rows;
             cx.notify();
-            return;
-        };
-        if self.preferences_busy() {
-            return;
-        }
-        self.saving_preferences = true;
-        self.error = None;
-        let preferences = self.preferences.clone();
-        let expected = self.saved_preferences.clone();
-        let task = cx.background_spawn(async move {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            preferences.save(&path, expected.as_ref())?;
-            Ok::<_, io::Error>(preferences)
         });
-        self._preferences_task = Some(cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.saving_preferences = false;
-                match result {
-                    Ok(saved) => {
-                        this.saved_preferences = Some(saved);
-                        this.preferences_dirty = false;
-                        this.status = "Source preferences saved".into();
-                    }
-                    Err(error) => this.error = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        }));
         cx.notify();
-    }
-
-    fn add_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preferences_busy() {
-            return;
-        }
-        let value = self.new_source.read(cx).value();
-        let item = value.trim();
-        if item.is_empty() {
-            return;
-        }
-        if self
-            .preferences
-            .items
-            .iter()
-            .any(|existing| existing == item)
-        {
-            self.error = Some("That source item is already listed.".into());
-        } else {
-            self.preferences.items.push(item.to_owned());
-            self.preferences_dirty = true;
-            self.error = None;
-            self.new_source
-                .update(cx, |input, cx| input.set_value("", window, cx));
-        }
-        cx.notify();
-    }
-
-    fn move_source(&mut self, item: &str, target: usize, cx: &mut Context<Self>) {
-        if self.preferences_busy() || target >= self.preferences.items.len() {
-            return;
-        }
-        let Some(old) = self
-            .preferences
-            .items
-            .iter()
-            .position(|value| value == item)
-        else {
-            return;
-        };
-        if old != target {
-            let item = self.preferences.items.remove(old);
-            self.preferences.items.insert(target, item);
-            self.preferences_dirty = true;
-            cx.notify();
-        }
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -671,6 +607,14 @@ impl FetcherWindow {
         let busy = self.busy();
         let has_plan = self.session.is_some();
         let can_download = self.session.as_ref().is_some_and(Session::can_download);
+        let has_saved_sources = self
+            .session
+            .as_ref()
+            .is_some_and(Session::has_saved_sources);
+        let source_review = self
+            .session
+            .as_ref()
+            .and_then(|session| session.saved_source_review(&self.preferences));
         let page_start = self.page * PAGE_SIZE;
         let page_end = (page_start + PAGE_SIZE).min(self.row_count);
         let row_summary = if self.row_count == 0 {
@@ -738,13 +682,13 @@ impl FetcherWindow {
                     .child(
                         Button::new("suggest-catalog-items")
                             .label("Suggest items")
-                            .disabled(busy || !has_plan || self.loading_preferences)
+                            .disabled(busy || !has_plan || !self.preferences_ready())
                             .on_click(cx.listener(|this, _, _, cx| this.suggest_items(None, cx))),
                     )
                     .child(
                         Button::new("find-candidates")
                             .label("Find candidates")
-                            .disabled(busy || !has_plan || self.loading_preferences)
+                            .disabled(busy || !has_plan || !self.preferences_ready())
                             .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
                     )
                     .child(
@@ -753,6 +697,18 @@ impl FetcherWindow {
                             .disabled(busy || !has_plan)
                             .on_click(cx.listener(|this, _, _, cx| this.save_plan(cx))),
                     )
+                    .when(has_saved_sources, |view| {
+                        view.child(
+                            Button::new("check-saved-sources")
+                                .label(self.saved_sources_check_label("Check saved sources"))
+                                .disabled(
+                                    busy || !self.preferences_ready() || source_review.is_some(),
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.check_saved_sources(cx)),
+                                ),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         div()
@@ -808,7 +764,11 @@ impl FetcherWindow {
                                 "Start download"
                             })
                             .primary()
-                            .disabled(busy || !can_download)
+                            .disabled(
+                                busy || !can_download
+                                    || !self.preferences_ready()
+                                    || source_review.is_some(),
+                            )
                             .on_click(cx.listener(|this, _, _, cx| this.start_download(cx))),
                     ),
             )
@@ -819,6 +779,22 @@ impl FetcherWindow {
                         .truncate()
                         .text_color(cx.theme().muted_foreground)
                         .child(format!("Resume in {}", folder.display())),
+                )
+            })
+            .when_some(source_review, |view, review| {
+                view.child(
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(div().child(review.reason()))
+                        .child(
+                            Button::new("review-saved-source-settings")
+                                .small()
+                                .label("Review Sources")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.open_source_settings(cx)),
+                                ),
+                        ),
                 )
             })
             .when(has_plan && !can_download, |view| {
@@ -890,6 +866,22 @@ impl FetcherWindow {
                             .map(|path| div().truncate().child(path)),
                     )
             })
+            .when_some(row.source_review, |panel, review| {
+                panel.child(h_flex().gap_2().child(div().child(review.reason())).when(
+                    review != SourceReview::Disabled,
+                    |line| {
+                        line.child(
+                            Button::new("recheck-saved-source")
+                                .small()
+                                .label(self.saved_sources_check_label("Check again"))
+                                .disabled(self.busy() || !self.preferences_ready())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.check_saved_sources(cx)),
+                                ),
+                        )
+                    },
+                ))
+            })
             .when_some(row.item_id.clone(), |panel, item| {
                 panel.child(
                     div()
@@ -926,144 +918,6 @@ impl FetcherWindow {
                 .filter_map(|(label, hash)| {
                     hash.map(|hash| div().truncate().child(format!("{label} {}", hash.as_ref())))
                 }),
-            )
-    }
-
-    fn render_sources(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let preferences_busy = self.preferences_busy();
-        let items = self
-            .preferences
-            .items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let drag_item = item.clone();
-                let target_item = item.clone();
-                let up_item = item.clone();
-                let down_item = item.clone();
-                let remove_item = item.clone();
-                h_flex()
-                    .id(SharedString::from(format!("source-{item}")))
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .when(!preferences_busy, |row| {
-                        row.on_drag(SourceDrag(drag_item), |drag, _, _, cx| {
-                            cx.new(|_| drag.clone())
-                        })
-                        .on_drop(cx.listener(
-                            move |this, drag: &SourceDrag, _, cx| {
-                                if let Some(target) = this
-                                    .preferences
-                                    .items
-                                    .iter()
-                                    .position(|item| item == &target_item)
-                                {
-                                    this.move_source(&drag.0, target, cx);
-                                }
-                            },
-                        ))
-                    })
-                    .child(div().flex_1().min_w_0().truncate().child(item.clone()))
-                    .child(
-                        Button::new(SharedString::from(format!("move-up-{item}")))
-                            .label("Move up")
-                            .small()
-                            .disabled(index == 0 || preferences_busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.move_source(&up_item, index.saturating_sub(1), cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("move-down-{item}")))
-                            .label("Move down")
-                            .small()
-                            .disabled(index + 1 == self.preferences.items.len() || preferences_busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.move_source(&down_item, index + 1, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("remove-{item}")))
-                            .label("Remove")
-                            .small()
-                            .disabled(preferences_busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.preferences_busy() {
-                                    this.preferences.items.retain(|item| item != &remove_item);
-                                    this.preferences_dirty = true;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-            });
-        v_flex()
-            .size_full()
-            .p_4()
-            .gap_3()
-            .child(div().text_xl().font_bold().child("Sources"))
-            .when(self.loading_preferences, |view| {
-                view.child(div().text_sm().child("Loading source preferences"))
-            })
-            .child(
-                Checkbox::new("enable-internet-archive")
-                    .label("Enable Internet Archive")
-                    .checked(self.preferences.enabled)
-                    .disabled(preferences_busy)
-                    .on_click(cx.listener(|this, enabled, _, cx| {
-                        if !this.preferences_busy() {
-                            this.preferences.enabled = *enabled;
-                            this.preferences_dirty = true;
-                            cx.notify();
-                        }
-                    })),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div().min_w_0().flex_1().child(
-                            Input::new(&self.new_source)
-                                .aria_label("Internet Archive item ID")
-                                .disabled(preferences_busy),
-                        ),
-                    )
-                    .child(
-                        Button::new("add-source")
-                            .label("Add item")
-                            .disabled(preferences_busy)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.add_source(window, cx)),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Drag items or use the move buttons to set search priority."),
-            )
-            .child(
-                v_flex()
-                    .id("source-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(items),
-            )
-            .child(
-                h_flex().gap_2().child(
-                    Button::new("save-sources")
-                        .label(if self.saving_preferences {
-                            "Saving preferences"
-                        } else {
-                            "Save preferences"
-                        })
-                        .disabled(!self.preferences_dirty || preferences_busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.save_preferences(cx))),
-                ),
             )
     }
 
@@ -1183,24 +1037,4 @@ fn input_path(input: &Entity<InputState>, cx: &App) -> Option<PathBuf> {
     let value = input.read(cx).value();
     let value = value.trim();
     (!value.is_empty()).then(|| PathBuf::from(value))
-}
-
-fn source_preferences_path() -> Option<PathBuf> {
-    if let Some(path) =
-        std::env::var_os("RETRO_FETCHER_SOURCE_PREFERENCES").filter(|path| !path.is_empty())
-    {
-        return Some(PathBuf::from(path));
-    }
-    if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(|folder| {
-            PathBuf::from(folder)
-                .join("Retro Fetcher")
-                .join("sources.json")
-        })
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-            .map(|folder| folder.join("retro-fetcher").join("sources.json"))
-    }
 }

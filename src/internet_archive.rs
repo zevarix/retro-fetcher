@@ -46,13 +46,18 @@ pub(crate) struct ItemIdentity {
 
 // Internet Archive metadata can represent a single value as a string or array.
 // Optional display fields can be skipped if an uploader used another shape.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum TextValues {
     One(String),
     Many(Vec<String>),
-    #[default]
-    Other,
+    Other(IgnoredAny),
+}
+
+impl Default for TextValues {
+    fn default() -> Self {
+        Self::Other(IgnoredAny)
+    }
 }
 
 impl TextValues {
@@ -60,7 +65,7 @@ impl TextValues {
         match self {
             Self::One(value) => std::slice::from_ref(value),
             Self::Many(values) => values,
-            Self::Other => &[],
+            Self::Other(_) => &[],
         }
     }
 }
@@ -331,7 +336,7 @@ fn optional_title<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<S
     Ok(match title {
         TextValues::One(text) => Some(text),
         TextValues::Many(text) => text.into_iter().next(),
-        TextValues::Other => None,
+        TextValues::Other(_) => None,
     })
 }
 
@@ -503,6 +508,55 @@ fn invalid_data(message: String) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignores_unsupported_display_fields_in_exact_file_listings() -> io::Result<()> {
+        let item = parse_item(
+            "test-item",
+            br#"{
+                "metadata":{
+                    "identifier":"test-item",
+                    "title":{"en":"Test"},
+                    "collection":"software",
+                    "subject":["Game",null]
+                },
+                "files_count":1,
+                "files":[{"name":"data/game.bin","size":"4","md5":"00000000000000000000000000000001"}]
+            }"#,
+        )?;
+        assert_eq!(item.identity.title, None);
+        assert_eq!(item.identity.collection.as_slice(), ["software"]);
+        assert!(item.identity.subject.as_slice().is_empty());
+        assert_eq!(item.listing.item_id, "test-item");
+        assert_eq!(item.listing.files.len(), 1);
+        let file = &item.listing.files[0];
+        assert_eq!(file.path, "data/game.bin");
+        assert_eq!(file.size, Some(4));
+        assert_eq!(
+            file.md5.as_deref(),
+            Some("00000000000000000000000000000001")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn search_keeps_item_ids_and_supported_display_fields() -> io::Result<()> {
+        let items = parse_search_results(
+            br#"{"response":{"docs":[
+                {"identifier":"odd-fields","title":{"en":"Test"},"collection":42,"subject":["Game",null]},
+                {"identifier":"normal-fields","title":["Normal"],"subject":"Game"}
+            ]}}"#,
+        )?;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].item_id, "odd-fields");
+        assert_eq!(items[0].title, None);
+        assert!(items[0].collection.as_slice().is_empty());
+        assert!(items[0].subject.as_slice().is_empty());
+        assert_eq!(items[1].item_id, "normal-fields");
+        assert_eq!(items[1].title.as_deref(), Some("Normal"));
+        assert_eq!(items[1].subject.as_slice(), ["Game"]);
+        Ok(())
+    }
 
     #[test]
     fn reads_bounded_catalog_search_results_with_public_item_identity() -> io::Result<()> {

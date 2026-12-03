@@ -1,0 +1,533 @@
+//! Ordered local settings and migration from Internet Archive-only settings.
+
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::catalog::{DiscoveryCapability, SOURCE_CATALOG, SourceDefinition, SourceId};
+use crate::directory::{DirectoryAnchor, is_link};
+use crate::path_error;
+use crate::plan::validate_internet_archive_item_id;
+
+const PREFERENCES_VERSION: u32 = 1;
+// The catalog rows add overhead to legacy files near the original limit.
+const MAX_PREFERENCES_BYTES: usize = 32 * 1024;
+const MAX_ITEM_BYTES: usize = 16 * 1024;
+const MAX_ITEMS: usize = 16;
+
+/// Source order, toggles, and scopes for one installation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourcePreferences {
+    sources: Vec<SourceSetting>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SourceSetting {
+    id: SourceId,
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<SourceScope>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum SourceScope {
+    InternetArchiveItems(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PreferencesFile {
+    Current(CurrentFile),
+    Legacy(LegacyFile),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CurrentFile {
+    schema_version: u32,
+    sources: Vec<SourceSetting>,
+}
+
+#[derive(Serialize)]
+struct PreferencesOutput<'a> {
+    schema_version: u32,
+    sources: &'a [SourceSetting],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyFile {
+    internet_archive: LegacyInternetArchive,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyInternetArchive {
+    enabled: bool,
+    items: Vec<String>,
+}
+
+impl Default for SourcePreferences {
+    fn default() -> Self {
+        Self {
+            sources: SOURCE_CATALOG.iter().map(default_setting).collect(),
+        }
+    }
+}
+
+fn default_setting(source: &SourceDefinition) -> SourceSetting {
+    SourceSetting {
+        id: source.id,
+        enabled: source.id == SourceId::InternetArchiveItems,
+        scope: (source.id == SourceId::InternetArchiveItems)
+            .then(|| SourceScope::InternetArchiveItems(Vec::new())),
+    }
+}
+
+impl SourcePreferences {
+    /// Find this installation's source settings path.
+    pub fn local_path() -> Option<PathBuf> {
+        if let Some(path) =
+            std::env::var_os("RETRO_FETCHER_SOURCE_PREFERENCES").filter(|path| !path.is_empty())
+        {
+            return Some(PathBuf::from(path));
+        }
+        if cfg!(windows) {
+            std::env::var_os("LOCALAPPDATA").map(|folder| {
+                PathBuf::from(folder)
+                    .join("Retro Fetcher")
+                    .join("sources.json")
+            })
+        } else {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
+                })
+                .map(|folder| folder.join("retro-fetcher").join("sources.json"))
+        }
+    }
+
+    /// Open local settings or use the clean-install defaults when the file is absent.
+    pub fn open_local() -> io::Result<Self> {
+        let Some(path) = Self::local_path() else {
+            return Ok(Self::default());
+        };
+        match Self::open(&path) {
+            Ok(preferences) => Ok(preferences),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(path_error("read source preferences", &path, error)),
+        }
+    }
+
+    pub fn open(path: &Path) -> io::Result<Self> {
+        if !path.metadata()?.is_file() {
+            return Err(invalid_preferences(
+                "Choose a regular source preferences file",
+            ));
+        }
+        let mut json = Vec::new();
+        File::open(path)?
+            .take(MAX_PREFERENCES_BYTES as u64 + 1)
+            .read_to_end(&mut json)?;
+        if json.len() > MAX_PREFERENCES_BYTES {
+            return Err(preferences_too_large());
+        }
+        let file: PreferencesFile = serde_json::from_slice(&json).map_err(io::Error::other)?;
+        match file {
+            PreferencesFile::Current(file) => Self::from_current(file),
+            PreferencesFile::Legacy(file) => {
+                let LegacyInternetArchive { enabled, items } = file.internet_archive;
+                Self::from_internet_archive_items(enabled, items)
+            }
+        }
+    }
+
+    pub(crate) fn from_internet_archive_items(
+        enabled: bool,
+        items: Vec<String>,
+    ) -> io::Result<Self> {
+        validate_internet_archive_items(&items)?;
+        let mut preferences = Self::default();
+        let source = preferences.internet_archive_setting();
+        source.enabled = enabled;
+        source.scope = Some(SourceScope::InternetArchiveItems(items));
+        Ok(preferences)
+    }
+
+    fn from_current(file: CurrentFile) -> io::Result<Self> {
+        if file.schema_version != PREFERENCES_VERSION {
+            return Err(invalid_preferences(
+                "Unsupported source preferences version",
+            ));
+        }
+        let mut seen = HashSet::new();
+        let mut sources = file.sources;
+        for source in &mut sources {
+            if !seen.insert(source.id) {
+                return Err(invalid_preferences("Duplicate source in preferences"));
+            }
+            match (&source.scope, source.id) {
+                (
+                    Some(SourceScope::InternetArchiveItems(items)),
+                    SourceId::InternetArchiveItems,
+                ) => {
+                    validate_internet_archive_items(items)?;
+                }
+                (None, SourceId::InternetArchiveItems) => {
+                    source.scope = Some(SourceScope::InternetArchiveItems(Vec::new()));
+                }
+                (None, _) => {}
+                _ => {
+                    return Err(invalid_preferences(
+                        "Source preferences use an incompatible scope",
+                    ));
+                }
+            }
+        }
+        sources.extend(
+            SOURCE_CATALOG
+                .iter()
+                .filter(|source| !seen.contains(&source.id))
+                .map(default_setting),
+        );
+        Ok(Self { sources })
+    }
+
+    /// The complete catalog in locally configured priority order.
+    pub fn ordered_sources(&self) -> impl Iterator<Item = (&'static SourceDefinition, bool)> {
+        self.sources
+            .iter()
+            .map(|source| (source.id.definition(), source.enabled))
+    }
+
+    pub fn is_enabled(&self, id: SourceId) -> bool {
+        id.definition().availability.is_available()
+            && self
+                .sources
+                .iter()
+                .any(|source| source.id == id && source.enabled)
+    }
+
+    pub fn set_enabled(&mut self, id: SourceId, enabled: bool) -> bool {
+        if !id.definition().availability.is_available() {
+            return false;
+        }
+        let Some(source) = self.sources.iter_mut().find(|source| source.id == id) else {
+            return false;
+        };
+        let changed = source.enabled != enabled;
+        source.enabled = enabled;
+        changed
+    }
+
+    /// Move a source into the position of another available source.
+    pub fn move_source(&mut self, id: SourceId, target: SourceId) -> bool {
+        if id == target
+            || !id.definition().availability.is_available()
+            || !target.definition().availability.is_available()
+        {
+            return false;
+        }
+        let from = self.sources.iter().position(|source| source.id == id);
+        let to = self.sources.iter().position(|source| source.id == target);
+        if let (Some(from), Some(to)) = (from, to) {
+            let source = self.sources.remove(from);
+            self.sources.insert(to, source);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn discovery_routes(
+        &self,
+    ) -> impl Iterator<Item = (DiscoveryCapability, &SourceScope)> {
+        self.sources.iter().filter_map(|source| {
+            let definition = source.id.definition();
+            if source.enabled && definition.availability.is_available() {
+                definition.discovery.zip(source.scope.as_ref())
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn has_configured_discovery(&self) -> bool {
+        self.discovery_routes()
+            .any(|(capability, scope)| match (capability, scope) {
+                (
+                    DiscoveryCapability::InternetArchiveItems,
+                    SourceScope::InternetArchiveItems(items),
+                ) => !items.is_empty(),
+            })
+    }
+
+    pub fn internet_archive_enabled(&self) -> bool {
+        self.is_enabled(SourceId::InternetArchiveItems)
+    }
+
+    pub fn internet_archive_items(&self) -> &[String] {
+        self.sources
+            .iter()
+            .find_map(|source| {
+                source
+                    .scope
+                    .as_ref()
+                    .map(|SourceScope::InternetArchiveItems(items)| items.as_slice())
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn add_internet_archive_item(&mut self, item_id: &str) -> io::Result<()> {
+        let mut items = self.internet_archive_items().to_vec();
+        items.push(item_id.to_owned());
+        validate_internet_archive_items(&items)?;
+        self.internet_archive_setting().scope = Some(SourceScope::InternetArchiveItems(items));
+        Ok(())
+    }
+
+    pub fn remove_internet_archive_item(&mut self, item_id: &str) -> bool {
+        let items = self.internet_archive_items_mut();
+        let before = items.len();
+        items.retain(|item| item != item_id);
+        items.len() != before
+    }
+
+    pub fn move_internet_archive_item(&mut self, item_id: &str, target: usize) -> bool {
+        let items = self.internet_archive_items_mut();
+        let Some(from) = items.iter().position(|item| item == item_id) else {
+            return false;
+        };
+        if from == target || target >= items.len() {
+            return false;
+        }
+        let item = items.remove(from);
+        items.insert(target, item);
+        true
+    }
+
+    fn internet_archive_setting(&mut self) -> &mut SourceSetting {
+        self.sources
+            .iter_mut()
+            .find(|source| source.id == SourceId::InternetArchiveItems)
+            .expect("preferences contain the complete source catalog")
+    }
+
+    fn internet_archive_items_mut(&mut self) -> &mut Vec<String> {
+        match &mut self.internet_archive_setting().scope {
+            Some(SourceScope::InternetArchiveItems(items)) => items,
+            None => unreachable!("Internet Archive item preferences always have an item scope"),
+        }
+    }
+
+    /// Save only if the on-disk settings still match the last settings read.
+    ///
+    /// Pass no baseline to create a new settings file.
+    pub fn save(&self, path: &Path, expected: Option<&Self>) -> io::Result<()> {
+        let file = PreferencesOutput {
+            schema_version: PREFERENCES_VERSION,
+            sources: &self.sources,
+        };
+        let mut json = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
+        json.push(b'\n');
+        if json.len() > MAX_PREFERENCES_BYTES {
+            return Err(preferences_too_large());
+        }
+
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let directory = DirectoryAnchor::open(parent)?;
+        directory.verify_current()?;
+        let _lock = lock_preferences(path)?;
+        check_preferences_baseline(path, expected)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(directory.path())?;
+        temporary.write_all(&json)?;
+        temporary.as_file().sync_all()?;
+        directory.verify_current()?;
+        check_preferences_baseline(path, expected)?;
+
+        if expected.is_some() {
+            temporary.persist(path)
+        } else {
+            temporary.persist_noclobber(path)
+        }
+        .map(|_| ())
+        .map_err(|failure| failure.error)
+    }
+}
+
+fn validate_internet_archive_items(items: &[String]) -> io::Result<()> {
+    if items.len() > MAX_ITEMS {
+        return Err(invalid_preferences(&format!(
+            "Choose up to {MAX_ITEMS} Internet Archive items"
+        )));
+    }
+    let mut seen = HashSet::new();
+    let mut bytes_left = MAX_ITEM_BYTES;
+    for item in items {
+        bytes_left = bytes_left.checked_sub(item.len()).ok_or_else(|| {
+            invalid_preferences("Internet Archive item IDs may total up to 16 KiB")
+        })?;
+        validate_internet_archive_item_id(item)?;
+        if !seen.insert(item) {
+            return Err(invalid_preferences(&format!(
+                "Duplicate Internet Archive item {item:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_preferences_baseline(path: &Path, expected: Option<&SourcePreferences>) -> io::Result<()> {
+    let current = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {
+            Some(SourcePreferences::open(path)?)
+        }
+        Ok(_) => {
+            return Err(invalid_preferences(
+                "Choose a regular source preferences file",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if current.as_ref() != expected {
+        return Err(io::Error::other(
+            "Source preferences changed since they were loaded. Reopen Retro Fetcher and try again.",
+        ));
+    }
+    Ok(())
+}
+
+fn lock_preferences(path: &Path) -> io::Result<File> {
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| invalid_preferences("Choose a source preferences filename"))?
+        .to_os_string();
+    name.push(".lock");
+    let lock_path = path.with_file_name(name);
+    match fs::symlink_metadata(&lock_path) {
+        Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {}
+        Ok(_) => {
+            return Err(invalid_preferences(
+                "The source preferences lock must be a regular file",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    // A stable adjacent lock serializes app saves even when settings are replaced.
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    lock.try_lock().map_err(|error| {
+        io::Error::other(format!("Could not lock the source preferences. {error}"))
+    })?;
+    Ok(lock)
+}
+
+fn preferences_too_large() -> io::Error {
+    invalid_preferences("Source preferences may be up to 32 KiB")
+}
+
+fn invalid_preferences(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_settings_migrate_and_reopen_with_toggles_and_order() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sources.json");
+        let long_item = "a".repeat(16_000);
+        fs::write(
+            &path,
+            format!(
+                r#"{{"internet_archive":{{"enabled":false,"items":["{long_item}","first"]}}}}"#
+            ),
+        )?;
+        let original = SourcePreferences::open(&path)?;
+        assert!(!original.internet_archive_enabled());
+        assert_eq!(
+            original.internet_archive_items(),
+            [long_item.as_str(), "first"]
+        );
+
+        let mut edited = original.clone();
+        assert!(edited.set_enabled(SourceId::InternetArchiveItems, true));
+        assert!(edited.move_internet_archive_item("first", 0));
+        assert!(!edited.set_enabled(SourceId::GithubReleases, true));
+        edited.save(&path, Some(&original))?;
+
+        let reopened = SourcePreferences::open(&path)?;
+        assert_eq!(reopened, edited);
+        assert_eq!(reopened.internet_archive_items(), ["first", &long_item]);
+        let settings = fs::read_to_string(&path)?;
+        assert!(settings.contains(r#""schema_version": 1"#));
+        assert!(settings.contains(r#""id": "internet_archive_items""#));
+        Ok(())
+    }
+
+    #[test]
+    fn stale_preferences_cannot_replace_another_save() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sources.json");
+        let original = SourcePreferences::default();
+        original.save(&path, None)?;
+        let recent = SourcePreferences::from_internet_archive_items(true, vec!["recent".into()])?;
+        recent.save(&path, Some(&original))?;
+        let stale = SourcePreferences::from_internet_archive_items(false, vec!["stale".into()])?;
+        assert!(stale.save(&path, Some(&original)).is_err());
+        assert_eq!(SourcePreferences::open(&path)?, recent);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_settings_never_become_a_usable_search_configuration() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sources.json");
+        let cases = [
+            (
+                "duplicate source",
+                r#"{"schema_version":1,"sources":[{"id":"internet_archive_items","enabled":true},{"id":"internet_archive_items","enabled":false}]}"#,
+            ),
+            (
+                "wrong scope",
+                r#"{"schema_version":1,"sources":[{"id":"github_releases","enabled":true,"scope":{"internet_archive_items":["other-item"]}}]}"#,
+            ),
+            ("future version", r#"{"schema_version":2,"sources":[]}"#),
+            (
+                "duplicate scope items",
+                r#"{"internet_archive":{"enabled":true,"items":["first","first"]}}"#,
+            ),
+            (
+                "invalid item ID",
+                r#"{"internet_archive":{"enabled":true,"items":["../outside"]}}"#,
+            ),
+        ];
+        for (name, json) in cases {
+            fs::write(&path, json)?;
+            assert!(SourcePreferences::open(&path).is_err(), "{name}");
+            assert!(
+                SourcePreferences::default().save(&path, None).is_err(),
+                "{name}"
+            );
+            assert_eq!(fs::read_to_string(&path)?, json, "{name}");
+        }
+        Ok(())
+    }
+}

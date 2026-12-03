@@ -2,7 +2,7 @@ use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::{
     App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px,
 };
-use retro_fetcher::application::ReviewRow;
+use retro_fetcher::application::{ReviewRow, SourceReview};
 
 pub(crate) const PAGE_SIZE: usize = 200;
 
@@ -24,6 +24,7 @@ pub(crate) struct ReviewEntry {
     pub(crate) evidence: Option<SharedString>,
     pub(crate) reason: Option<SharedString>,
     pub(crate) ambiguity: Option<AmbiguityDetails>,
+    pub(crate) source_review: Option<SourceReview>,
     warning: bool,
 }
 
@@ -52,6 +53,7 @@ impl From<ReviewRow<'_>> for ReviewEntry {
                 total: ambiguity.total,
                 examples: ambiguity.examples.iter().cloned().map(Into::into).collect(),
             }),
+            source_review: row.source_review,
             warning: row.warning,
         }
     }
@@ -80,7 +82,10 @@ impl ReviewEntry {
             _ => {
                 if self.ambiguity.is_some() {
                     "Ambiguous".into()
-                } else if self.warning || (self.item_id.is_some() && self.reason.is_some()) {
+                } else if self.warning
+                    || self.source_review.is_some()
+                    || (self.item_id.is_some() && self.reason.is_some())
+                {
                     "Needs review".into()
                 } else if self.item_id.is_none() {
                     "Unresolved".into()

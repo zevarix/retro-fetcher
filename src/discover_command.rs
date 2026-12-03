@@ -1,15 +1,14 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::Path;
 
-use crate::application::SourcePreferences;
 use crate::discovery::{CatalogMatches, Match};
 use crate::internet_archive::{InternetArchive, ItemListing, ListedFile};
-use crate::plan::{Plan, ProviderLocator, validate_internet_archive_item_id};
+use crate::plan::{Plan, ProviderLocator};
+use crate::sources::{DiscoveryCapability, SourcePreferences, SourceReview, SourceScope};
 use crate::{path_error, safe_diagnostic};
 
-const MAX_ITEMS: usize = 16;
-const MAX_LISTED_FILES: usize = 100_000;
+pub(crate) const MAX_LISTED_FILES: usize = 100_000;
 const MAX_CANDIDATE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const AMBIGUOUS_REVIEW: &str =
     "Multiple equally ranked candidates. Review the item listing or choose a different item.";
@@ -24,25 +23,8 @@ pub struct ItemAmbiguity {
 pub(crate) enum SearchNote {
     Candidate(&'static str),
     Review(&'static str),
+    SavedSourceCheck(Result<(), SourceReview>),
     Ambiguous(Box<ItemAmbiguity>),
-}
-
-pub(crate) fn validate_settings(items: &[String]) -> io::Result<()> {
-    if items.len() > MAX_ITEMS {
-        return Err(invalid_data(format!(
-            "Choose up to {MAX_ITEMS} Internet Archive items"
-        )));
-    }
-    let mut seen = HashSet::new();
-    for item in items {
-        validate_internet_archive_item_id(item)?;
-        if !seen.insert(item) {
-            return Err(invalid_data(format!(
-                "Duplicate Internet Archive item {item:?}"
-            )));
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn run(
@@ -53,26 +35,32 @@ pub(crate) fn run(
 ) -> io::Result<()> {
     let preferences = SourcePreferences::open(preferences_path)
         .map_err(|error| path_error("read source preferences", preferences_path, error))?;
-    run_items(
-        plan,
-        preferences.enabled,
-        &preferences.items,
-        save_to,
-        output,
-    )
+    run_prepared(plan, &preferences, save_to, output)
 }
 
 pub(crate) fn run_items(
-    mut plan: Plan,
-    enabled: bool,
-    items: &[String],
+    plan: Plan,
+    preferences: &SourcePreferences,
+    items: Vec<String>,
     save_to: Option<&Path>,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let review = search(
+    if !preferences.internet_archive_enabled() {
+        return Err(io::Error::other(SourceReview::Disabled.reason()));
+    }
+    let scoped = SourcePreferences::from_internet_archive_items(true, items)?;
+    run_prepared(plan, &scoped, save_to, output)
+}
+
+fn run_prepared(
+    mut plan: Plan,
+    preferences: &SourcePreferences,
+    save_to: Option<&Path>,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let review = search_preferences(
         &mut plan,
-        enabled,
-        items,
+        preferences,
         save_to.is_some(),
         &mut |_| {},
         output,
@@ -92,26 +80,33 @@ pub(crate) fn run_items(
     Ok(())
 }
 
-pub(crate) fn search(
+pub(crate) fn search_preferences(
     plan: &mut Plan,
-    enabled: bool,
-    items: &[String],
+    preferences: &SourcePreferences,
     save_candidates: bool,
     record: &mut impl FnMut(SearchNote),
     output: &mut impl Write,
 ) -> io::Result<()> {
-    validate_settings(items)?;
-    let preferences = SourcePreferences {
-        enabled,
-        items: items.to_vec(),
-    };
     let archive = InternetArchive::new();
-    let loaded = load_listings(&preferences, |item| archive.list_item(item), output)?;
-    review_candidates(plan, &preferences, &loaded, save_candidates, record, output)?;
+    search_with_listings(plan, preferences, save_candidates, record, output, |id| {
+        archive.list_item(id)
+    })
+}
+
+pub(crate) fn search_with_listings(
+    plan: &mut Plan,
+    preferences: &SourcePreferences,
+    save_candidates: bool,
+    record: &mut impl FnMut(SearchNote),
+    output: &mut impl Write,
+    list_item: impl FnMut(&str) -> io::Result<ItemListing>,
+) -> io::Result<()> {
+    let loaded = load_listings(preferences, list_item, output)?;
+    review_candidates(plan, preferences, &loaded, save_candidates, record, output)?;
     output.flush()?;
-    if enabled && !items.is_empty() && loaded.listings.is_empty() {
+    if !loaded.unavailable.is_empty() && loaded.listings.is_empty() {
         return Err(invalid_data(
-            "No selected Internet Archive item could be read. Retry or choose another public item.",
+            "No selected source scope could be read. Retry or choose another public item.",
         ));
     }
     Ok(())
@@ -120,50 +115,51 @@ pub(crate) fn search(
 #[derive(Default)]
 struct LoadedListings {
     listings: Vec<ItemListing>,
-    unavailable: Vec<(String, String)>,
+    unavailable: Vec<(String, io::Error)>,
 }
 
 fn load_listings(
     preferences: &SourcePreferences,
-    list_item: impl Fn(&str) -> io::Result<ItemListing>,
+    mut list_item: impl FnMut(&str) -> io::Result<ItemListing>,
     output: &mut impl Write,
 ) -> io::Result<LoadedListings> {
-    if !preferences.enabled {
-        writeln!(
-            output,
-            "Internet Archive is disabled in source preferences."
-        )?;
-        return Ok(LoadedListings::default());
-    }
-    if preferences.items.is_empty() {
-        writeln!(
-            output,
-            "Choose Internet Archive items in source preferences to find candidates."
-        )?;
-        return Ok(LoadedListings::default());
-    }
-
     let mut loaded = LoadedListings::default();
     let mut files_left = MAX_LISTED_FILES;
-    let total = preferences.items.len();
-    for (index, item) in preferences.items.iter().enumerate() {
+    // Preserve source priority, then scope priority within the source.
+    for (capability, scope) in preferences.discovery_routes() {
+        match (capability, scope) {
+            (
+                DiscoveryCapability::InternetArchiveItems,
+                SourceScope::InternetArchiveItems(items),
+            ) => {
+                for (index, item) in items.iter().enumerate() {
+                    writeln!(
+                        output,
+                        "Reading Internet Archive item {}/{} {item:?}",
+                        index + 1,
+                        items.len(),
+                    )?;
+                    output.flush()?;
+                    match list_item(item) {
+                        Ok(listing) => {
+                            files_left = files_left.checked_sub(listing.files.len()).ok_or_else(|| {
+                                invalid_data(format!(
+                                    "Selected items exceed {MAX_LISTED_FILES} listed files. Choose fewer items."
+                                ))
+                            })?;
+                            loaded.listings.push(listing);
+                        }
+                        Err(error) => loaded.unavailable.push((item.clone(), error)),
+                    }
+                }
+            }
+        }
+    }
+    if loaded.listings.is_empty() && loaded.unavailable.is_empty() {
         writeln!(
             output,
-            "Reading Internet Archive item {}/{total} {item:?}",
-            index + 1
+            "Enable a discovery source and choose its scopes to find candidates."
         )?;
-        output.flush()?;
-        match list_item(item) {
-            Ok(listing) => {
-                files_left = files_left.checked_sub(listing.files.len()).ok_or_else(|| {
-                    invalid_data(format!(
-                        "Selected items exceed {MAX_LISTED_FILES} listed files. Choose fewer items."
-                    ))
-                })?;
-                loaded.listings.push(listing);
-            }
-            Err(error) => loaded.unavailable.push((item.clone(), error.to_string())),
-        }
     }
     Ok(loaded)
 }
@@ -214,16 +210,26 @@ fn review_candidates(
                     output,
                     "    Retained Internet Archive item {item_id:?}, file {file_path:?}"
                 )?;
-                let source_issue = selected_source_issue(source, preferences, &listed_files);
+                let source_check =
+                    selected_source_check(source, preferences, &listed_files, &loaded.unavailable);
                 let rom_issue = rom.review_reason();
-                match source_issue.or(rom_issue) {
-                    Some(reason) => record(SearchNote::Review(reason)),
-                    None => record(SearchNote::Candidate("Saved source retained")),
+                if let Some(check) =
+                    source_check.filter(|check| *check != Err(SourceReview::Disabled))
+                {
+                    record(SearchNote::SavedSourceCheck(check));
+                } else if let Some(reason) = rom_issue {
+                    record(SearchNote::Review(reason));
+                } else {
+                    record(SearchNote::Candidate("Saved source retained"));
                 }
+                let source_issue = source_check.and_then(Result::err);
                 if source_issue.is_some() || rom_issue.is_some() {
                     counts.needs_review += 1;
                 }
-                for reason in [source_issue, rom_issue].into_iter().flatten() {
+                for reason in [source_issue.map(SourceReview::reason), rom_issue]
+                    .into_iter()
+                    .flatten()
+                {
                     writeln!(output, "    Needs review — {reason}")?;
                 }
                 continue;
@@ -303,7 +309,7 @@ fn review_candidates(
         writeln!(
             output,
             "Item {item:?} unavailable. {}",
-            safe_diagnostic(error)
+            safe_diagnostic(&error.to_string())
         )?;
     }
     writeln!(
@@ -326,36 +332,32 @@ fn charge_candidate_bytes(
     Ok(())
 }
 
-fn selected_source_issue(
+fn selected_source_check(
     source: &ProviderLocator,
     preferences: &SourcePreferences,
     listed_files: &HashMap<(&str, &str), &ListedFile>,
-) -> Option<&'static str> {
+    unavailable: &[(String, io::Error)],
+) -> Option<Result<(), SourceReview>> {
     let ProviderLocator::InternetArchive {
-        item_id,
-        file_path,
-        file_size,
-        file_md5,
+        item_id, file_path, ..
     } = source;
-    if !preferences.enabled {
-        return Some("Internet Archive is disabled in source preferences");
+    if !preferences.internet_archive_enabled() {
+        return Some(Err(SourceReview::Disabled));
     }
-    if !preferences.items.contains(item_id) {
-        return Some("the selected item is outside the current search scopes");
+    if !preferences.internet_archive_items().contains(item_id) {
+        // Saved selections outside this search's scope are eligible for an exact check.
+        return None;
+    }
+    if let Some((_, error)) = unavailable.iter().find(|(id, _)| id == item_id) {
+        return Some(Err(SourceReview::from_listing_error(error.kind())));
     }
     let Some(file) = listed_files.get(&(item_id.as_str(), file_path.as_str())) else {
-        return Some("the selected file is unavailable in the current item listing");
+        return Some(Err(SourceReview::Unavailable));
     };
-    if file_size.is_some_and(|expected| file.size != Some(expected))
-        || file_md5.as_ref().is_some_and(|expected| {
-            file.md5
-                .as_ref()
-                .is_none_or(|actual| !actual.eq_ignore_ascii_case(expected))
-        })
-    {
-        return Some("the current listing does not confirm the selected file identity");
+    if !source.matches_listing(file.size, file.md5.as_deref()) {
+        return Some(Err(SourceReview::Changed));
     }
-    None
+    Some(Ok(()))
 }
 
 fn invalid_data(message: impl Into<String>) -> io::Error {
@@ -405,10 +407,10 @@ mod tests {
     #[test]
     fn selected_listings_search_every_requested_row_and_keep_fixdat_subset() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
-        let preferences = SourcePreferences {
-            enabled: true,
-            items: vec!["public-test-item".to_owned(), "unavailable-item".to_owned()],
-        };
+        let preferences = SourcePreferences::from_internet_archive_items(
+            true,
+            vec!["public-test-item".to_owned(), "unavailable-item".to_owned()],
+        )?;
         let mut output = Vec::new();
         let loaded = load_listings(
             &preferences,
@@ -496,6 +498,153 @@ mod tests {
             assert!(report.contains(&format!("Checked {count}/{count} ROM rows")));
             assert!(report.contains(r#"Item "unavailable-item" unavailable"#));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn new_search_uses_reopened_priority_and_keeps_saved_locators() -> io::Result<()> {
+        use crate::sources::SourceId;
+
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        fs::write(
+            &dat,
+            r#"<datafile><game name="Sample"><rom name="sample.bin" size="4" md5="0123456789abcdef0123456789abcdef"/></game></datafile>"#,
+        )?;
+        let preferences_path = directory.path().join("sources.json");
+        let mut preferences = SourcePreferences::from_internet_archive_items(
+            true,
+            vec!["first-item".into(), "second-item".into()],
+        )?;
+        preferences.save(&preferences_path, None)?;
+
+        let mut requested = Vec::new();
+        let mut search = |plan: &mut Plan, preferences: &SourcePreferences| {
+            requested.clear();
+            search_with_listings(
+                plan,
+                preferences,
+                true,
+                &mut |_| {},
+                &mut Vec::new(),
+                |item| {
+                    requested.push(item.to_owned());
+                    Ok(ItemListing {
+                        item_id: item.to_owned(),
+                        files: vec![ListedFile {
+                            path: "Exact Folder/Sample.bin".into(),
+                            size: Some(4),
+                            md5: Some("0123456789abcdef0123456789abcdef".into()),
+                            sha1: None,
+                            crc32: None,
+                        }],
+                    })
+                },
+            )?;
+            Ok::<_, io::Error>(requested.clone())
+        };
+
+        let mut original = Plan::open_dat(&dat)?;
+        assert_eq!(
+            search(&mut original, &preferences)?,
+            ["first-item", "second-item"]
+        );
+        let plan_path = directory.path().join("reviewed.json");
+        original.save(&plan_path)?;
+        let saved = fs::read(&plan_path)?;
+        let original_source = original.sets()[0].roms[0].source.as_ref().unwrap();
+        assert!(
+            matches!(original_source, ProviderLocator::InternetArchive { item_id, file_path, .. }
+            if item_id == "first-item" && file_path == "Exact Folder/Sample.bin")
+        );
+        assert!(!String::from_utf8_lossy(&saved).contains("second-item"));
+
+        let baseline = preferences.clone();
+        assert!(preferences.move_internet_archive_item("second-item", 0));
+        preferences.save(&preferences_path, Some(&baseline))?;
+        let mut reopened = SourcePreferences::open(&preferences_path)?;
+        let mut fresh = Plan::open_dat(&dat)?;
+        assert_eq!(
+            search(&mut fresh, &reopened)?,
+            ["second-item", "first-item"]
+        );
+        assert!(matches!(fresh.sets()[0].roms[0].source.as_ref(),
+            Some(ProviderLocator::InternetArchive { item_id, .. }) if item_id == "second-item"));
+
+        assert!(reopened.set_enabled(SourceId::InternetArchiveItems, false));
+        let mut imported = Plan::open(&plan_path)?;
+        assert!(search(&mut imported, &reopened)?.is_empty());
+        assert_eq!(
+            imported.sets()[0].roms[0].source.as_ref(),
+            Some(original_source)
+        );
+        assert_eq!(fs::read(&plan_path)?, saved);
+        let mut disabled = Plan::open_dat(&dat)?;
+        assert!(search(&mut disabled, &reopened)?.is_empty());
+        assert!(disabled.sets()[0].roms[0].source.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn search_reports_known_saved_source_issues_without_replacing_the_locator() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        fs::write(
+            &dat,
+            r#"<datafile><game name="Sample"><rom name="changed.bin"/><rom name="missing.bin"/><rom name="restricted.bin"/></game></datafile>"#,
+        )?;
+        let mut plan = Plan::open_dat(&dat)?;
+        for (rom, item) in plan.sets_mut()[0].roms.iter_mut().zip([
+            "public-item",
+            "public-item",
+            "restricted-item",
+        ]) {
+            rom.source = Some(ProviderLocator::InternetArchive {
+                item_id: item.into(),
+                file_path: format!("Exact Folder/{}", rom.name),
+                file_size: Some(4),
+                file_md5: Some("0123456789abcdef0123456789abcdef".into()),
+            });
+        }
+        let saved = directory.path().join("reviewed.json");
+        plan.save(&saved)?;
+
+        let preferences = SourcePreferences::from_internet_archive_items(
+            true,
+            vec!["public-item".into(), "restricted-item".into()],
+        )?;
+        let mut notes = Vec::new();
+        search_with_listings(
+            &mut plan,
+            &preferences,
+            true,
+            &mut |note| notes.push(note),
+            &mut Vec::new(),
+            |item_id| {
+                if item_id == "restricted-item" {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(ItemListing {
+                    item_id: item_id.into(),
+                    files: vec![ListedFile {
+                        path: "Exact Folder/changed.bin".into(),
+                        size: Some(9),
+                        md5: Some("0123456789abcdef0123456789abcdef".into()),
+                        sha1: None,
+                        crc32: None,
+                    }],
+                })
+            },
+        )?;
+        assert!(matches!(
+            notes.as_slice(),
+            [
+                SearchNote::SavedSourceCheck(Err(SourceReview::Changed)),
+                SearchNote::SavedSourceCheck(Err(SourceReview::Unavailable)),
+                SearchNote::SavedSourceCheck(Err(SourceReview::NeedsAccess)),
+            ]
+        ));
+        assert_eq!(plan, Plan::open(&saved)?);
         Ok(())
     }
 }

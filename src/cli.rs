@@ -5,10 +5,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::application::internet_archive_item_id;
+use crate::application::{Session, internet_archive_item_id};
 use crate::plan::{PLAN_VERSION, Plan, ProviderLocator};
 use crate::source_suggestions::{self, AlreadySelected};
-use crate::{discover_command, download, path_error, safe_diagnostic};
+use crate::sources::{SourcePreferences, SourceReview};
+use crate::{discover_command, path_error, safe_diagnostic};
 
 const APP_VERSION: &str = concat!("Retro Fetcher ", env!("CARGO_PKG_VERSION"));
 const HELP: &str = "\
@@ -73,6 +74,9 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 _ => return Err(invalid_usage()),
             };
             let plan = open_discovery_input(kind, Path::new(input))?;
+            if !SourcePreferences::open_local()?.internet_archive_enabled() {
+                return Err(io::Error::other(SourceReview::Disabled.reason()));
+            }
             let suggestions =
                 source_suggestions::suggest(&plan, item, AlreadySelected::PlanSources, output)?;
             source_suggestions::report(&suggestions, output)
@@ -93,23 +97,26 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
             && approve_flag == "--approve" =>
         {
             let path = Path::new(input);
-            let (plan, fingerprint) = Plan::open_with_fingerprint(path)
-                .map_err(|error| path_error("read plan", path, error))?;
+            let session =
+                Session::open_plan(path).map_err(|error| path_error("read plan", path, error))?;
             if approval
                 .to_str()
-                .is_none_or(|approval| !approval.eq_ignore_ascii_case(&fingerprint))
+                .zip(session.plan_fingerprint())
+                .is_none_or(|(approval, fingerprint)| !approval.eq_ignore_ascii_case(fingerprint))
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Plan SHA-256 differs from the approval. Preview this plan again before downloading.",
                 ));
             }
+            let preferences = SourcePreferences::open_local()?;
             let stopped = Arc::new(AtomicBool::new(false));
             let signal = Arc::clone(&stopped);
             ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
                 .map_err(io::Error::other)?;
-            download::run(&plan, &fingerprint, Path::new(workspace), &stopped, output).map_err(
-                |error| {
+            session
+                .download(Path::new(workspace), &preferences, &stopped, output)
+                .map_err(|error| {
                     if error.kind() == io::ErrorKind::BrokenPipe {
                         io::Error::other(
                             "Output closed during download. Reopen the workspace to resume.",
@@ -117,8 +124,7 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                     } else {
                         error
                     }
-                },
-            )
+                })
         }
         _ => Err(invalid_usage()),
     }
@@ -159,7 +165,13 @@ fn run_discovery(plan: Plan, scope: &[OsString], output: &mut impl Write) -> io:
     if items.is_empty() {
         return Err(invalid_usage());
     }
-    discover_command::run_items(plan, true, &items, save_to, output)
+    discover_command::run_items(
+        plan,
+        &SourcePreferences::open_local()?,
+        items,
+        save_to,
+        output,
+    )
 }
 
 fn invalid_usage() -> io::Error {

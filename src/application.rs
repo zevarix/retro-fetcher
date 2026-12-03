@@ -1,30 +1,34 @@
 //! Shared plan and source operations for the desktop presentation.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+mod source_checks;
+
+use std::collections::HashSet;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use serde::{Deserialize, Serialize};
-
-use crate::directory::{DirectoryAnchor, is_link};
-use crate::discover_command::{AMBIGUOUS_REVIEW, SearchNote, search, validate_settings};
-use crate::download;
-use crate::plan::{Plan, ProviderLocator, Rom};
-use crate::source_suggestions::{self, AlreadySelected};
+use source_checks::{CheckedSources, local_review};
 
 pub use crate::discover_command::ItemAmbiguity;
+use crate::discover_command::{AMBIGUOUS_REVIEW, SearchNote, search_with_listings};
+use crate::download;
+use crate::internet_archive::{InternetArchive, ItemListing};
+use crate::plan::{Plan, ProviderLocator, Rom};
+
+use crate::source_suggestions::{self, AlreadySelected};
 pub use crate::source_suggestions::{
     ItemAvailability, ItemSuggestion, ItemSuggestions, ListingCoverage, internet_archive_item_id,
 };
-
-const MAX_PREFERENCES_BYTES: usize = 16 * 1024;
+use crate::sources::SourceId;
+pub use crate::sources::{SourcePreferences, SourceReview};
 
 /// A plan and the fingerprint of the exact saved version available for review.
 pub struct Session {
     plan: Plan,
     fingerprint: Option<String>,
     saved_sources: Vec<bool>,
+    saved_source_ids: HashSet<SourceId>,
+    checked_sources: CheckedSources,
     evidence: Vec<SearchNote>,
     suggestions: Option<ItemSuggestions>,
 }
@@ -35,6 +39,8 @@ impl Session {
             plan: Plan::open_dat(path)?,
             fingerprint: None,
             saved_sources: Vec::new(),
+            saved_source_ids: HashSet::new(),
+            checked_sources: CheckedSources::default(),
             evidence: Vec::new(),
             suggestions: None,
         })
@@ -42,11 +48,13 @@ impl Session {
 
     pub fn open_plan(path: &Path) -> io::Result<Self> {
         let (plan, fingerprint) = Plan::open_with_fingerprint(path)?;
-        let saved_sources = source_rows(&plan);
+        let (saved_sources, saved_source_ids) = source_rows(&plan);
         Ok(Self {
             plan,
             fingerprint: Some(fingerprint),
             saved_sources,
+            saved_source_ids,
+            checked_sources: CheckedSources::default(),
             evidence: Vec::new(),
             suggestions: None,
         })
@@ -59,7 +67,7 @@ impl Session {
         if saved != self.plan {
             return Err(io::Error::other("The plan changed after it was saved"));
         }
-        self.saved_sources = source_rows(&saved);
+        (self.saved_sources, self.saved_source_ids) = source_rows(&saved);
         self.fingerprint = Some(fingerprint);
         Ok(())
     }
@@ -69,25 +77,16 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
     ) -> io::Result<()> {
-        self.search_items(preferences.enabled, &preferences.items, output)
+        let archive = InternetArchive::new();
+        self.search_with(preferences, output, |id| archive.list_item(id))
     }
 
-    /// Search the explicitly reviewed item IDs in selection order.
-    pub fn search_internet_archive(
+    fn search_with(
         &mut self,
-        items: &[String],
+        preferences: &SourcePreferences,
         output: &mut impl Write,
+        list_item: impl FnMut(&str) -> io::Result<ItemListing>,
     ) -> io::Result<()> {
-        self.search_items(true, items, output)
-    }
-
-    fn search_items(
-        &mut self,
-        enabled: bool,
-        items: &[String],
-        output: &mut impl Write,
-    ) -> io::Result<()> {
-        validate_settings(items)?;
         for (index, rom) in self
             .plan
             .sets_mut()
@@ -103,17 +102,47 @@ impl Session {
         self.fingerprint = None;
         self.evidence.clear();
         let evidence = &mut self.evidence;
-        search(
+        let checked = &mut self.checked_sources;
+        let result = search_with_listings(
             &mut self.plan,
-            enabled,
-            items,
+            preferences,
             true,
-            &mut |note| evidence.push(note),
+            &mut |note| {
+                if let SearchNote::SavedSourceCheck(outcome) = note {
+                    checked.record_search_check(evidence.len(), outcome);
+                }
+                evidence.push(note);
+            },
             output,
-        )
+            list_item,
+        );
+        checked.update_pending_after_search(&self.saved_sources);
+        result
     }
 
-    pub fn suggest_items(&mut self, item: Option<&str>, output: &mut impl Write) -> io::Result<()> {
+    /// Search the explicitly reviewed item IDs in selection order.
+    pub fn search_internet_archive(
+        &mut self,
+        preferences: &SourcePreferences,
+        items: &[String],
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        if !preferences.internet_archive_enabled() {
+            return Err(io::Error::other(SourceReview::Disabled.reason()));
+        }
+        let scoped = SourcePreferences::from_internet_archive_items(true, items.to_vec())?;
+        self.search(&scoped, output)
+    }
+
+    pub fn suggest_items(
+        &mut self,
+        preferences: &SourcePreferences,
+        item: Option<&str>,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        if !preferences.internet_archive_enabled() {
+            return Err(io::Error::other(SourceReview::Disabled.reason()));
+        }
         self.suggestions = None;
         self.suggestions = Some(source_suggestions::suggest(
             &self.plan,
@@ -128,16 +157,50 @@ impl Session {
         self.suggestions.as_ref()
     }
 
+    pub fn has_saved_sources(&self) -> bool {
+        !self.saved_source_ids.is_empty()
+    }
+
+    pub fn has_more_saved_sources_to_check(&self) -> bool {
+        self.checked_sources.has_pending()
+    }
+
+    pub fn saved_source_review(&self, preferences: &SourcePreferences) -> Option<SourceReview> {
+        self.saved_source_ids
+            .iter()
+            .find_map(|id| local_review(*id, preferences))
+    }
+
+    /// Check the current listings without changing the reviewed locators or plan fingerprint.
+    pub fn check_saved_sources(
+        &mut self,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        self.checked_sources =
+            self.checked_sources
+                .check(&self.plan, &self.saved_sources, preferences, output)?;
+        Ok(())
+    }
+
     pub fn download(
         &self,
         workspace: &Path,
+        preferences: &SourcePreferences,
         stopped: &AtomicBool,
         output: &mut impl Write,
     ) -> io::Result<()> {
         let fingerprint = self.fingerprint.as_deref().ok_or_else(|| {
             io::Error::other("Save and review the current plan before downloading")
         })?;
+        if let Some(review) = self.saved_source_review(preferences) {
+            return Err(io::Error::other(review.reason()));
+        }
         download::run(&self.plan, fingerprint, workspace, stopped, output)
+    }
+
+    pub(crate) fn plan_fingerprint(&self) -> Option<&str> {
+        self.fingerprint.as_deref()
     }
 
     pub fn can_download(&self) -> bool {
@@ -145,6 +208,13 @@ impl Session {
     }
 
     pub fn review_rows(&self) -> impl Iterator<Item = ReviewRow<'_>> {
+        self.review_rows_with_preferences(None)
+    }
+
+    pub fn review_rows_with_preferences<'a>(
+        &'a self,
+        preferences: Option<&'a SourcePreferences>,
+    ) -> impl Iterator<Item = ReviewRow<'a>> {
         self.plan
             .sets()
             .iter()
@@ -156,7 +226,19 @@ impl Session {
             .flat_map(move |(start, set)| {
                 let set_name = set.name.as_str();
                 let rows = set.roms.iter().enumerate().map(move |(index, rom)| {
-                    ReviewRow::from_rom(set_name, rom, self.evidence.get(start + index))
+                    let index = start + index;
+                    let note = self.evidence.get(index);
+                    let source_review = rom.source.as_ref().and_then(|source| {
+                        preferences
+                            .and_then(|prefs| local_review(source.source_id(), prefs))
+                            .or_else(|| match self.checked_sources.review(index) {
+                                Some(check) => check.err(),
+                                None => (self.checked_sources.has_pending()
+                                    && self.saved_sources.get(index) == Some(&true))
+                                .then_some(SourceReview::CheckPending),
+                            })
+                    });
+                    ReviewRow::from_rom(set_name, rom, note, source_review)
                 });
                 let unsupported = set
                     .unsupported
@@ -173,12 +255,22 @@ impl Session {
     }
 }
 
-fn source_rows(plan: &Plan) -> Vec<bool> {
-    plan.sets()
+fn source_rows(plan: &Plan) -> (Vec<bool>, HashSet<SourceId>) {
+    let mut ids = HashSet::new();
+    let rows = plan
+        .sets()
         .iter()
         .flat_map(|set| &set.roms)
-        .map(|rom| rom.source.is_some())
-        .collect()
+        .map(|rom| {
+            if let Some(source) = &rom.source {
+                ids.insert(source.source_id());
+                true
+            } else {
+                false
+            }
+        })
+        .collect();
+    (rows, ids)
 }
 
 /// A borrowed view of one plan row for review before transfer.
@@ -192,14 +284,20 @@ pub struct ReviewRow<'a> {
     pub sha1: Option<&'a str>,
     pub sha256: Option<&'a str>,
     pub review_reason: Option<&'a str>,
+    pub source_review: Option<SourceReview>,
     pub evidence: Option<&'a str>,
     pub ambiguity: Option<&'a ItemAmbiguity>,
     pub warning: bool,
 }
 
 impl<'a> ReviewRow<'a> {
-    fn from_rom(set: &'a str, rom: &'a Rom, note: Option<&'a SearchNote>) -> Self {
-        let (item_id, file_path, source_review) = match &rom.source {
+    fn from_rom(
+        set: &'a str,
+        rom: &'a Rom,
+        note: Option<&'a SearchNote>,
+        source_review: Option<SourceReview>,
+    ) -> Self {
+        let (item_id, file_path, source_issue) = match &rom.source {
             Some(ProviderLocator::InternetArchive {
                 item_id,
                 file_path,
@@ -219,7 +317,10 @@ impl<'a> ReviewRow<'a> {
             Some(SearchNote::Ambiguous(ambiguity)) => {
                 (None, Some(AMBIGUOUS_REVIEW), Some(ambiguity.as_ref()))
             }
-            None => (None, None, None),
+            Some(SearchNote::SavedSourceCheck(Ok(()))) => {
+                (Some("Saved source retained"), None, None)
+            }
+            None | Some(SearchNote::SavedSourceCheck(Err(_))) => (None, None, None),
         };
         Self {
             set,
@@ -230,7 +331,8 @@ impl<'a> ReviewRow<'a> {
             md5: rom.hashes.md5.as_deref(),
             sha1: rom.hashes.sha1.as_deref(),
             sha256: rom.hashes.sha256.as_deref(),
-            review_reason: rom.review_reason().or(listing_review).or(source_review),
+            review_reason: rom.review_reason().or(listing_review).or(source_issue),
+            source_review,
             evidence,
             ambiguity,
             warning: false,
@@ -248,6 +350,7 @@ impl<'a> ReviewRow<'a> {
             sha1: None,
             sha256: None,
             review_reason: Some(reason),
+            source_review: None,
             evidence: None,
             ambiguity: None,
             warning: true,
@@ -255,196 +358,153 @@ impl<'a> ReviewRow<'a> {
     }
 }
 
-/// Local discovery settings with items in search order.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct SourcePreferences {
-    pub enabled: bool,
-    pub items: Vec<String>,
-}
-
-impl Default for SourcePreferences {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            items: Vec::new(),
-        }
-    }
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct PreferencesFile {
-    internet_archive: SourcePreferences,
-}
-
-impl SourcePreferences {
-    pub fn open(path: &Path) -> io::Result<Self> {
-        if !path.metadata()?.is_file() {
-            return Err(invalid_preferences(
-                "Choose a regular source preferences file",
-            ));
-        }
-        let mut json = Vec::new();
-        File::open(path)?
-            .take(MAX_PREFERENCES_BYTES as u64 + 1)
-            .read_to_end(&mut json)?;
-        if json.len() > MAX_PREFERENCES_BYTES {
-            return Err(preferences_too_large());
-        }
-        let file: PreferencesFile = serde_json::from_slice(&json).map_err(io::Error::other)?;
-        validate_settings(&file.internet_archive.items)?;
-        Ok(file.internet_archive)
-    }
-
-    /// Save against the settings previously read from this path.
-    ///
-    /// Pass no baseline when creating a new settings file.
-    pub fn save(&self, path: &Path, expected: Option<&Self>) -> io::Result<()> {
-        validate_settings(&self.items)?;
-        if self.items.iter().map(String::len).sum::<usize>() > MAX_PREFERENCES_BYTES {
-            return Err(preferences_too_large());
-        }
-        let file = PreferencesFile {
-            internet_archive: self.clone(),
-        };
-        let mut json = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
-        json.push(b'\n');
-        if json.len() > MAX_PREFERENCES_BYTES {
-            return Err(preferences_too_large());
-        }
-
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let directory = DirectoryAnchor::open(parent)?;
-        directory.verify_current()?;
-        let _lock = lock_preferences(path)?;
-        check_preferences_baseline(path, expected)?;
-        let mut temporary = tempfile::NamedTempFile::new_in(directory.path())?;
-        temporary.write_all(&json)?;
-        temporary.as_file().sync_all()?;
-        directory.verify_current()?;
-        check_preferences_baseline(path, expected)?;
-
-        if expected.is_some() {
-            temporary.persist(path)
-        } else {
-            temporary.persist_noclobber(path)
-        }
-        .map(|_| ())
-        .map_err(|failure| failure.error)
-    }
-}
-
-fn check_preferences_baseline(path: &Path, expected: Option<&SourcePreferences>) -> io::Result<()> {
-    let current = match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {
-            Some(SourcePreferences::open(path)?)
-        }
-        Ok(_) => {
-            return Err(invalid_preferences(
-                "Choose a regular source preferences file",
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-    if current.as_ref() != expected {
-        return Err(io::Error::other(
-            "Source preferences changed since they were loaded. Reopen Retro Fetcher and try again.",
-        ));
-    }
-    Ok(())
-}
-
-fn lock_preferences(path: &Path) -> io::Result<File> {
-    let mut name = path
-        .file_name()
-        .ok_or_else(|| invalid_preferences("Choose a source preferences filename"))?
-        .to_os_string();
-    name.push(".lock");
-    let lock_path = path.with_file_name(name);
-    match fs::symlink_metadata(&lock_path) {
-        Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {}
-        Ok(_) => {
-            return Err(invalid_preferences(
-                "The source preferences lock must be a regular file",
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    // A stable adjacent lock serializes app saves even when settings are replaced.
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_path)?;
-    lock.try_lock().map_err(|error| {
-        io::Error::other(format!("Could not lock the source preferences. {error}"))
-    })?;
-    Ok(lock)
-}
-
-fn preferences_too_large() -> io::Error {
-    invalid_preferences("Source preferences may be up to 16 KiB")
-}
-
-fn invalid_preferences(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ItemAmbiguity, SearchNote, Session, SourcePreferences};
-    use std::io;
+    use super::*;
 
     #[test]
-    fn stale_preferences_cannot_replace_another_save() -> io::Result<()> {
+    fn disabled_saved_source_is_reviewable_and_blocks_transfer_before_effects() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
-        let path = directory.path().join("sources.json");
-        let original = SourcePreferences::default();
-        original.save(&path, None)?;
-        let recent = SourcePreferences {
-            enabled: true,
-            items: vec!["recent".into()],
-        };
-        recent.save(&path, Some(&original))?;
-        let stale = SourcePreferences {
-            enabled: false,
-            items: vec!["stale".into()],
-        };
-        assert!(stale.save(&path, Some(&original)).is_err());
-        assert_eq!(SourcePreferences::open(&path)?, recent);
+        let dat = directory.path().join("catalog.dat");
+        std::fs::write(
+            &dat,
+            r#"<datafile><game name="Sample"><rom name="sample.bin"/></game></datafile>"#,
+        )?;
+        let mut plan = Plan::open_dat(&dat)?;
+        plan.sets_mut()[0].roms[0].source = Some(ProviderLocator::InternetArchive {
+            item_id: "public-item".into(),
+            file_path: "Exact Folder/Sample.bin".into(),
+            file_size: Some(4),
+            file_md5: Some("0123456789abcdef0123456789abcdef".into()),
+        });
+        let path = directory.path().join("reviewed.json");
+        plan.save(&path)?;
+        let mut session = Session::open_plan(&path)?;
+        let fingerprint = session.fingerprint.clone();
+        let mut preferences = SourcePreferences::default();
+        assert!(preferences.set_enabled(SourceId::InternetArchiveItems, false));
+        assert_eq!(
+            session.saved_source_review(&preferences),
+            Some(SourceReview::Disabled)
+        );
+        // The disabled provider should receive no request from a saved-source check.
+        session.check_saved_sources(&preferences, &mut Vec::new())?;
+        let row = session
+            .review_rows_with_preferences(Some(&preferences))
+            .next()
+            .unwrap();
+        assert_eq!(row.file_path, Some("Exact Folder/Sample.bin"));
+        assert_eq!(row.source_review, Some(SourceReview::Disabled));
+        assert_eq!(session.fingerprint, fingerprint);
+        let workspace = directory.path().join("workspace");
+        let error = session
+            .download(
+                &workspace,
+                &preferences,
+                &AtomicBool::new(false),
+                &mut Vec::new(),
+            )
+            .unwrap_err();
+        assert_eq!(error.to_string(), SourceReview::Disabled.reason());
+        assert!(!workspace.exists());
         Ok(())
     }
 
     #[test]
-    fn review_keeps_the_ambiguous_item_and_examples_without_a_selected_source() -> io::Result<()> {
+    fn search_refreshes_inspected_saved_rows_and_keeps_other_checks_and_continuation()
+    -> io::Result<()> {
+        use crate::internet_archive::ListedFile;
+
         let directory = tempfile::tempdir()?;
-        let dat = directory.path().join("collection.dat");
+        let dat = directory.path().join("catalog.dat");
+        let rows = (0..17)
+            .map(|index| format!(r#"<rom name="sample-{index}.bin"/>"#))
+            .collect::<String>();
         std::fs::write(
             &dat,
-            r#"<datafile><game name="test"><rom name="test.bin" size="4" md5="00000000000000000000000000000001"/></game></datafile>"#,
+            format!(r#"<datafile><game name="Sample">{rows}</game></datafile>"#),
         )?;
-        let mut session = Session::open_dat(&dat)?;
-        session
-            .evidence
-            .push(SearchNote::Ambiguous(Box::new(ItemAmbiguity {
-                item_id: "test-item".to_owned(),
-                total: 7,
-                examples: vec!["test.bin".to_owned(), "alternate/test.bin".to_owned()],
-            })));
-        let row = session.review_rows().next().unwrap();
-        let ambiguity = row.ambiguity.unwrap();
-        assert_eq!(ambiguity.item_id, "test-item");
-        assert_eq!(ambiguity.total, 7);
-        assert_eq!(ambiguity.examples, ["test.bin", "alternate/test.bin"]);
-        assert!(row.item_id.is_none());
-        assert!(row.file_path.is_none());
+        let mut plan = Plan::open_dat(&dat)?;
+        for (index, rom) in plan.sets_mut()[0].roms.iter_mut().enumerate() {
+            rom.source = Some(ProviderLocator::InternetArchive {
+                item_id: format!("item-{index}"),
+                file_path: "Exact Folder/Sample.bin".into(),
+                file_size: Some(4),
+                file_md5: Some("0123456789abcdef0123456789abcdef".into()),
+            });
+        }
+        let path = directory.path().join("reviewed.json");
+        plan.save(&path)?;
+        let mut session = Session::open_plan(&path)?;
+        let mut preferences = SourcePreferences::default();
+        session.checked_sources = session.checked_sources.check_with(
+            &session.plan,
+            &session.saved_sources,
+            &preferences,
+            &mut Vec::new(),
+            |item| {
+                if item == "item-0" {
+                    Err(io::ErrorKind::PermissionDenied.into())
+                } else {
+                    Err(io::ErrorKind::NotFound.into())
+                }
+            },
+        )?;
+        assert!(session.has_more_saved_sources_to_check());
+        assert_eq!(
+            session.review_rows().nth(1).unwrap().source_review,
+            Some(SourceReview::Unavailable)
+        );
+        assert_eq!(
+            session.review_rows().nth(16).unwrap().source_review,
+            Some(SourceReview::CheckPending)
+        );
+
+        preferences.add_internet_archive_item("item-1")?;
+        session.search_with(&preferences, &mut Vec::new(), |item| {
+            assert_eq!(item, "item-1");
+            Ok(ItemListing {
+                item_id: item.into(),
+                files: vec![ListedFile {
+                    path: "Exact Folder/Sample.bin".into(),
+                    size: Some(4),
+                    md5: Some("0123456789abcdef0123456789abcdef".into()),
+                    sha1: None,
+                    crc32: None,
+                }],
+            })
+        })?;
+        assert!(session.has_more_saved_sources_to_check());
+        assert_eq!(
+            session.review_rows().next().unwrap().source_review,
+            Some(SourceReview::NeedsAccess)
+        );
+        assert_eq!(session.review_rows().nth(1).unwrap().source_review, None);
+        assert_eq!(
+            session.review_rows().nth(16).unwrap().source_review,
+            Some(SourceReview::CheckPending)
+        );
+
+        session.checked_sources = session.checked_sources.check_with(
+            &session.plan,
+            &session.saved_sources,
+            &preferences,
+            &mut Vec::new(),
+            |item| {
+                assert_eq!(item, "item-16");
+                Err(io::ErrorKind::NotFound.into())
+            },
+        )?;
+        assert!(!session.has_more_saved_sources_to_check());
+        assert_eq!(
+            session.review_rows().next().unwrap().source_review,
+            Some(SourceReview::NeedsAccess)
+        );
+        assert_eq!(
+            session.review_rows().nth(16).unwrap().source_review,
+            Some(SourceReview::Unavailable)
+        );
+        assert_eq!(session.plan, Plan::open(&path)?);
         Ok(())
     }
 }

@@ -9,6 +9,7 @@ mod internet_archive;
 mod package;
 mod plan;
 mod source_suggestions;
+pub mod sources;
 mod transfer;
 mod verification;
 
