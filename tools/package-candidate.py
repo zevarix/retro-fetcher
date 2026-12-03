@@ -21,6 +21,7 @@ import zlib
 
 WINDOWS = "x86_64-pc-windows-msvc"
 LINUX = "x86_64-unknown-linux-gnu"
+MACOS = {"aarch64-apple-darwin", "x86_64-apple-darwin"}
 NOTICE_NAME = re.compile(r"(?:licen[cs]es?|copying|copyright|notice|unlicense)(?:[.\-_]|$)", re.I)
 
 
@@ -101,7 +102,8 @@ def write_archive(path, entries, windows):
             with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as archive:
                 for name, payload in sorted(entries.items()):
                     info = tarfile.TarInfo(name)
-                    info.mode = 0o755 if name.endswith("/retro-fetcher") else 0o644
+                    executable = name.endswith(("/retro-fetcher", "/retro-fetcher-desktop"))
+                    info.mode = 0o755 if executable else 0o644
                     info.size = len(payload)
                     archive.addfile(info, io.BytesIO(payload))
 
@@ -121,14 +123,16 @@ def build_candidate(repository, scratch, revision, toolchain):
     cargo = ["cargo", f"+{toolchain}"]
     rustc = command_output(["rustc", f"+{toolchain}", "-vV"], source)
     target = next((line[6:] for line in rustc.splitlines() if line.startswith("host: ")), None)
-    if target not in (WINDOWS, LINUX):
+    if target not in {WINDOWS, LINUX, *MACOS}:
         raise ValueError(f"Unsupported native build target {target}")
     windows = target == WINDOWS
 
     metadata = json.loads(command_output(
         [*cargo, "metadata", "--locked", "--no-deps", "--format-version=1"], source,
     ))
-    packages = {"retro-fetcher", "retro-fetcher-desktop"} if windows else {"retro-fetcher"}
+    packages = {"retro-fetcher"}
+    if target != LINUX:
+        packages.add("retro-fetcher-desktop")
     versions = {
         package["name"]: package["version"] for package in metadata["packages"]
         if package["name"] in packages
@@ -176,8 +180,14 @@ def build_candidate(repository, scratch, revision, toolchain):
         "python": platform.python_version(),
         "binaries_sha256": {name: sha256(path) for name, path in binaries.items()},
     }
-    if not windows:
+    if target == LINUX:
         manifest["glibc_minimum"] = linux_glibc_minimum(binaries["retro-fetcher"])
+    if target in MACOS:
+        manifest["macos_builder"] = platform.mac_ver()[0]
+        manifest["macos_sdk"] = command_output(
+            ["xcrun", "--sdk", "macosx", "--show-sdk-version"], source,
+        )
+    if not windows:
         manifest["zlib"] = zlib.ZLIB_RUNTIME_VERSION
     entries = {name: path.read_bytes() for name, path in binaries.items()}
     entries["INSTALL.md"] = (source / "docs/install.md").read_bytes()

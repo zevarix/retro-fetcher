@@ -6,8 +6,9 @@ through `rustup`. The target is native to the build host. Windows requires the
 MSVC Rust target, the Visual Studio Desktop development with C++ workload, and
 a Windows SDK. Linux uses the GNU Rust target, a C compiler/linker, and GNU
 `readelf` from binutils. The Linux packager reads the built executable's
-glibc symbol requirements for `VERSION.json`. Use the same builder OS,
-native tools, Rust, and Python when checking reproducibility.
+glibc symbol requirements for `VERSION.json`. macOS uses the macOS SDK supplied
+by Xcode or the Xcode Command Line Tools. Use the same builder OS, native tools,
+Rust, and Python when checking reproducibility.
 
 On x64 Windows, with the reviewed commit checked out, run this in the repository
 root. Use the exact Rust toolchain used in the candidate review.
@@ -25,11 +26,22 @@ revision=$(git rev-parse HEAD)
 python3 tools/package-candidate.py --revision "$revision" --toolchain 1.100.1 --output ../retro-fetcher-linux-candidate
 ```
 
+On macOS, run the packager on the target architecture with the installed
+versioned Rust toolchain you reviewed. The script builds local candidates.
+Signing and notarization are separate release steps. For example, with Rust
+1.100.1 installed:
+
+```sh
+revision=$(git rev-parse HEAD)
+python3.12 tools/package-candidate.py --revision "$revision" --toolchain 1.100.1 --output ../retro-fetcher-macos-candidate
+```
+
 Use a new output directory outside the checkout for each run. The script builds
 with `Cargo.lock` from a fresh Git archive and a fresh Cargo target directory.
 It remaps source and Cargo paths, strips symbols, and writes ordered archives
-with fixed timestamps. The Windows ZIP contains the desktop app and CLI. The
-Linux tarball contains the CLI with its executable mode set. Both include
+with fixed timestamps. The Windows ZIP and macOS tarball contain the desktop app
+and CLI. The Linux tarball contains the CLI. Unix archives preserve executable
+permissions for the packaged binaries. All archives include
 `INSTALL.md`, `LICENSE`, `VERSION.json`, and a dependency license inventory with
 the notices available in the locked Cargo sources. The archive's `.sha256` file
 uses the archive filename. Keep it alongside the archive.
@@ -43,6 +55,8 @@ uses the archive filename. Keep it alongside the archive.
    archive SHA-256 and `VERSION.json` entries. Record the actual builder OS,
    native tool versions, and hashes. For Linux, record the minimum glibc version
    required by the executable and the builder's zlib version from `VERSION.json`.
+   For macOS, record the native architecture, builder OS, SDK, and zlib version.
+   Run the extracted CLI and launch the desktop from the extracted archive.
 3. Follow [the install instructions](install.md) on a fresh x64 Windows 11
    system with the documented runtime. Open the extracted desktop binary in an
    interactive session, record the default Sources state, save updated source
