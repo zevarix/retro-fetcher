@@ -9,6 +9,7 @@ use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::plan::{Plan, ProviderLocator, Rom};
 use crate::safe_diagnostic;
 use crate::sources::{SourceId, SourcePreferences, SourceReview};
+use crate::torrent::TorrentFile;
 
 const MAX_CHECKED_ITEMS: usize = 16;
 
@@ -33,6 +34,7 @@ pub(super) struct CheckedSources {
 enum CheckedScope<'a> {
     InternetArchive(&'a str),
     Github(&'a GithubReleaseScope),
+    BitTorrent(&'a TorrentFile),
 }
 
 impl<'a> From<&'a ProviderLocator> for CheckedScope<'a> {
@@ -40,6 +42,7 @@ impl<'a> From<&'a ProviderLocator> for CheckedScope<'a> {
         match source {
             ProviderLocator::InternetArchive { item_id, .. } => Self::InternetArchive(item_id),
             ProviderLocator::GithubRelease(asset) => Self::Github(&asset.scope),
+            ProviderLocator::BitTorrent(file) => Self::BitTorrent(file),
         }
     }
 }
@@ -51,6 +54,7 @@ enum ScopeCheck {
         assets: HashMap<u64, GithubReleaseAsset>,
         names: HashSet<String>,
     },
+    BitTorrent,
     NeedsReview(SourceReview),
 }
 
@@ -63,6 +67,7 @@ impl ScopeCheck {
     fn review(&self, rom: &Rom, source: &ProviderLocator) -> Result<(), SourceReview> {
         match (self, source) {
             (Self::NeedsReview(issue), _) => Err(*issue),
+            (Self::BitTorrent, ProviderLocator::BitTorrent(_)) => Ok(()),
             (Self::InternetArchive(files), ProviderLocator::InternetArchive { file_path, .. }) => {
                 match files.get(file_path) {
                     Some(file) if source.matches_listing(file.size, file.md5.as_deref()) => Ok(()),
@@ -250,6 +255,13 @@ impl CheckedSources {
                         },
                     )
                 }),
+                CheckedScope::BitTorrent(_) => {
+                    writeln!(
+                        output,
+                        "  BitTorrent metadata is rechecked before payload transfer."
+                    )?;
+                    Ok((0, ScopeCheck::BitTorrent))
+                }
             };
             let check = match listing {
                 Ok((count, listing)) => {

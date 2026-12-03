@@ -333,6 +333,12 @@ enum TransferDigest {
 
 impl TransferIdentity {
     fn from_source(source: &ProviderLocator) -> io::Result<Self> {
+        if matches!(source, ProviderLocator::BitTorrent(_)) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "BitTorrent checks its partial files on retry. Use Retry row to resume it.",
+            ));
+        }
         let provider = source
             .source_id()
             .definition()
@@ -909,6 +915,7 @@ fn provider_name(provider: TransferCapability) -> &'static str {
     match provider {
         TransferCapability::InternetArchiveFile => "Internet Archive",
         TransferCapability::GithubReleaseAsset => "GitHub",
+        TransferCapability::BitTorrentFile => "BitTorrent",
     }
 }
 
@@ -970,6 +977,7 @@ fn checked_uri(value: &str, provider: TransferCapability) -> io::Result<Uri> {
                 "release-assets.githubusercontent.com" | "objects.githubusercontent.com"
             ) && !value.contains('#')
         }
+        TransferCapability::BitTorrentFile => false,
     };
     if uri.scheme_str() != Some("https") || !standard_authority || !allowed {
         return Err(invalid_data(match provider {
@@ -978,6 +986,9 @@ fn checked_uri(value: &str, provider: TransferCapability) -> io::Result<Uri> {
             }
             TransferCapability::GithubReleaseAsset => {
                 "GitHub release asset redirect must use HTTPS at a GitHub release asset host"
+            }
+            TransferCapability::BitTorrentFile => {
+                "BitTorrent sources do not use HTTP transfer URLs"
             }
         }));
     }
@@ -1136,6 +1147,30 @@ mod tests {
 
     fn restart_partial(source: &ProviderLocator, cache: &DirectoryAnchor) -> io::Result<()> {
         super::restart_partial(source, cache, review_checkpoint(source, cache)?)
+    }
+
+    #[test]
+    fn bittorrent_cannot_discard_an_http_checkpoint() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let cache = DirectoryAnchor::open(directory.path())?;
+        let archive = archive_source("selected.gb");
+        checkpoint_fixture(&archive, &cache, b"partial")?;
+        let paths = CachePaths::new(cache.path(), &TransferIdentity::from_source(&archive)?.key);
+        let marker = fs::read(&paths.state)?;
+        let torrent = ProviderLocator::BitTorrent(crate::torrent::TorrentFile {
+            info_hash: "a".repeat(40),
+            index: 0,
+            path: "selected.gb".into(),
+            size: 16,
+        });
+
+        let error = restart_partial(&torrent, &cache)
+            .expect_err("BitTorrent retries must stay out of the HTTP checkpoint path");
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("Retry row"));
+        assert_eq!(fs::read(paths.partial)?, b"partial");
+        assert_eq!(fs::read(paths.state)?, marker);
+        Ok(())
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod package;
 mod plan;
 mod source_suggestions;
 pub mod sources;
+mod torrent;
 mod transfer;
 mod verification;
 

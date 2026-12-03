@@ -21,7 +21,7 @@ use crate::package::ArchiveFormat;
 use crate::plan::{Hashes, Plan, PlanKind, ProviderLocator, Rom};
 use crate::sources::SourceReview;
 use crate::verification::{self, PreparedDownload, SevenZipBudget};
-use crate::{safe_diagnostic, transfer};
+use crate::{safe_diagnostic, torrent, transfer};
 
 use recovery::RowOutcome as Outcome;
 pub use recovery::{RecoveryFailure, RowOutcome, WorkspaceRow, WorkspaceStatus};
@@ -489,6 +489,11 @@ fn stage_rom<'a>(
             ArchiveFormat::for_member(file_path, &rom.name),
         ),
         ProviderLocator::GithubRelease(asset) => (&asset.name, Some(asset.size), None),
+        ProviderLocator::BitTorrent(file) => (
+            &file.path,
+            Some(file.size),
+            ArchiveFormat::for_member(&file.path, &rom.name),
+        ),
     };
     if rom.size.is_some_and(|size| size > MAX_FILE_BYTES)
         || file_size.is_some_and(|size| size > MAX_FILE_BYTES)
@@ -524,45 +529,56 @@ fn stage_rom<'a>(
                 .ok_or_else(|| io::Error::other("Repeated archive preparation exceeds 8 GiB. Group rows by package or split the plan."))?;
         }
         let mut last_report = None;
-        let github = matches!(source, ProviderLocator::GithubRelease(_));
-        let file = transfer::fetch(
-            source,
-            &workspace.cache,
-            stopped,
-            || {
-                if github {
-                    active.github.check_listing(source)
-                } else if let Some(message) = &active.archive_rate_limit {
-                    Err(io::Error::new(io::ErrorKind::WouldBlock, message.clone()))
-                } else {
-                    Ok(())
-                }
-            },
-            &mut |written, total| {
-                active.progress.downloaded = Some(written);
-                active.progress.total = Some(total);
-                if written == total
-                    || written == 0
-                    || (last_report == Some(0) && written > 0)
-                    || last_report.is_none_or(|last| written.saturating_sub(last) >= 1024 * 1024)
-                {
-                    writeln!(
-                        output,
-                        "    Downloading {file_path:?} — {written}/{total} bytes"
-                    )?;
-                    output.flush()?;
-                    last_report = Some(written);
-                }
-                Ok(())
-            },
-        );
+        let mut progress = |written, total| {
+            active.progress.downloaded = Some(written);
+            active.progress.total = Some(total);
+            if written == total
+                || written == 0
+                || (last_report == Some(0) && written > 0)
+                || last_report.is_none_or(|last| written.saturating_sub(last) >= 1024 * 1024)
+            {
+                writeln!(
+                    output,
+                    "    Downloading {file_path:?} — {written}/{total} bytes"
+                )?;
+                output.flush()?;
+                last_report = Some(written);
+            }
+            Ok(())
+        };
+        let file = match source {
+            ProviderLocator::BitTorrent(file) => {
+                torrent::fetch(file, &workspace.cache, stopped, &mut progress)
+            }
+            ProviderLocator::InternetArchive { .. } | ProviderLocator::GithubRelease(_) => {
+                transfer::fetch(
+                    source,
+                    &workspace.cache,
+                    stopped,
+                    || {
+                        if matches!(source, ProviderLocator::GithubRelease(_)) {
+                            active.github.check_listing(source)
+                        } else if let Some(message) = &active.archive_rate_limit {
+                            Err(io::Error::new(io::ErrorKind::WouldBlock, message.clone()))
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    &mut progress,
+                )
+            }
+        };
         if let Err(error) = &file
             && error.kind() == io::ErrorKind::WouldBlock
         {
-            if github {
-                active.github.rate_limit = Some(error.to_string());
-            } else {
-                active.archive_rate_limit = Some(error.to_string());
+            match source {
+                ProviderLocator::GithubRelease(_) => {
+                    active.github.rate_limit = Some(error.to_string());
+                }
+                ProviderLocator::InternetArchive { .. } => {
+                    active.archive_rate_limit = Some(error.to_string());
+                }
+                ProviderLocator::BitTorrent(_) => {}
             }
         }
         let package = file.and_then(|file| PreparedDownload::from_file(file, format, stopped));
