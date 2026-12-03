@@ -131,6 +131,7 @@ def build_candidate(repository, scratch, revision, toolchain):
         flags.append("-Clink-arg=/Brepro")
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
     env["CARGO_PROFILE_RELEASE_STRIP"] = "symbols"
+    env["RETRO_FETCHER_BUILD_REVISION"] = revision
     env["SOURCE_DATE_EPOCH"] = command_output(
         ["git", "show", "-s", "--format=%ct", revision], repository,
     )

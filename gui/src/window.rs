@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::sidebar::{
+    Sidebar, SidebarCollapsible, SidebarFooter, SidebarMenu, SidebarMenuItem,
+};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -162,6 +164,7 @@ pub(crate) struct FetcherWindow {
     handoff: Option<HandoffReview>,
     activity: Vec<String>,
     activity_revision: u64,
+    build_label: SharedString,
     status: String,
     error: Option<String>,
     picker_open: bool,
@@ -175,7 +178,15 @@ pub(crate) struct FetcherWindow {
 
 impl FetcherWindow {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        window.set_window_title("Retro Fetcher");
+        let revision = env!("RETRO_FETCHER_BUILD_REVISION");
+        let revision = revision.get(..7).unwrap_or(revision);
+        let suffix = if env!("RETRO_FETCHER_BUILD_DIRTY") == "true" {
+            " · local edits"
+        } else {
+            ""
+        };
+        let build_label = format!("{} · {revision}{suffix}", env!("CARGO_PKG_VERSION"));
+        window.set_window_title(&format!("Retro Fetcher {build_label}"));
         let document =
             cx.new(|cx| InputState::new(window, cx).placeholder("DAT, FixDAT, or plan path"));
         let archive_url = cx.new(|cx| {
@@ -262,6 +273,7 @@ impl FetcherWindow {
             handoff: None,
             activity: Vec::new(),
             activity_revision: 0,
+            build_label: build_label.into(),
             status: "Ready".into(),
             error: None,
             picker_open: false,
@@ -804,6 +816,14 @@ impl FetcherWindow {
                                 cx.notify();
                             }))
                     }),
+                ),
+            )
+            .footer(
+                SidebarFooter::new().child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(self.build_label.clone()),
                 ),
             )
     }
