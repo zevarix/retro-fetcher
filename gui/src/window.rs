@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui_base::StyledExt;
+use gpui_base::{Scrollbar, ScrollbarMode, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::sidebar::{
@@ -195,7 +195,9 @@ pub(crate) struct FetcherWindow {
     comparison_open: bool,
     estimate: Option<BatchEstimate>,
     plan_overview: Option<PlanOverview>,
+    plan_scroll: ScrollHandle,
     torrent_review_page: Option<TorrentReviewPage>,
+    torrent_files_scroll: ScrollHandle,
     page: usize,
     row_count: usize,
     preferences: SourcePreferences,
@@ -322,7 +324,9 @@ impl FetcherWindow {
             comparison_open: false,
             estimate: None,
             plan_overview: None,
+            plan_scroll: ScrollHandle::new(),
             torrent_review_page: None,
+            torrent_files_scroll: ScrollHandle::new(),
             page: 0,
             row_count: 0,
             preferences: SourcePreferences::default(),
@@ -529,6 +533,7 @@ impl FetcherWindow {
                             this.set_workspace_review(review, cx);
                         }
                         this.section = Section::Plan;
+                        this.plan_scroll.set_offset(Point::default());
                         this.page = 0;
                         this.torrent_review_page = None;
                         this.row_count = row_count;
@@ -1223,6 +1228,46 @@ impl FetcherWindow {
     }
 
     fn render_plan(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let scroll = self.plan_scroll.clone();
+        let more_below = has_more_below(&scroll);
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(plan_background(cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .on_children_prepainted(move |_, window, _| {
+                        if has_more_below(&scroll) != more_below {
+                            window.request_animation_frame();
+                        }
+                    })
+                    .child(
+                        div()
+                            .id("plan-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.plan_scroll)
+                            .child(self.render_plan_content(cx)),
+                    )
+                    .child(Scrollbar::vertical(&self.plan_scroll).mode(ScrollbarMode::Always)),
+            )
+            .child(
+                div()
+                    .h(px(22.))
+                    .flex_shrink_0()
+                    .text_center()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .when(more_below, |hint| {
+                        hint.child(Text::new("plan-more-below".into(), "↓ More below".into()))
+                    }),
+            )
+    }
+
+    fn render_plan_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy();
         let discovery_stopping = match &self.work {
             Some(Work::Search(stop) | Work::SearchAndCheckTorrents(stop)) => {
@@ -1261,11 +1306,10 @@ impl FetcherWindow {
             .as_ref()
             .filter(|folder| Some(*folder) == workspace.as_ref());
         v_flex()
-            .size_full()
-            .min_h_0()
+            .w_full()
             .gap_3()
             .p_4()
-            .bg(plan_background(cx))
+            .pr_6()
             .child(
                 h_flex()
                     .gap_3()
@@ -1376,14 +1420,14 @@ impl FetcherWindow {
                         )
                     })
                     .child(div().flex_1())
-                    .when(torrent_files.is_none() && self.row_count > 0, |row| {
-                        let records = if archive_download { "files" } else { "rows" };
+                    .when(self.row_count > 0, |row| {
+                        let records = if archive_download { "Files" } else { "Rows" };
                         row.child(
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format!(
-                                    "{}–{} of {} {records}",
+                                    "{records} {}–{} of {}",
                                     page_start + 1,
                                     page_end,
                                     self.row_count
@@ -1393,7 +1437,7 @@ impl FetcherWindow {
                     .when(self.row_count > PAGE_SIZE, |row| {
                         row.child(
                             Button::new("previous-rows")
-                                .label("Previous")
+                                .label("Previous rows")
                                 .small()
                                 .disabled(busy || self.page == 0)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1403,7 +1447,7 @@ impl FetcherWindow {
                         )
                         .child(
                             Button::new("next-rows")
-                                .label("Next")
+                                .label("Next rows")
                                 .small()
                                 .disabled(busy || page_end == self.row_count)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1415,18 +1459,15 @@ impl FetcherWindow {
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_h_0()
+                    .h(px(300.))
+                    .flex_shrink_0()
                     .min_w_0()
                     .rounded(cx.theme().radius)
                     .border_1()
                     .border_color(cx.theme().border)
                     .bg(plan_card(cx))
                     .overflow_hidden()
-                    .when_some(torrent_files, |area, (review, page)| {
-                        area.child(torrent_review::render_files(review, page, cx))
-                    })
-                    .when(torrent_files.is_none() && self.row_count > 0, |area| {
+                    .when(self.row_count > 0, |area| {
                         area.child(
                             DataTable::new(&self.table)
                                 .accessibility_label(if archive_download {
@@ -1434,10 +1475,11 @@ impl FetcherWindow {
                                 } else {
                                     "Plan ROM candidates"
                                 })
-                                .stripe(true),
+                                .stripe(true)
+                                .scrollbar_mode(ScrollbarMode::Always),
                         )
                     })
-                    .when(torrent_files.is_none() && self.row_count == 0, |area| {
+                    .when(self.row_count == 0, |area| {
                         area.child(
                             v_flex()
                                 .size_full()
@@ -1461,8 +1503,21 @@ impl FetcherWindow {
                         )
                     }),
             )
-            .when(torrent_files.is_none() && self.row_count > 0, |view| {
-                view.child(self.render_details(cx))
+            .when(self.row_count > 0, |view| view.child(self.render_details(cx)))
+            .when_some(torrent_review.as_ref(), |view, review| {
+                view.child(torrent_review::render_summary(
+                    review,
+                    self.torrent_review_page,
+                    cx,
+                ))
+            })
+            .when_some(torrent_files, |view, (review, page)| {
+                view.child(torrent_review::render_files(
+                    review,
+                    page,
+                    &self.torrent_files_scroll,
+                    cx,
+                ))
             })
             .when(self.preferences.is_enabled(SourceId::BitTorrentMagnet), |view| {
                 view.child(sharing::render_sharing_review(
@@ -1500,13 +1555,6 @@ impl FetcherWindow {
                                 })),
                         ),
                 )
-            })
-            .when_some(torrent_review.as_ref(), |view, review| {
-                view.child(torrent_review::render_summary(
-                    review,
-                    self.torrent_review_page,
-                    cx,
-                ))
             })
             .child(
                 h_flex()
@@ -1985,6 +2033,10 @@ fn sharing_payload(review: &TorrentShareReview) -> SharingPayload {
             })
             .collect(),
     }
+}
+
+fn has_more_below(scroll: &ScrollHandle) -> bool {
+    scroll.max_offset().y + scroll.offset().y > px(1.)
 }
 
 impl Render for FetcherWindow {

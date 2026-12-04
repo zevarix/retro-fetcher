@@ -2,11 +2,12 @@ use std::path::Path;
 use std::time::Instant;
 
 use gpui_base::StyledExt;
-
+use gpui_kit::component::chart::LineChart;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use retro_fetcher::application::RowOutcome;
 
 use crate::activity::{DownloadActivity, DownloadPhase, DownloadRow};
 use crate::review::display_text;
@@ -22,10 +23,6 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
         DownloadPhase::Stopped => "Download stopped",
         DownloadPhase::Failed => "Check download results",
     };
-    let working = matches!(
-        activity.phase,
-        DownloadPhase::Preparing | DownloadPhase::Transferring | DownloadPhase::Verifying
-    );
     let color = match activity.phase {
         DownloadPhase::Finished => theme.success,
         DownloadPhase::Failed => theme.danger,
@@ -33,7 +30,6 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
     };
     let processed = activity.processed();
     let remaining = activity.rows.saturating_sub(processed);
-    let current = activity.current.as_ref().filter(|_| working);
 
     v_flex()
         .min_w_0()
@@ -57,9 +53,14 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
                         .child(progress),
                 ),
         )
-        .when_some(current, |panel, row| {
+        .when_some(activity.current.as_ref(), |panel, row| {
             let bytes = row.bytes.filter(|(_, total)| *total > 0);
-            let fetching = activity.phase == DownloadPhase::Transferring;
+            let fetching = row.outcome.is_none() && activity.phase == DownloadPhase::Transferring;
+            let verifying = row.outcome.is_none() && activity.phase == DownloadPhase::Verifying;
+            let verified = matches!(
+                row.outcome,
+                Some(RowOutcome::Verified | RowOutcome::AlreadyVerified)
+            );
             panel.child(
                 v_flex()
                     .min_w_0()
@@ -83,7 +84,21 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
                                     .flex_shrink_0()
                                     .text_color(theme.muted_foreground)
                                     .child(format!("Plan row {}", row.index)),
-                            ),
+                            )
+                            .when_some(row.outcome, |line, outcome| {
+                                let color = if verified {
+                                    theme.success
+                                } else {
+                                    theme.muted_foreground
+                                };
+                                line.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .font_semibold()
+                                        .text_color(color)
+                                        .child(download_outcome_label(outcome)),
+                                )
+                            }),
                     )
                     .when_some(row.source.as_ref(), |panel, source| {
                         panel.child(
@@ -91,6 +106,23 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
                                 .truncate()
                                 .text_color(theme.muted_foreground)
                                 .child(display_text(source)),
+                        )
+                    })
+                    .when(verifying, |panel| {
+                        panel.child(Text::new(
+                            "file-verification-phase".into(),
+                            "Verifying file…".into(),
+                        ))
+                    })
+                    .when(verified, |panel| {
+                        panel.when_some(
+                            row.expected_digest.as_ref(),
+                            |panel, (algorithm, digest)| {
+                                panel.child(div().text_sm().whitespace_normal().child(Text::new(
+                                    "verified-file-digest".into(),
+                                    format!("Verified {algorithm} · {digest}").into(),
+                                )))
+                            },
                         )
                     })
                     .when(fetching, |panel| {
@@ -181,15 +213,16 @@ fn render_rate(row: &DownloadRow, cx: &App) -> Div {
         .recent_rates
         .iter()
         .copied()
-        .map(|rate| rate.bytes_per_second());
-    let peak = recent.clone().max().unwrap_or(1);
+        .map(|rate| rate.bytes_per_second())
+        .collect::<Vec<_>>();
+    let peak = recent.iter().copied().max();
 
-    h_flex()
+    v_flex()
         .gap_4()
-        .justify_between()
         .child(
             h_flex()
                 .gap_3()
+                .flex_wrap()
                 .child(
                     div()
                         .font_semibold()
@@ -201,27 +234,44 @@ fn render_rate(row: &DownloadRow, cx: &App) -> Div {
                         .child(Text::new("current-transfer-eta".into(), eta_text.into())),
                 ),
         )
-        .when(row.recent_rates.len() > 1, |line| {
-            line.child(
-                h_flex()
-                    .gap_2()
+        .when_some(peak.filter(|_| recent.len() > 1), |panel, peak| {
+            panel.child(
+                v_flex()
+                    .gap_1()
                     .child(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(Text::new(
                                 "recent-transfer-speed".into(),
-                                "Recent speed".into(),
+                                format!(
+                                    "Recent measured speed · KiB/s · peak {}/s",
+                                    format_bytes(peak)
+                                )
+                                .into(),
                             )),
                     )
-                    .child(h_flex().gap_1().h(px(20.)).items_end().children(recent.map(
-                        |sample| {
-                            let height = (20. * (sample as f64 / peak as f64)).max(1.) as f32;
-                            div().w(px(4.)).h(px(height)).bg(cx.theme().primary)
-                        },
-                    ))),
+                    .child(
+                        div().h(px(86.)).child(
+                            LineChart::new(recent.into_iter().enumerate())
+                                .x(|(index, _)| index.to_string())
+                                .y(|(_, rate)| *rate as f64 / 1024.)
+                                .y_domain(0., (peak as f64 / 1024.).max(1.))
+                                .x_axis(false)
+                                .stroke(cx.theme().primary)
+                                .appear(false)
+                                .interactive(false),
+                        ),
+                    ),
             )
         })
+}
+
+pub(super) fn download_outcome_label(outcome: RowOutcome) -> &'static str {
+    match outcome {
+        RowOutcome::Unresolved => "No source selected",
+        _ => outcome.label(),
+    }
 }
 
 fn metric(label: &'static str, value: usize, cx: &App) -> Div {

@@ -114,6 +114,7 @@ pub enum DownloadProgress<'a> {
         row: usize,
         name: &'a str,
         source: Option<&'a str>,
+        expected_digest: Option<(&'static str, &'a str)>,
     },
     Transferring {
         received: u64,
@@ -341,6 +342,13 @@ pub(crate) fn run_selection(
                 row: row_index,
                 name: &rom.name,
                 source: rom.source.as_ref().map(ProviderLocator::file_path),
+                expected_digest: [
+                    ("SHA-256", rom.hashes.sha256.as_deref()),
+                    ("SHA-1", rom.hashes.sha1.as_deref()),
+                    ("MD5", rom.hashes.md5.as_deref()),
+                ]
+                .into_iter()
+                .find_map(|(algorithm, digest)| digest.map(|digest| (algorithm, digest))),
             });
             let row_label = if ordinary { "File" } else { "ROM" };
             writeln!(reporter.output, "  {row_label} {:?}", rom.name)?;

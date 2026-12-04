@@ -121,6 +121,8 @@ pub(crate) struct DownloadRow {
     pub(crate) index: usize,
     pub(crate) name: String,
     pub(crate) source: Option<String>,
+    pub(crate) expected_digest: Option<(&'static str, String)>,
+    pub(crate) outcome: Option<RowOutcome>,
     pub(crate) bytes: Option<(u64, u64)>,
     pub(crate) rate: Option<TransferRate>,
     pub(crate) recent_rates: VecDeque<TransferRate>,
@@ -134,12 +136,20 @@ impl DownloadActivity {
     fn report(&mut self, progress: DownloadProgress<'_>) {
         match progress {
             DownloadProgress::Started { rows } => self.rows = rows,
-            DownloadProgress::RowStarted { row, name, source } => {
+            DownloadProgress::RowStarted {
+                row,
+                name,
+                source,
+                expected_digest,
+            } => {
                 self.phase = DownloadPhase::Preparing;
                 self.current = Some(DownloadRow {
                     index: row,
                     name: name.to_owned(),
                     source: source.map(str::to_owned),
+                    expected_digest: expected_digest
+                        .map(|(algorithm, digest)| (algorithm, digest.to_owned())),
+                    outcome: None,
                     bytes: None,
                     rate: None,
                     recent_rates: VecDeque::new(),
@@ -168,13 +178,18 @@ impl DownloadActivity {
                 }
             }
             DownloadProgress::Verifying => self.phase = DownloadPhase::Verifying,
-            DownloadProgress::RowFinished(outcome) => match outcome {
-                RowOutcome::Verified | RowOutcome::AlreadyVerified => self.verified += 1,
-                RowOutcome::Failed => self.failed += 1,
-                RowOutcome::Skipped => self.skipped += 1,
-                RowOutcome::NeedsReview | RowOutcome::Unresolved => self.review += 1,
-                RowOutcome::Pending | RowOutcome::Stopped => {}
-            },
+            DownloadProgress::RowFinished(outcome) => {
+                if let Some(row) = &mut self.current {
+                    row.outcome = Some(outcome);
+                }
+                match outcome {
+                    RowOutcome::Verified | RowOutcome::AlreadyVerified => self.verified += 1,
+                    RowOutcome::Failed => self.failed += 1,
+                    RowOutcome::Skipped => self.skipped += 1,
+                    RowOutcome::NeedsReview | RowOutcome::Unresolved => self.review += 1,
+                    RowOutcome::Pending | RowOutcome::Stopped => {}
+                }
+            }
             DownloadProgress::Finalizing => self.phase = DownloadPhase::Finalizing,
         }
     }
