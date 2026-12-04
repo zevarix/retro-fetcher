@@ -226,6 +226,12 @@ Run from a graphical session.
 cargo run --locked -p retro-fetcher-desktop
 ```
 
+On Linux, **Browse…**, **Approve & save plan…**, and **Export review CSV…**
+use the XDG Desktop Portal file chooser. On a minimal Ubuntu desktop, use
+`xdg-desktop-portal` with a file chooser backend such as
+`xdg-desktop-portal-gtk`. An existing desktop environment may supply its own
+backend.
+
 Open a DAT or saved plan in **Plan**. In **Sources**, browse coverage and availability, enable supported sources, and set search priority. Drag rows or use their Move up and Move down buttons. Add public Internet Archive item IDs or links, or add public GitHub releases as `owner/repo@tag`. Save preferences to keep them between sessions. Find candidates, then save and review the plan before choosing a download workspace. Use **Check saved sources** to review current public listings for a saved plan's exact selections. **Activity** shows download progress and verification outcomes. Keep the workspace when you stop a transfer so you can resume it.
 
 Choose **Suggest items** in **Plan** to review Internet Archive items based on the DAT header. The **Internet Archive** screen also accepts an item ID or link for **Review item**. Check the item evidence, select the items you want, and choose **Search selected items** to review their ROM candidates in **Plan**.
