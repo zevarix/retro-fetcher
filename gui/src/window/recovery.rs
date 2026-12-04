@@ -9,8 +9,8 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
-    DownloadSelection, RecoveryFailure, RowOutcome, Session, SourceReview, WorkspaceRow,
-    WorkspaceStatus,
+    CompletedTorrent, DownloadReporter, DownloadSelection, RecoveryFailure, RowOutcome, Session,
+    SourceReview, WorkspaceRow, WorkspaceStatus,
 };
 
 use crate::review::display_text;
@@ -136,33 +136,7 @@ impl FetcherWindow {
             },
             cx,
             move |session, output| {
-                let Some((sharing, plan)) = share else {
-                    return match action {
-                        DownloadAction::Batch => {
-                            session.download(&download_folder, &preferences, &download_stop, output)
-                        }
-                        DownloadAction::RetryRow(row) => session.retry_row(
-                            &download_folder,
-                            &preferences,
-                            row,
-                            false,
-                            &download_stop,
-                            output,
-                        ),
-                        DownloadAction::RestartPartial(_) => session.restart_reviewed_partial(
-                            &download_folder,
-                            &preferences,
-                            restart.ok_or_else(|| {
-                                io::Error::other("Review the partial transfer before restarting")
-                            })?,
-                            &download_stop,
-                            output,
-                        ),
-                    };
-                };
-                let fingerprint = session
-                    .saved_plan_sha256()
-                    .ok_or_else(|| io::Error::other("Save the reviewed plan before downloading"))?;
+                let fingerprint = session.saved_plan_sha256();
                 let selection = match action {
                     DownloadAction::Batch => DownloadSelection::All,
                     DownloadAction::RetryRow(row) => DownloadSelection::RetryRow(row),
@@ -172,27 +146,33 @@ impl FetcherWindow {
                         })?))
                     }
                 };
-                let mut activity = output.clone();
-                session.download_with_torrent_completions(
+                let progress = output.clone();
+                let mut diagnostics = output.clone();
+                let mut on_torrent_completed = |completed: CompletedTorrent| {
+                    if let Some(((sharing, plan), fingerprint)) = share.as_ref().zip(fingerprint)
+                        && let Some(review) = review.get(&completed.info_hash)
+                        && let Err(error) = sharing.register_verified(
+                            plan,
+                            fingerprint,
+                            &download_folder,
+                            review,
+                            completed,
+                        )
+                    {
+                        use std::io::Write;
+                        let _ =
+                            writeln!(&mut diagnostics, "Torrent sharing could not start. {error}");
+                    }
+                };
+                session.download_observed(
                     &download_folder,
                     &preferences,
                     selection,
                     &download_stop,
-                    output,
-                    &mut |completed| {
-                        if let Some(review) = review.get(&completed.info_hash)
-                            && let Err(error) = sharing.register_verified(
-                                &plan,
-                                fingerprint,
-                                &download_folder,
-                                review,
-                                completed,
-                            )
-                        {
-                            use std::io::Write;
-                            let _ =
-                                writeln!(&mut activity, "Torrent sharing could not start. {error}");
-                        }
+                    DownloadReporter {
+                        output,
+                        on_torrent_completed: share.is_some().then_some(&mut on_torrent_completed),
+                        on_progress: Some(&mut |event| progress.report_download(event)),
                     },
                 )
             },

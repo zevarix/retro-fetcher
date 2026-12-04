@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
+use retro_fetcher::application::{DownloadProgress, RowOutcome};
+
 const MAX_LINES: usize = 120;
 const MAX_LINE_BYTES: usize = 1200;
 
@@ -13,10 +15,21 @@ struct ActivityBuffer {
     completed: VecDeque<String>,
     pending: Vec<u8>,
     revision: u64,
+    download: Option<DownloadActivity>,
 }
 
 impl ActivityWriter {
-    pub(crate) fn snapshot(&self, last_revision: u64) -> Option<(u64, Vec<String>)> {
+    pub(crate) fn report_download(&self, progress: DownloadProgress<'_>) {
+        if let Ok(mut buffer) = self.0.lock() {
+            buffer.download.get_or_insert_default().report(progress);
+            buffer.revision = buffer.revision.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn snapshot(
+        &self,
+        last_revision: u64,
+    ) -> Option<(u64, Vec<String>, Option<DownloadActivity>)> {
         let buffer = self.0.try_lock().ok()?;
         if buffer.revision == last_revision {
             return None;
@@ -25,7 +38,7 @@ impl ActivityWriter {
         if !buffer.pending.is_empty() {
             lines.push(String::from_utf8_lossy(&buffer.pending).into_owned());
         }
-        Some((buffer.revision, lines))
+        Some((buffer.revision, lines, buffer.download.clone()))
     }
 }
 
@@ -57,5 +70,72 @@ impl Write for ActivityWriter {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum DownloadPhase {
+    #[default]
+    Preparing,
+    Transferring,
+    Verifying,
+    Finalizing,
+    Finished,
+    Stopped,
+    Failed,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct DownloadActivity {
+    pub(crate) phase: DownloadPhase,
+    pub(crate) rows: usize,
+    pub(crate) verified: usize,
+    pub(crate) skipped: usize,
+    pub(crate) review: usize,
+    pub(crate) failed: usize,
+    pub(crate) current: Option<DownloadRow>,
+}
+
+#[derive(Clone)]
+pub(crate) struct DownloadRow {
+    pub(crate) index: usize,
+    pub(crate) name: String,
+    pub(crate) source: Option<String>,
+    pub(crate) bytes: Option<(u64, u64)>,
+}
+
+impl DownloadActivity {
+    pub(crate) fn processed(&self) -> usize {
+        self.verified + self.skipped + self.review + self.failed
+    }
+
+    fn report(&mut self, progress: DownloadProgress<'_>) {
+        match progress {
+            DownloadProgress::Started { rows } => self.rows = rows,
+            DownloadProgress::RowStarted { row, name, source } => {
+                self.phase = DownloadPhase::Preparing;
+                self.current = Some(DownloadRow {
+                    index: row,
+                    name: name.to_owned(),
+                    source: source.map(str::to_owned),
+                    bytes: None,
+                });
+            }
+            DownloadProgress::Transferring { received, total } => {
+                self.phase = DownloadPhase::Transferring;
+                if let Some(row) = &mut self.current {
+                    row.bytes = Some((received, total));
+                }
+            }
+            DownloadProgress::Verifying => self.phase = DownloadPhase::Verifying,
+            DownloadProgress::RowFinished(outcome) => match outcome {
+                RowOutcome::Verified | RowOutcome::AlreadyVerified => self.verified += 1,
+                RowOutcome::Failed => self.failed += 1,
+                RowOutcome::Skipped => self.skipped += 1,
+                RowOutcome::NeedsReview | RowOutcome::Unresolved => self.review += 1,
+                RowOutcome::Pending | RowOutcome::Stopped => {}
+            },
+            DownloadProgress::Finalizing => self.phase = DownloadPhase::Finalizing,
+        }
     }
 }

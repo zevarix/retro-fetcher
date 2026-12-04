@@ -8,6 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio_util::bytes::Bytes;
@@ -31,6 +32,7 @@ pub use recovery::{RecoveryFailure, RowOutcome, WorkspaceRow, WorkspaceStatus};
 
 pub(crate) const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_CACHED_GITHUB_RELEASES: usize = 16;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
 
 pub(crate) fn run(
     plan: &Plan,
@@ -47,9 +49,10 @@ pub(crate) fn run(
         RunSelection::All,
         manifest_scopes,
         stopped,
-        RunReporter {
+        DownloadReporter {
             output,
             on_torrent_completed: None,
+            on_progress: None,
         },
     )
 }
@@ -96,9 +99,39 @@ pub struct CompletedTorrent {
     pub metainfo: Bytes,
 }
 
-pub(crate) struct RunReporter<'a, W> {
-    pub(crate) output: &'a mut W,
-    pub(crate) on_torrent_completed: Option<&'a mut dyn FnMut(CompletedTorrent)>,
+/// Queue progress for display. Workspace receipts and handoff remain authoritative.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DownloadProgress<'a> {
+    Started {
+        rows: usize,
+    },
+    RowStarted {
+        row: usize,
+        name: &'a str,
+        source: Option<&'a str>,
+    },
+    Transferring {
+        received: u64,
+        total: u64,
+    },
+    Verifying,
+    RowFinished(RowOutcome),
+    Finalizing,
+}
+
+/// Output and optional synchronous observers for one reviewed download run.
+pub struct DownloadReporter<'a, W> {
+    pub output: &'a mut W,
+    pub on_torrent_completed: Option<&'a mut dyn FnMut(CompletedTorrent)>,
+    pub on_progress: Option<&'a mut dyn FnMut(DownloadProgress<'_>)>,
+}
+
+impl<W> DownloadReporter<'_, W> {
+    fn progress(&mut self, progress: DownloadProgress<'_>) {
+        if let Some(report) = self.on_progress.as_deref_mut() {
+            report(progress);
+        }
+    }
 }
 
 pub(crate) enum RunSelection {
@@ -152,12 +185,8 @@ pub(crate) fn run_selection(
     selection: RunSelection,
     manifest_scopes: &[HttpsManifestScope],
     stopped: &AtomicBool,
-    reporter: RunReporter<'_, impl Write>,
+    mut reporter: DownloadReporter<'_, impl Write>,
 ) -> io::Result<()> {
-    let RunReporter {
-        output,
-        mut on_torrent_completed,
-    } = reporter;
     // A trailing slash or dot can hide a directory link from symlink_metadata.
     let workspace_path: PathBuf = folder.components().collect();
     let folder = workspace_path.as_path();
@@ -246,9 +275,14 @@ pub(crate) fn run_selection(
         manifest_rate_limits: HashMap::new(),
         progress: TransferProgress::default(),
         restart,
-        capture_torrent_metainfo: on_torrent_completed.is_some(),
+        capture_torrent_metainfo: reporter.on_torrent_completed.is_some(),
     };
     let mut row_index = 0;
+    if reporter.on_progress.is_some() {
+        let rows =
+            only_row.map_or_else(|| plan.sets().iter().map(|set| set.roms.len()).sum(), |_| 1);
+        reporter.progress(DownloadProgress::Started { rows });
+    }
 
     'sets: for (index, set) in plan.sets().iter().enumerate() {
         let group_label = if ordinary {
@@ -257,7 +291,7 @@ pub(crate) fn run_selection(
             "Set"
         };
         if only_row.is_none() {
-            writeln!(output, "{group_label} {:?}", set.name)?;
+            writeln!(reporter.output, "{group_label} {:?}", set.name)?;
         }
         let directory = if ordinary {
             PathBuf::new()
@@ -294,10 +328,15 @@ pub(crate) fn run_selection(
                 continue;
             }
             if only_row.is_some() {
-                writeln!(output, "{group_label} {:?}", set.name)?;
+                writeln!(reporter.output, "{group_label} {:?}", set.name)?;
             }
+            reporter.progress(DownloadProgress::RowStarted {
+                row: row_index,
+                name: &rom.name,
+                source: rom.source.as_ref().map(ProviderLocator::file_path),
+            });
             let row_label = if ordinary { "File" } else { "ROM" };
-            writeln!(output, "  {row_label} {:?}", rom.name)?;
+            writeln!(reporter.output, "  {row_label} {:?}", rom.name)?;
             let mut failure = None;
             active.progress = TransferProgress {
                 total: rom.source.as_ref().and_then(ProviderLocator::file_size),
@@ -332,7 +371,7 @@ pub(crate) fn run_selection(
                             &workspace,
                             &mut active,
                             stopped,
-                            output,
+                            &mut reporter,
                         ) {
                             Ok(outcome) => {
                                 if !ordinary {
@@ -394,7 +433,7 @@ pub(crate) fn run_selection(
                 outcomes.flush()?;
             }
             if outcome == Outcome::Verified
-                && let Some(on_completed) = on_torrent_completed.as_deref_mut()
+                && let Some(on_completed) = reporter.on_torrent_completed.as_deref_mut()
                 && let Some(metainfo) = active.progress.metainfo.take()
                 && let Some(ProviderLocator::BitTorrent(source)) = &rom.source
             {
@@ -424,19 +463,21 @@ pub(crate) fn run_selection(
             }
             if let Some(detail) = &detail {
                 writeln!(
-                    output,
+                    reporter.output,
                     "  {} — {}",
                     outcome.label(),
                     safe_diagnostic(detail)
                 )?;
             } else {
-                writeln!(output, "  {}", outcome.label())?;
+                writeln!(reporter.output, "  {}", outcome.label())?;
             }
+            reporter.progress(DownloadProgress::RowFinished(outcome));
             if counts.stopped {
                 break 'sets;
             }
         }
     }
+    reporter.progress(DownloadProgress::Finalizing);
     outcomes.flush()?;
     drop(outcomes);
     report.sync_all()?;
@@ -454,7 +495,7 @@ pub(crate) fn run_selection(
         let result = workspace.verified.verify_current();
         if result.is_ok() && counts.verified > 0 {
             writeln!(
-                output,
+                reporter.output,
                 "Listing-verified downloads in {:?}",
                 workspace.display_path(workspace.verified.path(), folder)
             )?;
@@ -464,7 +505,7 @@ pub(crate) fn run_selection(
         let result = check_handoff(&workspace.verified, &qualified_paths, stopped);
         if result.is_ok() && !qualified_paths.is_empty() {
             writeln!(
-                output,
+                reporter.output,
                 "Verified files in {:?}",
                 workspace.display_path(workspace.verified.path(), folder)
             )?;
@@ -472,24 +513,24 @@ pub(crate) fn run_selection(
         result
     };
     writeln!(
-        output,
+        reporter.output,
         "Results in {:?}",
         workspace.display_path(&report_path, &report_directory)
     )?;
     match csv_path {
         Ok(path) => writeln!(
-            output,
+            reporter.output,
             "Results CSV in {:?}",
             workspace.display_path(&path, &report_directory)
         )?,
         Err(error) => writeln!(
-            output,
+            reporter.output,
             "Results CSV could not be saved. {}",
             safe_diagnostic(&error.to_string())
         )?,
     }
     writeln!(
-        output,
+        reporter.output,
         "{} verified, {} skipped, {} failed",
         counts.verified, counts.skipped, counts.failed
     )?;
@@ -583,7 +624,7 @@ fn stage_rom<'a>(
     workspace: &Workspace,
     active: &mut ActiveTransfers<'a>,
     stopped: &AtomicBool,
-    output: &mut impl Write,
+    reporter: &mut DownloadReporter<'_, impl Write>,
 ) -> io::Result<Outcome> {
     let file_path = source.file_path();
     let file_size = source.file_size();
@@ -613,6 +654,7 @@ fn stage_rom<'a>(
     let parents = workspace.prepare_parent(relative)?;
     if let Some(existing) = metadata_if_present(&destination)? {
         require_regular(&existing, &destination)?;
+        reporter.progress(DownloadProgress::Verifying);
         verification::write_verified(&destination, rom, &mut io::sink(), stopped).map_err(
             |error| {
                 io::Error::new(
@@ -635,19 +677,30 @@ fn stage_rom<'a>(
                 .ok_or_else(|| io::Error::other("Repeated archive preparation exceeds 8 GiB. Group rows by package or split the plan."))?;
         }
         let mut last_report = None;
+        let mut last_update: Option<Instant> = None;
         let mut progress = |written, total| {
             active.progress.downloaded = Some(written);
             active.progress.total = Some(total);
+            if reporter.on_progress.is_some()
+                && (written == total
+                    || last_update.is_none_or(|last| last.elapsed() >= PROGRESS_INTERVAL))
+            {
+                reporter.progress(DownloadProgress::Transferring {
+                    received: written,
+                    total,
+                });
+                last_update = Some(Instant::now());
+            }
             if written == total
                 || written == 0
                 || (last_report == Some(0) && written > 0)
                 || last_report.is_none_or(|last| written.saturating_sub(last) >= 1024 * 1024)
             {
                 writeln!(
-                    output,
+                    reporter.output,
                     "    Downloading {file_path:?} — {written}/{total} bytes"
                 )?;
-                output.flush()?;
+                reporter.output.flush()?;
                 last_report = Some(written);
             }
             Ok(())
@@ -711,6 +764,7 @@ fn stage_rom<'a>(
         let package = file.and_then(|(file, verification, resolved_metainfo)| {
             torrent_member = verification;
             metainfo = resolved_metainfo;
+            reporter.progress(DownloadProgress::Verifying);
             PreparedDownload::from_file(file, format, stopped)
         });
         *slot = Some(ActiveTransfer {
@@ -719,6 +773,8 @@ fn stage_rom<'a>(
             torrent_member,
             metainfo,
         });
+    } else {
+        reporter.progress(DownloadProgress::Verifying);
     }
     let transfer = slot
         .as_mut()
@@ -731,8 +787,8 @@ fn stage_rom<'a>(
         active.progress.downloaded = active.progress.total;
     }
     if format == Some(ArchiveFormat::SevenZip) {
-        writeln!(output, "    Verifying 7z member {:?}", rom.name)?;
-        output.flush()?;
+        writeln!(reporter.output, "    Verifying 7z member {:?}", rom.name)?;
+        reporter.output.flush()?;
     }
     workspace.cache.verify_current()?;
     let mut temporary = tempfile::NamedTempFile::new_in(workspace.cache.path())?;
@@ -1102,7 +1158,34 @@ mod tests {
 
         let stopped = AtomicBool::new(false);
         let mut report = Vec::new();
-        run(&plan, &fingerprint, &folder, &[], &stopped, &mut report)?;
+        let mut phases = Vec::new();
+        run_selection(
+            &plan,
+            &fingerprint,
+            &folder,
+            RunSelection::All,
+            &[],
+            &stopped,
+            DownloadReporter {
+                output: &mut report,
+                on_torrent_completed: None,
+                on_progress: Some(&mut |event| match event {
+                    DownloadProgress::Started { rows: 1 } => phases.push("started"),
+                    DownloadProgress::RowStarted { row: 1, .. } => phases.push("row"),
+                    DownloadProgress::Transferring {
+                        received: 3,
+                        total: 3,
+                    } => phases.push("bytes"),
+                    DownloadProgress::Verifying => phases.push("verifying"),
+                    DownloadProgress::RowFinished(RowOutcome::Verified) => phases.push("verified"),
+                    DownloadProgress::Finalizing => phases.push("finalizing"),
+                    _ => {}
+                }),
+            },
+        )?;
+        assert_eq!(phases.first(), Some(&"started"));
+        assert_eq!(phases.get(1), Some(&"row"));
+        assert!(phases.ends_with(&["verifying", "verified", "finalizing"]));
         let report = String::from_utf8_lossy(&report);
         assert!(report.contains("Listing-verified downloads in"));
         assert!(!report.contains("Verified files in"));
@@ -1269,9 +1352,10 @@ mod tests {
                 },
                 &[],
                 &stopped,
-                RunReporter {
+                DownloadReporter {
                     output: &mut io::sink(),
                     on_torrent_completed: None,
+                    on_progress: None,
                 },
             )?;
         }
