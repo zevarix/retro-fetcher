@@ -264,7 +264,7 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         "StartGame",
         "Listed No-Intro and Redump collections",
         Unavailable(
-            "The catalog returned a service error. Hosted transfer still needs qualification.",
+            "The public catalog was unreachable in the latest check. Hosted transfers still need qualification.",
         ),
     ),
     minerva_entry(
@@ -275,7 +275,7 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
     minerva_entry(
         SourceId::MinervaRedump,
         "MiNERVA Redump",
-        "Redump optical disc sets",
+        "Optical disc listings. SBI transfers verified. Optical-disc transfers are still being qualified.",
     ),
     minerva_entry(
         SourceId::MinervaTosec,
@@ -309,7 +309,7 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         "1fichier legacy gateway",
         "Hosted files linked from other catalogs",
         TransferOnly(
-            "1fichier supplies hosted links for other catalogs. A transfer route still needs qualification.",
+            "1fichier supplies hosted links for other catalogs. The visitor and account API routes still need qualification.",
         ),
     ),
     catalog_entry(
