@@ -10,3 +10,8 @@ gpui-base = "=0.11.0"
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui-kit = "=0.11.0"
 retro-fetcher = { path = ".." }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# GPUI's X11 input-method dependency enables aHash's compile-time RNG.
+# Seed at runtime to keep packaged binaries reproducible.
+ahash = { version = "0.8", default-features = false, features = ["runtime-rng"] }
