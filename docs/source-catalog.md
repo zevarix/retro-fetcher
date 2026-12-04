@@ -143,6 +143,11 @@ official torrent pieces. The final piece includes bytes from a German reissue
 whose permission still needs to be established.
 [Independent archive and piece evidence][redump-europe-pieces]
 
+The packaged Linux CLI downloaded the byte-identical Disc 2 archive through an
+isolated, single-member torrent and verified its four Redump files. Official
+MiNERVA optical delivery remains open.
+[Exact optical replay][redump-optical-control]
+
 A supported gateway would still need a qualified upstream locator and package, a documented provider access path, expiring URLs kept outside the plan, and byte verification. An optional debrid account adds provider credentials and an external service dependency even if the app owns the transfer. The initial HTTPS routes have no gateway or debrid dependency.
 
 ## Hosted download qualification
@@ -315,6 +320,7 @@ printf '%s  %s\n' "$expected_sha256" "$sample_dir/dmg-acid2.gb" | sha256sum --ch
 [qualified-seeding]: https://github.com/zevarix/retro-fetcher/issues/38#issuecomment-7404186944
 [redump-optical-review]: https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7404757856
 [redump-europe-pieces]: https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7404850065
+[redump-optical-control]: https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7405308776
 [alldebrid]: https://docs.alldebrid.com/
 [realdebrid]: https://api.real-debrid.com/
 [github-releases]: https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name
