@@ -41,6 +41,14 @@ pub(super) fn render_discovery(
             },
             None,
         ),
+        DiscoveryProgress::CheckingTorrentMetadata => (
+            if stopping {
+                "Stopping the torrent metadata check…".into()
+            } else {
+                "Checking torrent metadata…".into()
+            },
+            None,
+        ),
         DiscoveryProgress::MatchingRows { completed, total } => (
             format!("{status} · {completed} of {total} rows processed"),
             Some(if total == 0 {

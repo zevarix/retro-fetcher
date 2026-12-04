@@ -17,6 +17,7 @@ use crate::{path_error, safe_diagnostic};
 pub(crate) const MAX_LISTED_FILES: usize = 100_000;
 pub(crate) const MAX_CANDIDATE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const AMBIGUOUS_REVIEW: &str = "Multiple equally ranked candidates. Compare the candidates or choose a different source scope.";
+const MINERVA_INCOMPLETE_REVIEW: &str = "The MiNERVA listing is incomplete or has conflicting results. Review the candidates individually.";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
 
 /// Live discovery work, separate from the outcome of each row and from completion.
@@ -24,6 +25,7 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
 pub enum DiscoveryProgress {
     LoadingSources,
     MatchingRows { completed: usize, total: usize },
+    CheckingTorrentMetadata,
 }
 
 /// Optional observation and cooperative cancellation of a discovery pass.
@@ -72,6 +74,8 @@ pub(crate) struct MinervaListing {
     pub(crate) source: SourceId,
     pub(crate) scope: String,
     pub(crate) candidates: Vec<minerva::Candidate>,
+    pub(crate) truncated: bool,
+    pub(crate) review_reason: Option<&'static str>,
 }
 
 pub(crate) fn run(
@@ -244,7 +248,7 @@ pub(crate) fn search_with_providers_observed(
             DiscoveryProblem::from_error(error),
         );
     }
-    let mut catalog = BatchSearch::new();
+    let mut catalog = BatchSearch::new(plan.catalog().header.name.as_deref());
     let mut edge_emu = edgeemu::BatchSearch::new();
     let mut pass = CatalogPass::new(
         |rom, set, scope| catalog.search(rom, set, scope),
@@ -615,13 +619,11 @@ where
                                 );
                                 writeln!(
                                     output,
-                                    "    {} has more catalog results",
+                                    "    {} has an incomplete or conflicting catalog listing",
                                     source.definition().name
                                 )?;
                                 if results.candidates.is_empty() {
-                                    unchecked.get_or_insert(
-                                        "MiNERVA returned incomplete results. Search this row individually.",
-                                    );
+                                    unchecked.get_or_insert(MINERVA_INCOMPLETE_REVIEW);
                                 }
                             }
                             if !results.candidates.is_empty() {
@@ -855,6 +857,8 @@ fn review_candidates(
                         source,
                         scope: scope.to_owned(),
                         candidates,
+                        truncated: results.truncated,
+                        review_reason: results.truncated.then_some(MINERVA_INCOMPLETE_REVIEW),
                     })));
                     continue;
                 }
@@ -1581,10 +1585,11 @@ mod tests {
                         candidates: vec![minerva::Candidate {
                             path: "./TOSEC/Demo/first.zip".into(),
                             info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
-                            file_index: 8,
+                            file_index: Some(8),
                             id: 11,
+                            origin: minerva::CandidateOrigin::Targeted,
                         }],
-                        truncated: false,
+                        truncated: true,
                     }))
                 },
                 unexpected_edge_emu,
@@ -1592,7 +1597,10 @@ mod tests {
         )?;
         assert_eq!(requested, ["first.bin", "second.bin"]);
         assert!(matches!(&notes[0], SearchNote::Minerva(listing)
-            if listing.candidates[0].file_index == 8 && listing.scope == "tosec"));
+            if listing.candidates[0].file_index == Some(8)
+                && listing.scope == "tosec"
+                && listing.truncated
+                && listing.review_reason == Some(MINERVA_INCOMPLETE_REVIEW)));
         assert!(matches!(notes[1], SearchNote::Candidate(_)));
         assert!(plan.sets()[0].roms[0].source.is_none());
         assert!(matches!(

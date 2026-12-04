@@ -8,11 +8,18 @@ use std::time::{Duration, Instant};
 
 use serde::de::{self, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
+use sha2::{Digest, Sha256};
 
-use crate::discovery_diagnostics::{certificate_error, copy_catalog_error, is_certificate_error};
+use crate::discovery_diagnostics::{
+    DiscoveryProblem, certificate_error, copy_catalog_error, is_certificate_error,
+};
 use crate::download::portable_relative_path;
 use crate::package::ArchiveFormat;
 use crate::torrent::reviewed_selection;
+
+mod directory;
+
+use directory::DirectoryIndex;
 
 const SEARCH_URL: &str = "https://minerva-archive.org/v1/api/rom/search";
 const MAX_QUERY_BYTES: usize = 1024;
@@ -26,6 +33,7 @@ const MAX_BATCH_ROW_CHECKS: usize = 500_000;
 #[derive(Debug)]
 pub(crate) struct SearchResults {
     pub(crate) candidates: Vec<Candidate>,
+    // A bounded page or rejected matching identity can hide another match.
     pub(crate) truncated: bool,
 }
 
@@ -33,19 +41,32 @@ pub(crate) struct SearchResults {
 pub(crate) struct Candidate {
     pub(crate) path: String,
     pub(crate) info_hash: String,
-    pub(crate) file_index: usize,
+    pub(crate) file_index: Option<usize>,
     pub(crate) id: u64,
+    pub(crate) origin: CandidateOrigin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CandidateOrigin {
+    Targeted,
+    Directory,
 }
 
 impl Candidate {
     pub(crate) fn key(&self) -> String {
-        format!("{}:{}:{}", self.id, self.info_hash, self.file_index)
-    }
+        if self.origin == CandidateOrigin::Targeted
+            && let Some(index) = self.file_index
+        {
+            return format!("{}:{}:{index}", self.id, self.info_hash);
+        }
 
-    pub(crate) fn matches_torrent_path(&self, path: &str) -> bool {
-        // MiNERVA adds "./" to its catalog path. The remaining components
-        // are the exact torrent path, including the catalog group.
-        self.path.strip_prefix("./") == Some(path)
+        // A fresh directory lookup must preserve the row's exact path and
+        // the file index when its magnet specifies one.
+        let path = hex::encode(Sha256::digest(self.path.as_bytes()));
+        match self.file_index {
+            Some(index) => format!("{}:{}:{path}:{index}:directory", self.id, self.info_hash),
+            None => format!("{}:{}:{path}:directory", self.id, self.info_hash),
+        }
     }
 }
 
@@ -77,15 +98,27 @@ pub(crate) struct BatchSearch {
     // One entry per attempted request, including failures, with each page limited to 100
     // rows from at most 2 MiB of JSON. Directory and DAT row filters are applied on lookup.
     pages: BTreeMap<(&'static str, String), io::Result<CatalogPage>>,
+    directories: BTreeMap<String, io::Result<DirectoryIndex>>,
+    no_intro_directory: Option<String>,
     remaining_row_checks: usize,
 }
 
 impl BatchSearch {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(catalog_name: Option<&str>) -> Self {
         Self {
             agent: search_agent(),
             deadline: Instant::now() + BATCH_TIMEOUT,
             pages: BTreeMap::new(),
+            directories: BTreeMap::new(),
+            // No-Intro's canonical platform titles match the system directory
+            // names. Other catalog titles can describe arbitrary subdivisions.
+            no_intro_directory: catalog_name
+                .filter(|name| {
+                    name.contains(" - ")
+                        && !name.contains('/')
+                        && portable_relative_path(name).is_some()
+                })
+                .map(str::to_owned),
             remaining_row_checks: MAX_BATCH_ROW_CHECKS,
         }
     }
@@ -97,7 +130,54 @@ impl BatchSearch {
         set_name: &str,
         scope: &str,
     ) -> io::Result<Option<SearchResults>> {
+        match self.search_directory(rom_name, set_name, scope, directory::fetch) {
+            Ok(Some(results)) => return Ok(Some(results)),
+            Err(error)
+                if error.kind() == ErrorKind::WouldBlock
+                    || DiscoveryProblem::from_error(&error)
+                        == DiscoveryProblem::CertificateValidation =>
+            {
+                return Err(error);
+            }
+            // The targeted API still works for systems without usable directory
+            // pages. Cache a failed directory attempt as well as a successful one.
+            _ => {}
+        }
         self.search_with(rom_name, set_name, scope, search_page)
+    }
+
+    fn search_directory(
+        &mut self,
+        rom_name: &str,
+        set_name: &str,
+        scope: &str,
+        mut fetch: impl FnMut(&ureq::Agent, &str, Duration) -> io::Result<DirectoryIndex>,
+    ) -> io::Result<Option<SearchResults>> {
+        let scope = Scope::parse(scope)?;
+        let directory = scope.directory.or_else(|| {
+            (scope.group == "No-Intro")
+                .then_some(self.no_intro_directory.as_deref())
+                .flatten()
+        });
+        let Some(directory) = directory else {
+            return Ok(None);
+        };
+        let directory = format!("{}/{directory}", scope.group);
+        let at_limit = self.directories.len() + self.pages.len() >= MAX_BATCH_REQUESTS;
+        let index = match self.directories.entry(directory) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let remaining = self.deadline.saturating_duration_since(Instant::now());
+                if at_limit || remaining.is_zero() {
+                    return Ok(None);
+                }
+                let index = fetch(&self.agent, entry.key(), remaining.min(REQUEST_TIMEOUT));
+                entry.insert(index)
+            }
+        };
+        let index = index.as_ref().map_err(copy_catalog_error)?;
+        let names = SearchNames::new(rom_name, set_name)?;
+        Ok(index.search(&names, &mut self.remaining_row_checks))
     }
 
     fn search_with(
@@ -115,7 +195,7 @@ impl BatchSearch {
         let mut matches = SearchMatches::default();
 
         for query in names.queries()?.into_iter().flatten() {
-            let at_page_limit = self.pages.len() >= MAX_BATCH_REQUESTS;
+            let at_page_limit = self.pages.len() + self.directories.len() >= MAX_BATCH_REQUESTS;
             let page = match self.pages.entry((scope.group, query)) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
@@ -383,19 +463,18 @@ struct CatalogRow {
 
 impl CatalogRow {
     fn matches(&self, scope: &Scope<'_>, names: &SearchNames<'_>) -> bool {
-        let Some(path) = self.full_path.strip_prefix("./") else {
-            return false;
-        };
+        let path = self.full_path.strip_prefix("./").unwrap_or(&self.full_path);
         let Some((_, basename)) = path.rsplit_once('/') else {
             return false;
         };
-        self.id != 0
-            && scope.contains(path)
-            && names.matches(basename)
-            && portable_relative_path(path).is_some()
+        scope.contains(path) && names.matches(basename)
     }
 
     fn candidate(&self) -> Option<Candidate> {
+        if self.id == 0 {
+            return None;
+        }
+        portable_relative_path(self.full_path.strip_prefix("./")?)?;
         let explicit_index = match self.so_id {
             Some(index) => Some(usize::try_from(index).ok()?),
             None => None,
@@ -405,8 +484,9 @@ impl CatalogRow {
         Some(Candidate {
             path: self.full_path.clone(),
             info_hash,
-            file_index,
+            file_index: Some(file_index),
             id: self.id,
+            origin: CandidateOrigin::Targeted,
         })
     }
 }
@@ -422,12 +502,14 @@ impl SearchMatches {
         self.truncated |= page.truncated;
         for row in page.rows.iter().filter(|row| row.matches(scope, names)) {
             let candidate = row.candidate();
+            self.truncated |= candidate.is_none();
             // Repeated in-scope rows must all supply the same valid selection.
             self.candidates
                 .entry(row.id)
                 .and_modify(|prior| {
                     if *prior != candidate {
                         *prior = None;
+                        self.truncated = true;
                     }
                 })
                 .or_insert(candidate);
@@ -476,6 +558,39 @@ mod tests {
         let over_limit = "A".repeat(MAX_QUERY_BYTES + 1);
         let names = SearchNames::new("Entry.bin", &over_limit).unwrap();
         assert_eq!(names.queries().unwrap_err().kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn indexed_batch_reuses_one_system_directory_across_hits_and_misses() {
+        let fixture = format!(
+            "<div class='dir'><div class='entry' data-name='found.zip'>\
+             <a href='/rom?id=41'>Found.zip</a><a href='magnet:?xt=urn:btih:{HASH}'>Magnet</a></div></div>",
+        );
+        let mut batch = BatchSearch::new(Some("Example - Portable"));
+        let mut requests = Vec::new();
+        for (rom, set, expected) in [
+            ("Found.gb", "Found", 1),
+            ("Missing.gb", "Missing", 0),
+            ("FOUND.gb", "Found", 1),
+        ] {
+            let results = batch
+                .search_directory(rom, set, "no-intro", |_, path, _| {
+                    requests.push(path.to_owned());
+                    directory::read_directory(fixture.as_bytes(), path)
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(results.candidates.len(), expected);
+        }
+        assert_eq!(requests, ["No-Intro/Example - Portable"]);
+        assert!(
+            batch
+                .search_directory("Found.gb", "Found", "redump", |_, _, _| {
+                    panic!("Unknown Redump layout should use the existing targeted API")
+                })
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -568,7 +683,7 @@ mod tests {
                 .into_iter()
                 .map(|candidate| candidate.file_index)
                 .collect::<Vec<_>>(),
-            [4, 5, 6]
+            [Some(4), Some(5), Some(6)]
         );
     }
 
@@ -599,6 +714,42 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1]
         );
+    }
+
+    #[test]
+    fn rejected_matching_row_cannot_make_its_surviving_sibling_look_unique() {
+        let path = "./Redump/System/Entry.bin";
+        let valid = candidate_fixture(1, path, 1);
+        let malformed = json!({"id": 2, "full_path": path});
+        let outside = json!({"id": 3, "full_path": "./No-Intro/System/Entry.bin"});
+        let scope = Scope::parse("redump").unwrap();
+        let names = SearchNames::new("Entry.bin", "Set").unwrap();
+
+        let mut complete = SearchMatches::default();
+        complete.add_page(&parse_page(&[valid.clone(), outside]), &scope, &names);
+        assert!(!complete.into_results().truncated);
+
+        let mut incomplete = SearchMatches::default();
+        incomplete.add_page(&parse_page(&[valid.clone(), malformed]), &scope, &names);
+        let results = incomplete.into_results();
+        assert!(results.truncated);
+        assert_eq!(results.candidates.len(), 1);
+        assert_eq!(results.candidates[0].id, 1);
+
+        let mut conflicting = SearchMatches::default();
+        conflicting.add_page(
+            &parse_page(&[
+                valid,
+                candidate_fixture(2, path, 2),
+                candidate_fixture(2, path, 3),
+            ]),
+            &scope,
+            &names,
+        );
+        let results = conflicting.into_results();
+        assert!(results.truncated);
+        assert_eq!(results.candidates.len(), 1);
+        assert_eq!(results.candidates[0].id, 1);
     }
 
     #[test]
@@ -640,7 +791,7 @@ mod tests {
 
     #[test]
     fn batch_reuses_normalized_queries_across_rows_and_directories() {
-        let mut batch = BatchSearch::new();
+        let mut batch = BatchSearch::new(None);
         let mut requests = Vec::new();
         let mut fetch = |_: &ureq::Agent, query: &str, group: &str, _: Duration| {
             requests.push((group.to_owned(), query.to_owned()));
@@ -680,7 +831,7 @@ mod tests {
 
     #[test]
     fn batch_counts_attempts_and_preserves_cached_pages_after_the_limit() {
-        let mut batch = BatchSearch::new();
+        let mut batch = BatchSearch::new(None);
         let mut requests = 0;
         let mut fetch = |_: &ureq::Agent, query: &str, _: &str, _: Duration| {
             requests += 1;
@@ -730,7 +881,7 @@ mod tests {
 
     #[test]
     fn batch_limits_requests_to_the_remaining_time_and_keeps_cache_hits() {
-        let mut batch = BatchSearch::new();
+        let mut batch = BatchSearch::new(None);
         let budget = Duration::from_secs(15);
         batch.deadline = Instant::now() + budget;
         let result = batch
@@ -769,7 +920,7 @@ mod tests {
 
     #[test]
     fn batch_reuses_transient_errors_without_retrying_the_failed_key() {
-        let mut batch = BatchSearch::new();
+        let mut batch = BatchSearch::new(None);
         let original = batch
             .search_with("Entry.bin", "Entry", "tosec", |_, _, _, _| {
                 Err(io::Error::new(ErrorKind::TimedOut, "catalog timed out"))

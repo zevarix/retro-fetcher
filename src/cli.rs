@@ -379,7 +379,12 @@ fn plan_minerva(
 ) -> io::Result<()> {
     writeln!(output, "Reading MiNERVA catalog for row {}", row + 1)?;
     output.flush()?;
-    let results = session.search_minerva(row, scope)?;
+    let from_directory = selection.is_some_and(|(key, _)| key.ends_with(":directory"));
+    let results = if from_directory {
+        session.search_minerva_directory(row, scope)?
+    } else {
+        session.search_minerva(row, scope)?
+    };
     if let Some((key, destination)) = selection {
         let candidate = results
             .candidates
@@ -419,7 +424,10 @@ fn plan_minerva(
         )?;
     }
     if results.truncated {
-        writeln!(output, "MiNERVA has more results beyond the search limit.")?;
+        writeln!(
+            output,
+            "The MiNERVA listing is incomplete or has conflicting results."
+        )?;
     }
     Ok(())
 }

@@ -96,6 +96,7 @@ enum Work {
     OpenArchiveUrl,
     Suggest,
     Search(Arc<AtomicBool>),
+    SearchAndCheckTorrents(Arc<AtomicBool>),
     Compare,
     FindMinerva,
     Choose,
@@ -125,12 +126,15 @@ impl Work {
             Self::Compare => "Comparing candidates",
             Self::FindMinerva => "Searching MiNERVA catalogs",
             Self::Choose => "Selecting candidate",
-            Self::Download { stop, .. } | Self::CheckTorrent(stop)
+            Self::Download { stop, .. }
+            | Self::CheckTorrent(stop)
+            | Self::SearchAndCheckTorrents(stop)
                 if stop.load(Ordering::Relaxed) =>
             {
                 "Stopping"
             }
             Self::CheckTorrent(_) => "Checking torrent metadata",
+            Self::SearchAndCheckTorrents(_) => "Finding and checking torrents",
             Self::Skip(true) if archive_review => "Excluding file",
             Self::Skip(false) if archive_review => "Including file",
             Self::Skip(true) => "Skipping row",
@@ -146,9 +150,10 @@ impl Work {
 
     fn stop_flag(&self) -> Option<&AtomicBool> {
         match self {
-            Self::Download { stop, .. } | Self::CheckTorrent(stop) | Self::Search(stop) => {
-                Some(stop)
-            }
+            Self::Download { stop, .. }
+            | Self::CheckTorrent(stop)
+            | Self::Search(stop)
+            | Self::SearchAndCheckTorrents(stop) => Some(stop),
             _ => None,
         }
     }
@@ -159,6 +164,7 @@ impl Work {
             Self::OpenArchiveUrl
                 | Self::Suggest
                 | Self::Search(_)
+                | Self::SearchAndCheckTorrents(_)
                 | Self::Compare
                 | Self::FindMinerva
                 | Self::CheckSources
@@ -557,24 +563,36 @@ impl FetcherWindow {
         self.last_discovery_scope = Some(scope.clone());
         self.section = Section::Plan;
         let stop = Arc::new(AtomicBool::new(false));
-        self.run_session(
-            Work::Search(Arc::clone(&stop)),
-            cx,
-            move |session, output| {
-                let progress = output.clone();
-                let control = DiscoveryControl {
-                    stopped: &stop,
-                    on_progress: &mut |event| progress.report_discovery(event),
-                };
-                match scope {
-                    DiscoveryScope::ConfiguredSources => {
-                        session.search_observed(&preferences, output, control)
-                    }
-                    DiscoveryScope::InternetArchiveItems(items) => session
-                        .search_internet_archive_observed(&preferences, &items, output, control),
+        let check_torrents =
+            matches!(scope, DiscoveryScope::ConfiguredSources) && self.find_checks_torrents();
+        let work = if check_torrents {
+            Work::SearchAndCheckTorrents(Arc::clone(&stop))
+        } else {
+            Work::Search(Arc::clone(&stop))
+        };
+        self.run_session(work, cx, move |session, output| {
+            let progress = output.clone();
+            let control = DiscoveryControl {
+                stopped: &stop,
+                on_progress: &mut |event| progress.report_discovery(event),
+            };
+            match scope {
+                DiscoveryScope::ConfiguredSources if check_torrents => {
+                    session.find_and_check_minerva(&preferences, output, control)
                 }
-            },
-        );
+                DiscoveryScope::ConfiguredSources => {
+                    session.search_observed(&preferences, output, control)
+                }
+                DiscoveryScope::InternetArchiveItems(items) => {
+                    session.search_internet_archive_observed(&preferences, &items, output, control)
+                }
+            }
+        });
+    }
+
+    fn find_checks_torrents(&self) -> bool {
+        self.preferences.is_enabled(SourceId::BitTorrentMagnet)
+            && self.preferences.minerva_scopes().next().is_some()
     }
 
     fn retry_discovery(&mut self, cx: &mut Context<Self>) {
@@ -807,6 +825,7 @@ impl FetcherWindow {
             Work::Open
                 | Work::OpenArchiveUrl
                 | Work::Search(_)
+                | Work::SearchAndCheckTorrents(_)
                 | Work::Choose
                 | Work::Skip(_)
                 | Work::ExportCsv
@@ -822,7 +841,7 @@ impl FetcherWindow {
             self.activity.clear();
             self.activity_revision = 0;
         }
-        if matches!(work, Work::Search(_)) {
+        if matches!(work, Work::Search(_) | Work::SearchAndCheckTorrents(_)) {
             self.discovery_progress = DiscoveryProgress::LoadingSources;
         }
         if matches!(work, Work::Download { .. }) {
@@ -861,7 +880,10 @@ impl FetcherWindow {
         let Some(mut session) = self.session.take() else {
             return;
         };
-        let changes_selection = matches!(work, Work::Search(_) | Work::Choose | Work::Skip(_));
+        let changes_selection = matches!(
+            work,
+            Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::Choose | Work::Skip(_)
+        );
         let checks_torrent = matches!(work, Work::CheckTorrent(_));
         let workspace_to_check = match &work {
             Work::CheckWorkspace(folder) => Some(folder.clone()),
@@ -908,7 +930,10 @@ impl FetcherWindow {
                         Err(_) => DownloadPhase::Failed,
                     };
                 }
-                let resets_review = matches!(work, Some(Work::Search(_)));
+                let resets_review = matches!(
+                    work,
+                    Some(Work::Search(_) | Work::SearchAndCheckTorrents(_))
+                );
                 let checking_workspace = matches!(work, Some(Work::CheckWorkspace(_)));
                 match (work, result) {
                     (Some(Work::Suggest), Ok(())) => this.status = "Item review ready".into(),
@@ -919,6 +944,21 @@ impl FetcherWindow {
                         if error.kind() == io::ErrorKind::Interrupted =>
                     {
                         this.status = "Discovery stopped".into()
+                    }
+                    (Some(Work::SearchAndCheckTorrents(_)), Ok(())) => {
+                        this.status = "Torrent batch review ready".into();
+                    }
+                    (Some(Work::SearchAndCheckTorrents(_)), Err(error))
+                        if error.kind() == io::ErrorKind::Interrupted =>
+                    {
+                        this.status = if this.discovery_progress
+                            == DiscoveryProgress::CheckingTorrentMetadata
+                        {
+                            "Batch metadata check stopped. Already checked rows are available."
+                        } else {
+                            "Discovery stopped. Already checked rows are available."
+                        }
+                        .into();
                     }
                     (Some(Work::Compare), Ok(())) => {
                         this.comparison_open = true;
@@ -1180,7 +1220,9 @@ impl FetcherWindow {
     fn render_plan(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy();
         let discovery_stopping = match &self.work {
-            Some(Work::Search(stop)) => Some(stop.load(Ordering::Relaxed)),
+            Some(Work::Search(stop) | Work::SearchAndCheckTorrents(stop)) => {
+                Some(stop.load(Ordering::Relaxed))
+            }
             _ => None,
         };
         let has_plan = self.session.is_some();
@@ -1297,7 +1339,11 @@ impl FetcherWindow {
                         )
                         .child(
                             Button::new("find-candidates")
-                                .label("Find candidates")
+                                .label(if self.find_checks_torrents() {
+                                    "Find and check torrents"
+                                } else {
+                                    "Find candidates"
+                                })
                                 .custom(plan_action(cx))
                                 .disabled(busy || !has_plan || !self.preferences_ready())
                                 .on_click(cx.listener(|this, _, _, cx| this.search(cx))),

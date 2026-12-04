@@ -1,6 +1,7 @@
 //! Shared plan and source operations for the desktop presentation.
 
 mod batch_review;
+mod minerva_batch;
 mod sharing;
 
 pub use crate::torrent::sharing_service::{
@@ -138,6 +139,17 @@ impl Session {
         minerva::search(rom, set, scope)
     }
 
+    pub(crate) fn search_minerva_directory(
+        &self,
+        row: usize,
+        scope: &str,
+    ) -> io::Result<minerva::SearchResults> {
+        let (rom, set) = self.reviewable_dat_names(row)?;
+        minerva::BatchSearch::new(self.plan.catalog().header.name.as_deref())
+            .search(rom, set, scope)?
+            .ok_or_else(|| io::Error::other("MiNERVA catalog lookup limit reached"))
+    }
+
     pub(crate) fn search_edge_emu(
         &self,
         row: usize,
@@ -218,24 +230,45 @@ impl Session {
         candidate: &minerva::Candidate,
         stopped: &AtomicBool,
     ) -> io::Result<()> {
-        self.choose_minerva_with(row, candidate, |magnet, index| {
-            torrent::inspect(magnet, Some(index), stopped)
+        self.choose_minerva_with(row, candidate, |magnet, index, path| {
+            Self::inspect_minerva_member(magnet, index, path, stopped)
         })
+    }
+
+    fn inspect_minerva_member(
+        magnet: &str,
+        index: Option<usize>,
+        path: &str,
+        stopped: &AtomicBool,
+    ) -> io::Result<TorrentFile> {
+        if let Some(index) = index {
+            torrent::inspect(magnet, Some(index), stopped)
+        } else {
+            torrent::inspect_path(magnet, path, stopped)
+        }
     }
 
     fn choose_minerva_with(
         &mut self,
         row: usize,
         candidate: &minerva::Candidate,
-        inspect: impl FnOnce(&str, usize) -> io::Result<TorrentFile>,
+        inspect: impl FnOnce(&str, Option<usize>, &str) -> io::Result<TorrentFile>,
     ) -> io::Result<()> {
         self.choose_torrent_with(row, || {
             let magnet = format!("magnet:?xt=urn:btih:{}", candidate.info_hash);
-            let file = inspect(&magnet, candidate.file_index)?;
-            if !candidate.matches_torrent_path(&file.path) {
+            let path = candidate.path.strip_prefix("./").ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "Invalid MiNERVA catalog path")
+            })?;
+            let file = inspect(&magnet, candidate.file_index, path)?;
+            if file.path != path
+                || file.info_hash != candidate.info_hash
+                || candidate
+                    .file_index
+                    .is_some_and(|index| file.index != index)
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Torrent metadata does not match the MiNERVA catalog path",
+                    "Torrent metadata does not match the MiNERVA catalog member",
                 ));
             }
             Ok(file)
@@ -963,7 +996,15 @@ impl<'a> ReviewRow<'a> {
             Some(SearchNote::Ambiguous(ambiguity)) => {
                 (None, Some(AMBIGUOUS_REVIEW), Some(ambiguity.as_ref()))
             }
-            Some(SearchNote::Minerva(_)) => (None, Some("MiNERVA candidates await review"), None),
+            Some(SearchNote::Minerva(listing)) => (
+                None,
+                Some(
+                    listing
+                        .review_reason
+                        .unwrap_or("MiNERVA candidates await review"),
+                ),
+                None,
+            ),
             Some(SearchNote::EdgeEmu(_)) => (None, Some("EdgeEmu candidates await review"), None),
             Some(SearchNote::SavedSourceCheck(Ok(()))) => {
                 (Some("Saved source retained"), None, None)
@@ -1358,7 +1399,8 @@ mod tests {
             id: 11,
             path: "./No-Intro/Example/Sample.zip".into(),
             info_hash: "0000000000000000000000000000000000000001".into(),
-            file_index: 7,
+            file_index: Some(7),
+            origin: minerva::CandidateOrigin::Targeted,
         };
 
         for wrong_path in [
@@ -1367,10 +1409,10 @@ mod tests {
             "Example/Sample.zip",
         ] {
             let error = session
-                .choose_minerva_with(0, &candidate, |_, index| {
+                .choose_minerva_with(0, &candidate, |_, index, _| {
                     Ok(TorrentFile {
                         info_hash: candidate.info_hash.clone(),
-                        index,
+                        index: index.unwrap(),
                         path: wrong_path.into(),
                         size: 42,
                     })
@@ -1381,22 +1423,23 @@ mod tests {
             assert!(session.plan.sets()[0].roms[0].source.is_none());
         }
 
-        session.choose_minerva_with(0, &candidate, |magnet, index| {
+        session.choose_minerva_with(0, &candidate, |magnet, index, path| {
             assert_eq!(
                 magnet,
                 format!("magnet:?xt=urn:btih:{}", candidate.info_hash)
             );
-            assert_eq!(index, 7);
+            assert_eq!(index, Some(7));
+            assert_eq!(path, "No-Intro/Example/Sample.zip");
             Ok(TorrentFile {
                 info_hash: candidate.info_hash.clone(),
-                index,
+                index: index.unwrap(),
                 path: "No-Intro/Example/Sample.zip".into(),
                 size: 42,
             })
         })?;
         assert!(session.fingerprint.is_none());
         let preview = session.proposed_torrent_sharing(None);
-        assert_eq!(preview[0].members[0].index, candidate.file_index);
+        assert_eq!(Some(preview[0].members[0].index), candidate.file_index);
         assert!(session.torrent_sharing_review(None).is_empty());
         let mut preferences = SourcePreferences::default();
         assert!(preferences.set_enabled(SourceId::BitTorrentMagnet, true));
