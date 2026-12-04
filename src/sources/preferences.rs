@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use crate::https_manifest::HttpsManifestScope;
 use crate::minerva::validate_custom_scope;
 use crate::path_error;
 use crate::plan::validate_internet_archive_item_id;
+use crate::torrent::seed::RatioLimit;
 
 const PREFERENCES_VERSION: u32 = 1;
 // The catalog rows add overhead to legacy files near the original limit.
@@ -24,12 +26,42 @@ const MAX_ITEMS: usize = 16;
 const MAX_GITHUB_RELEASES: usize = 16;
 const MAX_HTTPS_MANIFESTS: usize = 16;
 
-/// Source order, toggles, and scopes for one installation.
+/// Source order, toggles, scopes, and torrent sharing limits for one installation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SourcePreferences {
     sources: Vec<SourceSetting>,
+    sharing: SharingSettings,
     // A one-off discovery scope must not change saved-source eligibility.
     archive_search_only: bool,
+}
+
+/// Local sharing limits. Both limits are off by default.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharingSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_per_second: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratio_limit: Option<RatioLimit>,
+}
+
+impl SharingSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn validate(self) -> io::Result<()> {
+        // Settings edits use whole KiB/s so saved values must round-trip exactly.
+        if self
+            .bytes_per_second
+            .is_some_and(|rate| !rate.get().is_multiple_of(1_024))
+        {
+            return Err(invalid_preferences(
+                "Maximum upload rate must be a whole number of KiB/s",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -85,12 +117,16 @@ enum PreferencesFile {
 struct CurrentFile {
     schema_version: u32,
     sources: Vec<SourceSetting>,
+    #[serde(default)]
+    sharing: SharingSettings,
 }
 
 #[derive(Serialize)]
 struct PreferencesOutput<'a> {
     schema_version: u32,
     sources: &'a [SourceSetting],
+    #[serde(skip_serializing_if = "SharingSettings::is_default")]
+    sharing: SharingSettings,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +146,7 @@ impl Default for SourcePreferences {
     fn default() -> Self {
         Self {
             sources: SOURCE_CATALOG.iter().map(default_setting).collect(),
+            sharing: SharingSettings::default(),
             archive_search_only: false,
         }
     }
@@ -221,6 +258,7 @@ impl SourcePreferences {
                 "Unsupported source preferences version",
             ));
         }
+        file.sharing.validate()?;
         let mut seen = HashSet::new();
         let mut sources = file.sources;
         for source in &mut sources {
@@ -261,8 +299,19 @@ impl SourcePreferences {
         );
         Ok(Self {
             sources,
+            sharing: file.sharing,
             archive_search_only: false,
         })
+    }
+
+    pub fn sharing_settings(&self) -> SharingSettings {
+        self.sharing
+    }
+
+    pub fn set_sharing_settings(&mut self, settings: SharingSettings) -> io::Result<()> {
+        settings.validate()?;
+        self.sharing = settings;
+        Ok(())
     }
 
     /// The complete catalog in locally configured priority order.
@@ -533,6 +582,7 @@ impl SourcePreferences {
         let file = PreferencesOutput {
             schema_version: PREFERENCES_VERSION,
             sources: &self.sources,
+            sharing: self.sharing,
         };
         let mut json = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
         json.push(b'\n');
@@ -692,6 +742,7 @@ mod tests {
         )?;
         let original = SourcePreferences::open(&path)?;
         assert!(!original.internet_archive_enabled());
+        assert_eq!(original.sharing_settings(), SharingSettings::default());
         assert!(original.minerva_scopes().next().is_none());
         assert_eq!(
             original.internet_archive_items(),
@@ -724,6 +775,63 @@ mod tests {
         let stale = SourcePreferences::from_internet_archive_items(false, vec!["stale".into()])?;
         assert!(stale.save(&path, Some(&original)).is_err());
         assert_eq!(SourcePreferences::open(&path)?, recent);
+        Ok(())
+    }
+
+    #[test]
+    fn sharing_limits_round_trip_and_preserve_prior_source_preferences() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sources.json");
+        fs::write(
+            &path,
+            r#"{"schema_version":1,"sources":[
+                {"id":"github_releases","enabled":true},
+                {"id":"internet_archive_items","enabled":false,
+                 "scope":{"internet_archive_items":["second","first"]}}
+            ]}"#,
+        )?;
+        let original = SourcePreferences::open(&path)?;
+        assert_eq!(original.sharing_settings(), SharingSettings::default());
+        assert!(original.is_enabled(SourceId::GithubReleases));
+        assert!(!original.internet_archive_enabled());
+        assert_eq!(original.internet_archive_items(), ["second", "first"]);
+
+        let mut edited = original.clone();
+        edited.set_sharing_settings(SharingSettings {
+            bytes_per_second: NonZeroU32::new(8_192),
+            ratio_limit: std::num::NonZeroU64::new(500).map(RatioLimit::from_thousandths),
+        })?;
+        edited.save(&path, Some(&original))?;
+        assert_eq!(SourcePreferences::open(&path)?, edited);
+
+        let mut stale_source_edit = original.clone();
+        assert!(stale_source_edit.set_enabled(SourceId::GithubReleases, false));
+        assert!(stale_source_edit.save(&path, Some(&original)).is_err());
+        assert_eq!(SourcePreferences::open(&path)?, edited);
+
+        let mut cleared = edited.clone();
+        cleared.set_sharing_settings(SharingSettings::default())?;
+        cleared.save(&path, Some(&edited))?;
+        assert_eq!(SourcePreferences::open(&path)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_saved_sharing_limits_do_not_open_as_unrestricted() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sources.json");
+        for limits in [
+            r#"{"bytes_per_second":0}"#,
+            r#"{"bytes_per_second":1025}"#,
+            r#"{"bytes_per_second":4294967296}"#,
+            r#"{"ratio_limit":0}"#,
+        ] {
+            fs::write(
+                &path,
+                format!(r#"{{"schema_version":1,"sources":[],"sharing":{limits}}}"#),
+            )?;
+            assert!(SourcePreferences::open(&path).is_err(), "{limits}");
+        }
         Ok(())
     }
 

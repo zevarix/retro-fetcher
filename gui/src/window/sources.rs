@@ -9,9 +9,15 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::internet_archive_item_id;
-use retro_fetcher::sources::{GithubReleaseScope, SourceDefinition, SourceId, SourcePreferences};
+use retro_fetcher::sources::{
+    GithubReleaseScope, SharingSettings, SourceDefinition, SourceId, SourcePreferences,
+};
 
 use super::FetcherWindow;
+
+mod sharing;
+
+pub(super) use sharing::SharingInputs;
 
 #[derive(Clone)]
 enum SourceDrag {
@@ -42,6 +48,13 @@ impl FetcherWindow {
         !self.loading_preferences && !self.preferences_read_failed
     }
 
+    pub(super) fn saved_sharing_settings(&self) -> SharingSettings {
+        self.saved_preferences
+            .as_ref()
+            .map(SourcePreferences::sharing_settings)
+            .unwrap_or_default()
+    }
+
     fn preferences_busy(&self) -> bool {
         !self.preferences_ready() || self.saving_preferences
     }
@@ -52,6 +65,7 @@ impl FetcherWindow {
         };
         self.loading_preferences = true;
         self.error = None;
+        let window = self.window;
         let task = cx.background_spawn(async move { SourcePreferences::open(&path) });
         self._preferences_task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -60,6 +74,10 @@ impl FetcherWindow {
                 this.preferences_read_failed = false;
                 match result {
                     Ok(preferences) => {
+                        let _ = window.update(cx, |_, window, cx| {
+                            this.sharing
+                                .set_values(preferences.sharing_settings(), window, cx);
+                        });
                         this.saved_preferences = Some(preferences.clone());
                         this.preferences = preferences;
                         this.update_review_rows(cx);
@@ -70,12 +88,15 @@ impl FetcherWindow {
                         this.error = Some(error.to_string());
                     }
                 }
+                if !this.preferences_read_failed {
+                    this.apply_sharing_settings(cx);
+                }
                 cx.notify();
             });
         }));
     }
 
-    fn save_preferences(&mut self, cx: &mut Context<Self>) {
+    fn save_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.preferences_path.clone() else {
             self.error = Some("A local application data folder is unavailable.".into());
             cx.notify();
@@ -84,9 +105,28 @@ impl FetcherWindow {
         if self.preferences_busy() {
             return;
         }
-        self.saving_preferences = true;
+        let mut preferences = self.preferences.clone();
+        let sharing = match self.sharing.settings(cx).and_then(|settings| {
+            preferences
+                .set_sharing_settings(settings)
+                .map_err(|error| error.to_string())?;
+            Ok(settings)
+        }) {
+            Ok(settings) => settings,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        self.sharing.set_values(sharing, window, cx);
         self.error = None;
-        let preferences = self.preferences.clone();
+        let sharing_changed = sharing != self.saved_sharing_settings();
+        if !self.preferences_dirty && !sharing_changed {
+            cx.notify();
+            return;
+        }
+        self.saving_preferences = true;
         let expected = self.saved_preferences.clone();
         let task = cx.background_spawn(async move {
             if let Some(parent) = path.parent() {
@@ -101,9 +141,11 @@ impl FetcherWindow {
                 this.saving_preferences = false;
                 match result {
                     Ok(saved) => {
+                        this.preferences = saved.clone();
                         this.saved_preferences = Some(saved);
                         this.preferences_dirty = false;
-                        this.status = "Source preferences saved".into();
+                        this.status = "Preferences saved".into();
+                        this.apply_sharing_settings(cx);
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -248,19 +290,15 @@ impl FetcherWindow {
             .min_h_0()
             .p_4()
             .gap_3()
-            .child(div().text_xl().font_bold().child("Sources"))
+            .child(div().text_xl().font_bold().child("Settings"))
             .when(self.loading_preferences, |view| {
-                view.child(div().text_sm().child("Loading source preferences"))
+                view.child(div().text_sm().child("Loading preferences"))
             })
             .when(self.preferences_read_failed, |view| {
                 view.child(
                     h_flex()
                         .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .child("Source preferences could not be read."),
-                        )
+                        .child(div().text_sm().child("Preferences could not be read."))
                         .child(
                             Button::new("reload-sources")
                                 .label("Retry")
@@ -276,7 +314,9 @@ impl FetcherWindow {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(div().pb_1().font_bold().child("Search priority"))
+                    .child(self.render_sharing_settings(cx))
+                    .child(div().pb_2().font_bold().child("Sources"))
+                    .child(div().pb_1().text_sm().child("Search priority"))
                     .children(available_rows)
                     .child(div().pt_4().pb_1().font_bold().child("Other sources"))
                     .children(unavailable_rows),
@@ -288,8 +328,12 @@ impl FetcherWindow {
                     } else {
                         "Save preferences"
                     })
-                    .disabled(!self.preferences_dirty || preferences_busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_preferences(cx))),
+                    .disabled(
+                        preferences_busy
+                            || (!self.preferences_dirty
+                                && !self.sharing.changed(self.saved_sharing_settings(), cx)),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.save_preferences(window, cx))),
             )
     }
 

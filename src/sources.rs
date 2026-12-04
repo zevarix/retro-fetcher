@@ -14,7 +14,7 @@ pub use catalog::{
     TransferCapability,
 };
 pub(crate) use preferences::DiscoveryRoute;
-pub use preferences::SourcePreferences;
+pub use preferences::{SharingSettings, SourcePreferences};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SourceReview {
