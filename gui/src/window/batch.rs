@@ -164,6 +164,7 @@ impl FetcherWindow {
             .text_color(cx.theme().muted_foreground)
             .when_some(self.estimate.as_ref(), |summary, estimate| {
                 let workspace_bytes = estimate.transfer_bytes + estimate.output_bytes;
+                let unknown = estimate.unknown_transfers + estimate.unknown_outputs;
                 summary
                     .when(archive_download, |summary| {
                         summary.child(div().child(format!(
@@ -178,11 +179,15 @@ impl FetcherWindow {
                     )))
                     .child(div().child(format!(
                         "Workspace estimate · {} (transfers and verified output)",
-                        estimated_bytes(
-                            workspace_bytes,
-                            estimate.unknown_transfers + estimate.unknown_outputs
-                        ),
+                        estimated_bytes(workspace_bytes, unknown),
                     )))
+                    .when(workspace_bytes > 0 && unknown == 0, |summary| {
+                        summary.child(workspace_breakdown(
+                            estimate.transfer_bytes,
+                            estimate.output_bytes,
+                            cx,
+                        ))
+                    })
             })
     }
 
@@ -435,4 +440,43 @@ pub(super) fn estimated_bytes(known: u128, unknown: usize) -> String {
     } else {
         format!("{value} known + {unknown} unknown sizes")
     }
+}
+
+pub(super) fn workspace_breakdown(transfer: u128, output: u128, cx: &App) -> impl IntoElement {
+    let total = transfer + output;
+    let parts = [
+        ("Transfer staging", transfer, rgb(0x607895)),
+        ("Verified output", output, rgb(0x608367)),
+    ];
+    v_flex()
+        .gap_1()
+        .when(total > 0, |chart| {
+            chart.child(
+                h_flex()
+                    .h(px(6.))
+                    .w_full()
+                    .max_w(px(420.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .children(parts.map(|(_, bytes, color)| {
+                        div()
+                            .h_full()
+                            .w(relative(bytes as f32 / total as f32))
+                            .bg(color)
+                    })),
+            )
+        })
+        .child(
+            h_flex()
+                .flex_wrap()
+                .gap_3()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .children(parts.map(|(label, bytes, color)| {
+                    h_flex()
+                        .gap_1()
+                        .child(div().size(px(7.)).rounded_full().bg(color))
+                        .child(format!("{label} {}", estimated_bytes(bytes, 0)))
+                })),
+        )
 }

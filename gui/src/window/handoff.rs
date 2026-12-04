@@ -82,9 +82,17 @@ impl FetcherWindow {
     }
 
     pub(super) fn render_handoff(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_recheck = !self.busy()
-            && input_path(&self.workspace, cx).is_some()
-            && self.session.as_ref().is_some_and(supports_handoff);
+        let has_workspace = input_path(&self.workspace, cx).is_some();
+        let has_dat_plan = self.session.as_ref().is_some_and(supports_handoff);
+        let recheck_hint = if self.busy() {
+            Some("Wait for the current operation to finish.")
+        } else if !has_workspace {
+            Some("Enter a workspace folder to recheck it.")
+        } else if !has_dat_plan {
+            Some("Open the approved workspace or load its original DAT plan first.")
+        } else {
+            None
+        };
         v_flex()
             .size_full()
             .min_h_0()
@@ -106,7 +114,7 @@ impl FetcherWindow {
                         Button::new("verify-handoff-folder")
                             .primary()
                             .label("Recheck verified folder")
-                            .disabled(!can_recheck)
+                            .disabled(recheck_hint.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.check_handoff(cx))),
                     )
                     .child(
@@ -116,13 +124,25 @@ impl FetcherWindow {
                             .on_click(cx.listener(|this, _, _, cx| this.open_approved_workspace(cx))),
                     ),
             )
+            .when_some(recheck_hint, |view, hint| {
+                view.child(div().text_sm().text_color(cx.theme().muted_foreground).child(hint))
+            })
             .map(|view| {
                 if let Some(review) = self.current_handoff(cx) {
                     view.child(self.render_handoff_report(review, cx))
                 } else {
-                    view.child(div().text_sm().child(
-                        "Open the approved workspace, or load its original plan for older workspaces.",
-                    ))
+                    view.child(
+                        v_flex().gap_2().p_4().rounded(cx.theme().radius).bg(cx.theme().muted)
+                            .child(div().font_semibold().child("No verified folder to hand off yet"))
+                            .child(div().text_sm().child("Start a reviewed download from Plan, or reopen a workspace to recheck its verified files."))
+                            .child(h_flex().child(Button::new("handoff-go-to-plan")
+                                .label("Go to Plan")
+                                .primary()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.section = Section::Plan;
+                                    cx.notify();
+                                })))),
+                    )
                 }
             })
     }
@@ -154,12 +174,27 @@ impl FetcherWindow {
             .child(
                 h_flex()
                     .gap_2()
+                    .p_3()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().muted)
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .child(div().font_bold().child("Verified folder"))
-                            .child(div().truncate().child(result.folder.display().to_string())),
+                            .child(div().truncate().child(result.folder.display().to_string()))
+                            .child(
+                                div()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(Text::new(
+                                        "handoff-verification-summary".into(),
+                                        format!(
+                                            "{} verified · {} remaining at last check",
+                                            result.verified_rows, result.remaining_rows
+                                        )
+                                        .into(),
+                                    )),
+                            ),
                     )
                     .child(
                         Button::new("copy-verified-folder")
@@ -185,11 +220,7 @@ impl FetcherWindow {
                         div()
                             .truncate()
                             .child(format!("DAT SHA-256 {}", result.catalog_sha256)),
-                    )
-                    .child(format!(
-                        "{} rows verified at last check · {} remaining",
-                        result.verified_rows, result.remaining_rows,
-                    )),
+                    ),
             )
             .child(
                 h_flex()

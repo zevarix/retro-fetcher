@@ -1,4 +1,4 @@
-use gpui_base::StyledExt;
+use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
@@ -8,8 +8,9 @@ use gpui_kit::*;
 use retro_fetcher::application::TorrentBatchReview;
 
 use super::FetcherWindow;
-use super::batch::estimated_bytes;
+use super::batch::{estimated_bytes, workspace_breakdown};
 use super::plan_overview::plan_card;
+use crate::review::display_text;
 
 const FILES_PER_PAGE: usize = 12;
 
@@ -55,11 +56,6 @@ pub(super) fn render_summary(
     );
     let transfer = estimate_label("Transfer estimate", review.transfer_bytes);
     let output = estimate_label("Verified output estimate", review.output_bytes);
-    let initial_group = if review.companions.is_empty() {
-        FileGroup::Targets
-    } else {
-        FileGroup::Companions
-    };
     v_flex()
         .id("minerva-batch-review")
         .role(Role::Group)
@@ -90,13 +86,10 @@ pub(super) fn render_summary(
                         })
                         .aria_expanded(page.is_some())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.torrent_review_page = this.torrent_review_page.is_none().then_some(
-                                TorrentReviewPage {
-                                    group: initial_group,
-                                    index: 0,
-                                },
+                            let page = this.torrent_review_page.is_none().then_some(
+                                TorrentReviewPage { group: FileGroup::Targets, index: 0 },
                             );
-                            cx.notify();
+                            set_page(this, page, cx);
                         })),
                 ),
         )
@@ -109,6 +102,9 @@ pub(super) fn render_summary(
                 .child(Text::new("minerva-transfer-estimate".into(), transfer.into()))
                 .child(Text::new("minerva-output-estimate".into(), output.into())),
         )
+        .when_some(review.transfer_bytes.zip(review.output_bytes), |card, (transfer, output)| {
+            card.child(workspace_breakdown(transfer, output, cx))
+        })
         .when(!review.companions.is_empty(), |card| {
             card.child(
                 div()
@@ -133,6 +129,7 @@ fn estimate_label(label: &str, bytes: Option<u128>) -> String {
 pub(super) fn render_files(
     review: &TorrentBatchReview<'_>,
     page: TorrentReviewPage,
+    scroll: &ScrollHandle,
     cx: &mut Context<FetcherWindow>,
 ) -> impl IntoElement {
     let group = if review.companions.is_empty() {
@@ -148,14 +145,22 @@ pub(super) fn render_files(
     let index = page.index.min(last);
     let start = index * FILES_PER_PAGE;
     let end = (start + FILES_PER_PAGE).min(files.len());
-    let range = format!("Files {}–{end} of {}", start + 1, files.len());
+    let range = if files.is_empty() {
+        format!("No {}", group.label().to_lowercase())
+    } else {
+        format!("Files {}–{end} of {}", start + 1, files.len())
+    };
     v_flex()
-        .size_full()
-        .min_h_0()
+        .h(px(310.))
+        .flex_shrink_0()
         .min_w_0()
         .px_3()
         .py_2()
         .gap_2()
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(cx.theme().radius)
+        .bg(plan_card(cx))
         .child(
             h_flex()
                 .flex_shrink_0()
@@ -170,11 +175,14 @@ pub(super) fn render_files(
                                 .selected(group == kind)
                                 .toggled(group == kind)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.torrent_review_page = Some(TorrentReviewPage {
-                                        group: kind,
-                                        index: 0,
-                                    });
-                                    cx.notify();
+                                    set_page(
+                                        this,
+                                        Some(TorrentReviewPage {
+                                            group: kind,
+                                            index: 0,
+                                        }),
+                                        cx,
+                                    );
                                 }))
                         },
                     ))
@@ -192,11 +200,14 @@ pub(super) fn render_files(
                             .label("Previous files")
                             .disabled(index == 0)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.torrent_review_page = Some(TorrentReviewPage {
-                                    group,
-                                    index: index.saturating_sub(1),
-                                });
-                                cx.notify();
+                                set_page(
+                                    this,
+                                    Some(TorrentReviewPage {
+                                        group,
+                                        index: index.saturating_sub(1),
+                                    }),
+                                    cx,
+                                );
                             })),
                     )
                     .child(
@@ -205,52 +216,111 @@ pub(super) fn render_files(
                             .label("Next files")
                             .disabled(index == last)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.torrent_review_page = Some(TorrentReviewPage {
-                                    group,
-                                    index: index + 1,
-                                });
-                                cx.notify();
+                                set_page(
+                                    this,
+                                    Some(TorrentReviewPage {
+                                        group,
+                                        index: index + 1,
+                                    }),
+                                    cx,
+                                );
                             })),
                     )
                 }),
         )
         .child(
             v_flex()
-                .id((group.label(), index))
-                .role(Role::Group)
-                .aria_label(group.label())
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .min_w_0()
-                .text_sm()
-                .children(files[start..end].iter().enumerate().map(|(row, file)| {
+                .child(
                     v_flex()
-                        .min_w_0()
-                        .px_1()
-                        .py_1()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .whitespace_normal()
-                        .child(Text::new(
-                            ("torrent-review-path", row).into(),
-                            file.path.clone().into(),
-                        ))
+                        .id((group.label(), index))
+                        .role(Role::Group)
+                        .aria_label(group.label())
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .lock_scroll_axis()
+                        .pr_4()
+                        .text_sm()
                         .child(
-                            div()
+                            file_columns("File", "Kind", "Size", "Torrent", "Index")
                                 .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(Text::new(
-                                    ("torrent-review-identity", row).into(),
-                                    format!(
-                                        "{} · Torrent {} · Index {}",
-                                        group.member_label(),
-                                        file.info_hash,
-                                        file.index
-                                    )
-                                    .into(),
-                                )),
+                                .font_semibold()
+                                .bg(cx.theme().muted),
                         )
-                })),
+                        .children(files[start..end].iter().enumerate().map(|(row, file)| {
+                            let hash = file.info_hash.clone();
+                            let label = if hash.len() > 12 {
+                                format!("{}…", hash.chars().take(12).collect::<String>())
+                            } else {
+                                hash.clone()
+                            };
+                            file_columns(
+                                Text::new(
+                                    ("torrent-review-path", row).into(),
+                                    display_text(&file.path),
+                                ),
+                                group.member_label(),
+                                estimated_bytes(file.size as u128, 0),
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .font_family(cx.theme().mono_font_family.clone())
+                                            .child(label),
+                                    )
+                                    .child(
+                                        Button::new(("copy-torrent-hash", row))
+                                            .small()
+                                            .label("Copy hash")
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    hash.clone(),
+                                                ));
+                                            }),
+                                    ),
+                                file.index.to_string(),
+                            )
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                        })),
+                )
+                .child(Scrollbar::vertical(scroll).mode(ScrollbarMode::Always)),
         )
+}
+
+fn set_page(
+    window: &mut FetcherWindow,
+    page: Option<TorrentReviewPage>,
+    cx: &mut Context<FetcherWindow>,
+) {
+    window.torrent_review_page = page;
+    window.torrent_files_scroll.set_offset(Point::default());
+    cx.notify();
+}
+
+fn file_columns(
+    file: impl IntoElement,
+    kind: impl IntoElement,
+    size: impl IntoElement,
+    torrent: impl IntoElement,
+    index: impl IntoElement,
+) -> Div {
+    h_flex()
+        .items_start()
+        .min_w_0()
+        .gap_2()
+        .px_2()
+        .py_2()
+        .child(div().min_w_0().flex_1().whitespace_normal().child(file))
+        .child(div().w(px(92.)).flex_shrink_0().child(kind))
+        .child(div().w(px(72.)).flex_shrink_0().child(size))
+        .child(div().w(px(136.)).flex_shrink_0().child(torrent))
+        .child(div().w(px(45.)).flex_shrink_0().child(index))
 }
