@@ -33,12 +33,14 @@ mod handoff;
 mod plan_overview;
 mod recovery;
 mod sharing;
+mod torrent_review;
 
 use batch::ReviewExport;
 use handoff::HandoffReview;
 use plan_overview::{PlanOverview, plan_accent, plan_action, plan_background, plan_card};
 use recovery::{DownloadAction, WorkspaceReview};
 use sharing::{SharingControl, SharingMember, SharingPayload, SharingState, SharingTorrent};
+use torrent_review::TorrentReviewPage;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -193,6 +195,7 @@ pub(crate) struct FetcherWindow {
     comparison_open: bool,
     estimate: Option<BatchEstimate>,
     plan_overview: Option<PlanOverview>,
+    torrent_review_page: Option<TorrentReviewPage>,
     page: usize,
     row_count: usize,
     preferences: SourcePreferences,
@@ -319,6 +322,7 @@ impl FetcherWindow {
             comparison_open: false,
             estimate: None,
             plan_overview: None,
+            torrent_review_page: None,
             page: 0,
             row_count: 0,
             preferences: SourcePreferences::default(),
@@ -526,6 +530,7 @@ impl FetcherWindow {
                         }
                         this.section = Section::Plan;
                         this.page = 0;
+                        this.torrent_review_page = None;
                         this.row_count = row_count;
                         this.update_plan_overview();
                         this.refresh_page(cx);
@@ -1241,6 +1246,11 @@ impl FetcherWindow {
             .session
             .as_ref()
             .and_then(|session| session.saved_source_review(&self.preferences));
+        let torrent_review = self
+            .session
+            .as_ref()
+            .and_then(Session::torrent_batch_review);
+        let torrent_files = torrent_review.as_ref().zip(self.torrent_review_page);
         let page_start = self.page * PAGE_SIZE;
         let page_end = (page_start + PAGE_SIZE).min(self.row_count);
         let typed_document = input_path(&self.document, cx);
@@ -1366,7 +1376,7 @@ impl FetcherWindow {
                         )
                     })
                     .child(div().flex_1())
-                    .when(self.row_count > 0, |row| {
+                    .when(torrent_files.is_none() && self.row_count > 0, |row| {
                         let records = if archive_download { "files" } else { "rows" };
                         row.child(
                             div()
@@ -1413,7 +1423,10 @@ impl FetcherWindow {
                     .border_color(cx.theme().border)
                     .bg(plan_card(cx))
                     .overflow_hidden()
-                    .when(self.row_count > 0, |area| {
+                    .when_some(torrent_files, |area, (review, page)| {
+                        area.child(torrent_review::render_files(review, page, cx))
+                    })
+                    .when(torrent_files.is_none() && self.row_count > 0, |area| {
                         area.child(
                             DataTable::new(&self.table)
                                 .accessibility_label(if archive_download {
@@ -1424,7 +1437,7 @@ impl FetcherWindow {
                                 .stripe(true),
                         )
                     })
-                    .when(self.row_count == 0, |area| {
+                    .when(torrent_files.is_none() && self.row_count == 0, |area| {
                         area.child(
                             v_flex()
                                 .size_full()
@@ -1448,7 +1461,9 @@ impl FetcherWindow {
                         )
                     }),
             )
-            .when(self.row_count > 0, |view| view.child(self.render_details(cx)))
+            .when(torrent_files.is_none() && self.row_count > 0, |view| {
+                view.child(self.render_details(cx))
+            })
             .when(self.preferences.is_enabled(SourceId::BitTorrentMagnet), |view| {
                 view.child(sharing::render_sharing_review(
                     &self.reviewed_sharing, !self.sharing_enabled(),
@@ -1485,6 +1500,13 @@ impl FetcherWindow {
                                 })),
                         ),
                 )
+            })
+            .when_some(torrent_review.as_ref(), |view, review| {
+                view.child(torrent_review::render_summary(
+                    review,
+                    self.torrent_review_page,
+                    cx,
+                ))
             })
             .child(
                 h_flex()

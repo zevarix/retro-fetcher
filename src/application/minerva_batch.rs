@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{self, ErrorKind, Write};
 
 use crate::torrent::catalog_batch::{
@@ -25,6 +26,8 @@ impl Session {
                 "Enable a MiNERVA catalog and BitTorrent magnet links to check torrent metadata",
             ));
         }
+        control.check_stopped()?;
+        self.minerva_review.discard_unselected_checks(&self.plan);
         let DiscoveryControl {
             stopped,
             on_progress,
@@ -106,7 +109,7 @@ impl Session {
                 }
             }
         }
-        let ready = self.apply_minerva_checks(checks);
+        let ready = self.apply_minerva_checks(checks)?;
         result?;
         writeln!(
             output,
@@ -114,13 +117,14 @@ impl Session {
         )
     }
 
-    fn apply_minerva_checks(&mut self, mut checks: MemberChecks) -> usize {
-        let mut ready = 0;
+    fn apply_minerva_checks(&mut self, mut checks: MemberChecks) -> io::Result<usize> {
+        let mut checked_rows = HashSet::new();
+        let mut retained_bytes = self.minerva_review.retained_bytes();
         for (row, rom) in self
             .plan
-            .sets_mut()
-            .iter_mut()
-            .flat_map(|set| &mut set.roms)
+            .sets()
+            .iter()
+            .flat_map(|set| &set.roms)
             .enumerate()
         {
             let Some(result) = checks.remove(&row) else {
@@ -138,14 +142,16 @@ impl Session {
             if listing.truncated || rom.skipped || rom.source.is_some() {
                 continue;
             }
-            let file = match result {
-                Ok(file)
-                    if candidate.path.strip_prefix("./") == Some(file.path.as_str())
-                        && candidate.info_hash == file.info_hash
-                        && candidate.file_index.is_none_or(|index| index == file.index)
-                        && file.validate().is_ok() =>
+            let member = match result {
+                Ok(member)
+                    if candidate.path.strip_prefix("./") == Some(member.file.path.as_str())
+                        && candidate.info_hash == member.file.info_hash
+                        && candidate
+                            .file_index
+                            .is_none_or(|index| index == member.file.index)
+                        && member.file.validate().is_ok() =>
                 {
-                    file
+                    member
                 }
                 Ok(_) => {
                     listing.review_reason =
@@ -157,21 +163,35 @@ impl Session {
                     continue;
                 }
             };
-            if let Some(reason) = rom.torrent_review_reason(&file) {
+            if let Some(reason) = rom.torrent_review_reason(&member.file) {
                 listing.review_reason = Some(reason);
                 continue;
             }
-            rom.source = Some(ProviderLocator::BitTorrent(file));
-            rom.evidence = None;
-            self.saved_sources[row] = true;
-            self.checked_sources.record_search_check(row, Ok(()));
-            *note = SearchNote::Candidate("Torrent file metadata checked");
-            ready += 1;
+            if crate::download::portable_relative_path(&rom.name).is_none() {
+                listing.review_reason =
+                    Some("This file name cannot be used as a portable output path");
+                continue;
+            }
+            if self.minerva_review.record(row, member, &mut retained_bytes) {
+                checked_rows.insert(row);
+            } else {
+                listing.review_reason = Some(BATCH_LIMIT);
+            }
         }
-        if ready != 0 {
-            self.mark_selection_changed();
+        if !checked_rows.is_empty() {
+            self.mark_selection_changed()?;
         }
-        ready
+        Ok(self
+            .plan
+            .sets()
+            .iter()
+            .flat_map(|set| &set.roms)
+            .enumerate()
+            .filter(|(row, rom)| {
+                checked_rows.contains(row)
+                    && matches!(rom.source, Some(ProviderLocator::BitTorrent(_)))
+            })
+            .count())
     }
 }
 
@@ -180,7 +200,7 @@ mod tests {
     use super::*;
     use crate::discover_command::MinervaListing;
     use crate::minerva::{Candidate, CandidateOrigin};
-    use crate::torrent::TorrentFile;
+    use crate::torrent::{TorrentFile, catalog_batch::CheckedMember};
     use std::sync::atomic::AtomicBool;
 
     #[test]
@@ -252,11 +272,15 @@ mod tests {
                     );
                     results.insert(
                         0,
-                        Ok(TorrentFile {
-                            info_hash: hash.clone(),
-                            index: 17,
-                            path: members[0].path.clone(),
-                            size: 16,
+                        Ok(CheckedMember {
+                            file: TorrentFile {
+                                info_hash: hash.clone(),
+                                index: 17,
+                                path: members[0].path.clone(),
+                                size: 16,
+                            },
+                            companions: Vec::new(),
+                            transfer_bytes: 16,
                         }),
                     );
                     results.insert(1, Err("Torrent boundary pieces include neighboring files."));

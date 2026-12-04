@@ -279,22 +279,27 @@ struct SearchNames<'a> {
     set_name: &'a str,
 }
 
+pub(crate) fn rom_search_names<'a>(rom: &'a str, set: &str) -> Option<(&'a str, &'a str)> {
+    let basename = rom.rsplit(['/', '\\']).next()?;
+    let stem = basename
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(basename);
+    [basename, stem, set]
+        .into_iter()
+        .all(|name| !name.trim().is_empty() && !name.chars().any(char::is_control))
+        .then_some((basename, stem))
+}
+
 impl<'a> SearchNames<'a> {
     fn new(rom_name: &'a str, set_name: &'a str) -> io::Result<Self> {
-        let rom_basename = rom_name.rsplit(['/', '\\']).next().unwrap_or(rom_name);
-        let rom_stem = rom_basename
-            .rsplit_once('.')
-            .map(|(stem, _)| stem)
-            .filter(|stem| !stem.is_empty())
-            .unwrap_or(rom_basename);
-        for name in [rom_basename, rom_stem, set_name] {
-            if name.trim().is_empty() || name.chars().any(char::is_control) {
-                return Err(io::Error::new(
-                    ErrorKind::InvalidInput,
-                    "MiNERVA search needs nonempty DAT names without control characters",
-                ));
-            }
-        }
+        let (rom_basename, rom_stem) = rom_search_names(rom_name, set_name).ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::InvalidInput,
+                "MiNERVA search needs nonempty DAT names without control characters",
+            )
+        })?;
         Ok(Self {
             rom_basename,
             rom_stem,

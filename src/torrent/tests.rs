@@ -30,7 +30,7 @@ thread_local! {
 }
 
 pub(super) fn fetch_from_loopback_fixture(
-    file: &TorrentFile,
+    member: DownloadMember<'_>,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
@@ -40,7 +40,7 @@ pub(super) fn fetch_from_loopback_fixture(
         let fixture = fixture.as_ref()?;
         Some(runtime().and_then(|runtime| {
             runtime.block_on(fetch_member(
-                file,
+                member,
                 cache,
                 stopped,
                 &mut |bytes, total| {
@@ -137,14 +137,43 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
         assert!(selected_file(&listing, 99).is_err());
         let member_offset: u64 = listing.info.iter_file_lengths().take(index).sum();
         let torrent_size: u64 = listing.info.iter_file_lengths().sum();
+        let before = selected_file_by_path(&listing, "a-before.bin")?;
+        let after = selected_file_by_path(&listing, "z-after.bin")?;
         assert!(fs::read_dir(cache.path())?.next().is_none());
         session.stop().await;
         drop(session);
 
         let plan_path = temporary.path().join("reviewed.json");
-        save_plan(&plan_path, &file, &hex::encode(Sha256::digest(&expected)))?;
+        let legacy_path = temporary.path().join("legacy.json");
+        save_plan(&legacy_path, &file, &hex::encode(Sha256::digest(&expected)))?;
+        let mut reviewed = Plan::open(&legacy_path)?;
+        reviewed
+            .set_torrent_piece_review(vec![file.clone()], vec![before.clone(), after.clone()])?;
+        reviewed.save(&plan_path)?;
         fs::write(plan_path.with_extension("torrent"), &listing.torrent_bytes)?;
+
+        let mut stale = after;
+        stale.size += 1;
+        for (mode, companions) in [
+            ("missing-companion", Vec::new()),
+            ("stale-companion", vec![before, stale]),
+        ] {
+            let mut rejected = Plan::open(&plan_path)?;
+            rejected.set_torrent_piece_review(vec![file.clone()], companions)?;
+            let rejected_plan = temporary.path().join(mode).with_extension("json");
+            rejected.save(&rejected_plan)?;
+            let rejected_workspace = temporary.path().join(mode);
+            run_worker(mode, &rejected_plan, &rejected_workspace, Some(peer))?;
+            assert!(
+                fs::read_dir(rejected_workspace.join("downloads"))?
+                    .next()
+                    .is_none()
+            );
+        }
+
         let workspace = temporary.path().join("resume");
+        let approved = download::approve_workspace_plan(&workspace, &reviewed, None)?.unwrap();
+        assert_eq!(approved.plan, reviewed);
         run_worker("stop", &plan_path, &workspace, Some(peer))?;
         assert!(
             !workspace
@@ -155,6 +184,15 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
             .join("downloads")
             .join(format!("torrent-{hash}-{index}"));
         assert!(fs::metadata(job.join("member.partial"))?.len() > 0);
+        let changed = temporary.path().join("missing-companion.json");
+        let (changed, changed_fingerprint) = Plan::open_with_fingerprint(&changed)?;
+        assert_ne!(approved.fingerprint, changed_fingerprint);
+        assert!(
+            download::workspace_status(&changed, &changed_fingerprint, &workspace)
+                .unwrap_err()
+                .to_string()
+                .contains("different reviewed plan")
+        );
         run_worker("resume", &plan_path, &workspace, Some(peer))?;
         let report = last_result(&workspace)?;
         let member = &report["torrent_member"];
@@ -1251,20 +1289,25 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
                     .is_none()
             );
         }
-        "unavailable" | "mismatch" => {
+        "unavailable" | "mismatch" | "missing-companion" | "stale-companion" => {
             assert!(result.is_err());
             assert_eq!(row.outcome, RowOutcome::Failed);
-            let failure = if mode == "unavailable" {
-                RecoveryFailure::Retryable
-            } else {
-                RecoveryFailure::Verification
+            let (failure, expected) = match mode.as_str() {
+                "unavailable" => (
+                    RecoveryFailure::Retryable,
+                    "Could not resolve torrent metadata from peers",
+                ),
+                "missing-companion" => (
+                    RecoveryFailure::Verification,
+                    "Torrent boundary pieces include bytes outside the reviewed files",
+                ),
+                "stale-companion" => (
+                    RecoveryFailure::Verification,
+                    "Torrent metadata does not match the reviewed piece member",
+                ),
+                _ => (RecoveryFailure::Verification, "SHA-256 mismatch"),
             };
             assert_eq!(row.failure_kind, Some(failure));
-            let expected = if mode == "unavailable" {
-                "Could not resolve torrent metadata from peers"
-            } else {
-                "SHA-256 mismatch"
-            };
             assert!(row.detail.as_deref().unwrap().contains(expected));
             assert!(
                 download::verified_handoff(&plan, &fingerprint, workspace, |_| Ok(())).is_err()

@@ -7,15 +7,17 @@ use std::time::{Duration, Instant};
 
 use librqbit::ListOnlyResponse;
 
-use super::{
-    MAX_FILE_BYTES, TorrentFile, check_stopped, portable_relative_path, resolve_with_timeout,
-    runtime, start_session,
-};
+use super::piece_review::{PieceReview, is_regular_member};
+use super::{TorrentFile, check_stopped, resolve_with_timeout, runtime, start_session};
 
 pub(crate) const MAX_BATCH_TORRENTS: usize = 16;
 pub(crate) const MAX_BATCH_MEMBERS: usize = 8_192;
 const BATCH_TIMEOUT: Duration = Duration::from_secs(90);
 const GROUP_TIMEOUT: Duration = Duration::from_secs(30);
+// Many tiny files can share a piece. Bound repeated neighbor lookups and copies
+// across the batch in addition to the underlying metainfo and target limits.
+const MAX_BATCH_COVERAGE_STEPS: usize = MAX_BATCH_MEMBERS * 32;
+const MAX_BATCH_COVERAGE_PATH_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const BATCH_LIMIT: &str =
     "Torrent metadata check reached its batch limit. Retry the remaining candidates.";
 
@@ -26,7 +28,28 @@ pub(crate) struct CatalogMember {
 }
 
 pub(crate) type CatalogGroups = BTreeMap<String, Vec<CatalogMember>>;
-pub(crate) type MemberChecks = BTreeMap<usize, Result<TorrentFile, &'static str>>;
+pub(crate) type MemberChecks = BTreeMap<usize, Result<CheckedMember, &'static str>>;
+
+pub(crate) struct CheckedMember {
+    pub(crate) file: TorrentFile,
+    pub(crate) companions: Vec<TorrentFile>,
+    /// Full piece window for this target, including neighboring fragments.
+    pub(crate) transfer_bytes: u64,
+}
+
+struct CoverageBudget {
+    steps: usize,
+    path_bytes: usize,
+}
+
+impl Default for CoverageBudget {
+    fn default() -> Self {
+        Self {
+            steps: MAX_BATCH_COVERAGE_STEPS,
+            path_bytes: MAX_BATCH_COVERAGE_PATH_BYTES,
+        }
+    }
+}
 
 pub(crate) fn inspect(
     groups: &CatalogGroups,
@@ -43,6 +66,7 @@ pub(crate) fn inspect(
         let session = start_session(directory.path(), true).await?;
         let result = async {
             let deadline = Instant::now() + BATCH_TIMEOUT;
+            let mut budget = CoverageBudget::default();
             for (group, (hash, members)) in groups.iter().enumerate() {
                 check_stopped(stopped)?;
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -53,7 +77,7 @@ pub(crate) fn inspect(
                 writeln!(output, "Checking torrent {}/{} ({} file candidates)", group + 1, groups.len(), members.len())?;
                 output.flush()?;
                 match resolve_with_timeout(&session, hash, &[], stopped, remaining.min(GROUP_TIMEOUT)).await {
-                    Ok(listing) => completed.extend(check_members(&listing, members)),
+                    Ok(listing) => check_members(&listing, members, &mut budget, stopped, deadline, completed)?,
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
                     Err(_) => {
                         completed.extend(members.iter().map(|member| {
@@ -70,88 +94,133 @@ pub(crate) fn inspect(
     })
 }
 
-fn check_members(listing: &ListOnlyResponse, members: &[CatalogMember]) -> MemberChecks {
-    let mut by_path: HashMap<&str, Option<Result<TorrentFile, &'static str>>> = members
-        .iter()
-        .map(|member| (member.path.as_str(), None))
-        .collect();
-    let piece_size = u64::from(listing.info.info().piece_length);
-    let torrent_bytes = listing.info.lengths().total_length();
-    let hash = listing.info_hash.as_string();
-    let mut path = String::new();
-    for (index, file) in listing.info.iter_file_details_ext().enumerate() {
-        if write_path(&mut path, file.details.filename.iter_components_bytes()).is_none() {
-            continue;
-        }
-        let Some(result) = by_path.get_mut(path.as_str()) else {
-            continue;
-        };
-        if result.is_some() {
-            *result = Some(Err(
-                "Torrent metadata contains multiple files at the MiNERVA catalog path.",
-            ));
-            continue;
-        }
-        let attrs = file.details.attrs();
-        *result = Some(
-            if attrs.symlink
-                || attrs.padding
-                || file.details.len == 0
-                || file.details.len > MAX_FILE_BYTES
-                || portable_relative_path(&path).is_none()
-            {
-                Err("The catalog member is not a supported regular torrent file.")
-            } else if !owns_its_pieces(file.offset, file.details.len, piece_size, torrent_bytes) {
-                // Selection can change after checking metadata. Do not assume the
-                // user will also approve any adjacent member sharing these pieces.
-                Err(
-                    "Torrent boundary pieces include neighboring files. Keep this member for individual review.",
-                )
-            } else {
-                Ok(TorrentFile {
-                    info_hash: hash.clone(),
-                    index,
-                    path: path.clone(),
-                    size: file.details.len,
-                })
-            },
-        );
+fn check_members(
+    listing: &ListOnlyResponse,
+    members: &[CatalogMember],
+    budget: &mut CoverageBudget,
+    stopped: &AtomicBool,
+    deadline: Instant,
+    completed: &mut MemberChecks,
+) -> io::Result<()> {
+    let Ok(review) = PieceReview::new(listing) else {
+        completed.extend(members.iter().map(|member| {
+            (
+                member.row,
+                Err("Torrent metadata has an invalid file or piece layout."),
+            )
+        }));
+        return Ok(());
+    };
+    let mut paths = Vec::with_capacity(review.files().len());
+    for file in review.files() {
+        check_stopped(stopped)?;
+        paths.push(raw_path(file.details.filename.iter_components_bytes()));
     }
-    members
-        .iter()
-        .map(|member| {
-            let result = by_path
-                .get(member.path.as_str())
-                .and_then(Option::as_ref)
-                .cloned()
-                .unwrap_or(Err(
-                    "Torrent metadata does not contain the exact MiNERVA catalog path.",
-                ))
-                .and_then(|file| {
-                    if member
-                        .expected_index
-                        .is_some_and(|index| index != file.index)
-                    {
-                        Err("Torrent metadata does not match the MiNERVA catalog index.")
-                    } else {
-                        Ok(file)
-                    }
-                });
-            (member.row, result)
+    let mut by_path = HashMap::new();
+    for (index, path) in paths.iter().enumerate() {
+        if let Some(path) = path.as_deref() {
+            by_path
+                .entry(path)
+                .and_modify(|index| *index = None)
+                .or_insert(Some(index));
+        }
+    }
+    let catalog = MemberCatalog {
+        review,
+        hash: listing.info_hash.as_string(),
+        paths: &paths,
+        by_path,
+    };
+    for member in members {
+        check_stopped(stopped)?;
+        let result = if Instant::now() >= deadline {
+            Err(BATCH_LIMIT)
+        } else {
+            catalog.check(member, budget)
+        };
+        completed.insert(member.row, result);
+    }
+    Ok(())
+}
+
+struct MemberCatalog<'a, 'm> {
+    review: PieceReview<'m>,
+    hash: String,
+    paths: &'a [Option<String>],
+    by_path: HashMap<&'a str, Option<usize>>,
+}
+
+impl MemberCatalog<'_, '_> {
+    fn check(
+        &self,
+        member: &CatalogMember,
+        budget: &mut CoverageBudget,
+    ) -> Result<CheckedMember, &'static str> {
+        let index = self
+            .by_path
+            .get(member.path.as_str())
+            .ok_or("Torrent metadata does not contain the exact MiNERVA catalog path.")?
+            .ok_or("Torrent metadata contains multiple files at the MiNERVA catalog path.")?;
+        if member
+            .expected_index
+            .is_some_and(|expected| expected != index)
+        {
+            return Err("Torrent metadata does not match the MiNERVA catalog index.");
+        }
+        let file = self.locator(index, budget)?;
+        let touched = self
+            .review
+            .touched_files(index)
+            .ok_or("Torrent metadata has an invalid file or piece layout.")?;
+        budget.steps = budget.steps.checked_sub(touched.len()).ok_or(BATCH_LIMIT)?;
+        let companions = touched
+            .filter(|&touched| touched != index && self.review.files()[touched].details.len != 0)
+            .map(|index| self.locator(index, budget))
+            .collect::<Result<Vec<_>, _>>()?;
+        let reviewed = companions.iter().collect::<Vec<_>>();
+        let window = self.review.verify(&file, &reviewed).map_err(
+            |_| "Torrent boundary pieces could not be covered by the exact regular files.",
+        )?;
+        Ok(CheckedMember {
+            file,
+            companions,
+            transfer_bytes: window.end - window.start,
         })
-        .collect()
+    }
+
+    fn locator(
+        &self,
+        index: usize,
+        budget: &mut CoverageBudget,
+    ) -> Result<TorrentFile, &'static str> {
+        let details = &self.review.files()[index].details;
+        let path = self.paths[index]
+            .as_deref()
+            .ok_or("A torrent piece includes an unsupported member path.")?;
+        if !is_regular_member(details) {
+            return Err("A torrent piece includes a member that is not a supported regular file.");
+        }
+        if self.by_path.get(path) != Some(&Some(index)) {
+            return Err("A torrent piece includes a path shared by multiple files.");
+        }
+        budget.path_bytes = budget
+            .path_bytes
+            .checked_sub(path.len())
+            .ok_or(BATCH_LIMIT)?;
+        let file = TorrentFile {
+            info_hash: self.hash.clone(),
+            index,
+            path: path.to_owned(),
+            size: details.len,
+        };
+        file.validate()
+            .map_err(|_| "A torrent piece includes an unsupported member path or size.")?;
+        Ok(file)
+    }
 }
 
-fn owns_its_pieces(start: u64, len: u64, piece_size: u64, total: u64) -> bool {
-    piece_size != 0
-        && start.is_multiple_of(piece_size)
-        && start
-            .checked_add(len)
-            .is_some_and(|end| end <= total && (end == total || end.is_multiple_of(piece_size)))
-}
-
-fn write_path<'a>(path: &mut String, components: impl Iterator<Item = &'a [u8]>) -> Option<()> {
-    path.clear();
+fn raw_path<'a>(components: impl Iterator<Item = &'a [u8]>) -> Option<String> {
+    let mut path = String::new();
     for component in components {
         let component = std::str::from_utf8(component).ok()?;
         if component.is_empty() || component.contains(['/', '\\']) {
@@ -162,20 +231,123 @@ fn write_path<'a>(path: &mut String, components: impl Iterator<Item = &'a [u8]>)
         }
         path.push_str(component);
     }
-    Some(())
+    Some(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::torrent::piece_review::tests::listing;
+
+    fn member(row: usize, path: &str, expected_index: usize) -> CatalogMember {
+        CatalogMember {
+            row,
+            path: path.into(),
+            expected_index: Some(expected_index),
+        }
+    }
+
+    fn check_fixture(
+        listing: &ListOnlyResponse,
+        members: &[CatalogMember],
+        mut budget: CoverageBudget,
+    ) -> MemberChecks {
+        let mut completed = MemberChecks::new();
+        check_members(
+            listing,
+            members,
+            &mut budget,
+            &AtomicBool::new(false),
+            Instant::now() + BATCH_TIMEOUT,
+            &mut completed,
+        )
+        .unwrap();
+        completed
+    }
 
     #[test]
-    fn batch_only_preselects_members_owning_their_boundary_pieces() {
-        assert!(owns_its_pieces(16, 16, 16, 57));
-        assert!(owns_its_pieces(48, 9, 16, 57));
-        assert!(!owns_its_pieces(15, 17, 16, 57));
-        assert!(!owns_its_pieces(16, 15, 16, 57));
-        assert!(!owns_its_pieces(48, 10, 16, 57));
-        assert!(!owns_its_pieces(0, 16, 0, 57));
+    fn reports_only_exact_members_in_the_target_window_and_counts_boundary_bytes() {
+        let listing = listing(&[
+            ("earlier.bin", 8, ""),
+            ("nested/Left.bin", 2, ""),
+            ("empty.bin", 0, ""),
+            ("target.bin", 3, ""),
+            ("right.bin", 3, ""),
+            ("final.bin", 2, ""),
+        ]);
+        let completed = check_fixture(
+            &listing,
+            &[
+                member(0, "target.bin", 3),
+                member(1, "target.bin", 4),
+                member(2, "final.bin", 5),
+            ],
+            CoverageBudget::default(),
+        );
+        let target = completed[&0].as_ref().unwrap();
+        assert_eq!(
+            (target.file.index, target.file.size, target.transfer_bytes),
+            (3, 3, 8)
+        );
+        assert_eq!(
+            target
+                .companions
+                .iter()
+                .map(|file| (file.index, file.path.as_str(), file.size))
+                .collect::<Vec<_>>(),
+            [(1, "nested/Left.bin", 2), (4, "right.bin", 3)]
+        );
+        assert!(
+            target
+                .companions
+                .iter()
+                .all(|file| file.info_hash == target.file.info_hash)
+        );
+        assert_eq!(
+            completed[&1].as_ref().err(),
+            Some(&"Torrent metadata does not match the MiNERVA catalog index.")
+        );
+        let final_member = completed[&2].as_ref().unwrap();
+        assert_eq!(final_member.transfer_bytes, 2);
+        assert!(final_member.companions.is_empty());
+    }
+
+    #[test]
+    fn rejects_unsupported_or_ambiguous_neighbors() {
+        for files in [
+            [
+                ("neighbor.bin", 4, "p"),
+                ("target.bin", 4, ""),
+                ("unrelated.bin", 8, ""),
+            ],
+            [
+                ("neighbor.bin", 4, ""),
+                ("target.bin", 4, ""),
+                ("neighbor.bin", 8, "p"),
+            ],
+        ] {
+            let listing = listing(&files);
+            let completed = check_fixture(
+                &listing,
+                &[member(0, "target.bin", 1)],
+                CoverageBudget::default(),
+            );
+            assert!(completed[&0].is_err());
+        }
+    }
+
+    #[test]
+    fn caps_repeated_neighbor_work_without_dropping_a_completed_check() {
+        let listing = listing(&[("left.bin", 4, ""), ("right.bin", 4, "")]);
+        let completed = check_fixture(
+            &listing,
+            &[member(0, "left.bin", 0), member(1, "right.bin", 1)],
+            CoverageBudget {
+                steps: 2,
+                path_bytes: MAX_BATCH_COVERAGE_PATH_BYTES,
+            },
+        );
+        assert!(completed[&0].is_ok());
+        assert_eq!(completed[&1].as_ref().err(), Some(&BATCH_LIMIT));
     }
 }
