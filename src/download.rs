@@ -169,16 +169,21 @@ pub(crate) fn run_selection(
     } else {
         None
     };
-    workspace.root.verify_current()?;
+    workspace.verify_root()?;
     let report_prefix = recovery::next_report_prefix(&workspace.root)?;
+    let report_directory = if folder.is_absolute() {
+        folder.to_owned()
+    } else {
+        std::env::current_dir()?.join(folder)
+    };
     let (mut report, report_path) = tempfile::Builder::new()
         .prefix(&report_prefix)
         .suffix(".jsonl")
-        .tempfile_in(folder)?
+        .tempfile_in(&workspace.filesystem_root)?
         .keep()
         .map_err(|error| error.error)?;
     let mut outcomes = BufWriter::new(&mut report);
-    let mut csv_report = open_results_csv(folder);
+    let mut csv_report = open_results_csv(&workspace.filesystem_root);
     let mut counts = RunCounts::default();
     let mut qualified_paths = HashMap::new();
     let mut active = ActiveTransfers {
@@ -371,12 +376,12 @@ pub(crate) fn run_selection(
     outcomes.flush()?;
     drop(outcomes);
     report.sync_all()?;
-    workspace.root.verify_current()?;
+    workspace.verify_root()?;
     let csv_path = csv_report.and_then(|(mut writer, file)| {
         writer.flush()?;
         drop(writer);
         file.as_file().sync_all()?;
-        workspace.root.verify_current()?;
+        workspace.verify_root()?;
         file.keep()
             .map(|(_, path)| path)
             .map_err(|error| error.error)
@@ -387,20 +392,32 @@ pub(crate) fn run_selection(
             writeln!(
                 output,
                 "Listing-verified downloads in {:?}",
-                workspace.verified.path()
+                workspace.display_path(workspace.verified.path(), folder)
             )?;
         }
         result
     } else {
         let result = check_handoff(&workspace.verified, &qualified_paths, stopped);
         if result.is_ok() && !qualified_paths.is_empty() {
-            writeln!(output, "Verified files in {:?}", workspace.verified.path())?;
+            writeln!(
+                output,
+                "Verified files in {:?}",
+                workspace.display_path(workspace.verified.path(), folder)
+            )?;
         }
         result
     };
-    writeln!(output, "Results in {report_path:?}")?;
+    writeln!(
+        output,
+        "Results in {:?}",
+        workspace.display_path(&report_path, &report_directory)
+    )?;
     match csv_path {
-        Ok(path) => writeln!(output, "Results CSV in {path:?}")?,
+        Ok(path) => writeln!(
+            output,
+            "Results CSV in {:?}",
+            workspace.display_path(&path, &report_directory)
+        )?,
         Err(error) => writeln!(
             output,
             "Results CSV could not be saved. {}",
@@ -653,7 +670,7 @@ fn stage_rom<'a>(
             "Stopped before publishing",
         ));
     }
-    workspace.root.verify_current()?;
+    workspace.verify_root()?;
     workspace.cache.verify_current()?;
     workspace.verified.verify_current()?;
     for parent in parents {
@@ -762,6 +779,7 @@ struct RowResult<'a> {
 
 struct Workspace {
     root: DirectoryAnchor,
+    filesystem_root: PathBuf,
     cache: DirectoryAnchor,
     verified: DirectoryAnchor,
     _lock: File,
@@ -780,12 +798,16 @@ impl Workspace {
             Err(error) => return Err(error),
         };
         let root = DirectoryAnchor::open(folder)?;
-        let marker = folder.join("reviewed-plan.sha256");
+        #[cfg(windows)]
+        let filesystem_root = root.extended_path()?;
+        #[cfg(not(windows))]
+        let filesystem_root = folder.to_owned();
+        let marker = filesystem_root.join("reviewed-plan.sha256");
         if !new {
             recovery::verify_plan(&root, fingerprint)?;
         }
 
-        let lock_path = folder.join("run.lock");
+        let lock_path = filesystem_root.join("run.lock");
         root.verify_current()?;
         if let Some(existing) = metadata_if_present(&lock_path)? {
             require_regular(&existing, &lock_path)?;
@@ -803,7 +825,7 @@ impl Workspace {
         })?;
         if new {
             root.verify_current()?;
-            let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
+            let mut temporary = tempfile::NamedTempFile::new_in(&filesystem_root)?;
             temporary.write_all(fingerprint.as_bytes())?;
             temporary.as_file().sync_all()?;
             root.verify_current()?;
@@ -813,8 +835,8 @@ impl Workspace {
         } else {
             recovery::verify_plan(&root, fingerprint)?;
         }
-        let cache = folder.join("downloads");
-        let verified = folder.join(match kind {
+        let cache = filesystem_root.join("downloads");
+        let verified = filesystem_root.join(match kind {
             PlanKind::Dat => "verified",
             PlanKind::ArchiveFiles => "files",
         });
@@ -824,14 +846,27 @@ impl Workspace {
         let verified = ensure_directory(&verified)?;
         Ok(Self {
             root,
+            filesystem_root,
             cache,
             verified,
             _lock: lock,
         })
     }
 
-    fn prepare_parent(&self, relative: &Path) -> io::Result<Vec<DirectoryAnchor>> {
+    fn verify_root(&self) -> io::Result<()> {
         self.root.verify_current()?;
+        #[cfg(windows)]
+        self.root.verify_path(&self.filesystem_root)?;
+        Ok(())
+    }
+
+    fn display_path(&self, path: &Path, directory: &Path) -> PathBuf {
+        path.strip_prefix(&self.filesystem_root)
+            .map_or_else(|_| path.to_owned(), |relative| directory.join(relative))
+    }
+
+    fn prepare_parent(&self, relative: &Path) -> io::Result<Vec<DirectoryAnchor>> {
+        self.verify_root()?;
         self.verified.verify_current()?;
         let mut path = self.verified.path().to_owned();
         let mut parents = Vec::<DirectoryAnchor>::new();
@@ -1448,6 +1483,64 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publishes_and_reuses_verified_file_beyond_the_windows_legacy_limit() -> io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+
+        use md5::{Digest, Md5};
+
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("workspace".repeat(11));
+        let name = format!("{}.gb", "long-title".repeat(16));
+        let destination = folder.join("verified/000001-Fixture").join(&name);
+        assert!(destination.as_os_str().encode_wide().count() >= 260);
+
+        let bytes = b"owned fixture";
+        let md5 = hex::encode(Md5::digest(bytes));
+        let dat = directory.path().join("catalog.dat");
+        fs::write(
+            &dat,
+            format!(
+                r#"<datafile><game name="Fixture"><rom name="{name}" size="{}" md5="{md5}"/></game></datafile>"#,
+                bytes.len()
+            ),
+        )?;
+        let source = ProviderLocator::InternetArchive {
+            item_id: "fixture".into(),
+            file_path: name,
+            file_size: Some(bytes.len() as u64),
+            file_md5: Some(md5),
+        };
+        let mut plan = Plan::open_dat(&dat)?;
+        plan.sets_mut()[0].roms[0].source = Some(source.clone());
+        let fingerprint = "f".repeat(64);
+        let workspace = Workspace::open(&folder, &fingerprint)?;
+        transfer::cache_fixture(&source, &workspace.cache, bytes)?;
+        drop(workspace);
+
+        let stopped = AtomicBool::new(false);
+        run(&plan, &fingerprint, &folder, &[], &stopped, &mut io::sink())?;
+        assert_eq!(fs::read(&destination)?, bytes);
+        assert_eq!(
+            workspace_status(&plan, &fingerprint, &folder)?.rows[0].outcome,
+            Outcome::Verified
+        );
+
+        let written = fs::metadata(&destination)?.modified()?;
+        run(&plan, &fingerprint, &folder, &[], &stopped, &mut io::sink())?;
+        assert_eq!(fs::metadata(&destination)?.modified()?, written);
+        assert_eq!(
+            workspace_status(&plan, &fingerprint, &folder)?.rows[0].outcome,
+            Outcome::AlreadyVerified
+        );
+
+        fs::write(&destination, b"existing conflicting bytes")?;
+        assert!(run(&plan, &fingerprint, &folder, &[], &stopped, &mut io::sink()).is_err());
+        assert_eq!(fs::read(&destination)?, b"existing conflicting bytes");
         Ok(())
     }
 

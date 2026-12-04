@@ -23,11 +23,22 @@ impl DirectoryAnchor {
         &self.path
     }
 
+    #[cfg(windows)]
+    pub(crate) fn extended_path(&self) -> io::Result<PathBuf> {
+        // Native persistence calls need the extended path syntax for long names.
+        let path = self.path.canonicalize()?;
+        self.verify_path(&path)?;
+        Ok(path)
+    }
+
     pub(crate) fn verify_current(&self) -> io::Result<()> {
-        if open_directory(&self.path)? != self.held {
+        self.verify_path(&self.path)
+    }
+
+    pub(crate) fn verify_path(&self, path: &Path) -> io::Result<()> {
+        if open_directory(path)? != self.held {
             return Err(io::Error::other(format!(
-                "The workspace directory {:?} changed during the operation",
-                self.path
+                "The workspace directory {path:?} changed during the operation"
             )));
         }
         Ok(())
