@@ -190,7 +190,7 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         id: SourceId::BitTorrentMagnet,
         provider: ProviderId::BitTorrent,
         name: "BitTorrent magnet links",
-        coverage: "Approved v1 torrent files. The desktop can share verified pieces.",
+        coverage: "Approved v1 torrent files with DHT peer discovery. The desktop can share verified pieces.",
         availability: SourceAvailability::Available,
         discovery: None,
         transfer: Some(TransferCapability::BitTorrentFile),
@@ -221,7 +221,9 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         ProviderId::RomsXisos,
         "RomsXISOs",
         "Cartridge, disc, arcade, and computer systems",
-        Deferred("Linked hosts, packaging, and an authorized download still need qualification."),
+        Deferred(
+            "A reviewed public Drive file can use Custom HTTPS manifests. Direct catalog search needs qualification.",
+        ),
     ),
     catalog_entry(
         SourceId::NoPayStation,
@@ -256,7 +258,9 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         ProviderId::RetroGameSets,
         "RetroGameSets",
         "Arcade, computer, and console collections",
-        Deferred("This catalog needs a qualified file host route and an authorized pack."),
+        Deferred(
+            "Open a public Internet Archive item link with Review URL in Plan. Direct catalog search and other linked hosts still need qualification.",
+        ),
     ),
     catalog_entry(
         SourceId::StartGame,
@@ -264,7 +268,7 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         "StartGame",
         "Listed No-Intro and Redump collections",
         Unavailable(
-            "The public catalog was unreachable in the latest check. Hosted transfers still need qualification.",
+            "The catalog hostname did not resolve in the latest check. Hosted transfers still need qualification.",
         ),
     ),
     minerva_entry(
@@ -306,10 +310,10 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
     catalog_entry(
         SourceId::OneFichier,
         ProviderId::OneFichier,
-        "1fichier legacy gateway",
+        "1fichier",
         "Hosted files linked from other catalogs",
         TransferOnly(
-            "1fichier supplies hosted links for other catalogs. The visitor and account API routes still need qualification.",
+            "Use Custom HTTPS manifests for direct public shares with approved hosts. Browser-gated and account-token downloads still need qualification.",
         ),
     ),
     catalog_entry(

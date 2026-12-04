@@ -6,7 +6,7 @@ Built-in adapters handle each source's catalog, file identifiers, and transfer r
 
 ## Development
 
-See [Install Retro Fetcher](docs/install.md) for archived builds and [Build and check a candidate](docs/candidate-build.md) to produce one from a reviewed commit.
+See [Install Retro Fetcher](docs/install.md) for archived builds, [Build and check a candidate](docs/candidate-build.md) to produce one from a reviewed commit, and the [first release candidate notes](docs/first-release-notes.md) for the included features.
 
 Install stable Rust. To preview a UTF-8 Logiqx DAT or Retro Distro FixDAT, save it as a portable plan, and reopen that plan, run these commands from the repository root.
 
@@ -226,12 +226,26 @@ cargo run --locked -- preview torrent-plan.json
 cargo run --locked -- download torrent-plan.json --workspace collection-download --approve <plan-sha256> --allow-peers
 ```
 
-Use `--allow-peers` for the CLI run or enable **BitTorrent magnet links** in Sources before running the saved plan from the desktop. Downloads recheck the selected file in torrent metadata and verify it against the DAT before handoff. Use the same workspace to resume after Stop. The embedded engine uses DHT to find peers, with payload upload disabled. Tracker-only and v2-only torrents require a different transport.
+Use `--allow-peers` for the CLI run or enable **BitTorrent magnet links** in Sources before running the saved plan from the desktop. Downloads recheck the selected file in torrent metadata and verify it against the DAT before handoff. Use the same workspace to resume after Stop. The embedded engine uses DHT to find peers. CLI transfers run with payload upload disabled. Tracker-only and v2-only torrents require a different transport.
 
 BitTorrent verifies whole pieces. A selected file can share its first or last
 piece with a neighboring file. The app may retain those neighboring fragments
 in the workspace transfer cache. Handoff includes only the approved files that
 pass DAT verification.
+
+### Share verified files from the desktop
+
+The desktop starts sharing after the reviewed torrent files pass verification.
+The **BitTorrent sharing review** lists eligible files before download. Choose
+**Download only** to keep that run out of sharing. Peers can receive a piece
+when every byte in it is covered by an approved, verified file. Later approvals
+can add files to the same sharing job.
+
+In **Activity**, use **Pause**, **Resume**, or **Stop sharing**. In
+**Sources → Torrent sharing**, set a **Maximum upload rate (KiB/s)** or
+**Automatically stop at ratio**. Leave either field blank to disable that
+limit. A ratio of `1.000` caps uploads at the size of the verified files.
+Sharing state and confirmed upload totals carry over when the app reopens.
 
 ### Search MiNERVA
 
