@@ -9,7 +9,8 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
-    RecoveryFailure, RowOutcome, Session, SourceReview, WorkspaceRow, WorkspaceStatus,
+    DownloadSelection, RecoveryFailure, RowOutcome, Session, SourceReview, WorkspaceRow,
+    WorkspaceStatus,
 };
 
 use crate::review::display_text;
@@ -104,6 +105,29 @@ impl FetcherWindow {
         let download_stop = Arc::clone(&stop);
         let preferences = self.preferences.clone();
         let restart = self.restart_review.take();
+        let row = match action {
+            DownloadAction::Batch => None,
+            DownloadAction::RetryRow(row) | DownloadAction::RestartPartial(row) => Some(row),
+        };
+        let review = self
+            .session
+            .as_ref()
+            .map(|session| {
+                session
+                    .torrent_sharing_review(row)
+                    .into_iter()
+                    .map(|payload| (payload.info_hash.clone(), payload))
+                    .collect::<std::collections::HashMap<_, _>>()
+            })
+            .unwrap_or_default();
+        let share = if self.sharing_enabled() && !review.is_empty() {
+            self.apply_sharing_settings(cx);
+            self.sharing_runtime
+                .clone()
+                .zip(self.saved_plan_path.clone())
+        } else {
+            None
+        };
         self.run_session(
             Work::Download {
                 folder,
@@ -111,27 +135,66 @@ impl FetcherWindow {
                 action,
             },
             cx,
-            move |session, output| match action {
-                DownloadAction::Batch => {
-                    session.download(&download_folder, &preferences, &download_stop, output)
-                }
-                DownloadAction::RetryRow(row) => session.retry_row(
+            move |session, output| {
+                let Some((sharing, plan)) = share else {
+                    return match action {
+                        DownloadAction::Batch => {
+                            session.download(&download_folder, &preferences, &download_stop, output)
+                        }
+                        DownloadAction::RetryRow(row) => session.retry_row(
+                            &download_folder,
+                            &preferences,
+                            row,
+                            false,
+                            &download_stop,
+                            output,
+                        ),
+                        DownloadAction::RestartPartial(_) => session.restart_reviewed_partial(
+                            &download_folder,
+                            &preferences,
+                            restart.ok_or_else(|| {
+                                io::Error::other("Review the partial transfer before restarting")
+                            })?,
+                            &download_stop,
+                            output,
+                        ),
+                    };
+                };
+                let fingerprint = session
+                    .saved_plan_sha256()
+                    .ok_or_else(|| io::Error::other("Save the reviewed plan before downloading"))?;
+                let selection = match action {
+                    DownloadAction::Batch => DownloadSelection::All,
+                    DownloadAction::RetryRow(row) => DownloadSelection::RetryRow(row),
+                    DownloadAction::RestartPartial(_) => {
+                        DownloadSelection::RestartPartial(Box::new(restart.ok_or_else(|| {
+                            io::Error::other("Review the partial transfer before restarting")
+                        })?))
+                    }
+                };
+                let mut activity = output.clone();
+                session.download_with_torrent_completions(
                     &download_folder,
                     &preferences,
-                    row,
-                    false,
+                    selection,
                     &download_stop,
                     output,
-                ),
-                DownloadAction::RestartPartial(_) => session.restart_reviewed_partial(
-                    &download_folder,
-                    &preferences,
-                    restart.ok_or_else(|| {
-                        io::Error::other("Review the partial transfer before restarting")
-                    })?,
-                    &download_stop,
-                    output,
-                ),
+                    &mut |completed| {
+                        if let Some(review) = review.get(&completed.info_hash)
+                            && let Err(error) = sharing.register_verified(
+                                &plan,
+                                fingerprint,
+                                &download_folder,
+                                review,
+                                completed,
+                            )
+                        {
+                            use std::io::Write;
+                            let _ =
+                                writeln!(&mut activity, "Torrent sharing could not start. {error}");
+                        }
+                    },
+                )
             },
         );
     }

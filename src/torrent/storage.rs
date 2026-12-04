@@ -11,6 +11,7 @@ use librqbit::storage::filesystem::OurFileExt;
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{ListOnlyResponse, ManagedTorrentShared, TorrentMetadata};
 use same_file::Handle;
+use tokio_util::bytes::Bytes;
 
 use crate::directory::{DirectoryAnchor, is_link};
 
@@ -65,7 +66,11 @@ impl Staging {
         self.files.boundary.sync_all()
     }
 
-    pub(super) fn verified_member(&self, size: u64) -> io::Result<VerifiedTorrentMember> {
+    pub(super) fn verified_member(
+        &self,
+        size: u64,
+        metainfo: Option<Bytes>,
+    ) -> io::Result<VerifiedTorrentMember> {
         self.directory.verify_current()?;
         let mut file = self.files.member.try_clone()?;
         if file.metadata()?.len() != size {
@@ -77,6 +82,7 @@ impl Staging {
         Ok(VerifiedTorrentMember {
             file,
             verification: self.layout.member_verification(),
+            metainfo,
         })
     }
 }
@@ -91,20 +97,7 @@ fn open_owned_directory(
     cache.verify_current()?;
     match fs::symlink_metadata(&marker) {
         Ok(_) => {
-            let mut bytes = Vec::new();
-            open_cache_file(&marker, false, false)?
-                .take(4097)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() > 4096 {
-                return Err(invalid("Torrent checkpoint owner is too large"));
-            }
-            let owner: TorrentFile = serde_json::from_slice(&bytes)
-                .map_err(|_| invalid("Unknown torrent checkpoint owner"))?;
-            if owner != *file {
-                return Err(invalid(
-                    "Torrent checkpoint is for a different reviewed file",
-                ));
-            }
+            verify_owner(&marker, file)?;
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             match fs::symlink_metadata(&directory) {
@@ -142,6 +135,41 @@ fn open_owned_directory(
     let directory = DirectoryAnchor::open(&directory)?;
     cache.verify_current()?;
     Ok(directory)
+}
+
+fn verify_owner(marker: &Path, file: &TorrentFile) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    open_cache_file(marker, false, false)?
+        .take(4097)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 4096 {
+        return Err(invalid("Torrent checkpoint owner is too large"));
+    }
+    let owner: TorrentFile =
+        serde_json::from_slice(&bytes).map_err(|_| invalid("Unknown torrent checkpoint owner"))?;
+    if owner != *file {
+        return Err(invalid(
+            "Torrent checkpoint is for a different reviewed file",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn open_seed_member(cache: &DirectoryAnchor, source: &TorrentFile) -> io::Result<File> {
+    source.validate()?;
+    let key = format!("torrent-{}-{}", source.info_hash, source.index);
+    cache.verify_current()?;
+    verify_owner(&cache.path().join(format!("{key}.json")), source)?;
+    let root = DirectoryAnchor::open(&cache.path().join(key))?;
+    let file = open_cache_file(&root.path().join("member.partial"), false, false)?;
+    if file.metadata()?.len() != source.size {
+        return Err(invalid(
+            "Torrent seed member length differs from the reviewed file",
+        ));
+    }
+    root.verify_current()?;
+    cache.verify_current()?;
+    Ok(file)
 }
 
 fn open_partial(directory: &DirectoryAnchor, name: &str, limit: u64) -> io::Result<File> {
@@ -273,21 +301,11 @@ impl Layout {
     }
 
     fn member_verification(&self) -> TorrentMemberVerification {
-        let member = &self.files[self.selected];
-        let first = member.start.div_ceil(self.piece_length);
-        // Only the actual last piece can be shorter than the nominal length.
-        let end = if member.end == self.torrent_size {
-            member.end.div_ceil(self.piece_length)
-        } else {
-            member.end / self.piece_length
-        };
-        TorrentMemberVerification {
-            member_offset: member.start,
-            piece_length: self.piece_length,
-            torrent_size: self.torrent_size,
-            first_complete_piece: first,
-            complete_piece_count: end.saturating_sub(first),
-        }
+        TorrentMemberVerification::from_range(
+            &self.files[self.selected],
+            self.piece_length,
+            self.torrent_size,
+        )
     }
 
     fn boundary_size(&self) -> u64 {

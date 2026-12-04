@@ -1,6 +1,6 @@
 //! Read-only summaries of the attempts recorded for one reviewed plan.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::require_regular;
 use crate::directory::DirectoryAnchor;
 use crate::plan::{MAX_PLAN_RECORDS, Plan, PlanKind, ProviderLocator, Rom};
+use crate::torrent::TorrentMemberVerification;
 
 // A line can contain the plan's full 64 MiB of metadata plus result fields.
 const MAX_REPORT_LINE_BYTES: u64 = 64 * 1024 * 1024 + 4096;
@@ -98,6 +99,7 @@ struct RecordedRow {
     total_bytes: Option<u64>,
     failure_kind: Option<RecoveryFailure>,
     detail: Option<String>,
+    torrent_member: Option<TorrentMemberVerification>,
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -112,6 +114,16 @@ pub(super) fn inspect(
     plan: &Plan,
     fingerprint: &str,
     folder: &Path,
+) -> io::Result<WorkspaceStatus> {
+    inspect_with_receipts(plan, fingerprint, folder, &[], |_, _, _| {})
+}
+
+pub(super) fn inspect_with_receipts(
+    plan: &Plan,
+    fingerprint: &str,
+    folder: &Path,
+    receipt_rows: &[usize],
+    mut record_receipt: impl FnMut(usize, TorrentMemberVerification, bool),
 ) -> io::Result<WorkspaceStatus> {
     // A trailing slash or `/.` can cause a directory symlink leaf to be followed.
     let folder: PathBuf = folder.components().collect();
@@ -132,6 +144,15 @@ pub(super) fn inspect(
         .iter()
         .filter(|row| row.outcome == RowOutcome::Pending)
         .count();
+    let mut pending_receipts: HashSet<_> = receipt_rows
+        .iter()
+        .copied()
+        .filter(|row| {
+            row.checked_sub(1)
+                .and_then(|index| rows.get(index))
+                .is_some_and(|row| row.outcome == RowOutcome::Pending)
+        })
+        .collect();
     let mut newest_report = vec![None; rows.len()];
     let mut awaiting_bytes = 0;
     let mut legacy_rows = None;
@@ -192,6 +213,14 @@ pub(super) fn inspect(
             }
             match newest_report[index] {
                 Some(newer) if newer != report_index => {
+                    if rows[index].outcome == RowOutcome::AlreadyVerified
+                        && record.outcome != RowOutcome::AlreadyVerified
+                        && pending_receipts.remove(&row)
+                        && record.outcome == RowOutcome::Verified
+                        && let Some(receipt) = record.torrent_member
+                    {
+                        record_receipt(row, receipt, false);
+                    }
                     let newest = &mut rows[index];
                     if newest.outcome == RowOutcome::AlreadyVerified
                         && newest.bytes_downloaded.is_none()
@@ -214,6 +243,13 @@ pub(super) fn inspect(
             if record.outcome == RowOutcome::AlreadyVerified && record.bytes_downloaded.is_none() {
                 awaiting_bytes += 1;
             }
+            if record.outcome != RowOutcome::AlreadyVerified
+                && pending_receipts.remove(&row)
+                && record.outcome == RowOutcome::Verified
+                && let Some(receipt) = record.torrent_member
+            {
+                record_receipt(row, receipt, true);
+            }
             rows[index] = WorkspaceRow {
                 row,
                 outcome: record.outcome,
@@ -226,7 +262,7 @@ pub(super) fn inspect(
         })?;
         // The plan already supplies the status of ineligible rows. After the
         // newest attempts cover all downloadable rows, older reports add no work.
-        if pending == 0 && awaiting_bytes == 0 {
+        if pending == 0 && awaiting_bytes == 0 && pending_receipts.is_empty() {
             break;
         }
     }

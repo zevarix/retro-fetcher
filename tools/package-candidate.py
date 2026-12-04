@@ -51,6 +51,7 @@ def linux_glibc_minimum(binary):
 def dependency_notices(metadata, root_names):
     dependencies = {node["id"]: node["deps"] for node in metadata["resolve"]["nodes"]}
     packages = {package["id"]: package for package in metadata["packages"]}
+    workspace_members = set(metadata["workspace_members"])
     pending = [
         package_id for package_id, package in packages.items() if package["name"] in root_names
     ]
@@ -67,7 +68,7 @@ def dependency_notices(metadata, root_names):
             if any(kind["kind"] is None for kind in dep["dep_kinds"])
         )
         package = packages[package_id]
-        if package["source"] is None:
+        if package_id in workspace_members:
             continue
         label = f"{package['name']}-{package['version']}"
         declared_license = package["license"] or package["license_file"] or "unspecified"

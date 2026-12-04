@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
-use std::io::{Read, Seek};
-use std::net::Ipv4Addr;
-use std::num::NonZeroU32;
+use std::io::{Read, Seek, Write};
+use std::net::{Ipv4Addr, TcpStream};
+use std::num::{NonZeroU32, NonZeroU64};
 use std::process::{Command, Stdio};
 
 use librqbit::limits::LimitsConfig;
@@ -11,6 +11,11 @@ use librqbit::{CreateTorrentOptions, ListenerOptions, create_torrent};
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::application::{
+    self, CompletedTorrent, DesktopSharing, DesktopSharingSettings, DownloadSelection, RatioLimit,
+    SeedIntent, SeedOptions, SourcePreferences, TorrentShareAction, TorrentShareState,
+    TorrentShareStatus,
+};
 use crate::download::{self, RecoveryFailure, RowOutcome};
 use crate::plan::{Plan, ProviderLocator};
 
@@ -29,6 +34,7 @@ pub(super) fn fetch_from_loopback_fixture(
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
+    capture_metainfo: bool,
 ) -> Option<io::Result<VerifiedTorrentMember>> {
     FIXTURE.with_borrow(|fixture| {
         let fixture = fixture.as_ref()?;
@@ -49,6 +55,7 @@ pub(super) fn fetch_from_loopback_fixture(
                 },
                 false,
                 fixture.peer.as_slice(),
+                capture_metainfo,
             ))
         }))
     })
@@ -110,42 +117,7 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
             &BlockingSpawner::new(1),
         )
         .await?;
-        let seed = Session::new_with_opts(
-            input.clone(),
-            SessionOptions {
-                dht: None,
-                listen: Some(ListenerOptions {
-                    listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
-                    ipv4_only: true,
-                    ..Default::default()
-                }),
-                ipv4_only: true,
-                disable_trackers: true,
-                disable_local_service_discovery: true,
-                ratelimits: LimitsConfig {
-                    upload_bps: NonZeroU32::new(512 * 1024),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        )
-        .await?;
-        let peer = seed.listen_addr().unwrap();
-        assert!(peer.ip().is_loopback());
-        let seeded = seed
-            .add_torrent(
-                AddTorrent::from_bytes(torrent.as_bytes()?),
-                Some(AddTorrentOptions {
-                    output_folder: Some(input.to_str().unwrap().to_owned()),
-                    overwrite: true,
-                    disable_trackers: true,
-                    ..Default::default()
-                }),
-            )
-            .await?
-            .into_handle()
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(20), seeded.wait_until_completed()).await??;
+        let (seed, peer) = start_fixture_seeder(&input, torrent.as_bytes()?).await?;
 
         let stopped = AtomicBool::new(false);
         let session = start_session(cache.path(), false).await?;
@@ -168,6 +140,7 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
 
         let plan_path = temporary.path().join("reviewed.json");
         save_plan(&plan_path, &file, &hex::encode(Sha256::digest(&expected)))?;
+        fs::write(plan_path.with_extension("torrent"), &listing.torrent_bytes)?;
         let workspace = temporary.path().join("resume");
         run_worker("stop", &plan_path, &workspace, Some(peer))?;
         assert!(
@@ -211,7 +184,336 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
         assert_eq!(handoff.verified_row_indices, vec![1]);
         assert_eq!(published.len(), 1);
         assert_eq!(fs::read(handoff.folder.join(&published[0]))?, expected);
+        let app = application::Session::open_plan(&plan_path)?;
+        let settings_root = private_seed_state(temporary.path())?;
+        let metainfo = torrent.as_bytes()?;
+        let info_hash: [u8; 20] = hex::decode(&hash)?.try_into().unwrap();
+        let ratio = RatioLimit::from_thousandths(NonZeroU64::new(16).unwrap());
+        let settings = || SeedOptions {
+            state_root: settings_root.path().to_owned(),
+            bind: (Ipv4Addr::LOCALHOST, 0).into(),
+            ratio_limit: Some(ratio),
+            bytes_per_second: None,
+            resume_paused: false,
+        };
+        let member_path = job.join("member.partial");
+        let from = usize::try_from(first * piece_length - member_offset)?;
+        {
+            let mut member = fs::OpenOptions::new().write(true).open(&member_path)?;
+            member.seek(io::SeekFrom::Start(u64::try_from(from)?))?;
+            member.write_all(&[expected[from] ^ 1])?;
+        }
+        assert!(matches!(
+            app.start_verified_seeding(&workspace, metainfo.clone(), &[1], settings()).await,
+            Err(error) if error.kind() == io::ErrorKind::InvalidData
+        ));
+        {
+            let mut member = fs::OpenOptions::new().write(true).open(&member_path)?;
+            member.seek(io::SeekFrom::Start(u64::try_from(from)?))?;
+            member.write_all(&[expected[from]])?;
+        }
+        let live = app
+            .start_verified_seeding(&workspace, metainfo.clone(), &[1, 1], settings())
+            .await?;
+        let address = live.listen_addr().unwrap();
+        let first_piece = u32::try_from(first)?;
+        let denied_piece = if first > 0 { first - 1 } else { end };
+        let (bitmap, denied) = tokio::task::spawn_blocking(move || {
+            request_seed_block(address, info_hash, u32::try_from(denied_piece)?, b'1')
+        })
+        .await??;
+        assert!(denied.is_empty());
+        for piece in 0..torrent_size.div_ceil(piece_length) {
+            let index = usize::try_from(piece)?;
+            let advertised = bitmap[index / 8] & (0x80 >> (index % 8)) != 0;
+            assert_eq!(advertised, (first..end).contains(&piece), "piece {piece}");
+        }
+        assert_eq!(live.status()?.confirmed_payload_bytes, 0);
+        let (_, payload) = tokio::task::spawn_blocking(move || {
+            request_seed_block(address, info_hash, first_piece, b'2')
+        })
+        .await??;
+        assert_eq!(payload, expected[from..][..usize::try_from(piece_length)?]);
+        let saved = live.close().await?;
+        assert_eq!(saved.confirmed_payload_bytes, piece_length);
+        assert_eq!(saved.confirmed_distinct_members, 1);
+        assert_eq!(saved.intent, SeedIntent::Active);
+        let live = app
+            .start_verified_seeding(&workspace, metainfo.clone(), &[1], settings())
+            .await?;
+        let address = live.listen_addr().unwrap();
+        assert_eq!(live.status()?.confirmed_payload_bytes, piece_length);
+        assert_eq!(live.status()?.confirmed_distinct_members, 1);
+        let (_, payload) = tokio::task::spawn_blocking(move || {
+            request_seed_block(address, info_hash, first_piece, b'3')
+        })
+        .await??;
+        assert_eq!(payload, expected[from..][..usize::try_from(piece_length)?]);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if live.status()?.intent == SeedIntent::RatioStopped {
+                    return Ok::<_, io::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        // Ledger settlement can become observable just before the listener
+        // task handles cancellation. A racing peer must receive no payload.
+        if let Ok((_, payload)) = tokio::task::spawn_blocking(move || {
+            request_seed_block(address, info_hash, first_piece, b'9')
+        })
+        .await?
+        {
+            assert!(payload.is_empty());
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let connection = tokio::task::spawn_blocking(move || {
+                    TcpStream::connect_timeout(&address, Duration::from_secs(1))
+                })
+                .await
+                .map_err(io::Error::other)?;
+                match connection {
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        return Ok::<_, io::Error>(());
+                    }
+                    Err(error) => return Err(error),
+                    Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await??;
+        assert_eq!(
+            live.close().await?.confirmed_payload_bytes,
+            2 * piece_length
+        );
+        assert!(matches!(
+            app.start_verified_seeding(&workspace, metainfo.clone(), &[1], settings()).await,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock
+        ));
+
+        let manual_root = private_seed_state(temporary.path())?;
+        let manual = || SeedOptions {
+            state_root: manual_root.path().to_owned(),
+            ratio_limit: None,
+            ..settings()
+        };
+        let live = app
+            .start_verified_seeding(&workspace, metainfo.clone(), &[1], manual())
+            .await?;
+        assert_eq!(live.pause().await?.intent, SeedIntent::Paused);
+        assert_eq!(live.close().await?.confirmed_payload_bytes, 0);
+        assert!(matches!(
+            app.start_verified_seeding(&workspace, metainfo.clone(), &[1], manual()).await,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock
+        ));
+        let resume = || SeedOptions {
+            resume_paused: true,
+            bytes_per_second: NonZeroU32::new(12 * 1024),
+            ..manual()
+        };
+        let live = app
+            .start_verified_seeding(&workspace, metainfo.clone(), &[1], resume())
+            .await?;
+        assert_eq!(live.status()?.intent, SeedIntent::Active);
+        let address = live.listen_addr().unwrap();
+        let started = std::time::Instant::now();
+        let (peer_a, peer_b) = tokio::try_join!(
+            tokio::task::spawn_blocking(move || request_seed_block(
+                address,
+                info_hash,
+                first_piece,
+                b'4'
+            )),
+            tokio::task::spawn_blocking(move || request_seed_block(
+                address,
+                info_hash,
+                first_piece,
+                b'5'
+            )),
+        )?;
+        assert_eq!(
+            peer_a?.1,
+            expected[from..][..usize::try_from(piece_length)?]
+        );
+        assert_eq!(
+            peer_b?.1,
+            expected[from..][..usize::try_from(piece_length)?]
+        );
+        assert!(started.elapsed() >= Duration::from_millis(1250));
+        assert_eq!(live.stop().await?.intent, SeedIntent::Stopped);
+        assert_eq!(
+            live.close().await?.confirmed_payload_bytes,
+            2 * piece_length
+        );
+        assert!(matches!(
+            app.start_verified_seeding(&workspace, metainfo.clone(), &[1], resume()).await,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock
+        ));
+
+        let reviewed = app.torrent_sharing_review(None).remove(0);
+        let settings = DesktopSharingSettings {
+            enabled: true,
+            bytes_per_second: None,
+            ratio_limit: None,
+        };
+        let jobs = temporary.path().join("desktop-sharing");
+        let open_share = || {
+            DesktopSharing::open_on(
+                jobs.clone(),
+                settings,
+                (Ipv4Addr::LOCALHOST, 0).into(),
+                false,
+            )
+        };
+        let gated_jobs = temporary.path().join("gated-sharing");
+        let gated =
+            DesktopSharing::open_on(gated_jobs, settings, (Ipv4Addr::LOCALHOST, 0).into(), false)?;
+        gated.register_verified(
+            &plan_path,
+            app.saved_plan_sha256().unwrap(),
+            &workspace,
+            &reviewed,
+            CompletedTorrent {
+                row: 1,
+                info_hash: hash.clone(),
+                metainfo: metainfo.clone(),
+            },
+        )?;
+        wait_for_sharing(&gated, TorrentShareState::Checking).await?;
+        gated.configure(DesktopSharingSettings {
+            enabled: false,
+            ..settings
+        })?;
+        let disabled = wait_for_sharing(&gated, TorrentShareState::Unavailable).await?;
+        assert!(disabled.listen_addr.is_none());
+        assert!(disabled.snapshot.is_none());
+        stop_sharing_manager(&gated).await?;
+        let gated_jobs = temporary.path().join("gated-sharing");
+        let open_gated = || {
+            DesktopSharing::open_on(
+                gated_jobs.clone(),
+                settings,
+                (Ipv4Addr::LOCALHOST, 0).into(),
+                false,
+            )
+        };
+        let recovered = open_gated()?;
+        let recovered_status = wait_for_sharing(&recovered, TorrentShareState::Sharing).await?;
+        assert!(recovered_status.listen_addr.is_some());
+        stop_sharing_manager(&recovered).await?;
+        // Once a transport was allowed to start, missing accounting is a hold.
+        let ledger_path = gated_jobs.join(&hash);
+        fs::rename(&ledger_path, temporary.path().join("retained-ledger"))?;
+        let lost = open_gated()?;
+        let held = wait_for_sharing(&lost, TorrentShareState::NeedsReview).await?;
+        assert!(held.listen_addr.is_none());
+        stop_sharing_manager(&lost).await?;
+
+        let manager = open_share()?;
+        manager.register_verified(
+            &plan_path,
+            app.saved_plan_sha256().unwrap(),
+            &workspace,
+            &reviewed,
+            CompletedTorrent {
+                row: 1,
+                info_hash: hash.clone(),
+                metainfo: metainfo.clone(),
+            },
+        )?;
+        let status = wait_for_sharing(&manager, TorrentShareState::Sharing).await?;
+        let other = open_share()?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !other.is_closed() {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await?;
+        assert!(other.view().error.unwrap().contains("owns torrent sharing"));
+        assert!(other.control(&hash, TorrentShareAction::Stop).is_err());
+        let address = status.listen_addr.unwrap();
+        let (_, payload) = tokio::task::spawn_blocking(move || {
+            request_seed_block(address, info_hash, first_piece, b'7')
+        })
+        .await??;
+        assert_eq!(payload, expected[from..][..usize::try_from(piece_length)?]);
+        manager.control(&hash, TorrentShareAction::Pause)?;
+        let paused = wait_for_sharing(&manager, TorrentShareState::Paused).await?;
+        assert_eq!(
+            paused.snapshot.unwrap().confirmed_payload_bytes,
+            piece_length
+        );
+        stop_sharing_manager(&manager).await?;
+        let reopened = open_share()?;
+        assert_eq!(
+            wait_for_sharing(&reopened, TorrentShareState::Paused)
+                .await?
+                .snapshot,
+            paused.snapshot
+        );
+        reopened.control(&hash, TorrentShareAction::Resume)?;
+        wait_for_sharing(&reopened, TorrentShareState::Sharing).await?;
+        reopened.configure(DesktopSharingSettings {
+            ratio_limit: Some(RatioLimit::from_thousandths(NonZeroU64::new(1).unwrap())),
+            ..settings
+        })?;
+        let ratio_stopped = wait_for_sharing(&reopened, TorrentShareState::RatioStopped).await?;
+        assert_eq!(
+            ratio_stopped.snapshot.unwrap().confirmed_payload_bytes,
+            piece_length
+        );
+        assert!(!ratio_stopped.resume_available);
+        reopened.configure(settings)?;
+        let can_resume = wait_for_sharing(&reopened, TorrentShareState::Paused).await?;
+        assert!(can_resume.resume_available);
+        reopened.control(&hash, TorrentShareAction::Resume)?;
+        wait_for_sharing(&reopened, TorrentShareState::Sharing).await?;
+        reopened.control(&hash, TorrentShareAction::Stop)?;
+        wait_for_sharing(&reopened, TorrentShareState::Stopped).await?;
+        stop_sharing_manager(&reopened).await?;
+        let moved_workspace = temporary.path().join("moved-for-history");
+        fs::rename(&workspace, &moved_workspace)?;
+        let stopped = open_share()?;
+        let status = wait_for_sharing(&stopped, TorrentShareState::Stopped).await?;
+        assert_eq!(
+            status.snapshot.unwrap().confirmed_payload_bytes,
+            piece_length
+        );
+        assert!(status.listen_addr.is_none());
+        stop_sharing_manager(&stopped).await?;
+        fs::rename(moved_workspace, &workspace)?;
+
+        let restore_root = private_seed_state(temporary.path())?;
+        let restore = || SeedOptions {
+            state_root: restore_root.path().to_owned(),
+            ..manual()
+        };
+        let live = app
+            .start_verified_seeding(&workspace, metainfo.clone(), &[1], restore())
+            .await?;
+        let original = live.close().await?;
         run_worker("already-verified", &plan_path, &workspace, None)?;
+        let live = app
+            .start_verified_seeding(&workspace, metainfo.clone(), &[1], restore())
+            .await?;
+        assert_eq!(live.close().await?, original);
+        let new_root = private_seed_state(temporary.path())?;
+        let new_job = SeedOptions {
+            state_root: new_root.path().to_owned(),
+            ..manual()
+        };
+        assert!(
+            app.start_verified_seeding(&workspace, metainfo, &[1], new_job)
+                .await
+                .is_err()
+        );
 
         run_worker(
             "unavailable",
@@ -227,9 +529,509 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
             &temporary.path().join("bad-dat"),
             Some(peer),
         )?;
+        let fixture_members = listing
+            .info
+            .iter_file_details()
+            .enumerate()
+            .map(|(index, details)| {
+                let path = details.filename.to_pathbuf();
+                let file = selected_file(&listing, index)?;
+                let bytes = fs::read(input.join(path))?;
+                let digest = hex::encode(Sha256::digest(&bytes));
+                Ok::<_, io::Error>((file, bytes, digest))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let fixture_rows = fixture_members
+            .iter()
+            .map(|(file, _, digest)| {
+                let name = file.path.rsplit('/').next().unwrap();
+                (name, file, digest.as_str())
+            })
+            .collect::<Vec<_>>();
+        let multi_plan = temporary.path().join("all-members.json");
+        save_plan_members(&multi_plan, &fixture_rows)?;
+        let multi_workspace = temporary.path().join("all-member-downloads");
+        run_worker("verify-all", &multi_plan, &multi_workspace, Some(peer))?;
+        let multi_app = application::Session::open_plan(&multi_plan)?;
+        let multi_root = private_seed_state(temporary.path())?;
+        let multi_settings = || SeedOptions {
+            state_root: multi_root.path().to_owned(),
+            ..manual()
+        };
+        let metainfo = torrent.as_bytes()?;
+        let mixed_piece = fixture_members[0].0.size / piece_length;
+        let mixed_start = mixed_piece * piece_length;
+        let mixed_end = mixed_start + piece_length;
+        assert!(fixture_members[0].0.size % piece_length != 0);
+        let mut distinct_members = 0;
+        let mut expected_mixed = Vec::new();
+        let mut offset = 0;
+        for (file, bytes, _) in &fixture_members {
+            let end = offset + file.size;
+            let start_in_piece = mixed_start.max(offset);
+            let end_in_piece = mixed_end.min(end);
+            if start_in_piece < end_in_piece {
+                distinct_members += 1;
+                expected_mixed.extend_from_slice(
+                    &bytes[usize::try_from(start_in_piece - offset)?
+                        ..usize::try_from(end_in_piece - offset)?],
+                );
+            }
+            offset = end;
+        }
+        assert!(distinct_members >= 2);
+        let live = multi_app
+            .start_verified_seeding(
+                &multi_workspace,
+                metainfo.clone(),
+                &[1, 2, 3],
+                multi_settings(),
+            )
+            .await?;
+        let address = live.listen_addr().unwrap();
+        let (_, received) = tokio::task::spawn_blocking(move || {
+            request_seed_block(address, info_hash, u32::try_from(mixed_piece)?, b'6')
+        })
+        .await??;
+        assert_eq!(received, expected_mixed);
+        let settled = live.close().await?;
+        assert_eq!(settled.confirmed_payload_bytes, piece_length);
+        assert_eq!(settled.confirmed_distinct_members, distinct_members);
+        let live = multi_app
+            .start_verified_seeding(&multi_workspace, metainfo, &[3, 1, 2], multi_settings())
+            .await?;
+        assert_eq!(live.close().await?, settled);
+
         seed.stop().await;
         Ok(())
     })
+}
+
+#[test]
+fn desktop_sharing_grows_a_verified_job_across_workspaces() -> anyhow::Result<()> {
+    const PIECE_BYTES: usize = 16 * 1024;
+    const MEMBER_BYTES: usize = PIECE_BYTES + PIECE_BYTES / 4;
+
+    let temporary = tempfile::tempdir()?;
+    runtime()?.block_on(async {
+        let input = temporary.path().join("torrent-input");
+        fs::create_dir(&input)?;
+        for (name, byte) in [("a.bin", 13), ("b.bin", 29), ("c.bin", 73)] {
+            fs::write(input.join(name), vec![byte; MEMBER_BYTES])?;
+        }
+        let torrent = create_torrent(
+            &input,
+            CreateTorrentOptions {
+                piece_length: Some(PIECE_BYTES.try_into()?),
+                ..Default::default()
+            },
+            &BlockingSpawner::new(1),
+        )
+        .await?;
+        let (seed, peer) = start_fixture_seeder(&input, torrent.as_bytes()?).await?;
+        let hash = torrent.info_hash().as_string();
+        let info_hash: [u8; 20] = hex::decode(&hash)?.try_into().unwrap();
+        let discovery = start_session(temporary.path(), false).await?;
+        let listing = resolve(&discovery, &hash, &[peer], &AtomicBool::new(false)).await?;
+        let first = selected_file(&listing, 0)?;
+        let second = selected_file(&listing, 1)?;
+        let third = selected_file(&listing, 2)?;
+        discovery.stop().await;
+        let first_bytes = fs::read(input.join(&first.path))?;
+        let second_bytes = fs::read(input.join(&second.path))?;
+        let third_bytes = fs::read(input.join(&third.path))?;
+
+        let first_plan = temporary.path().join("partial-approval.json");
+        let first_digest = hex::encode(Sha256::digest(&first_bytes));
+        save_plan_members(
+            &first_plan,
+            &[
+                (&first.path, &first, &first_digest),
+                (&second.path, &second, &"00".repeat(32)),
+            ],
+        )?;
+        let first_workspace = temporary.path().join("first-workspace");
+        let jobs = temporary.path().join("sharing-jobs");
+        let open_share = || {
+            DesktopSharing::open_on(
+                jobs.clone(),
+                DesktopSharingSettings {
+                    enabled: true,
+                    bytes_per_second: None,
+                    ratio_limit: None,
+                },
+                (Ipv4Addr::LOCALHOST, 0).into(),
+                false,
+            )
+        };
+        let sharing = open_share()?;
+        let (result, status) =
+            download_sharing_fixture(&first_plan, &first_workspace, peer, &sharing).await?;
+        assert!(result.is_err());
+        assert_eq!(status.rows[0].outcome, RowOutcome::Verified);
+        assert_eq!(status.rows[1].outcome, RowOutcome::Failed);
+        assert_eq!(
+            status.rows[1].failure_kind,
+            Some(RecoveryFailure::Verification)
+        );
+
+        let active = wait_for_sharing(&sharing, TorrentShareState::Sharing).await?;
+        assert_eq!(active.info_hash, hash);
+        assert_eq!(active.review.unwrap().members.len(), 1);
+        let address = active.listen_addr.unwrap();
+        let (bitmap, denied) =
+            tokio::task::spawn_blocking(move || request_seed_block(address, info_hash, 1, b'A'))
+                .await??;
+        assert_eq!(bitmap, [0b1000_0000]);
+        assert!(denied.is_empty(), "piece 1 spans a failed member");
+        let (_, payload) =
+            tokio::task::spawn_blocking(move || request_seed_block(address, info_hash, 0, b'B'))
+                .await??;
+        assert_eq!(payload, first_bytes[..PIECE_BYTES]);
+
+        sharing.control(&hash, TorrentShareAction::Pause)?;
+        let paused = wait_for_sharing(&sharing, TorrentShareState::Paused).await?;
+        let before = paused.snapshot.unwrap();
+        let piece_bytes = u64::try_from(PIECE_BYTES)?;
+        assert_eq!(before.confirmed_payload_bytes, piece_bytes);
+        assert_eq!(before.confirmed_distinct_members, 1);
+        assert_eq!(before.verified_payload_bytes.get(), first.size);
+
+        let second_plan = temporary.path().join("additional-approval.json");
+        let second_digest = hex::encode(Sha256::digest(&second_bytes));
+        save_plan_members(&second_plan, &[(&second.path, &second, &second_digest)])?;
+        let second_workspace = temporary.path().join("second-workspace");
+        let (result, status) =
+            download_sharing_fixture(&second_plan, &second_workspace, peer, &sharing).await?;
+        result?;
+        assert_eq!(status.rows[0].outcome, RowOutcome::Verified);
+        // Closing immediately after the queue delivers a second approval must
+        // preserve it even if the manager has not processed it yet.
+        stop_sharing_manager(&sharing).await?;
+        let sharing = open_share()?;
+        let added = wait_for_sharing_status(&sharing, TorrentShareState::Paused, |status| {
+            status
+                .review
+                .as_ref()
+                .is_some_and(|review| review.members.len() == 2)
+        })
+        .await?;
+        assert!(added.listen_addr.is_none());
+        assert_eq!(sharing.view().torrents.len(), 1);
+        let mut members: Vec<_> = added
+            .review
+            .as_ref()
+            .unwrap()
+            .members
+            .iter()
+            .map(|member| member.index)
+            .collect();
+        members.sort_unstable();
+        assert_eq!(members, [first.index, second.index]);
+        let after = added.snapshot.unwrap();
+        assert_eq!(after.intent, SeedIntent::Paused);
+        assert_eq!(
+            after.confirmed_payload_bytes,
+            before.confirmed_payload_bytes
+        );
+        assert_eq!(
+            after.confirmed_distinct_members,
+            before.confirmed_distinct_members
+        );
+        assert_eq!(after.verified_payload_bytes.get(), first.size + second.size);
+        stop_sharing_manager(&sharing).await?;
+
+        let sharing = open_share()?;
+        let restored = wait_for_sharing(&sharing, TorrentShareState::Paused).await?;
+        assert!(restored.listen_addr.is_none());
+        assert_eq!(restored.review, added.review);
+        assert_eq!(restored.snapshot, Some(after));
+        sharing.control(&hash, TorrentShareAction::Resume)?;
+        let address = wait_for_sharing(&sharing, TorrentShareState::Sharing)
+            .await?
+            .listen_addr
+            .unwrap();
+        let (bitmap, denied) =
+            tokio::task::spawn_blocking(move || request_seed_block(address, info_hash, 2, b'C'))
+                .await??;
+        assert_eq!(bitmap, [0b1100_0000]);
+        assert!(denied.is_empty(), "piece 2 spans an unapproved member");
+        let (_, payload) =
+            tokio::task::spawn_blocking(move || request_seed_block(address, info_hash, 0, b'D'))
+                .await??;
+        assert_eq!(payload, first_bytes[..PIECE_BYTES]);
+        let (_, mixed) =
+            tokio::task::spawn_blocking(move || request_seed_block(address, info_hash, 1, b'E'))
+                .await??;
+        let first_fragment = &first_bytes[PIECE_BYTES..];
+        let second_fragment = &second_bytes[..PIECE_BYTES - first_fragment.len()];
+        assert_eq!(mixed, [first_fragment, second_fragment].concat());
+
+        sharing.control(&hash, TorrentShareAction::Stop)?;
+        let stopped = wait_for_sharing(&sharing, TorrentShareState::Stopped).await?;
+        let settled = stopped.snapshot.unwrap();
+        assert_eq!(settled.confirmed_payload_bytes, 3 * piece_bytes);
+        assert_eq!(settled.confirmed_distinct_members, 2);
+
+        let third_plan = temporary.path().join("approval-after-stop.json");
+        let third_digest = hex::encode(Sha256::digest(&third_bytes));
+        save_plan_members(&third_plan, &[(&third.path, &third, &third_digest)])?;
+        let third_workspace = temporary.path().join("third-workspace");
+        let (result, status) =
+            download_sharing_fixture(&third_plan, &third_workspace, peer, &sharing).await?;
+        result?;
+        assert_eq!(status.rows[0].outcome, RowOutcome::Verified);
+        stop_sharing_manager(&sharing).await?;
+
+        let sharing = open_share()?;
+        let restored = wait_for_sharing(&sharing, TorrentShareState::Stopped).await?;
+        assert_eq!(sharing.view().torrents.len(), 1);
+        assert!(restored.listen_addr.is_none());
+        let historical = restored.snapshot.unwrap();
+        assert_eq!(
+            historical.confirmed_payload_bytes,
+            settled.confirmed_payload_bytes
+        );
+        assert_eq!(
+            historical.confirmed_distinct_members,
+            settled.confirmed_distinct_members
+        );
+        stop_sharing_manager(&sharing).await?;
+        seed.stop().await;
+        Ok(())
+    })
+}
+
+async fn download_sharing_fixture(
+    plan: &Path,
+    workspace: &Path,
+    peer: SocketAddr,
+    sharing: &DesktopSharing,
+) -> anyhow::Result<(io::Result<()>, download::WorkspaceStatus)> {
+    let plan = plan.to_owned();
+    let workspace = workspace.to_owned();
+    let sharing = sharing.clone();
+    tokio::task::spawn_blocking(move || {
+        let app = application::Session::open_plan(&plan)?;
+        let reviews = app.torrent_sharing_review(None);
+        let [review] = reviews.as_slice() else {
+            anyhow::bail!("Expected one reviewed torrent");
+        };
+        let fingerprint = app.saved_plan_sha256().unwrap();
+        let mut preferences = SourcePreferences::default();
+        assert!(preferences.set_enabled(crate::sources::SourceId::BitTorrentMagnet, true));
+        assert!(peer.ip().is_loopback());
+        FIXTURE.with_borrow_mut(|fixture| {
+            assert!(fixture.is_none());
+            *fixture = Some(LoopbackFixture {
+                peer: Some(peer),
+                stop_after_piece: false,
+                first_progress: Cell::new(None),
+            });
+        });
+        let mut registration = None;
+        let transfer = app.download_with_torrent_completions(
+            &workspace,
+            &preferences,
+            DownloadSelection::All,
+            &AtomicBool::new(false),
+            &mut io::sink(),
+            &mut |completion| {
+                assert_eq!(completion.row, 1);
+                assert!(registration.is_none());
+                registration = Some(sharing.register_verified(
+                    &plan,
+                    fingerprint,
+                    &workspace,
+                    review,
+                    completion,
+                ));
+            },
+        );
+        FIXTURE.take();
+        registration.expect("Expected a fresh verified torrent member")?;
+        Ok((transfer, app.workspace_status(&workspace)?))
+    })
+    .await?
+}
+
+async fn start_fixture_seeder(
+    input: &Path,
+    metainfo: Bytes,
+) -> anyhow::Result<(Arc<Session>, SocketAddr)> {
+    let seed = Session::new_with_opts(
+        input.to_owned(),
+        SessionOptions {
+            dht: None,
+            listen: Some(ListenerOptions {
+                listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
+                ipv4_only: true,
+                ..Default::default()
+            }),
+            ipv4_only: true,
+            disable_trackers: true,
+            disable_local_service_discovery: true,
+            ratelimits: LimitsConfig {
+                upload_bps: NonZeroU32::new(512 * 1024),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await?;
+    let peer = seed.listen_addr().unwrap();
+    assert!(peer.ip().is_loopback());
+    let seeded = seed
+        .add_torrent(
+            AddTorrent::from_bytes(metainfo),
+            Some(AddTorrentOptions {
+                output_folder: Some(input.to_str().unwrap().to_owned()),
+                overwrite: true,
+                disable_trackers: true,
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), seeded.wait_until_completed()).await??;
+    Ok((seed, peer))
+}
+
+fn private_seed_state(parent: &Path) -> io::Result<tempfile::TempDir> {
+    let directory = tempfile::tempdir_in(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(directory)
+}
+
+async fn wait_for_sharing(
+    sharing: &DesktopSharing,
+    desired: TorrentShareState,
+) -> anyhow::Result<TorrentShareStatus> {
+    wait_for_sharing_status(sharing, desired, |_| true).await
+}
+
+async fn wait_for_sharing_status(
+    sharing: &DesktopSharing,
+    desired: TorrentShareState,
+    matches: impl Fn(&TorrentShareStatus) -> bool,
+) -> anyhow::Result<TorrentShareStatus> {
+    let started = Instant::now();
+    loop {
+        let view = sharing.view();
+        if let Some(status) = view
+            .torrents
+            .iter()
+            .find(|torrent| torrent.state == desired && matches(torrent))
+        {
+            return Ok(status.clone());
+        }
+        if let Some(error) = view.error.as_deref() {
+            anyhow::bail!("{error}");
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            anyhow::bail!("Sharing did not reach {desired:?}. {view:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+async fn stop_sharing_manager(sharing: &DesktopSharing) -> anyhow::Result<()> {
+    sharing.shutdown()?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !sharing.is_closed() {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+fn request_seed_block(
+    address: SocketAddr,
+    hash: [u8; 20],
+    piece: u32,
+    peer: u8,
+) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    fn frame(socket: &mut TcpStream) -> io::Result<Vec<u8>> {
+        let mut prefix = [0; 4];
+        socket.read_exact(&mut prefix)?;
+        let count = u32::from_be_bytes(prefix);
+        if count > 20 * 1024 {
+            return Err(invalid("Oversized fixture message"));
+        }
+        let mut message = vec![0; count as usize];
+        socket.read_exact(&mut message)?;
+        Ok(message)
+    }
+
+    assert!(address.ip().is_loopback());
+    let mut socket = TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let mut handshake = [0; 68];
+    handshake[0] = 19;
+    handshake[1..20].copy_from_slice(b"BitTorrent protocol");
+    handshake[28..48].copy_from_slice(&hash);
+    handshake[48..68].copy_from_slice(b"-RF0001-012345678901");
+    handshake[67] = peer;
+    socket.write_all(&handshake)?;
+    let mut reply = [0; 68];
+    socket.read_exact(&mut reply)?;
+    assert_eq!(reply[28..48], hash);
+    let mut bitmap = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        anyhow::ensure!(std::time::Instant::now() < deadline, "seed did not unchoke");
+        let message = frame(&mut socket)?;
+        match message.first() {
+            Some(5) => bitmap.extend_from_slice(&message[1..]),
+            Some(1) => break,
+            Some(6) => anyhow::bail!("upload-only seed requested a download"),
+            _ => {}
+        }
+    }
+
+    socket.write_all(&[0, 0, 0, 1, 2])?;
+    let mut request = [0; 17];
+    request[3] = 13;
+    request[4] = 6;
+    request[5..9].copy_from_slice(&piece.to_be_bytes());
+    request[13..].copy_from_slice(&16_384_u32.to_be_bytes());
+    socket.write_all(&request)?;
+    loop {
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "seed did not settle a request"
+        );
+        match frame(&mut socket) {
+            Ok(message) if message.first() == Some(&7) => {
+                assert_eq!(message[1..5], piece.to_be_bytes());
+                assert_eq!(message[5..9], [0; 4]);
+                return Ok((bitmap, message[9..].to_vec()));
+            }
+            Ok(message) if message.first() == Some(&6) => {
+                anyhow::bail!("upload-only seed requested a download")
+            }
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                return Ok((bitmap, Vec::new()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 fn last_result(workspace: &Path) -> anyhow::Result<serde_json::Value> {
@@ -246,14 +1048,27 @@ fn last_result(workspace: &Path) -> anyhow::Result<serde_json::Value> {
 }
 
 fn save_plan(path: &Path, file: &TorrentFile, sha256: &str) -> io::Result<()> {
-    let dat = format!(
-        "<datafile><game name=\"Owned fixture\"><rom name=\"member.bin\" size=\"{}\" sha256=\"{sha256}\"/></game></datafile>",
-        file.size
-    );
+    save_plan_members(path, &[("member.bin", file, sha256)])
+}
+
+fn save_plan_members(path: &Path, files: &[(&str, &TorrentFile, &str)]) -> io::Result<()> {
+    let mut dat = String::from("<datafile><game name=\"Owned fixture\">");
+    for (name, file, sha256) in files {
+        use std::fmt::Write;
+        write!(
+            dat,
+            "<rom name=\"{name}\" size=\"{}\" sha256=\"{sha256}\"/>",
+            file.size
+        )
+        .unwrap();
+    }
+    dat.push_str("</game></datafile>");
     let dat_path = path.with_extension("dat");
     fs::write(&dat_path, dat)?;
     let mut plan = Plan::open_dat(&dat_path)?;
-    plan.sets_mut()[0].roms[0].source = Some(ProviderLocator::BitTorrent(file.clone()));
+    for (rom, (_, file, _)) in plan.sets_mut()[0].roms.iter_mut().zip(files) {
+        rom.source = Some(ProviderLocator::BitTorrent((*file).clone()));
+    }
     plan.upgrade();
     plan.save(path)
 }
@@ -338,15 +1153,75 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
     });
 
     let stopped = AtomicBool::new(false);
-    let result = download::run(
-        &plan,
-        &fingerprint,
-        workspace,
-        &[],
-        &stopped,
-        &mut io::sink(),
-    );
-    let status = download::workspace_status(&plan, &fingerprint, workspace)?;
+    let mut completions = 0;
+    let result = if mode == "verify-all" {
+        // Keep the existing download-only entry point in the loopback fixture.
+        download::run(
+            &plan,
+            &fingerprint,
+            workspace,
+            &[],
+            &stopped,
+            &mut io::sink(),
+        )
+    } else {
+        let selection = if mode == "resume" {
+            DownloadSelection::RetryRow(1)
+        } else {
+            DownloadSelection::All
+        };
+        let app = application::Session::open_plan(Path::new(&input))?;
+        let mut preferences = SourcePreferences::default();
+        assert!(preferences.set_enabled(crate::sources::SourceId::BitTorrentMagnet, true));
+        app.download_with_torrent_completions(
+            workspace,
+            &preferences,
+            selection,
+            &stopped,
+            &mut io::sink(),
+            &mut |completion| {
+                assert_eq!(mode, "resume", "Unexpected torrent completion");
+                assert_eq!(completion.row, 1);
+                let Some(ProviderLocator::BitTorrent(source)) = &plan.sets()[0].roms[0].source
+                else {
+                    panic!("Expected the reviewed torrent source");
+                };
+                assert_eq!(completion.info_hash, source.info_hash);
+                let expected = fs::read(Path::new(&input).with_extension("torrent")).unwrap();
+                assert_eq!(completion.metainfo.as_ref(), expected);
+                let receipts = download::workspace_torrent_receipts(
+                    &plan,
+                    &fingerprint,
+                    workspace,
+                    &[completion.row],
+                )
+                .unwrap();
+                assert!(
+                    receipts
+                        .get(&completion.row)
+                        .is_some_and(|receipt| receipt.fresh)
+                );
+                completions += 1;
+            },
+        )
+    };
+    assert_eq!(completions, usize::from(mode == "resume"));
+    let status = download::workspace_status(&plan, &fingerprint, workspace).map_err(|error| {
+        anyhow::anyhow!(
+            "Could not inspect the {mode} workspace after queue result {result:?}. {error}"
+        )
+    })?;
+    if mode == "verify-all" {
+        result?;
+        assert_eq!(status.rows.len(), 3);
+        assert!(
+            status
+                .rows
+                .iter()
+                .all(|row| row.outcome == RowOutcome::Verified)
+        );
+        return Ok(());
+    }
     let row = &status.rows[0];
     let report = last_result(workspace)?;
     assert_eq!(report.get("torrent_member").is_some(), mode == "resume");

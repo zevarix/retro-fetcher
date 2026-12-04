@@ -1,6 +1,14 @@
 //! Shared plan and source operations for the desktop presentation.
 
 mod batch_review;
+mod sharing;
+
+pub use crate::torrent::sharing_service::{
+    DesktopSharing, DesktopSharingSettings, DesktopSharingView, TorrentShareAction,
+    TorrentShareState, TorrentShareStatus,
+};
+pub(crate) use sharing::VerifiedSeedRows;
+pub use sharing::{TorrentShareMember, TorrentShareReview};
 mod source_checks;
 
 use std::borrow::Cow;
@@ -18,14 +26,17 @@ use crate::discover_command::{
 };
 use crate::download;
 pub use crate::download::{
-    PartialRestartReview, RecoveryFailure, RowOutcome, VerifiedHandoff, WorkspaceRow,
-    WorkspaceStatus,
+    CompletedTorrent, DownloadSelection, PartialRestartReview, RecoveryFailure, RowOutcome,
+    VerifiedHandoff, WorkspaceRow, WorkspaceStatus,
 };
 use crate::edgeemu::{self, EdgeEmu, EdgeEmuAsset, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::minerva;
 use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
+pub use crate::torrent::seed::{
+    RatioLimit, SeedHold, SeedIntent, SeedOptions, SeedSnapshot, VerifiedSeed,
+};
 use crate::torrent::{self, TorrentFile};
 
 use crate::source_suggestions::{self, AlreadySelected};
@@ -434,13 +445,9 @@ impl Session {
         stopped: &AtomicBool,
         output: &mut impl Write,
     ) -> io::Result<()> {
-        let fingerprint = self.reviewed_fingerprint()?;
-        if let Some(review) = self.saved_source_review(preferences) {
-            return Err(io::Error::other(review.reason()));
-        }
         download::run(
             &self.plan,
-            fingerprint,
+            self.download_fingerprint(preferences)?,
             workspace,
             preferences.https_manifests(),
             stopped,
@@ -448,9 +455,77 @@ impl Session {
         )
     }
 
+    /// Run a desktop download and report fresh torrent verification after its
+    /// result receipt is written. The callback runs synchronously on the queue.
+    pub fn download_with_torrent_completions(
+        &self,
+        workspace: &Path,
+        preferences: &SourcePreferences,
+        selection: DownloadSelection,
+        stopped: &AtomicBool,
+        output: &mut impl Write,
+        on_torrent_completed: &mut dyn FnMut(CompletedTorrent),
+    ) -> io::Result<()> {
+        let reporter = download::RunReporter {
+            output,
+            on_torrent_completed: Some(on_torrent_completed),
+        };
+        match selection {
+            DownloadSelection::All => download::run_selection(
+                &self.plan,
+                self.download_fingerprint(preferences)?,
+                workspace,
+                download::RunSelection::All,
+                preferences.https_manifests(),
+                stopped,
+                reporter,
+            ),
+            DownloadSelection::RetryRow(row) => {
+                self.submit_row(workspace, preferences, row, None, stopped, reporter)
+            }
+            DownloadSelection::RestartPartial(review) => self.submit_row(
+                workspace,
+                preferences,
+                review.row,
+                Some(*review),
+                stopped,
+                reporter,
+            ),
+        }
+    }
+
+    fn download_fingerprint(&self, preferences: &SourcePreferences) -> io::Result<&str> {
+        let fingerprint = self.reviewed_fingerprint()?;
+        if let Some(review) = self.saved_source_review(preferences) {
+            return Err(io::Error::other(review.reason()));
+        }
+        Ok(fingerprint)
+    }
+
     /// Recover the most recent recorded outcome for each row of this reviewed plan.
     pub fn workspace_status(&self, workspace: &Path) -> io::Result<WorkspaceStatus> {
         download::workspace_status(&self.plan, self.reviewed_fingerprint()?, workspace)
+    }
+
+    /// Start upload-only sharing for selected torrent rows in this saved plan.
+    pub async fn start_verified_seeding(
+        &self,
+        workspace: &Path,
+        metainfo: impl Into<tokio_util::bytes::Bytes>,
+        rows: &[usize],
+        settings: SeedOptions,
+    ) -> io::Result<VerifiedSeed> {
+        use torrent::seed::SeedStart;
+        match self
+            .seed_reviewed_rows(workspace, metainfo.into(), rows, settings, None)
+            .await?
+        {
+            SeedStart::Live(seed) => Ok(seed),
+            SeedStart::Inactive(_) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Saved torrent sharing is paused, stopped, or needs review",
+            )),
+        }
     }
 
     /// Retry one one-based row of the exact approved plan in an existing workspace.
@@ -468,7 +543,17 @@ impl Session {
         } else {
             None
         };
-        self.submit_row(workspace, preferences, row, restart, stopped, output)
+        self.submit_row(
+            workspace,
+            preferences,
+            row,
+            restart,
+            stopped,
+            download::RunReporter {
+                output,
+                on_torrent_completed: None,
+            },
+        )
     }
 
     pub fn review_partial_restart(
@@ -498,11 +583,21 @@ impl Session {
             review.row,
             Some(review),
             stopped,
-            output,
+            download::RunReporter {
+                output,
+                on_torrent_completed: None,
+            },
         )
     }
 
     fn reviewed_source(&self, row: usize) -> io::Result<&ProviderLocator> {
+        self.reviewed_rom(row)?
+            .source
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Choose and approve a source for this row"))
+    }
+
+    fn reviewed_rom(&self, row: usize) -> io::Result<&Rom> {
         let rom = row
             .checked_sub(1)
             .and_then(|index| self.plan.sets().iter().flat_map(|set| &set.roms).nth(index))
@@ -515,9 +610,7 @@ impl Session {
         if let Some(reason) = self.plan.kind().review_reason(rom) {
             return Err(io::Error::other(reason));
         }
-        rom.source
-            .as_ref()
-            .ok_or_else(|| io::Error::other("Choose and approve a source for this row"))
+        Ok(rom)
     }
 
     fn submit_row(
@@ -527,7 +620,7 @@ impl Session {
         row: usize,
         restart: Option<PartialRestartReview>,
         stopped: &AtomicBool,
-        output: &mut impl Write,
+        reporter: download::RunReporter<'_, impl Write>,
     ) -> io::Result<()> {
         let fingerprint = self.reviewed_fingerprint()?;
         let source = self.reviewed_source(row)?;
@@ -544,7 +637,7 @@ impl Session {
             },
             preferences.https_manifests(),
             stopped,
-            output,
+            reporter,
         )
     }
 

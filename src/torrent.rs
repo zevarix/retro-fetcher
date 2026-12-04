@@ -15,16 +15,22 @@ use librqbit::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
+use tokio_util::bytes::Bytes;
 use url::Url;
 
 use crate::directory::DirectoryAnchor;
 use crate::download::portable_relative_path;
 
+pub(crate) mod seed;
+pub(crate) mod seed_jobs;
+mod seed_storage;
+pub(crate) mod sharing_service;
 mod storage;
 
 const MAX_MAGNET_BYTES: usize = 16 * 1024;
 const MAX_METADATA_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TORRENT_FILES: usize = 100_000;
+const MAX_SEED_MEMBERS: usize = 8_192;
 const MAX_PIECE_BYTES: u32 = 32 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -80,11 +86,13 @@ pub(crate) fn inspect(
 pub(crate) struct VerifiedTorrentMember {
     pub(crate) file: File,
     pub(crate) verification: TorrentMemberVerification,
+    pub(crate) metainfo: Option<Bytes>,
 }
 
 /// Records the geometry of a verified torrent payload. Sharing still requires
 /// local approval and rechecking every piece against current torrent metadata.
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct TorrentMemberVerification {
     member_offset: u64,
     piece_length: u64,
@@ -93,19 +101,49 @@ pub(crate) struct TorrentMemberVerification {
     complete_piece_count: u64,
 }
 
+impl TorrentMemberVerification {
+    fn from_range(member: &std::ops::Range<u64>, piece_length: u64, torrent_size: u64) -> Self {
+        let first = member.start.div_ceil(piece_length);
+        // Only the actual last piece can be shorter than the nominal length.
+        let end = if member.end == torrent_size {
+            member.end.div_ceil(piece_length)
+        } else {
+            member.end / piece_length
+        };
+        Self {
+            member_offset: member.start,
+            piece_length,
+            torrent_size,
+            first_complete_piece: first,
+            complete_piece_count: end.saturating_sub(first),
+        }
+    }
+}
+
 pub(crate) fn fetch(
     file: &TorrentFile,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
+    capture_metainfo: bool,
 ) -> io::Result<VerifiedTorrentMember> {
     file.validate()?;
     check_stopped(stopped)?;
     #[cfg(test)]
-    if let Some(result) = tests::fetch_from_loopback_fixture(file, cache, stopped, progress) {
+    if let Some(result) =
+        tests::fetch_from_loopback_fixture(file, cache, stopped, progress, capture_metainfo)
+    {
         return result;
     }
-    runtime()?.block_on(fetch_member(file, cache, stopped, progress, true, &[]))
+    runtime()?.block_on(fetch_member(
+        file,
+        cache,
+        stopped,
+        progress,
+        true,
+        &[],
+        capture_metainfo,
+    ))
 }
 
 async fn fetch_member(
@@ -115,16 +153,26 @@ async fn fetch_member(
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
     dht: bool,
     peers: &[SocketAddr],
+    capture_metainfo: bool,
 ) -> io::Result<VerifiedTorrentMember> {
     cache.verify_current()?;
     let session = start_session(cache.path(), dht).await?;
-    let result = transfer_member(&session, file, cache, stopped, progress, peers).await;
+    let result = transfer_member(
+        &session,
+        file,
+        cache,
+        stopped,
+        progress,
+        peers,
+        capture_metainfo,
+    )
+    .await;
     session.stop().await;
-    let (staging, result) = result?;
+    let (staging, result, metainfo) = result?;
     staging.sync()?;
     result?;
     check_stopped(stopped)?;
-    staging.verified_member(file.size)
+    staging.verified_member(file.size, metainfo)
 }
 
 async fn transfer_member(
@@ -134,7 +182,8 @@ async fn transfer_member(
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
     peers: &[SocketAddr],
-) -> io::Result<(storage::Staging, io::Result<()>)> {
+    capture_metainfo: bool,
+) -> io::Result<(storage::Staging, io::Result<()>, Option<Bytes>)> {
     let listing = resolve(session, &file.info_hash, peers, stopped).await?;
     if selected_file(&listing, file.index)? != *file {
         return Err(invalid("Torrent metadata does not match the reviewed file"));
@@ -150,6 +199,7 @@ async fn transfer_member(
     };
     check_stopped(stopped)?;
     let session_handle = session.clone();
+    let metainfo = capture_metainfo.then(|| listing.torrent_bytes.clone());
     let mut add = tokio::spawn(async move {
         session_handle
             .add_torrent(AddTorrent::from_bytes(listing.torrent_bytes), Some(options))
@@ -203,7 +253,7 @@ async fn transfer_member(
     }
     .await;
     // The caller closes the engine before syncing or returning the file.
-    Ok((staging, result))
+    Ok((staging, result, metainfo))
 }
 
 pub(crate) fn reviewed_selection(
