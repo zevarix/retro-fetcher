@@ -296,7 +296,15 @@ fn corruption_and_missing_ledgers_do_not_reset_accounting() -> io::Result<()> {
             .as_object_mut()
             .expect("ledger object")
             .remove(field);
-        fs::write(&record, serde_json::to_vec(&incomplete)?)?;
+        let bytes = serde_json::to_vec(&incomplete)?;
+        fs::write(&record, &bytes)?;
+        assert_eq!(
+            SeedLedger::pause_saved(&path, INFO_HASH)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(fs::read(&record)?, bytes);
         assert_eq!(
             current_ledger(&path)
                 .err()
@@ -674,6 +682,82 @@ fn approved_expansion_reuses_saved_ratio_and_respects_explicit_intent() -> io::R
         assert_eq!(expanded.snapshot().intent, expected, "{name}");
         assert_eq!(expanded.snapshot().ratio_limit, Some(ratio(500)), "{name}");
     }
+    Ok(())
+}
+
+#[test]
+fn explicit_pause_after_ratio_stop_still_holds_after_expansion() -> io::Result<()> {
+    let root = private_state()?;
+    for (name, saved) in [("live", false), ("saved", true)] {
+        let path = root.path().join(name);
+        let first = member(1, 4, 4);
+        let mut ledger =
+            SeedLedger::initialize(&path, INFO_HASH, approve(vec![first])?, Some(ratio(500)))?;
+        let reservation = reserve(&mut ledger, 4, 2)?;
+        assert_eq!(
+            ledger.settle(&reservation, 2)?.intent,
+            SeedIntent::RatioStopped
+        );
+
+        let paused = if saved {
+            drop(ledger);
+            SeedLedger::pause_saved(&path, INFO_HASH)?
+        } else {
+            let paused = ledger.pause()?;
+            drop(ledger);
+            paused
+        };
+        assert_eq!(paused.intent, SeedIntent::Paused, "{name}");
+        assert!(!paused.can_resume, "{name}");
+
+        let expanded = || approve(vec![member(0, 0, 4), first]);
+        let ledger = SeedLedger::open_expanding(&path, INFO_HASH, expanded()?, &[])?;
+        drop(ledger);
+        let mut ledger = SeedLedger::open(&path, INFO_HASH, expanded()?)?;
+        let snapshot = ledger.snapshot();
+        assert_eq!(snapshot.intent, SeedIntent::Paused, "{name}");
+        assert_eq!(snapshot.confirmed_payload_bytes, 2, "{name}");
+        assert_eq!(snapshot.ratio_limit, Some(ratio(500)), "{name}");
+        assert!(snapshot.can_resume, "{name}");
+        assert!(matches!(
+            ledger.reserve(VerifiedBlock::new(0, 1)?)?,
+            ReserveOutcome::Inactive(SeedIntent::Paused)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn saved_pause_keeps_the_lock_and_interrupted_upload_invariants() -> io::Result<()> {
+    let root = private_state()?;
+    let path = root.path().join("seed");
+    let mut ledger = SeedLedger::initialize(&path, INFO_HASH, fixture_members(), Some(ratio(500)))?;
+    let confirmed = reserve(&mut ledger, 0, 7)?;
+    ledger.settle(&confirmed, 7)?;
+    let _interrupted = reserve(&mut ledger, 0, 10)?;
+    assert_eq!(
+        SeedLedger::pause_saved(&path, INFO_HASH)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(ledger);
+
+    let paused = SeedLedger::pause_saved(&path, INFO_HASH)?;
+    assert_eq!(paused.intent, SeedIntent::Paused);
+    assert_eq!(paused.confirmed_payload_bytes, 7);
+    assert_eq!(paused.confirmed_distinct_members, 1);
+    assert_eq!(paused.ratio_limit, Some(ratio(500)));
+    assert_eq!(paused.hold, Some(SeedHold::InterruptedUpload));
+    assert_eq!(paused.unsettled_payload_bytes, NonZeroU32::new(10));
+    assert!(!paused.can_resume);
+
+    let mut ledger = current_ledger(&path)?;
+    assert_eq!(ledger.snapshot(), paused);
+    let stopped = ledger.stop()?;
+    drop(ledger);
+    assert_eq!(SeedLedger::pause_saved(&path, INFO_HASH)?, stopped);
+    assert_eq!(stopped.intent, SeedIntent::Stopped);
     Ok(())
 }
 

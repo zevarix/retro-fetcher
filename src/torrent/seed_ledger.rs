@@ -211,6 +211,12 @@ pub enum SeedIntent {
     RatioStopped,
 }
 
+impl SeedIntent {
+    fn can_pause(self) -> bool {
+        matches!(self, Self::Active | Self::RatioStopped)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SeedHold {
     /// The old process might have written part or all of the pending block.
@@ -355,7 +361,22 @@ impl Record {
             return Err(invalid("Seed ledger verified torrent members disagree"));
         }
         self.validate_contributors(members.ranges.len())?;
+        self.validate_accounting()?;
+        if let Some(block) = self.pending
+            && members
+                .covered_slots(block.offset(), block.byte_count())
+                .is_none()
+        {
+            return Err(invalid("Pending block exceeds verified payload bounds"));
+        }
+        Ok(())
+    }
+
+    fn validate_accounting(&self) -> io::Result<()> {
         self.validate_confirmed_tallies()?;
+        if self.minimum_request_bytes.get() > MAX_BLOCK_BYTES {
+            return Err(invalid("Invalid seed ledger minimum upload request"));
+        }
         if self.intent == SeedIntent::RatioStopped
             && (self.pending.is_some() || !self.no_full_request_fits())
         {
@@ -363,12 +384,7 @@ impl Record {
         }
         if let Some(block) = self.pending {
             let length = u64::from(block.byte_count.get());
-            if !block.has_valid_bounds()
-                || block.byte_count() < self.minimum_request_bytes
-                || members
-                    .covered_slots(block.offset(), block.byte_count())
-                    .is_none()
-            {
+            if !block.has_valid_bounds() || block.byte_count() < self.minimum_request_bytes {
                 return Err(invalid("Pending block exceeds verified payload bounds"));
             }
             let largest_possible_total = self
@@ -503,6 +519,14 @@ impl Record {
                 && matches!(self.intent, SeedIntent::Paused | SeedIntent::RatioStopped)
                 && !self.no_full_request_fits(),
         }
+    }
+
+    fn saved_snapshot(&self) -> SeedSnapshot {
+        let hold = self
+            .pending
+            .is_some()
+            .then_some(SeedHold::InterruptedUpload);
+        self.snapshot(hold)
     }
 
     fn confirmed_distinct_members(&self) -> u32 {
@@ -640,6 +664,22 @@ impl SeedLedger {
     /// Read historical accounting without reopening the approved payload.
     /// Opening a transport still checks exact member identity and piece coverage.
     pub(super) fn saved_snapshot(directory: &Path, hash: &str) -> io::Result<SeedSnapshot> {
+        let (_store, record) = Self::read_saved_record(directory, hash)?;
+        Ok(record.saved_snapshot())
+    }
+
+    /// Persist a manual pause while no transport owns the ledger. Any
+    /// interrupted upload stays held with its original reservation.
+    pub(super) fn pause_saved(directory: &Path, hash: &str) -> io::Result<SeedSnapshot> {
+        let (store, mut record) = Self::read_saved_record(directory, hash)?;
+        if record.intent.can_pause() {
+            record.intent = SeedIntent::Paused;
+            store.write(&record, true)?;
+        }
+        Ok(record.saved_snapshot())
+    }
+
+    fn read_saved_record(directory: &Path, hash: &str) -> io::Result<(Store, Record)> {
         let hash = InfoHash::parse(hash)?;
         let store = Store::acquire(directory, false)?;
         let record = store.read()?;
@@ -653,12 +693,8 @@ impl SeedLedger {
             }
             record.validate_contributors(indices.len())?;
         }
-        record.validate_confirmed_tallies()?;
-        let hold = record
-            .pending
-            .is_some()
-            .then_some(SeedHold::InterruptedUpload);
-        Ok(record.snapshot(hold))
+        record.validate_accounting()?;
+        Ok((store, record))
     }
 
     /// Reserve the entire verified block before sending any frame bytes.
@@ -751,7 +787,7 @@ impl SeedLedger {
     /// Persist the pause intent immediately. The transport must drain any
     /// pending writer and settle its prefix before acknowledging it has paused.
     pub fn pause(&mut self) -> io::Result<SeedSnapshot> {
-        if self.record.intent == SeedIntent::Active {
+        if self.record.intent.can_pause() {
             self.set_intent(SeedIntent::Paused)
         } else {
             Ok(self.snapshot())
