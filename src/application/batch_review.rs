@@ -461,7 +461,7 @@ impl Session {
             *retained = false;
         }
         if let Some(note) = self.evidence.get_mut(row) {
-            *note = SearchNote::Review("No source selected");
+            *note = SearchNote::Unresolved("No source selected");
         }
     }
 

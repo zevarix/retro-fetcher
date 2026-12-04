@@ -103,6 +103,11 @@ impl Session {
         self.plan.kind() == PlanKind::ArchiveFiles
     }
 
+    pub fn catalog_header(&self) -> (Option<&str>, Option<&str>) {
+        let header = &self.plan.catalog().header;
+        (header.name.as_deref(), header.version.as_deref())
+    }
+
     pub(crate) fn choose_torrent(
         &mut self,
         row: usize,
@@ -786,6 +791,7 @@ pub struct ReviewRow<'a> {
     pub ambiguity: Option<&'a ItemAmbiguity>,
     pub has_minerva_candidates: bool,
     pub has_edge_emu_candidates: bool,
+    pub discovery_needs_review: bool,
     pub warning: bool,
 }
 
@@ -816,7 +822,9 @@ impl<'a> ReviewRow<'a> {
         };
         let (evidence, listing_review, ambiguity) = match note {
             Some(SearchNote::Candidate(evidence)) => (Some(*evidence), None, None),
-            Some(SearchNote::Review(reason)) => (None, Some(*reason), None),
+            Some(SearchNote::Review(reason) | SearchNote::Unresolved(reason)) => {
+                (None, Some(*reason), None)
+            }
             Some(SearchNote::Ambiguous(ambiguity)) => {
                 (None, Some(AMBIGUOUS_REVIEW), Some(ambiguity.as_ref()))
             }
@@ -855,6 +863,7 @@ impl<'a> ReviewRow<'a> {
             ambiguity,
             has_minerva_candidates: matches!(note, Some(SearchNote::Minerva(_))),
             has_edge_emu_candidates: matches!(note, Some(SearchNote::EdgeEmu(_))),
+            discovery_needs_review: matches!(note, Some(SearchNote::Review(_))),
             warning: !rom.skipped && intrinsic_review.is_some(),
         }
     }
@@ -881,6 +890,7 @@ impl<'a> ReviewRow<'a> {
             ambiguity: None,
             has_minerva_candidates: false,
             has_edge_emu_candidates: false,
+            discovery_needs_review: false,
             warning: true,
         }
     }
