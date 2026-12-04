@@ -1,9 +1,11 @@
 use gpui_base::StyledExt;
-use gpui_kit::component::button::ButtonCustomVariant;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonCustomVariant};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{Session, SourcePreferences};
+use retro_fetcher::application::{DiscoveryDiagnostic, Session, SourcePreferences};
 
+use super::FetcherWindow;
 use super::batch::estimated_bytes;
 use crate::review::{ReviewCoverage, display_text};
 
@@ -11,6 +13,7 @@ pub(super) struct PlanOverview {
     name: Option<SharedString>,
     version: Option<SharedString>,
     coverage: ReviewCoverage,
+    diagnostics: Vec<DiscoveryDiagnostic>,
     size: u128,
     unknown_sizes: usize,
     sha256_count: usize,
@@ -23,6 +26,7 @@ impl PlanOverview {
             name: name.map(display_text),
             version: version.map(display_text),
             coverage: ReviewCoverage::default(),
+            diagnostics: session.discovery_diagnostics().to_vec(),
             size: 0,
             unknown_sizes: 0,
             sha256_count: 0,
@@ -41,16 +45,21 @@ impl PlanOverview {
         overview
     }
 
-    pub(super) fn render(&self, cx: &App) -> impl IntoElement {
+    pub(super) fn render(
+        &self,
+        retry_disabled: bool,
+        cx: &mut Context<FetcherWindow>,
+    ) -> impl IntoElement {
         let count = self.coverage.total();
         let rom_count = format!("{count} {}", if count == 1 { "ROM" } else { "ROMs" });
         let dark = cx.theme().is_dark();
         let announcement = format!(
-            "{}. {rom_count}. Selected sources {}. Needs review {}. Unresolved {}. Skipped {}. Set notes {}.",
+            "{}. {rom_count}. Selected sources {}. Needs review {}. No match {}. Unchecked {}. Skipped {}. Set notes {}.",
             self.name.as_deref().unwrap_or("Plan coverage"),
             self.coverage.selected,
             self.coverage.needs_review,
-            self.coverage.unresolved,
+            self.coverage.no_match,
+            self.coverage.unchecked,
             self.coverage.skipped,
             self.coverage.warnings
         );
@@ -66,8 +75,13 @@ impl PlanOverview {
                 rgb(if dark { 0xe3ac55 } else { 0x9d6608 }),
             ),
             (
-                "Unresolved",
-                self.coverage.unresolved,
+                "No match",
+                self.coverage.no_match,
+                rgb(if dark { 0x9bb2c1 } else { 0x5c7688 }),
+            ),
+            (
+                "Unchecked",
+                self.coverage.unchecked,
                 rgb(if dark { 0x9d9992 } else { 0x827d73 }),
             ),
             (
@@ -155,6 +169,38 @@ impl PlanOverview {
                             .child(format!("Set notes {}", self.coverage.warnings))
                     })),
             )
+            .when(!self.diagnostics.is_empty(), |overview| {
+                overview.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            v_flex()
+                                .id("plan-discovery-diagnostics")
+                                .role(Role::Group)
+                                .aria_label("Last discovery source issues")
+                                .flex_1()
+                                .min_w_0()
+                                .max_h(px(64.))
+                                .overflow_y_scroll()
+                                .text_xs()
+                                .children(self.diagnostics.iter().map(|diagnostic| {
+                                    let message = format!(
+                                        "{} · {}",
+                                        diagnostic.source.definition().name,
+                                        diagnostic.problem.label(),
+                                    );
+                                    Text::new(message.clone().into(), message.into())
+                                })),
+                        )
+                        .child(
+                            Button::new("retry-plan-discovery")
+                                .label("Retry discovery")
+                                .small()
+                                .disabled(retry_disabled)
+                                .on_click(cx.listener(|this, _, _, cx| this.retry_discovery(cx))),
+                        ),
+                )
+            })
     }
 }
 

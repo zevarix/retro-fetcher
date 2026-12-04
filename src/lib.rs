@@ -6,6 +6,7 @@ mod dat;
 mod directory;
 mod discover_command;
 mod discovery;
+mod discovery_diagnostics;
 mod download;
 mod edgeemu;
 mod github_releases;

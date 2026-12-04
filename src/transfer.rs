@@ -871,6 +871,7 @@ pub(crate) fn network_error(
 ) -> io::Error {
     use io::ErrorKind;
 
+    let certificate_failed = crate::discovery_diagnostics::is_certificate_error(&error);
     let (kind, detail) = match error {
         ureq::Error::Timeout(_) => (ErrorKind::TimedOut, "timed out"),
         ureq::Error::HostNotFound => (ErrorKind::HostUnreachable, "could not resolve the host"),
@@ -892,6 +893,15 @@ pub(crate) fn network_error(
         },
         _ => (ErrorKind::Other, "network request failed"),
     };
+    if certificate_failed {
+        return crate::discovery_diagnostics::certificate_error(
+            kind,
+            format!(
+                "{} {step}: TLS certificate validation failed",
+                provider_name(provider)
+            ),
+        );
+    }
     // Library diagnostics may include the redirect URL or temporary credentials.
     io::Error::new(
         kind,

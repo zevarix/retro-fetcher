@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use serde::de::{self, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
+use crate::discovery_diagnostics::{certificate_error, copy_catalog_error, is_certificate_error};
 use crate::download::portable_relative_path;
 use crate::package::ArchiveFormat;
 use crate::torrent::reviewed_selection;
@@ -128,9 +129,7 @@ impl BatchSearch {
                     entry.insert(fetched)
                 }
             };
-            let page = page
-                .as_ref()
-                .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+            let page = page.as_ref().map_err(copy_catalog_error)?;
             let Some(remaining) = self.remaining_row_checks.checked_sub(page.rows.len()) else {
                 return Ok(None);
             };
@@ -270,13 +269,19 @@ fn search_page(
         .build()
         .call()
         .map_err(|error| {
-            let kind = match error {
+            let kind = match &error {
                 ureq::Error::Timeout(_) => ErrorKind::TimedOut,
                 ureq::Error::HostNotFound => ErrorKind::HostUnreachable,
                 ureq::Error::ConnectionFailed => ErrorKind::ConnectionAborted,
                 ureq::Error::Io(error) => error.kind(),
                 _ => ErrorKind::Other,
             };
+            if is_certificate_error(&error) {
+                return certificate_error(
+                    kind,
+                    "MiNERVA catalog search: TLS certificate validation failed".into(),
+                );
+            }
             io::Error::new(
                 kind,
                 format!("Could not reach MiNERVA catalog search ({kind})"),

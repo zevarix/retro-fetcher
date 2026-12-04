@@ -24,6 +24,9 @@ pub use crate::discover_command::ItemAmbiguity;
 use crate::discover_command::{
     AMBIGUOUS_REVIEW, DiscoveryProviders, SearchNote, search_with_providers,
 };
+pub use crate::discovery_diagnostics::{
+    DiscoveryDiagnostic, DiscoveryProblem, UnresolvedDiscovery,
+};
 use crate::download;
 pub use crate::download::{
     CompletedTorrent, DownloadProgress, DownloadReporter, DownloadSelection, PartialRestartReview,
@@ -54,6 +57,7 @@ pub struct Session {
     saved_source_ids: HashSet<SourceId>,
     checked_sources: CheckedSources,
     evidence: Vec<SearchNote>,
+    discovery_diagnostics: Vec<DiscoveryDiagnostic>,
     suggestions: Option<ItemSuggestions>,
     comparison: Option<RowComparison>,
     last_items: Vec<String>,
@@ -274,6 +278,7 @@ impl Session {
             saved_source_ids,
             checked_sources: CheckedSources::default(),
             evidence: Vec::new(),
+            discovery_diagnostics: Vec::new(),
             suggestions: None,
             comparison: None,
             last_items: Vec::new(),
@@ -399,6 +404,7 @@ impl Session {
         // A failed search can still have proposed locators before the error.
         self.fingerprint = None;
         self.evidence.clear();
+        self.discovery_diagnostics.clear();
         self.comparison = None;
         self.last_items = preferences.internet_archive_items().to_vec();
         let evidence = &mut self.evidence;
@@ -414,10 +420,16 @@ impl Session {
                 evidence.push(note);
             },
             output,
+            &mut self.discovery_diagnostics,
             providers,
         );
         checked.update_pending_after_search(&self.saved_sources);
         result
+    }
+
+    /// Redacted provider failures observed in the most recent discovery pass.
+    pub fn discovery_diagnostics(&self) -> &[DiscoveryDiagnostic] {
+        &self.discovery_diagnostics
     }
 
     /// Search the explicitly reviewed item IDs in selection order.
@@ -861,6 +873,7 @@ pub struct ReviewRow<'a> {
     pub has_minerva_candidates: bool,
     pub has_edge_emu_candidates: bool,
     pub discovery_needs_review: bool,
+    pub unresolved_discovery: Option<UnresolvedDiscovery>,
     pub warning: bool,
 }
 
@@ -891,9 +904,11 @@ impl<'a> ReviewRow<'a> {
         };
         let (evidence, listing_review, ambiguity) = match note {
             Some(SearchNote::Candidate(evidence)) => (Some(*evidence), None, None),
-            Some(SearchNote::Review(reason) | SearchNote::Unresolved(reason)) => {
-                (None, Some(*reason), None)
-            }
+            Some(
+                SearchNote::Review(reason)
+                | SearchNote::Unchecked(reason)
+                | SearchNote::NoMatch(reason),
+            ) => (None, Some(*reason), None),
             Some(SearchNote::Ambiguous(ambiguity)) => {
                 (None, Some(AMBIGUOUS_REVIEW), Some(ambiguity.as_ref()))
             }
@@ -933,6 +948,12 @@ impl<'a> ReviewRow<'a> {
             has_minerva_candidates: matches!(note, Some(SearchNote::Minerva(_))),
             has_edge_emu_candidates: matches!(note, Some(SearchNote::EdgeEmu(_))),
             discovery_needs_review: matches!(note, Some(SearchNote::Review(_))),
+            unresolved_discovery: match note {
+                Some(SearchNote::NoMatch(_)) => Some(UnresolvedDiscovery::NoMatch),
+                Some(SearchNote::Unchecked(_)) => Some(UnresolvedDiscovery::Unchecked),
+                None if source.is_none() => Some(UnresolvedDiscovery::Unchecked),
+                _ => None,
+            },
             warning: !rom.skipped && intrinsic_review.is_some(),
         }
     }
@@ -960,6 +981,7 @@ impl<'a> ReviewRow<'a> {
             has_minerva_candidates: false,
             has_edge_emu_candidates: false,
             discovery_needs_review: false,
+            unresolved_discovery: None,
             warning: true,
         }
     }
@@ -1131,6 +1153,80 @@ mod tests {
         assert_eq!(
             std::fs::read_link(workspace.join("reviewed-plan.json"))?,
             original
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn discovery_keeps_good_matches_and_distinguishes_unchecked_rows_from_no_match()
+    -> io::Result<()> {
+        use crate::internet_archive::ListedFile;
+
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("catalog.dat");
+        std::fs::write(
+            &dat,
+            r#"<datafile><game name="Example">
+            <rom name="matched.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/>
+            <rom name="missing.bin" size="3" md5="0123456789abcdef0123456789abcdef"/>
+            </game></datafile>"#,
+        )?;
+        let mut session = Session::open_dat(&dat)?;
+        let preferences = SourcePreferences::from_internet_archive_items(
+            true,
+            vec!["slow-item".into(), "test-item".into()],
+        )?;
+        assert!(
+            session
+                .review_rows()
+                .all(|row| { row.unresolved_discovery == Some(UnresolvedDiscovery::Unchecked) })
+        );
+
+        let listing = |item: &str| ItemListing {
+            item_id: item.into(),
+            files: vec![ListedFile {
+                path: "matched.bin".into(),
+                size: Some(3),
+                md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+                sha1: None,
+                crc32: None,
+            }],
+        };
+        session.search_with(&preferences, &mut io::sink(), |item| {
+            if item == "slow-item" {
+                Err(io::ErrorKind::TimedOut.into())
+            } else {
+                Ok(listing(item))
+            }
+        })?;
+        assert_eq!(
+            session.discovery_diagnostics(),
+            [DiscoveryDiagnostic {
+                source: SourceId::InternetArchiveItems,
+                problem: DiscoveryProblem::TimedOut,
+            }]
+        );
+        let rows: Vec<_> = session.review_rows().collect();
+        assert!(rows[0].provider.is_some());
+        assert_eq!(rows[0].unresolved_discovery, None);
+        assert_eq!(
+            rows[1].unresolved_discovery,
+            Some(UnresolvedDiscovery::Unchecked)
+        );
+        assert!(
+            rows[1]
+                .review_reason
+                .unwrap()
+                .contains("Retry unavailable scopes")
+        );
+
+        session.search_with(&preferences, &mut io::sink(), |item| Ok(listing(item)))?;
+        assert!(session.discovery_diagnostics().is_empty());
+        let rows: Vec<_> = session.review_rows().collect();
+        assert!(rows[0].provider.is_some());
+        assert_eq!(
+            rows[1].unresolved_discovery,
+            Some(UnresolvedDiscovery::NoMatch)
         );
         Ok(())
     }

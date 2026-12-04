@@ -2,7 +2,7 @@ use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::{
     App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px,
 };
-use retro_fetcher::application::{ReviewRow, RowOutcome, SourceReview};
+use retro_fetcher::application::{ReviewRow, RowOutcome, SourceReview, UnresolvedDiscovery};
 
 pub(crate) const PAGE_SIZE: usize = 200;
 
@@ -10,7 +10,8 @@ pub(crate) const PAGE_SIZE: usize = 200;
 pub(crate) struct ReviewCoverage {
     pub(crate) selected: usize,
     pub(crate) needs_review: usize,
-    pub(crate) unresolved: usize,
+    pub(crate) no_match: usize,
+    pub(crate) unchecked: usize,
     pub(crate) skipped: usize,
     pub(crate) warnings: usize,
 }
@@ -29,13 +30,14 @@ impl ReviewCoverage {
             | RowStatus::NeedsReview => {
                 self.needs_review += 1;
             }
-            RowStatus::Unresolved => self.unresolved += 1,
+            RowStatus::NoMatch => self.no_match += 1,
+            RowStatus::Unchecked => self.unchecked += 1,
             RowStatus::Skipped => self.skipped += 1,
         }
     }
 
     pub(crate) fn total(&self) -> usize {
-        self.selected + self.needs_review + self.unresolved + self.skipped
+        self.selected + self.needs_review + self.no_match + self.unchecked + self.skipped
     }
 }
 
@@ -46,7 +48,8 @@ enum RowStatus {
     Minerva,
     EdgeEmu,
     NeedsReview,
-    Unresolved,
+    NoMatch,
+    Unchecked,
     Skipped,
 }
 
@@ -67,7 +70,10 @@ impl RowStatus {
         {
             Self::NeedsReview
         } else if row.provider.is_none() {
-            Self::Unresolved
+            match row.unresolved_discovery {
+                Some(UnresolvedDiscovery::NoMatch) => Self::NoMatch,
+                Some(UnresolvedDiscovery::Unchecked) | None => Self::Unchecked,
+            }
         } else {
             Self::Selected
         }
@@ -80,7 +86,8 @@ impl RowStatus {
             Self::Minerva => "Review MiNERVA",
             Self::EdgeEmu => "Review EdgeEmu",
             Self::NeedsReview => "Needs review",
-            Self::Unresolved => "Unresolved",
+            Self::NoMatch => "No match",
+            Self::Unchecked => "Unchecked",
             Self::Skipped => "Skipped",
         }
     }
