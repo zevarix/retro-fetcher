@@ -252,6 +252,30 @@ impl Plan {
         Ok((plan, hex::encode(Sha256::digest(bytes))))
     }
 
+    pub(crate) fn read_with_fingerprint(input: impl Read) -> io::Result<(Self, String)> {
+        let bytes = read_metadata_bytes(input)?;
+        let plan = Self::from_json(&bytes)?;
+        Ok((plan, hex::encode(Sha256::digest(bytes))))
+    }
+
+    pub(crate) fn read_fingerprint(input: impl Read) -> io::Result<String> {
+        let mut digest = Sha256::new();
+        let mut input = input.take(MAX_METADATA_BYTES as u64 + 1);
+        let mut buffer = [0; 16 * 1024];
+        loop {
+            match input.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => digest.update(&buffer[..count]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        if input.limit() == 0 {
+            return Err(metadata_too_large());
+        }
+        Ok(hex::encode(digest.finalize()))
+    }
+
     fn from_json(input: &[u8]) -> io::Result<Self> {
         // Check the cumulative record budget before allocating sets and ROMs.
         let plan: Self = serde_json::from_slice::<PlanRecordCheck>(input)
@@ -262,26 +286,28 @@ impl Plan {
     }
 
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
-        self.validate()?;
         let directory = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-        {
-            let mut writer = MetadataWriter {
-                output: BufWriter::new(temporary.as_file_mut()),
-                remaining: MAX_METADATA_BYTES,
-            };
-            serde_json::to_writer_pretty(&mut writer, self).map_err(io::Error::other)?;
-            writer.write_all(b"\n")?;
-            writer.flush()?;
-        }
+        self.write_json(temporary.as_file_mut())?;
         temporary.as_file().sync_all()?;
         temporary
             .persist_noclobber(path)
             .map_err(|failure| failure.error)?;
         Ok(())
+    }
+
+    pub(crate) fn write_json(&self, output: impl Write) -> io::Result<()> {
+        self.validate()?;
+        let mut writer = MetadataWriter {
+            output: BufWriter::new(output),
+            remaining: MAX_METADATA_BYTES,
+        };
+        serde_json::to_writer_pretty(&mut writer, self).map_err(io::Error::other)?;
+        writer.write_all(b"\n")?;
+        writer.flush()
     }
 
     pub(crate) fn catalog(&self) -> &Catalog {
@@ -860,14 +886,18 @@ fn read_metadata(path: &Path) -> io::Result<Vec<u8>> {
     if !path.metadata()?.is_file() {
         return Err(invalid_data("Choose a regular DAT or plan file"));
     }
-    let mut input = Vec::new();
-    File::open(path)?
+    read_metadata_bytes(File::open(path)?)
+}
+
+fn read_metadata_bytes(input: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input
         .take(MAX_METADATA_BYTES as u64 + 1)
-        .read_to_end(&mut input)?;
-    if input.len() > MAX_METADATA_BYTES {
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_METADATA_BYTES {
         return Err(metadata_too_large());
     }
-    Ok(input)
+    Ok(bytes)
 }
 
 fn require_name(field: &str, value: &str) -> io::Result<()> {

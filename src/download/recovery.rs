@@ -317,14 +317,23 @@ fn read_report(
 
 pub(super) fn verify_plan(root: &DirectoryAnchor, fingerprint: &str) -> io::Result<()> {
     root.verify_current()?;
+    if !verify_legacy_plan(root, fingerprint)? {
+        let file = super::workspace_plan::open_snapshot(root)?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "Choose a Retro Fetcher workspace")
+        })?;
+        super::workspace_plan::verify_fingerprint(file, fingerprint)?;
+        super::workspace_plan::require_unstarted_workspace(root)?;
+    }
+    root.verify_current()
+}
+
+pub(super) fn verify_legacy_plan(root: &DirectoryAnchor, fingerprint: &str) -> io::Result<bool> {
     let marker = root.path().join("reviewed-plan.sha256");
-    let file = open_regular(&marker).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            io::Error::new(error.kind(), "Choose a Retro Fetcher workspace")
-        } else {
-            error
-        }
-    })?;
+    let file = match open_regular(&marker) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
     let mut identity = Vec::new();
     file.take(65).read_to_end(&mut identity)?;
     if identity.len() != 64
@@ -335,7 +344,7 @@ pub(super) fn verify_plan(root: &DirectoryAnchor, fingerprint: &str) -> io::Resu
             "This workspace belongs to a different reviewed plan",
         ));
     }
-    root.verify_current()
+    Ok(true)
 }
 
 fn reports(root: &DirectoryAnchor) -> io::Result<Vec<ReportFile>> {
@@ -409,7 +418,7 @@ pub(super) fn next_report_prefix(root: &DirectoryAnchor) -> io::Result<String> {
     Ok(format!("results-{next:020}-"))
 }
 
-fn open_regular(path: &Path) -> io::Result<File> {
+pub(super) fn open_regular(path: &Path) -> io::Result<File> {
     let before = fs::symlink_metadata(path)?;
     require_regular(&before, path)?;
     let mut options = fs::OpenOptions::new();

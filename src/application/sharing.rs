@@ -49,6 +49,11 @@ impl Session {
         if self.plan_fingerprint().is_none() {
             return Vec::new();
         }
+        self.proposed_torrent_sharing(only_row)
+    }
+
+    /// Preview the payloads that would be shared if the selection were approved.
+    pub fn proposed_torrent_sharing(&self, only_row: Option<usize>) -> Vec<TorrentShareReview> {
         let mut groups = BTreeMap::<&str, Vec<_>>::new();
         let kind = self.plan.kind();
         let mut row = 0;

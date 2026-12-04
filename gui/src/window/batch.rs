@@ -46,9 +46,8 @@ impl FetcherWindow {
                 match selection {
                     Ok(Ok(Some(path))) => match export {
                         ReviewExport::Plan => {
-                            let save_path = path.clone();
-                            this.run_session(Work::Save(path), cx, move |session, _| {
-                                session.save(&save_path)
+                            this.run_session(Work::ExportPlan, cx, move |session, _| {
+                                session.export_plan(&path)
                             });
                         }
                         ReviewExport::Csv => {

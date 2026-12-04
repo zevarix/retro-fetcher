@@ -14,7 +14,7 @@ mod source_checks;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use source_checks::{CheckedSources, local_locator_review, local_review};
@@ -67,6 +67,12 @@ impl Session {
     pub fn open_plan(path: &Path) -> io::Result<Self> {
         let (plan, fingerprint) = Plan::open_with_fingerprint(path)?;
         Ok(Self::new(plan, Some(fingerprint)))
+    }
+
+    /// Reopen the approved plan stored with a desktop download workspace.
+    pub fn open_workspace(workspace: &Path) -> io::Result<(Self, PathBuf)> {
+        let saved = download::open_workspace_plan(workspace)?;
+        Ok((Self::new(saved.plan, Some(saved.fingerprint)), saved.path))
     }
 
     pub fn open_archive_url(
@@ -284,6 +290,54 @@ impl Session {
         (self.saved_sources, self.saved_source_ids) = source_rows(&saved);
         self.fingerprint = Some(fingerprint);
         Ok(())
+    }
+
+    /// Export a portable copy without changing the active workspace approval.
+    pub fn export_plan(&self, path: &Path) -> io::Result<()> {
+        self.plan.save(path)
+    }
+
+    /// Bind the current selection to a workspace before a desktop run. Legacy
+    /// workspaces still use the fingerprint from their originally reviewed plan.
+    pub fn approve_workspace(
+        &mut self,
+        workspace: &Path,
+        preferences: &SourcePreferences,
+    ) -> io::Result<Option<PathBuf>> {
+        if !self.can_start_download() {
+            return Err(io::Error::other(
+                "Choose at least one file with a reviewed source before downloading",
+            ));
+        }
+        if let Some(review) = self
+            .plan
+            .sets()
+            .iter()
+            .flat_map(|set| &set.roms)
+            .enumerate()
+            .find_map(|(index, rom)| {
+                let source = rom.source.as_ref()?;
+                local_locator_review(source, preferences).or_else(|| {
+                    (!rom.skipped)
+                        .then(|| self.checked_sources.review(index)?.err())
+                        .flatten()
+                })
+            })
+        {
+            return Err(io::Error::other(review.reason()));
+        }
+        let saved =
+            download::approve_workspace_plan(workspace, &self.plan, self.fingerprint.as_deref())?;
+        Ok(saved.map(|saved| {
+            (self.saved_sources, self.saved_source_ids) = source_rows(&saved.plan);
+            self.fingerprint = Some(saved.fingerprint);
+            saved.path
+        }))
+    }
+
+    /// Find the workspace-owned copy for retry and torrent sharing.
+    pub fn approved_workspace_plan_path(&self, workspace: &Path) -> io::Result<Option<PathBuf>> {
+        download::workspace_plan_path(workspace, self.reviewed_fingerprint()?)
     }
 
     pub fn search(
@@ -694,6 +748,21 @@ impl Session {
                     .any(|rom| !rom.skipped && self.plan.kind().review_reason(rom).is_none()))
     }
 
+    /// Whether the displayed selection has a source a fresh run can use.
+    pub fn can_start_download(&self) -> bool {
+        let kind = self.plan.kind();
+        self.plan
+            .sets()
+            .iter()
+            .flat_map(|set| &set.roms)
+            .any(|rom| {
+                !rom.skipped
+                    && rom.source.is_some()
+                    && kind.review_reason(rom).is_none()
+                    && download::portable_relative_path(&rom.name).is_some()
+            })
+    }
+
     fn require_dat(&self) -> io::Result<()> {
         if self.is_archive_download() {
             return Err(io::Error::other(
@@ -904,6 +973,168 @@ fn dat_row_required() -> io::Error {
 mod tests {
     use super::*;
 
+    fn download_ready_dat(directory: &Path) -> io::Result<Session> {
+        let dat = directory.join("catalog.dat");
+        std::fs::write(
+            &dat,
+            r#"<datafile><game name="Sample"><rom name="sample.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/></game></datafile>"#,
+        )?;
+        let mut plan = Plan::open_dat(&dat)?;
+        plan.sets_mut()[0].roms[0].source = Some(ProviderLocator::InternetArchive {
+            item_id: "sample".into(),
+            file_path: "sample.bin".into(),
+            file_size: Some(3),
+            file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+        });
+        Ok(Session::new(plan, None))
+    }
+
+    #[test]
+    fn direct_workspace_approval_reopens_and_exports_dat_and_archive_runs() -> io::Result<()> {
+        use crate::internet_archive::ListedFile;
+
+        let directory = tempfile::tempdir()?;
+        let preferences = SourcePreferences::default();
+        let archive = Session::open_archive_url_with(
+            "https://archive.org/download/sample/sample.bin",
+            &preferences,
+            &mut io::sink(),
+            |item| {
+                Ok(ItemListing {
+                    item_id: item.into(),
+                    files: vec![ListedFile {
+                        path: "sample.bin".into(),
+                        size: Some(3),
+                        md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+                        sha1: None,
+                        crc32: None,
+                    }],
+                })
+            },
+        )?;
+        for (name, mut session) in [
+            ("dat", download_ready_dat(directory.path())?),
+            ("archive", archive),
+        ] {
+            assert!(session.can_start_download());
+            assert!(!session.can_download());
+            let workspace = directory.path().join(name);
+            let plan = session
+                .approve_workspace(&workspace, &preferences)?
+                .unwrap();
+            assert_eq!(plan, workspace.join("reviewed-plan.json"));
+            // Stop the real runner before its first network request.
+            let result = session.download(
+                &workspace,
+                &preferences,
+                &AtomicBool::new(true),
+                &mut io::sink(),
+            );
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+            assert_eq!(
+                std::fs::read_to_string(workspace.join("reviewed-plan.sha256"))?,
+                session.saved_plan_sha256().unwrap()
+            );
+            let (reopened, reopened_path) = Session::open_workspace(&workspace)?;
+            assert_eq!(reopened_path, plan);
+            assert_eq!(reopened.saved_plan_sha256(), session.saved_plan_sha256());
+            assert_eq!(
+                reopened.workspace_status(&workspace)?.rows[0].outcome,
+                RowOutcome::Pending
+            );
+            // Simulate an already-verified output and exercise actual resume
+            // without contacting the provider.
+            let output_folder = workspace.join(if reopened.is_archive_download() {
+                "files"
+            } else {
+                "verified/000001-Sample"
+            });
+            std::fs::create_dir_all(&output_folder)?;
+            std::fs::write(output_folder.join("sample.bin"), b"abc")?;
+            reopened.download(
+                &workspace,
+                &preferences,
+                &AtomicBool::new(false),
+                &mut io::sink(),
+            )?;
+            assert_eq!(
+                reopened.workspace_status(&workspace)?.rows[0].outcome,
+                RowOutcome::AlreadyVerified
+            );
+            if !reopened.is_archive_download() {
+                assert_eq!(reopened.verified_handoff(&workspace)?.verified_rows, 1);
+            }
+            let portable = directory.path().join(format!("{name}-portable.json"));
+            reopened.export_plan(&portable)?;
+            assert_eq!(
+                Session::open_plan(&portable)?.saved_plan_sha256(),
+                reopened.saved_plan_sha256()
+            );
+            // A workspace with acquired transfer state must still carry its
+            // independent approval marker when reopened.
+            std::fs::remove_file(workspace.join("reviewed-plan.sha256"))?;
+            assert!(Session::open_workspace(&workspace).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn approval_preserves_existing_legacy_and_unrelated_workspaces() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut session = download_ready_dat(directory.path())?;
+        let preferences = SourcePreferences::default();
+        let unrelated = directory.path().join("unrelated");
+        std::fs::create_dir(&unrelated)?;
+        let note = unrelated.join("notes.txt");
+        std::fs::write(&note, b"keep me")?;
+        assert!(session.approve_workspace(&unrelated, &preferences).is_err());
+        assert_eq!(std::fs::read(&note)?, b"keep me");
+        assert_eq!(std::fs::read_dir(&unrelated)?.count(), 1);
+
+        let legacy = directory.path().join("legacy");
+        std::fs::create_dir(&legacy)?;
+        session.save(&directory.path().join("original.json"))?;
+        let fingerprint = session.saved_plan_sha256().unwrap().to_owned();
+        std::fs::write(legacy.join("reviewed-plan.sha256"), &fingerprint)?;
+        let unrelated_snapshot = legacy.join("reviewed-plan.json");
+        std::fs::write(&unrelated_snapshot, b"not a plan")?;
+        assert!(Session::open_workspace(&legacy).is_err());
+        assert!(session.approve_workspace(&legacy, &preferences)?.is_none());
+        assert!(session.approved_workspace_plan_path(&legacy)?.is_none());
+        assert_eq!(session.saved_plan_sha256(), Some(fingerprint.as_str()));
+        assert_eq!(std::fs::read(&unrelated_snapshot)?, b"not a plan");
+        assert_eq!(std::fs::read_dir(&legacy)?.count(), 2);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_workspace_ignores_a_snapshot_symlink() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut session = download_ready_dat(directory.path())?;
+        let original = directory.path().join("original.json");
+        session.save(&original)?;
+        let workspace = directory.path().join("legacy");
+        std::fs::create_dir(&workspace)?;
+        std::fs::write(
+            workspace.join("reviewed-plan.sha256"),
+            session.saved_plan_sha256().unwrap(),
+        )?;
+        std::os::unix::fs::symlink(&original, workspace.join("reviewed-plan.json"))?;
+        assert!(Session::open_workspace(&workspace).is_err());
+        assert!(
+            session
+                .approve_workspace(&workspace, &SourcePreferences::default())?
+                .is_none()
+        );
+        assert!(session.approved_workspace_plan_path(&workspace)?.is_none());
+        assert_eq!(
+            std::fs::read_link(workspace.join("reviewed-plan.json"))?,
+            original
+        );
+        Ok(())
+    }
+
     #[test]
     fn minerva_selection_requires_exact_catalog_path() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
@@ -957,6 +1188,21 @@ mod tests {
             })
         })?;
         assert!(session.fingerprint.is_none());
+        let preview = session.proposed_torrent_sharing(None);
+        assert_eq!(preview[0].members[0].index, candidate.file_index);
+        assert!(session.torrent_sharing_review(None).is_empty());
+        let mut preferences = SourcePreferences::default();
+        assert!(preferences.set_enabled(SourceId::BitTorrentMagnet, true));
+        let workspace = directory.path().join("torrent-workspace");
+        let workspace_plan = session
+            .approve_workspace(&workspace, &preferences)?
+            .unwrap();
+        assert_eq!(
+            session.approved_workspace_plan_path(&workspace)?,
+            Some(workspace_plan.clone())
+        );
+        let restored = Session::open_plan(&workspace_plan)?;
+        assert_eq!(restored.torrent_sharing_review(None)[0].members[0].index, 7);
         let reviewed_path = directory.path().join("reviewed.json");
         session.save(&reviewed_path)?;
         let reviewed = Session::open_plan(&reviewed_path)?;
@@ -998,6 +1244,7 @@ mod tests {
         assert!(item.is_archive_download());
         assert_eq!(item.estimate().skipped, 1);
         assert_eq!(item.estimate().selected, 0);
+        assert!(!item.can_start_download());
         let file = Session::open_archive_url_with(
             "https://archive.org/download/sample/nested/Exact%20Name.txt",
             &preferences,
@@ -1009,6 +1256,7 @@ mod tests {
         assert_eq!(row.transfer_md5, Some("900150983cd24fb0d6963f7d28e17f72"));
         assert_eq!(row.md5, None);
         assert_eq!(file.estimate().selected, 1);
+        assert!(file.can_start_download());
         assert!(!file.can_download());
 
         let missing = Session::open_archive_url_with(

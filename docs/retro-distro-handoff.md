@@ -3,8 +3,8 @@
 ## Start with your collection gaps
 
 1. In Retro Distro, open **Catalogs → Overview → Collection completeness** for the catalog and scope you want to complete. Use **Preview FixDAT → Save FixDAT…** to save the missing ROM list. Keep the original full DAT that produced the catalog.
-2. In Retro Fetcher, open the FixDAT and review exact sources before saving a plan. If you already have a saved plan from this FixDAT, open it and review its catalog identity and file selections. Choose a workspace and download the reviewed selection.
-3. Finish or stop the download before checking the handoff. Keep the exact saved plan and its workspace together so you can recheck them later.
+2. In Retro Fetcher, open the FixDAT and review exact sources. If you already have a saved plan from this FixDAT, open it and review its catalog identity and file selections. Choose a workspace and start the reviewed download.
+3. Finish or stop the download before checking the handoff. The desktop app records the approved plan in the workspace when you start a new run. Keep the workspace intact so you can recheck it later.
 
 You can also prepare and review the plan from a terminal. Replace `ITEM_ID` with an authorized Internet Archive item ID and `PLAN_SHA256` with the digest from `preview`.
 
@@ -16,7 +16,7 @@ retro-fetcher download "reviewed.json" --workspace "fetch-workspace" --approve P
 
 ## Check the handoff
 
-In Retro Fetcher, open **Retro Distro handoff** with the saved plan, enter its workspace, and select **Recheck verified folder**. From a terminal, run the following commands.
+In Retro Fetcher, enter the workspace path in **Retro Distro handoff**. Use **Open workspace** to restore its plan if needed, then return to **Retro Distro handoff** and select **Recheck verified folder**. For an older workspace, open the original saved plan first. From a terminal, run the following commands.
 
 ```sh
 retro-fetcher handoff "reviewed.json" --workspace "fetch-workspace"

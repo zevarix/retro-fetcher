@@ -15,7 +15,7 @@ use retro_fetcher::application::{
 
 use crate::review::display_text;
 
-use super::{FetcherWindow, Work, input_path};
+use super::{FetcherWindow, OpenInput, Work, input_path};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum DownloadAction {
@@ -58,6 +58,12 @@ impl WorkspaceReview {
 }
 
 impl FetcherWindow {
+    pub(super) fn open_approved_workspace(&mut self, cx: &mut Context<Self>) {
+        if let Some(folder) = input_path(&self.workspace, cx) {
+            self.open_input(OpenInput::Workspace(folder), cx);
+        }
+    }
+
     pub(super) fn check_workspace(&mut self, cx: &mut Context<Self>) {
         if !self.session.as_ref().is_some_and(Session::can_download) {
             return;
@@ -114,7 +120,7 @@ impl FetcherWindow {
             .as_ref()
             .map(|session| {
                 session
-                    .torrent_sharing_review(row)
+                    .proposed_torrent_sharing(row)
                     .into_iter()
                     .map(|payload| (payload.info_hash.clone(), payload))
                     .collect::<std::collections::HashMap<_, _>>()
@@ -122,12 +128,11 @@ impl FetcherWindow {
             .unwrap_or_default();
         let share = if self.sharing_enabled() && !review.is_empty() {
             self.apply_sharing_settings(cx);
-            self.sharing_runtime
-                .clone()
-                .zip(self.saved_plan_path.clone())
+            self.sharing_runtime.clone()
         } else {
             None
         };
+        let legacy_plan_path = self.saved_plan_path.clone();
         self.run_session(
             Work::Download {
                 folder,
@@ -136,6 +141,13 @@ impl FetcherWindow {
             },
             cx,
             move |session, output| {
+                let workspace_plan_path = match action {
+                    DownloadAction::Batch => {
+                        session.approve_workspace(&download_folder, &preferences)?
+                    }
+                    _ => session.approved_workspace_plan_path(&download_folder)?,
+                };
+                let share = share.zip(workspace_plan_path.or(legacy_plan_path));
                 let fingerprint = session.saved_plan_sha256();
                 let selection = match action {
                     DownloadAction::Batch => DownloadSelection::All,

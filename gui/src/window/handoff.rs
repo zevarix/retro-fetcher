@@ -108,6 +108,12 @@ impl FetcherWindow {
                             .label("Recheck verified folder")
                             .disabled(!can_recheck)
                             .on_click(cx.listener(|this, _, _, cx| this.check_handoff(cx))),
+                    )
+                    .child(
+                        Button::new("open-handoff-workspace")
+                            .label("Open workspace")
+                            .disabled(self.busy() || input_path(&self.workspace, cx).is_none())
+                            .on_click(cx.listener(|this, _, _, cx| this.open_approved_workspace(cx))),
                     ),
             )
             .map(|view| {
@@ -115,7 +121,7 @@ impl FetcherWindow {
                     view.child(self.render_handoff_report(review, cx))
                 } else {
                     view.child(div().text_sm().child(
-                        "Open the reviewed plan for your DAT or FixDAT in Plan and enter its download workspace.",
+                        "Open the approved workspace, or load its original plan for older workspaces.",
                     ))
                 }
             })
