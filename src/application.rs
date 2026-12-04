@@ -27,7 +27,7 @@ use crate::discover_command::{
 use crate::download;
 pub use crate::download::{
     CompletedTorrent, DownloadProgress, DownloadReporter, DownloadSelection, PartialRestartReview,
-    RecoveryFailure, RowOutcome, VerifiedHandoff, WorkspaceRow, WorkspaceStatus,
+    RecoveryFailure, RowOutcome, TransferRate, VerifiedHandoff, WorkspaceRow, WorkspaceStatus,
 };
 use crate::edgeemu::{self, EdgeEmu, EdgeEmuAsset, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};

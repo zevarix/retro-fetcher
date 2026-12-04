@@ -1,6 +1,7 @@
 //! Runs a reviewed plan in a dedicated workspace and publishes verified files.
 
 mod handoff;
+mod rate;
 mod recovery;
 
 use std::collections::{HashMap, HashSet};
@@ -15,6 +16,8 @@ use tokio_util::bytes::Bytes;
 
 pub use handoff::VerifiedHandoff;
 pub(crate) use handoff::inspect as verified_handoff;
+use rate::RateMeter;
+pub use rate::TransferRate;
 
 use crate::batch;
 use crate::directory::{DirectoryAnchor, is_link};
@@ -113,6 +116,7 @@ pub enum DownloadProgress<'a> {
     Transferring {
         received: u64,
         total: u64,
+        rate: Option<TransferRate>,
     },
     Verifying,
     RowFinished(RowOutcome),
@@ -678,28 +682,51 @@ fn stage_rom<'a>(
         }
         let mut last_report = None;
         let mut last_update: Option<Instant> = None;
+        let mut rate_meter = RateMeter::default();
+        let mut last_rate = None;
         let mut progress = |written, total| {
+            let now = Instant::now();
+            let restarted = active
+                .progress
+                .downloaded
+                .is_some_and(|last| written < last);
+            let rate = rate_meter.observe(written, now);
+            let rate_changed = rate != last_rate;
+            last_rate = rate;
             active.progress.downloaded = Some(written);
             active.progress.total = Some(total);
             if reporter.on_progress.is_some()
                 && (written == total
-                    || last_update.is_none_or(|last| last.elapsed() >= PROGRESS_INTERVAL))
+                    || restarted
+                    || rate_changed
+                    || last_update.is_none_or(|last| {
+                        now.saturating_duration_since(last) >= PROGRESS_INTERVAL
+                    }))
             {
                 reporter.progress(DownloadProgress::Transferring {
                     received: written,
                     total,
+                    rate,
                 });
-                last_update = Some(Instant::now());
+                last_update = Some(now);
             }
             if written == total
                 || written == 0
                 || (last_report == Some(0) && written > 0)
                 || last_report.is_none_or(|last| written.saturating_sub(last) >= 1024 * 1024)
+                || (rate_changed && rate.is_some())
             {
-                writeln!(
+                write!(
                     reporter.output,
                     "    Downloading {file_path:?} — {written}/{total} bytes"
                 )?;
+                if let Some(rate) = rate {
+                    write!(reporter.output, " · {} B/s", rate.bytes_per_second())?;
+                    if let Some(eta) = rate.eta(written, (total > 0).then_some(total)) {
+                        write!(reporter.output, " · ETA {} s", eta.as_secs())?;
+                    }
+                }
+                writeln!(reporter.output)?;
                 reporter.output.flush()?;
                 last_report = Some(written);
             }
@@ -1175,6 +1202,7 @@ mod tests {
                     DownloadProgress::Transferring {
                         received: 3,
                         total: 3,
+                        rate: None,
                     } => phases.push("bytes"),
                     DownloadProgress::Verifying => phases.push("verifying"),
                     DownloadProgress::RowFinished(RowOutcome::Verified) => phases.push("verified"),
@@ -1187,6 +1215,8 @@ mod tests {
         assert_eq!(phases.get(1), Some(&"row"));
         assert!(phases.ends_with(&["verifying", "verified", "finalizing"]));
         let report = String::from_utf8_lossy(&report);
+        assert!(!report.contains(" B/s"));
+        assert!(!report.contains("ETA "));
         assert!(report.contains("Listing-verified downloads in"));
         assert!(!report.contains("Verified files in"));
         assert!(!folder.join("verified").exists());

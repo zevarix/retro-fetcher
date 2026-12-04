@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::Instant;
 
 use gpui_base::StyledExt;
 
@@ -7,7 +8,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::activity::{DownloadActivity, DownloadPhase};
+use crate::activity::{DownloadActivity, DownloadPhase, DownloadRow};
 use crate::review::display_text;
 
 pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &App) -> Div {
@@ -110,6 +111,7 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
                                     format_bytes(total)
                                 )))
                             })
+                            .child(render_rate(row, cx))
                     }),
             )
         })
@@ -152,6 +154,72 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
                     .truncate()
                     .text_color(theme.muted_foreground)
                     .child(format!("Workspace  {}", folder.display())),
+            )
+        })
+}
+
+fn render_rate(row: &DownloadRow, cx: &App) -> Div {
+    let rate = row.rate.filter(|rate| rate.is_current(Instant::now()));
+    let speed = rate.map_or_else(
+        || {
+            if row.recent_rates.is_empty() {
+                "Measuring speed…".into()
+            } else {
+                "Waiting for a new speed sample…".into()
+            }
+        },
+        |rate| format!("Speed {}/s", format_bytes(rate.bytes_per_second())),
+    );
+    let eta_text = row
+        .bytes
+        .and_then(|(received, total)| rate?.eta(received, (total > 0).then_some(total)))
+        .map_or_else(
+            || "Current transfer ETA unavailable".into(),
+            |eta| format!("Current transfer ETA {} s", eta.as_secs()),
+        );
+    let recent = row
+        .recent_rates
+        .iter()
+        .copied()
+        .map(|rate| rate.bytes_per_second());
+    let peak = recent.clone().max().unwrap_or(1);
+
+    h_flex()
+        .gap_4()
+        .justify_between()
+        .child(
+            h_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .font_semibold()
+                        .child(Text::new("current-transfer-speed".into(), speed.into())),
+                )
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Text::new("current-transfer-eta".into(), eta_text.into())),
+                ),
+        )
+        .when(row.recent_rates.len() > 1, |line| {
+            line.child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(Text::new(
+                                "recent-transfer-speed".into(),
+                                "Recent speed".into(),
+                            )),
+                    )
+                    .child(h_flex().gap_1().h(px(20.)).items_end().children(recent.map(
+                        |sample| {
+                            let height = (20. * (sample as f64 / peak as f64)).max(1.) as f32;
+                            div().w(px(4.)).h(px(height)).bg(cx.theme().primary)
+                        },
+                    ))),
             )
         })
 }
