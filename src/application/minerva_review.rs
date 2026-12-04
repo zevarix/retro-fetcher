@@ -54,15 +54,18 @@ impl MinervaReview {
             return;
         }
         let mut old = std::mem::take(&mut self.checked);
+        let approved: HashSet<_> = plan.torrent_piece_targets().iter().collect();
         self.checked = plan
             .sets()
             .iter()
             .flat_map(|set| &set.roms)
             .enumerate()
             .filter_map(|(row, rom)| {
-                (!rom.skipped && rom.source.is_some())
-                    .then(|| old.remove(&row).map(|member| (row, member)))
-                    .flatten()
+                let member = old.remove(&row)?;
+                (!rom.skipped
+                    && torrent_source(rom) == Some(&member.file)
+                    && approved.contains(&member.file))
+                .then_some((row, member))
             })
             .collect();
     }
@@ -113,9 +116,34 @@ impl MinervaReview {
         let manual: HashSet<_> = selected.difference(&old_targets).copied().collect();
         let manual_indices: HashSet<_> = manual.iter().map(|file| member_index(file)).collect();
         let manual_paths: HashSet<_> = manual.iter().map(|file| member_path(file)).collect();
+        let mut blocked = HashSet::new();
+        let mut skipped_names = SkippedNames::default();
+        for (row, (set, rom)) in plan
+            .sets()
+            .iter()
+            .flat_map(|set| set.roms.iter().map(|rom| (&set.name, rom)))
+            .enumerate()
+        {
+            if rom.skipped {
+                if let Some(file) = self.excluded.get(&row).or_else(|| torrent_source(rom)) {
+                    blocked.insert(member_index(file));
+                }
+                skipped_names.insert(&rom.name, set);
+            }
+            if let Some(candidate) = self.checked.get(&row)
+                && (rom.skipped
+                    || (rom.source.is_some()
+                        && (torrent_source(rom) != Some(&candidate.file)
+                            || !old_targets.contains(&candidate.file))))
+            {
+                blocked.insert(member_index(&candidate.file));
+            }
+        }
         let conflicts = |file: &TorrentFile| {
             manual_indices.contains(&member_index(file))
                 || manual_paths.contains(&member_path(file))
+                || blocked.contains(&member_index(file))
+                || skipped_names.matches(&file.path)
         };
 
         // Imported plans carry exact locators but no per-target piece windows.
@@ -125,7 +153,8 @@ impl MinervaReview {
             plan.torrent_piece_targets()
                 .iter()
                 .filter(|file| {
-                    frozen_hashes.contains(file.info_hash.as_str()) && !selected.contains(file)
+                    frozen_hashes.contains(file.info_hash.as_str())
+                        && (!selected.contains(file) || conflicts(file))
                 })
                 .chain(plan.torrent_piece_companions().iter().filter(|file| {
                     frozen_hashes.contains(file.info_hash.as_str()) && conflicts(file)
@@ -151,23 +180,10 @@ impl MinervaReview {
         );
 
         let mut wanted = BTreeMap::new();
-        let mut blocked = HashSet::new();
-        let mut skipped_names = SkippedNames::default();
         let mut unique = HashSet::new();
         let mut duplicates = HashSet::new();
         let mut changes = Vec::new();
-        for (row, (set, rom)) in plan
-            .sets()
-            .iter()
-            .flat_map(|set| set.roms.iter().map(|rom| (&set.name, rom)))
-            .enumerate()
-        {
-            if rom.skipped {
-                if let Some(file) = self.excluded.get(&row).or_else(|| torrent_source(rom)) {
-                    blocked.insert(member_index(file));
-                }
-                skipped_names.insert(&rom.name, set);
-            }
+        for (row, rom) in plan.sets().iter().flat_map(|set| &set.roms).enumerate() {
             let batch_source = match &rom.source {
                 Some(ProviderLocator::BitTorrent(file)) if old_targets.contains(file) => Some(file),
                 _ => None,
@@ -179,7 +195,6 @@ impl MinervaReview {
                 continue;
             };
             if rom.skipped || (rom.source.is_some() && batch_source != Some(&candidate.file)) {
-                blocked.insert(member_index(&candidate.file));
                 continue;
             }
             if retired.contains(candidate.file.info_hash.as_str()) {
@@ -198,11 +213,7 @@ impl MinervaReview {
                 || frozen_indices.contains(&member_index(&candidate.file))
             {
                 Err("Several DAT rows match this exact torrent file. Review the rows individually.")
-            } else if needed().any(|file| {
-                blocked.contains(&member_index(file))
-                    || conflicts(file)
-                    || skipped_names.matches(&file.path)
-            }) {
+            } else if needed().any(conflicts) {
                 Err(CHANGED_NEIGHBOR)
             } else {
                 let extra = needed().filter(|file| !members.contains(file)).count();
@@ -573,6 +584,28 @@ mod tests {
         session.mark_selection_changed()?;
         assert!(!session.can_start_download());
         assert!(session.review_rows().next().unwrap().discovery_needs_review);
+        Ok(())
+    }
+
+    #[test]
+    fn skipping_a_dat_name_retires_a_companion_in_a_reopened_plan() -> io::Result<()> {
+        let (root, mut session) = test_session()?;
+        session.minerva_review.checked.insert(
+            0,
+            CheckedMember {
+                file: file(0, "collection/first.bin"),
+                companions: vec![file(1, "collection/second.zip")],
+                transfer_bytes: 6,
+            },
+        );
+        session.mark_selection_changed()?;
+        let plan = root.path().join("prepared.json");
+        session.export_plan(&plan)?;
+        let mut reopened = Session::open_plan(&plan)?;
+        assert_eq!(reopened.torrent_batch_review().unwrap().companions.len(), 1);
+        reopened.set_skipped(1, true)?;
+        assert!(!reopened.can_start_download());
+        assert!(reopened.torrent_batch_review().is_none());
         Ok(())
     }
 
