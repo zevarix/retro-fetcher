@@ -23,8 +23,8 @@ use crate::download::portable_relative_path;
 
 pub(crate) mod seed;
 pub(crate) mod seed_jobs;
-pub(crate) mod sharing_service;
 mod seed_storage;
+pub(crate) mod sharing_service;
 mod storage;
 
 const MAX_MAGNET_BYTES: usize = 16 * 1024;

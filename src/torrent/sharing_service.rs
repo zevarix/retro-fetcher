@@ -5,17 +5,20 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::bytes::Bytes;
 
-use crate::application::{CompletedTorrent, Session, TorrentShareReview};
-use super::seed::{DesktopSeedOptions, Pacing, RatioLimit, SeedIntent, SeedOptions, SeedSnapshot, SeedStart, VerifiedSeed};
+use super::seed::{
+    DesktopSeedOptions, Pacing, RatioLimit, SeedIntent, SeedOptions, SeedSnapshot, SeedStart,
+    VerifiedSeed,
+};
 use super::seed_jobs::{SavedSeedJob, SeedJobStore};
+use crate::application::{CompletedTorrent, Session, TorrentShareReview};
 
 const COMMAND_CAPACITY: usize = 64;
 
@@ -52,6 +55,8 @@ pub struct TorrentShareStatus {
     pub state: TorrentShareState,
     pub pending: bool,
     pub resume_available: bool,
+    #[cfg(test)]
+    pub listen_addr: Option<SocketAddr>,
     pub error: Option<String>,
 }
 
@@ -105,7 +110,7 @@ impl DesktopSharing {
         Self::open_on(root, settings, (Ipv4Addr::UNSPECIFIED, 0).into(), true)
     }
 
-    fn open_on(
+    pub(super) fn open_on(
         root: PathBuf,
         settings: DesktopSharingSettings,
         bind: SocketAddr,
@@ -116,18 +121,27 @@ impl DesktopSharing {
         let closed = Arc::new(AtomicBool::new(false));
         let view = events.clone();
         let finished = closed.clone();
-        std::thread::Builder::new().name("torrent-sharing".into()).spawn(move || {
-            let result = sharing_runtime(&root, settings, bind, discover, receive, &view);
-            if let Err(error) = result {
-                set_service_error(&view, error);
-            }
-            finished.store(true, Ordering::Release);
-        })?;
-        Ok(Self { command, events, closed })
+        std::thread::Builder::new()
+            .name("torrent-sharing".into())
+            .spawn(move || {
+                let result = sharing_runtime(&root, settings, bind, discover, receive, &view);
+                if let Err(error) = result {
+                    set_service_error(&view, error);
+                }
+                finished.store(true, Ordering::Release);
+            })?;
+        Ok(Self {
+            command,
+            events,
+            closed,
+        })
     }
 
     pub fn view(&self) -> DesktopSharingView {
-        self.events.lock().map(|events| events.clone()).unwrap_or_default()
+        self.events
+            .lock()
+            .map(|events| events.clone())
+            .unwrap_or_default()
     }
 
     pub fn configure(&self, settings: DesktopSharingSettings) -> io::Result<()> {
@@ -148,8 +162,14 @@ impl DesktopSharing {
         completion: CompletedTorrent,
     ) -> io::Result<()> {
         if review.info_hash != completion.info_hash
-            || !review.members.iter().any(|member| member.row == completion.row) {
-            return Err(io::Error::other("Torrent completion differs from its sharing approval"));
+            || !review
+                .members
+                .iter()
+                .any(|member| member.row == completion.row)
+        {
+            return Err(io::Error::other(
+                "Torrent completion differs from its sharing approval",
+            ));
         }
         let job = SavedSeedJob {
             info_hash: completion.info_hash,
@@ -175,8 +195,12 @@ impl DesktopSharing {
 
     fn send(&self, command: Command) -> io::Result<()> {
         self.command.try_send(command).map_err(|error| match error {
-            mpsc::error::TrySendError::Closed(_) => io::Error::other("Torrent sharing is unavailable"),
-            mpsc::error::TrySendError::Full(_) => io::Error::new(io::ErrorKind::WouldBlock, "Torrent sharing is busy"),
+            mpsc::error::TrySendError::Closed(_) => {
+                io::Error::other("Torrent sharing is unavailable")
+            }
+            mpsc::error::TrySendError::Full(_) => {
+                io::Error::new(io::ErrorKind::WouldBlock, "Torrent sharing is busy")
+            }
         })
     }
 }
@@ -189,17 +213,26 @@ fn sharing_runtime(
     commands: mpsc::Receiver<Command>,
     view: &Arc<Mutex<DesktopSharingView>>,
 ) -> anyhow::Result<()> {
-    let parent = root.parent().ok_or_else(|| io::Error::other("Sharing storage needs a local app directory"))?;
+    let parent = root
+        .parent()
+        .ok_or_else(|| io::Error::other("Sharing storage needs a local app directory"))?;
     std::fs::create_dir_all(parent)?;
     let store = Arc::new(SeedJobStore::open(root)?);
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4)
-        .enable_all().build()?;
-    runtime.block_on(run(store, Configuration {
-        pacing: settings.bytes_per_second.map(Pacing::new),
-        settings,
-        bind,
-        discover,
-    }, commands, view))
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()?;
+    runtime.block_on(run(
+        store,
+        Configuration {
+            pacing: settings.bytes_per_second.map(Pacing::new),
+            settings,
+            bind,
+            discover,
+        },
+        commands,
+        view,
+    ))
 }
 
 async fn run(
@@ -212,7 +245,10 @@ async fn run(
     for hash in store.list_hashes()? {
         match store.load(&hash) {
             Ok(job) => {
-                jobs.insert(hash, spawn_job(job, config.clone(), false, store.clone(), view.clone()));
+                jobs.insert(
+                    hash,
+                    spawn_job(job, config.clone(), false, store.clone(), view.clone()),
+                );
             }
             Err(error) => {
                 let mut status = TorrentShareStatus::checking(hash);
@@ -236,7 +272,10 @@ async fn run(
                             continue;
                         }
                         let hash = job.info_hash.clone();
-                        jobs.insert(hash, spawn_job(*job, config.clone(), true, store.clone(), view.clone()));
+                        jobs.insert(
+                            hash,
+                            spawn_job(*job, config.clone(), true, store.clone(), view.clone()),
+                        );
                     }
                     // The next verified result for this torrent can complete its group.
                     Ok(false) => {}
@@ -252,14 +291,24 @@ async fn run(
                 }
                 config.settings = settings;
                 for job in jobs.values() {
-                    if job.commands.send(JobCommand::Configure(config.clone())).await.is_err() {
+                    if job
+                        .commands
+                        .send(JobCommand::Configure(config.clone()))
+                        .await
+                        .is_err()
+                    {
                         set_service_error(view, "A sharing job closed while applying Settings");
                     }
                 }
             }
             Command::Control(hash, action) => {
                 if let Some(job) = jobs.get(&hash) {
-                    if job.commands.send(JobCommand::Control(action)).await.is_err() {
+                    if job
+                        .commands
+                        .send(JobCommand::Control(action))
+                        .await
+                        .is_err()
+                    {
                         set_service_error(view, "The sharing job closed");
                     }
                 } else if action == TorrentShareAction::Stop {
@@ -272,10 +321,13 @@ async fn run(
             Command::Shutdown => break,
         }
     }
-    let tasks = jobs.into_values().map(|job| {
-        drop(job.commands);
-        job.worker
-    }).collect::<Vec<_>>();
+    let tasks = jobs
+        .into_values()
+        .map(|job| {
+            drop(job.commands);
+            job.worker
+        })
+        .collect::<Vec<_>>();
     for worker in tasks {
         worker.await?;
     }
@@ -304,7 +356,11 @@ async fn run_job(
 ) {
     let mut state = TorrentShareStatus::checking(job.info_hash.clone());
     let mut live = None;
-    let reason = if initialize { StartReason::Registration } else { StartReason::Restore };
+    let reason = if initialize {
+        StartReason::Registration
+    } else {
+        StartReason::Restore
+    };
     start_job(&job, &store, &config, reason, &mut state, &mut live, &view).await;
     let mut clock = tokio::time::interval(Duration::from_millis(500));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -408,6 +464,13 @@ async fn start_job(
 ) {
     match store.is_stopped(&job.info_hash) {
         Ok(true) => {
+            let mut stopped_config = config.clone();
+            stopped_config.settings.enabled = false;
+            if let Ok(SeedStart::Inactive(snapshot)) =
+                start(job, store, &stopped_config, StartReason::Restore, state).await
+            {
+                state.snapshot = Some(snapshot);
+            }
             state.stopped_in_place();
             publish(view, state);
             return;
@@ -427,6 +490,10 @@ async fn start_job(
         Ok(SeedStart::Live(seed)) => match seed.status() {
             Ok(snapshot) => {
                 state.update(snapshot, config.settings.enabled);
+                #[cfg(test)]
+                {
+                    state.listen_addr = seed.listen_addr();
+                }
                 *live = Some(seed);
             }
             Err(error) => state.failed(TorrentShareState::NeedsReview, error),
@@ -446,31 +513,44 @@ async fn start(
 ) -> io::Result<SeedStart> {
     let plan = job.plan_path.clone();
     let session = tokio::task::spawn_blocking(move || Session::open_plan(&plan))
-        .await.map_err(io::Error::other)??;
+        .await
+        .map_err(io::Error::other)??;
     state.review = Some(session.saved_seed_review(job)?);
-    session.seed_reviewed_rows(
-        &job.workspace,
-        Bytes::copy_from_slice(&job.metainfo),
-        &job.rows,
-        SeedOptions {
-            state_root: store.root().to_owned(),
-            bind: config.bind,
-            ratio_limit: config.settings.ratio_limit,
-            bytes_per_second: None,
-            resume_paused: matches!(reason, StartReason::Resume),
-        },
-        Some(DesktopSeedOptions {
-            discover: config.discover,
-            enabled: config.settings.enabled,
-            initialize: !matches!(reason, StartReason::Restore),
-            pacing: config.pacing.clone(),
-        }),
-    ).await
+    session
+        .seed_reviewed_rows(
+            &job.workspace,
+            Bytes::copy_from_slice(&job.metainfo),
+            &job.rows,
+            SeedOptions {
+                state_root: store.root().to_owned(),
+                bind: config.bind,
+                ratio_limit: config.settings.ratio_limit,
+                bytes_per_second: None,
+                resume_paused: matches!(reason, StartReason::Resume),
+            },
+            Some(DesktopSeedOptions {
+                discover: config.discover,
+                enabled: config.settings.enabled,
+                initialize: !matches!(reason, StartReason::Restore),
+                pacing: config.pacing.clone(),
+            }),
+        )
+        .await
 }
 
 impl TorrentShareStatus {
     fn checking(info_hash: String) -> Self {
-        Self { info_hash, review: None, snapshot: None, state: TorrentShareState::Checking, pending: true, resume_available: false, error: None }
+        Self {
+            info_hash,
+            review: None,
+            snapshot: None,
+            state: TorrentShareState::Checking,
+            pending: true,
+            resume_available: false,
+            #[cfg(test)]
+            listen_addr: None,
+            error: None,
+        }
     }
 
     fn stopped(info_hash: String) -> Self {
@@ -517,7 +597,10 @@ impl TorrentShareStatus {
 
 fn publish(view: &Mutex<DesktopSharingView>, status: &TorrentShareStatus) {
     if let Ok(mut current) = view.lock() {
-        match current.torrents.binary_search_by(|entry| entry.info_hash.cmp(&status.info_hash)) {
+        match current
+            .torrents
+            .binary_search_by(|entry| entry.info_hash.cmp(&status.info_hash))
+        {
             Ok(index) => current.torrents[index] = status.clone(),
             Err(index) => current.torrents.insert(index, status.clone()),
         }
@@ -531,5 +614,8 @@ fn set_service_error(view: &Mutex<DesktopSharingView>, error: impl std::fmt::Dis
 }
 
 fn safe_message(error: impl std::fmt::Display) -> String {
-    crate::safe_diagnostic(&error.to_string()).chars().take(480).collect()
+    crate::safe_diagnostic(&error.to_string())
+        .chars()
+        .take(480)
+        .collect()
 }

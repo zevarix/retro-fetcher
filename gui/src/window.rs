@@ -14,7 +14,11 @@ use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{BatchEstimate, Session, SourcePreferences, SourceReview};
+use retro_fetcher::application::{
+    BatchEstimate, DesktopSharing, DesktopSharingSettings, DesktopSharingView, Session,
+    SourcePreferences, SourceReview, TorrentShareAction, TorrentShareReview, TorrentShareState,
+};
+use retro_fetcher::sources::SourceId;
 
 mod sources;
 
@@ -25,10 +29,12 @@ mod batch;
 mod catalog;
 mod handoff;
 mod recovery;
+mod sharing;
 
 use batch::ReviewExport;
 use handoff::HandoffReview;
 use recovery::{DownloadAction, WorkspaceReview};
+use sharing::{SharingControl, SharingMember, SharingPayload, SharingState, SharingTorrent};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -84,7 +90,7 @@ enum Work {
     CheckTorrent(Arc<AtomicBool>),
     Skip(bool),
     CheckSources,
-    Save,
+    Save(PathBuf),
     ExportCsv,
     CheckWorkspace(PathBuf),
     VerifyHandoff,
@@ -116,7 +122,7 @@ impl Work {
             Self::Skip(true) => "Skipping row",
             Self::Skip(false) => "Restoring row",
             Self::CheckSources => "Checking saved sources",
-            Self::Save => "Saving plan",
+            Self::Save(_) => "Saving plan",
             Self::ExportCsv => "Exporting review CSV",
             Self::CheckWorkspace(_) => "Reading workspace outcomes",
             Self::VerifyHandoff => "Rechecking verified files",
@@ -158,6 +164,7 @@ pub(crate) struct FetcherWindow {
     catalog_selection: Vec<String>,
     session: Option<Session>,
     document_path: Option<PathBuf>,
+    saved_plan_path: Option<PathBuf>,
     table: Entity<TableState<ReviewTable>>,
     selected_row: Option<usize>,
     comparison_open: bool,
@@ -171,6 +178,14 @@ pub(crate) struct FetcherWindow {
     loading_preferences: bool,
     preferences_read_failed: bool,
     saving_preferences: bool,
+    sharing: sources::SharingInputs,
+    sharing_runtime: Option<DesktopSharing>,
+    sharing_view: DesktopSharingView,
+    reviewed_sharing: Vec<SharingPayload>,
+    download_only: bool,
+    give_back_dismissed: bool,
+    closing_sharing: bool,
+    _sharing_task: Option<Task<()>>,
     work: Option<Work>,
     started: Option<Instant>,
     elapsed: u64,
@@ -251,7 +266,7 @@ impl FetcherWindow {
                     this.request_stop(cx);
                     false
                 } else {
-                    true
+                    this.finish_sharing_before_close(cx)
                 }
             })
             .unwrap_or(true)
@@ -270,6 +285,7 @@ impl FetcherWindow {
             catalog_selection: Vec::new(),
             session: None,
             document_path: None,
+            saved_plan_path: None,
             table,
             selected_row: None,
             comparison_open: false,
@@ -283,6 +299,14 @@ impl FetcherWindow {
             loading_preferences: false,
             preferences_read_failed: false,
             saving_preferences: false,
+            sharing: sources::SharingInputs::new(window, cx),
+            sharing_runtime: None,
+            sharing_view: DesktopSharingView::default(),
+            reviewed_sharing: Vec::new(),
+            download_only: false,
+            give_back_dismissed: false,
+            closing_sharing: false,
+            _sharing_task: None,
             work: None,
             started: None,
             elapsed: 0,
@@ -439,7 +463,10 @@ impl FetcherWindow {
                             "File opened"
                         }
                         .into();
+                        this.saved_plan_path = session.saved_plan_sha256().and(path.clone());
+                        this.download_only = false;
                         this.session = Some(session);
+                        this.update_sharing_review();
                         this.estimate = Some(estimate);
                         this.catalog_selection.clear();
                         this.document_path = path;
@@ -509,6 +536,137 @@ impl FetcherWindow {
         cx.notify();
     }
 
+    fn apply_sharing_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = self.saved_sharing_settings();
+        let settings = DesktopSharingSettings {
+            enabled: self.preferences.is_enabled(SourceId::BitTorrentMagnet),
+            bytes_per_second: settings.bytes_per_second,
+            ratio_limit: settings.ratio_limit,
+        };
+        if let Some(runtime) = &self.sharing_runtime {
+            if let Err(error) = runtime.configure(settings) {
+                self.sharing_view.error = Some(error.to_string());
+                cx.notify();
+            }
+            return;
+        }
+        let Some(root) = self
+            .preferences_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|parent| parent.join("torrent-sharing"))
+        else {
+            return;
+        };
+        let runtime = match DesktopSharing::open(root, settings) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.sharing_view.error = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        self.sharing_runtime = Some(runtime.clone());
+        let executor = cx.background_executor().clone();
+        let window = self.window;
+        self._sharing_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                executor.timer(Duration::from_millis(400)).await;
+                let is_closed = runtime.is_closed();
+                let view = runtime.view();
+                let close_window = this.update(cx, |this, cx| {
+                    if this.sharing_view != view {
+                        let visible = this.section == Section::Activity
+                            || this.sharing_view.torrents.is_empty() != view.torrents.is_empty();
+                        this.sharing_view = view;
+                        if visible {
+                            cx.notify();
+                        }
+                    }
+                    this.closing_sharing && is_closed
+                });
+                match close_window {
+                    Ok(true) => {
+                        let _ = window.update(cx, |_, window, _| window.remove_window());
+                        break;
+                    }
+                    Ok(false) if !is_closed => {}
+                    _ => break,
+                }
+            }
+        }));
+    }
+
+    fn finish_sharing_before_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(runtime) = &self.sharing_runtime else {
+            return true;
+        };
+        if runtime.is_closed() {
+            return true;
+        }
+        if !self.closing_sharing {
+            match runtime.shutdown() {
+                Ok(()) => {
+                    self.closing_sharing = true;
+                    self.status = "Finishing torrent sharing…".into();
+                }
+                Err(error) => self.error = Some(error.to_string()),
+            }
+            cx.notify();
+        }
+        false
+    }
+
+    fn set_download_only(&mut self, download_only: bool, cx: &mut Context<Self>) {
+        if !self.busy() {
+            self.download_only = download_only;
+            cx.notify();
+        }
+    }
+
+    fn set_give_back_dismissed(&mut self, dismissed: bool, cx: &mut Context<Self>) {
+        self.give_back_dismissed = dismissed;
+        cx.notify();
+    }
+
+    fn control_sharing(&mut self, hash: &str, control: SharingControl, cx: &mut Context<Self>) {
+        let Some(runtime) = &self.sharing_runtime else {
+            return;
+        };
+        let action = match control {
+            SharingControl::Pause => TorrentShareAction::Pause,
+            SharingControl::Resume => TorrentShareAction::Resume,
+            SharingControl::Stop => TorrentShareAction::Stop,
+        };
+        if let Err(error) = runtime.control(hash, action) {
+            self.sharing_view.error = Some(error.to_string());
+            cx.notify();
+        }
+    }
+
+    fn update_sharing_review(&mut self) {
+        self.reviewed_sharing = self
+            .session
+            .as_ref()
+            .map(|session| {
+                session
+                    .torrent_sharing_review(None)
+                    .iter()
+                    .map(sharing_payload)
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    fn sharing_enabled(&self) -> bool {
+        !self.download_only
+            && self.preferences.is_enabled(SourceId::BitTorrentMagnet)
+            && self
+                .sharing_runtime
+                .as_ref()
+                .is_some_and(|runtime| !runtime.is_closed())
+    }
+
     fn start_download(&mut self, cx: &mut Context<Self>) {
         if !self.preferences_ready() || !self.session.as_ref().is_some_and(Session::can_download) {
             return;
@@ -562,7 +720,7 @@ impl FetcherWindow {
                 | Work::Search
                 | Work::Choose
                 | Work::Skip(_)
-                | Work::Save
+                | Work::Save(_)
                 | Work::ExportCsv
                 | Work::VerifyHandoff
                 | Work::Download { .. }
@@ -640,6 +798,7 @@ impl FetcherWindow {
                     }
                 }
                 this.session = Some(session);
+                this.update_sharing_review();
                 let work = this.finish(&output);
                 let resets_review = matches!(work, Some(Work::Search));
                 let checking_workspace = matches!(work, Some(Work::CheckWorkspace(_)));
@@ -683,7 +842,8 @@ impl FetcherWindow {
                     (Some(Work::CheckSources), Ok(())) => {
                         this.status = "Saved source check finished".into()
                     }
-                    (Some(Work::Save), Ok(())) => {
+                    (Some(Work::Save(path)), Ok(())) => {
+                        this.saved_plan_path = Some(path);
                         this.clear_workspace_review();
                         this.resume_workspace = None;
                         this.status = "Reviewed plan saved".into();
@@ -838,7 +998,7 @@ impl FetcherWindow {
                     [
                         (Section::Plan, "Plan"),
                         (Section::Catalog, "Internet Archive"),
-                        (Section::Sources, "Sources"),
+                        (Section::Sources, "Settings"),
                         (Section::Handoff, "Retro Distro handoff"),
                         (Section::Activity, "Activity"),
                     ]
@@ -1048,6 +1208,20 @@ impl FetcherWindow {
                 ),
             )
             .child(self.render_details(cx))
+            .when(self.preferences.is_enabled(SourceId::BitTorrentMagnet), |view| {
+                view.child(sharing::render_sharing_review(
+                    &self.reviewed_sharing, !self.sharing_enabled(),
+                    busy || self.sharing_runtime.as_ref().is_none_or(DesktopSharing::is_closed), cx,
+                ))
+            })
+            .when(!self.sharing_view.torrents.is_empty(), |view| view.child(
+                Button::new("show-sharing")
+                    .label("Torrent sharing")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.section = Section::Activity;
+                        cx.notify();
+                    }))
+            ))
             .when(self.document_path.is_some() || archive_download, |view| {
                 view.child(
                     h_flex()
@@ -1090,7 +1264,9 @@ impl FetcherWindow {
                     )
                     .child(
                         Button::new("start-download")
-                            .label(if workspace_checked || resume.is_some() {
+                            .label(if self.sharing_enabled() && !self.reviewed_sharing.is_empty() {
+                                "Download and share"
+                            } else if workspace_checked || resume.is_some() {
                                 "Resume download"
                             } else {
                                 "Start download"
@@ -1332,12 +1508,44 @@ impl FetcherWindow {
             })
     }
 
-    fn render_activity(&self, cx: &App) -> impl IntoElement {
+    fn render_activity(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let torrents = self
+            .sharing_view
+            .torrents
+            .iter()
+            .map(|status| SharingTorrent {
+                key: status.info_hash.clone(),
+                payload: status
+                    .review
+                    .as_ref()
+                    .map(sharing_payload)
+                    .unwrap_or_else(|| SharingPayload {
+                        info_hash: status.info_hash.clone(),
+                        members: Vec::new(),
+                    }),
+                snapshot: status.snapshot,
+                state: match status.state {
+                    TorrentShareState::Checking => SharingState::Checking,
+                    TorrentShareState::Sharing => SharingState::Sharing,
+                    TorrentShareState::Paused => SharingState::Paused,
+                    TorrentShareState::Stopped => SharingState::Stopped,
+                    TorrentShareState::RatioStopped => SharingState::RatioStopped,
+                    TorrentShareState::NeedsReview => SharingState::NeedsReview,
+                    TorrentShareState::Unavailable => SharingState::Unavailable,
+                },
+                pending: status.pending,
+                error: status.error.clone(),
+                resume_available: status.resume_available,
+            })
+            .collect::<Vec<_>>();
         v_flex()
             .size_full()
             .p_4()
             .gap_3()
             .child(div().text_xl().font_bold().child("Activity"))
+            .when_some(self.sharing_view.error.as_ref(), |body, error| {
+                body.child(div().text_sm().child(error.clone()))
+            })
             .when_some(self.last_download_workspace.as_ref(), |view, folder| {
                 view.child(
                     v_flex()
@@ -1358,6 +1566,11 @@ impl FetcherWindow {
                     .overflow_y_scroll()
                     .gap_1()
                     .text_sm()
+                    .child(sharing::render_give_back(
+                        &torrents,
+                        self.give_back_dismissed,
+                        cx,
+                    ))
                     .when(self.activity.is_empty(), |body| {
                         body.text_color(cx.theme().muted_foreground)
                             .child("Listing, search, and download progress appear here.")
@@ -1421,6 +1634,22 @@ impl FetcherWindow {
                     )
                 })
             })
+    }
+}
+
+fn sharing_payload(review: &TorrentShareReview) -> SharingPayload {
+    let mut shown = std::collections::HashSet::new();
+    SharingPayload {
+        info_hash: review.info_hash.clone(),
+        members: review
+            .members
+            .iter()
+            .filter(|member| shown.insert(member.path.as_str()))
+            .map(|member| SharingMember {
+                path: member.path.clone(),
+                bytes: member.bytes,
+            })
+            .collect(),
     }
 }
 

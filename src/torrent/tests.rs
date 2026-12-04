@@ -12,7 +12,9 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::application::{
-    self, DownloadSelection, RatioLimit, SeedIntent, SeedOptions, SourcePreferences,
+    self, CompletedTorrent, DesktopSharing, DesktopSharingSettings, DownloadSelection, RatioLimit,
+    SeedIntent, SeedOptions, SourcePreferences, TorrentShareAction, TorrentShareState,
+    TorrentShareStatus,
 };
 use crate::download::{self, RecoveryFailure, RowOutcome};
 use crate::plan::{Plan, ProviderLocator};
@@ -366,6 +368,82 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
             Err(error) if error.kind() == io::ErrorKind::WouldBlock
         ));
 
+        let reviewed = app.torrent_sharing_review(None).remove(0);
+        let settings = DesktopSharingSettings {
+            enabled: true,
+            bytes_per_second: None,
+            ratio_limit: None,
+        };
+        let jobs = temporary.path().join("desktop-sharing");
+        let open_share = || {
+            DesktopSharing::open_on(
+                jobs.clone(),
+                settings,
+                (Ipv4Addr::LOCALHOST, 0).into(),
+                false,
+            )
+        };
+        let manager = open_share()?;
+        manager.register_verified(
+            &plan_path,
+            app.saved_plan_sha256().unwrap(),
+            &workspace,
+            &reviewed,
+            CompletedTorrent {
+                row: 1,
+                info_hash: hash.clone(),
+                metainfo: metainfo.clone(),
+            },
+        )?;
+        let status = wait_for_sharing(&manager, TorrentShareState::Sharing).await?;
+        let address = status.listen_addr.unwrap();
+        let (_, payload) = tokio::task::spawn_blocking(move || {
+            request_seed_block(address, info_hash, first_piece, b'7')
+        })
+        .await??;
+        assert_eq!(payload, expected[from..][..usize::try_from(piece_length)?]);
+        manager.control(&hash, TorrentShareAction::Pause)?;
+        let paused = wait_for_sharing(&manager, TorrentShareState::Paused).await?;
+        assert_eq!(
+            paused.snapshot.unwrap().confirmed_payload_bytes,
+            piece_length
+        );
+        stop_sharing_manager(&manager).await?;
+        let reopened = open_share()?;
+        assert_eq!(
+            wait_for_sharing(&reopened, TorrentShareState::Paused)
+                .await?
+                .snapshot,
+            paused.snapshot
+        );
+        reopened.control(&hash, TorrentShareAction::Resume)?;
+        wait_for_sharing(&reopened, TorrentShareState::Sharing).await?;
+        reopened.configure(DesktopSharingSettings {
+            ratio_limit: Some(RatioLimit::from_thousandths(NonZeroU64::new(1).unwrap())),
+            ..settings
+        })?;
+        let ratio_stopped = wait_for_sharing(&reopened, TorrentShareState::RatioStopped).await?;
+        assert_eq!(
+            ratio_stopped.snapshot.unwrap().confirmed_payload_bytes,
+            piece_length
+        );
+        assert!(!ratio_stopped.resume_available);
+        reopened.configure(settings)?;
+        let can_resume = wait_for_sharing(&reopened, TorrentShareState::Paused).await?;
+        assert!(can_resume.resume_available);
+        reopened.control(&hash, TorrentShareAction::Resume)?;
+        wait_for_sharing(&reopened, TorrentShareState::Sharing).await?;
+        reopened.control(&hash, TorrentShareAction::Stop)?;
+        wait_for_sharing(&reopened, TorrentShareState::Stopped).await?;
+        stop_sharing_manager(&reopened).await?;
+        let stopped = open_share()?;
+        let status = wait_for_sharing(&stopped, TorrentShareState::Stopped).await?;
+        assert_eq!(
+            status.snapshot.unwrap().confirmed_payload_bytes,
+            piece_length
+        );
+        stop_sharing_manager(&stopped).await?;
+
         let restore_root = private_seed_state(temporary.path())?;
         let restore = || SeedOptions {
             state_root: restore_root.path().to_owned(),
@@ -491,6 +569,41 @@ fn private_seed_state(parent: &Path) -> io::Result<tempfile::TempDir> {
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
     }
     Ok(directory)
+}
+
+async fn wait_for_sharing(
+    sharing: &DesktopSharing,
+    desired: TorrentShareState,
+) -> anyhow::Result<TorrentShareStatus> {
+    let started = Instant::now();
+    loop {
+        let view = sharing.view();
+        if let Some(status) = view
+            .torrents
+            .iter()
+            .find(|torrent| torrent.state == desired)
+        {
+            return Ok(status.clone());
+        }
+        if let Some(error) = view.error.as_deref() {
+            anyhow::bail!("{error}");
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            anyhow::bail!("Sharing did not reach {desired:?}. {view:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+async fn stop_sharing_manager(sharing: &DesktopSharing) -> anyhow::Result<()> {
+    sharing.shutdown()?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !sharing.is_closed() {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?;
+    Ok(())
 }
 
 fn request_seed_block(

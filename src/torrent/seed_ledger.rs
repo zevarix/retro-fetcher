@@ -342,13 +342,17 @@ impl Record {
             {
                 return Err(invalid("Pending block exceeds verified payload bounds"));
             }
-            let largest_possible_total = self.confirmed_payload_bytes
+            let largest_possible_total = self
+                .confirmed_payload_bytes
                 .checked_add(length)
                 .ok_or_else(|| invalid("Pending block exceeds upload counter capacity"))?;
-            if self.maximum_payload_bytes()
+            if self
+                .maximum_payload_bytes()
                 .is_some_and(|maximum| u128::from(largest_possible_total) > maximum)
             {
-                return Err(invalid("A persisted upload reservation exceeds the ratio limit"));
+                return Err(invalid(
+                    "A persisted upload reservation exceeds the ratio limit",
+                ));
             }
         }
         if self.intent == SeedIntent::Active
@@ -470,7 +474,10 @@ impl SeedLedger {
             unsettled_payload_bytes: self.record.pending.map(VerifiedBlock::byte_count),
             can_resume: self.hold().is_none()
                 && self.record.pending.is_none()
-                && matches!(self.record.intent, SeedIntent::Paused | SeedIntent::RatioStopped)
+                && matches!(
+                    self.record.intent,
+                    SeedIntent::Paused | SeedIntent::RatioStopped
+                )
                 && !self.record.no_full_request_fits(),
         }
     }

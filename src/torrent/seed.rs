@@ -320,20 +320,34 @@ pub(crate) async fn start_with_options(
         ));
     }
     root.verify_current()?;
-    let inputs = approved.iter().map(|member| {
-        (member.source.clone(), TorrentReceipt {
-            member: member.receipt.member,
-            fresh: member.receipt.fresh,
-        }, member.rom.clone())
-    }).collect::<Vec<_>>();
+    let inputs = approved
+        .iter()
+        .map(|member| {
+            (
+                member.source.clone(),
+                TorrentReceipt {
+                    member: member.receipt.member,
+                    fresh: member.receipt.fresh,
+                },
+                member.rom.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
     let (storage, listing) = tokio::task::spawn_blocking(move || {
-        let approved = inputs.iter().map(|(source, receipt, rom)| {
-            ApprovedSeedMember { source, receipt, rom }
-        }).collect::<Vec<_>>();
+        let approved = inputs
+            .iter()
+            .map(|(source, receipt, rom)| ApprovedSeedMember {
+                source,
+                receipt,
+                rom,
+            })
+            .collect::<Vec<_>>();
         let storage = SeedStorageFactory::open(&cache, &listing, &approved)?;
         cache.verify_current()?;
         Ok::<_, io::Error>((storage, listing))
-    }).await.map_err(io::Error::other)??;
+    })
+    .await
+    .map_err(io::Error::other)??;
     root.verify_current()?;
     let members = approved
         .iter()
@@ -451,7 +465,9 @@ pub(crate) async fn start_with_options(
             return Err(invalid("Torrent seed has a different verified piece set"));
         }
         if resume {
-            let mut ledger = control.ledger.lock()
+            let mut ledger = control
+                .ledger
+                .lock()
                 .map_err(|_| invalid("Torrent upload ledger is unavailable"))?;
             let snapshot = ledger.resume()?;
             if snapshot.intent != SeedIntent::Active {

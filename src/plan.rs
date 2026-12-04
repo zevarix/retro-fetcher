@@ -100,7 +100,7 @@ pub(crate) struct GameSet {
     pub unsupported: Vec<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rom {
     pub name: String,
@@ -116,7 +116,7 @@ pub(crate) struct Rom {
     pub evidence: Option<Evidence>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Hashes {
     #[serde(skip_serializing_if = "Option::is_none")]

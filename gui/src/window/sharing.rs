@@ -183,7 +183,16 @@ pub(super) fn render_give_back(
                             v_flex()
                                 .gap_1()
                                 .child(div().font_bold().child("Give Back"))
-                                .child(div().text_color(muted).child(total)),
+                                .child(div().text_color(muted).child(total))
+                                .when(shared.is_some_and(|bytes| bytes > 0), |card| {
+                                    card.child(div().text_color(muted).child(
+                                        if shared.is_some_and(|bytes| bytes >= 1_073_741_824) {
+                                            "1 GiB shared"
+                                        } else {
+                                            "First share"
+                                        },
+                                    ))
+                                }),
                         )
                         .child(
                             Button::new("dismiss-give-back")

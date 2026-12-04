@@ -3,11 +3,11 @@
 mod batch_review;
 mod sharing;
 
-pub use sharing::{TorrentShareMember, TorrentShareReview};
 pub use crate::torrent::sharing_service::{
     DesktopSharing, DesktopSharingSettings, DesktopSharingView, TorrentShareAction,
     TorrentShareState, TorrentShareStatus,
 };
+pub use sharing::{TorrentShareMember, TorrentShareReview};
 mod source_checks;
 
 use std::borrow::Cow;
@@ -515,7 +515,10 @@ impl Session {
         settings: SeedOptions,
     ) -> io::Result<VerifiedSeed> {
         use torrent::seed::SeedStart;
-        match self.seed_reviewed_rows(workspace, metainfo.into(), rows, settings, None).await? {
+        match self
+            .seed_reviewed_rows(workspace, metainfo.into(), rows, settings, None)
+            .await?
+        {
             SeedStart::Live(seed) => Ok(seed),
             SeedStart::Inactive(_) => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
