@@ -3,7 +3,8 @@ license: Apache-2.0
 repository:
   description: Find, download, and verify missing files in retro game collections.
   has_issues: true
-  has_wiki: false
+  has_wiki: true
+  has_discussions: true
   allow_merge_commit: false
   allow_squash_merge: true
   allow_rebase_merge: false

@@ -1,0 +1,36 @@
+name: Bug report
+description: Report an unexpected result in the desktop app or CLI.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [open issues](https://github.com/zevarix/retro-fetcher/issues) for an existing report. For questions about using Retro Fetcher, use [Q&A](https://github.com/zevarix/retro-fetcher/discussions/categories/q-a).
+
+        Issues are public. Remove credentials, signed URLs, and private paths from examples and logs. Use metadata-only or openly licensed fixtures.
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the Retro Fetcher version or commit, OS and architecture, and whether you used the desktop app or CLI.
+      placeholder: Intel macOS, desktop, built from commit …
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the screen or command, DAT or plan type, and source provider if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+      description: Include the exact status or error and the result you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Supporting evidence
+      description: A short redacted Activity excerpt, CLI output, screenshot, or link to an authorized fixture can help reproduce the problem.

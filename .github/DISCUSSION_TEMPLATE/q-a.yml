@@ -1,0 +1,17 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Start with the [wiki](https://github.com/zevarix/retro-fetcher/wiki) for the first-download walkthrough and troubleshooting. Remove credentials, private URLs, and local paths before sharing logs or screenshots.
+  - type: textarea
+    id: question
+    attributes:
+      label: What are you trying to do?
+      description: Tell us where you got stuck and what you have already tried.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Environment and details
+      description: Include the app version or commit, OS, desktop screen or CLI command, and the source provider if relevant.
