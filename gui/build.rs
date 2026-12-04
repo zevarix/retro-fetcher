@@ -4,6 +4,8 @@ use std::process::Command;
 fn main() {
     for path in [
         "build.rs",
+        "assets/retro-fetcher.rc",
+        "assets/retro-fetcher.ico",
         "src",
         "Cargo.toml",
         "../src",
@@ -13,6 +15,11 @@ fn main() {
         println!("cargo:rerun-if-changed={path}");
     }
     println!("cargo:rerun-if-env-changed=RETRO_FETCHER_BUILD_REVISION");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_resource::compile("assets/retro-fetcher.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("could not embed the Retro Fetcher desktop icon");
+    }
 
     let repository = Path::new("..");
     let (revision, dirty) = if repository.join(".git").exists() {

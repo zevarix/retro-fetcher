@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -22,6 +23,8 @@ import zlib
 WINDOWS = "x86_64-pc-windows-msvc"
 LINUX = "x86_64-unknown-linux-gnu"
 MACOS = {"aarch64-apple-darwin", "x86_64-apple-darwin"}
+DESKTOP_ID = "com.retrodistro.retrofetcher"
+MACOS_APP = "Retro Fetcher.app/Contents"
 NOTICE_NAME = re.compile(r"(?:licen[cs]es?|copying|copyright|notice|unlicense)(?:[.\-_]|$)", re.I)
 
 
@@ -105,8 +108,52 @@ def write_archive(path, entries, windows):
                     info = tarfile.TarInfo(name)
                     executable = name.endswith(("/retro-fetcher", "/retro-fetcher-desktop"))
                     info.mode = 0o755 if executable else 0o644
+                    if isinstance(payload, str):
+                        info.type = tarfile.SYMTYPE
+                        info.linkname = payload
+                        archive.addfile(info)
+                        continue
                     info.size = len(payload)
                     archive.addfile(info, io.BytesIO(payload))
+
+
+def macos_desktop_bundle(assets, scratch, version, executable):
+    iconset = scratch / "RetroFetcher.iconset"
+    iconset.mkdir()
+    for size in (16, 32, 128, 256, 512):
+        for scale in (1, 2):
+            pixels = str(size * scale)
+            suffix = "@2x" if scale == 2 else ""
+            subprocess.run(
+                ["/usr/bin/sips", "-z", pixels, pixels, str(assets / "retro-fetcher.png"),
+                 "--out", str(iconset / f"icon_{size}x{size}{suffix}.png")],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+    icon = scratch / "RetroFetcher.icns"
+    subprocess.run(
+        ["/usr/bin/iconutil", "-c", "icns", "-o", str(icon), str(iconset)],
+        check=True,
+    )
+    bundle_version = re.split(r"[+-]", version, maxsplit=1)[0]
+    info = {
+        "CFBundleName": "Retro Fetcher",
+        "CFBundleIdentifier": DESKTOP_ID,
+        "CFBundleExecutable": "retro-fetcher-desktop",
+        "CFBundleIconFile": icon.name,
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": bundle_version,
+        "CFBundleVersion": bundle_version,
+        "NSHighResolutionCapable": True,
+    }
+    desktop_path = f"{MACOS_APP}/MacOS/retro-fetcher-desktop"
+    return {
+        f"{MACOS_APP}/Info.plist": plistlib.dumps(info),
+        f"{MACOS_APP}/Resources/{icon.name}": icon.read_bytes(),
+        desktop_path: executable,
+        # Keep the existing desktop command as a relative link to the bundle.
+        "retro-fetcher-desktop": desktop_path,
+    }
 
 
 def build_candidate(repository, scratch, revision, toolchain):
@@ -193,6 +240,15 @@ def build_candidate(repository, scratch, revision, toolchain):
     if not windows:
         manifest["zlib"] = zlib.ZLIB_RUNTIME_VERSION
     entries = {name: path.read_bytes() for name, path in binaries.items()}
+    assets = source / "gui" / "assets"
+    if target in MACOS:
+        entries.update(
+            macos_desktop_bundle(assets, scratch, version, entries["retro-fetcher-desktop"])
+        )
+    if target == LINUX:
+        launcher = f"{DESKTOP_ID}.desktop"
+        entries[launcher] = (assets / launcher).read_bytes()
+        entries[f"{DESKTOP_ID}.png"] = (assets / "retro-fetcher-256.png").read_bytes()
     entries["INSTALL.md"] = (source / "docs/install.md").read_bytes()
     entries["LICENSE"] = (source / "LICENSE").read_bytes()
     entries["VERSION.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")

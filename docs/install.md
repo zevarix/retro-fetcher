@@ -53,11 +53,24 @@ need XDG Desktop Portal with an active file chooser backend. An existing
 desktop environment may provide it. On minimal Ubuntu sessions, use
 `xdg-desktop-portal` with `xdg-desktop-portal-gtk`.
 
+To add Retro Fetcher to your application menu, run these commands from the
+extracted package folder. The desktop session needs `~/.local/bin` on its
+`PATH`.
+
+```sh
+retro_fetcher_data_dir=${XDG_DATA_HOME:-"$HOME/.local/share"}
+install -Dm755 retro-fetcher-desktop "$HOME/.local/bin/retro-fetcher-desktop"
+install -Dm644 com.retrodistro.retrofetcher.desktop \
+  "$retro_fetcher_data_dir/applications/com.retrodistro.retrofetcher.desktop"
+install -Dm644 com.retrodistro.retrofetcher.png \
+  "$retro_fetcher_data_dir/icons/hicolor/256x256/apps/com.retrodistro.retrofetcher.png"
+```
+
 ## macOS
 
 Use the `x86_64-apple-darwin` tarball on an Intel Mac or the
 `aarch64-apple-darwin` tarball on Apple Silicon. The archive contains the CLI and
-desktop executables. `VERSION.json` records the builder's macOS version and SDK.
+`Retro Fetcher.app`. `VERSION.json` records the builder's macOS version and SDK.
 
 From Terminal, set `archive` to the candidate filename and verify and extract it
 into a new folder.
@@ -68,9 +81,10 @@ shasum -a 256 -c "$archive.sha256" && mkdir retro-fetcher-install && \
   tar -xzf "$archive" -C retro-fetcher-install
 ```
 
-Open the extracted package folder in Terminal. Run `./retro-fetcher --help`
-for the CLI or `./retro-fetcher-desktop` for the graphical app. Desktop use
-requires a logged-in macOS desktop session with Metal support.
+Open the extracted `Retro Fetcher.app` in Finder. From Terminal in the package
+folder, use `./retro-fetcher --help` for the CLI. Both `open "Retro Fetcher.app"`
+and `./retro-fetcher-desktop` launch the graphical app. Desktop use requires a
+logged-in macOS desktop session with Metal support.
 
 ## Local files
 

@@ -6713,9 +6713,11 @@ name = "retro-fetcher-desktop"
 version = "0.1.0-dev"
 dependencies = [
  "ahash",
+ "embed-resource",
  "gpui-base",
  "gpui-kit",
  "gpui-pre",
+ "image",
  "retro-fetcher",
 ]
 
