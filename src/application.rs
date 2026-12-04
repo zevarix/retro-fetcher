@@ -1231,7 +1231,7 @@ mod tests {
         })?;
         assert!(session.fingerprint.is_none());
         let preview = session.proposed_torrent_sharing(None);
-        assert_eq!(preview[0].members[0].index, candidate.file_index);
+        assert_eq!(Some(preview[0].members[0].index), candidate.file_index);
         assert!(session.torrent_sharing_review(None).is_empty());
         let mut preferences = SourcePreferences::default();
         assert!(preferences.set_enabled(SourceId::BitTorrentMagnet, true));
