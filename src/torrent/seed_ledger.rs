@@ -3,26 +3,28 @@
 //! accepted by its writer when settling.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Range;
 use std::path::{Path, absolute};
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::directory::{DirectoryAnchor, is_link};
 
 const LEDGER_FILE: &str = "upload.json";
 const LOCK_FILE: &str = "upload.lock";
-const SCHEMA_VERSION: u8 = 2;
+const LEGACY_SCHEMA_VERSION: u8 = 2;
+const SCHEMA_VERSION: u8 = 3;
 const RATIO_SCALE: u128 = 1_000;
-const MAX_RECORD_BYTES: u64 = 4_096;
 const MAX_BLOCK_BYTES: u32 = 16 * 1_024;
-// 128 JSON u64 contributor words fit the ledger read bound even when all
-// 8,192 positions are set.
 const MAX_APPROVED_MEMBERS: usize = 8_192;
+// The legacy bound covers all contributor words and fixed fields. Each saved
+// index adds at most 20 decimal digits and a separator, plus the field itself.
+const MAX_LEGACY_RECORD_BYTES: u64 = 4_096;
+const MAX_RECORD_BYTES: u64 = MAX_LEGACY_RECORD_BYTES + 21 * MAX_APPROVED_MEMBERS as u64 + 32;
 const MEMBERS_PER_WORD: usize = u64::BITS as usize;
 
 /// A positive stop ratio in exact thousandths, such as 500 for 0.500.
@@ -131,6 +133,10 @@ impl ApprovedMembers {
 
     pub fn payload_bytes(&self) -> NonZeroU64 {
         self.payload_bytes
+    }
+
+    fn member_indices(&self) -> Arc<[u64]> {
+        self.ranges.iter().map(|member| member.file_index).collect()
     }
 
     fn contributor_word_count(&self) -> usize {
@@ -283,6 +289,14 @@ struct Record {
     version: u8,
     info_hash: InfoHash,
     approved_members: [u8; 32],
+    // Canonical slot order. Shared across per-block record clones.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "Record::serialize_member_indices",
+        deserialize_with = "Record::deserialize_member_indices"
+    )]
+    member_indices: Option<Arc<[u64]>>,
     minimum_request_bytes: NonZeroU32,
     verified_payload_bytes: NonZeroU64,
     confirmed_payload_bytes: u64,
@@ -296,29 +310,51 @@ struct Record {
 }
 
 impl Record {
+    fn serialize_member_indices<S: Serializer>(
+        indices: &Option<Arc<[u64]>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        indices.as_deref().serialize(serializer)
+    }
+
+    fn deserialize_member_indices<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Arc<[u64]>>, D::Error> {
+        // The field may be absent only in version 2. An explicit null is invalid.
+        Vec::<u64>::deserialize(deserializer).map(|indices| Some(indices.into()))
+    }
+
+    fn validate_identity(&self, info_hash: &InfoHash) -> io::Result<()> {
+        if &self.info_hash != info_hash
+            || !matches!(
+                (self.version, self.member_indices.as_deref()),
+                (LEGACY_SCHEMA_VERSION, None) | (SCHEMA_VERSION, Some(_))
+            )
+        {
+            return Err(invalid("Seed ledger version or torrent identity disagrees"));
+        }
+        Ok(())
+    }
+
+    fn matches_members(&self, members: &ApprovedMembers) -> bool {
+        self.approved_members == members.identity
+            && self.minimum_request_bytes == members.minimum_request_bytes
+            && self.verified_payload_bytes == members.payload_bytes()
+    }
+
     fn validate(&self, info_hash: &InfoHash, members: &ApprovedMembers) -> io::Result<()> {
-        if self.version != SCHEMA_VERSION
-            || &self.info_hash != info_hash
-            || self.approved_members != members.identity
-            || self.minimum_request_bytes != members.minimum_request_bytes
-            || self.verified_payload_bytes != members.payload_bytes()
+        self.validate_identity(info_hash)?;
+        if !self.matches_members(members)
+            || self.member_indices.as_deref().is_some_and(|indices| {
+                !indices
+                    .iter()
+                    .copied()
+                    .eq(members.ranges.iter().map(|member| member.file_index))
+            })
         {
-            return Err(invalid(
-                "Seed ledger version or verified torrent identity disagrees",
-            ));
+            return Err(invalid("Seed ledger verified torrent members disagree"));
         }
-        let tail = members.ranges.len() % MEMBERS_PER_WORD;
-        if self.contributed_members.len() != members.contributor_word_count()
-            || (tail != 0
-                && self
-                    .contributed_members
-                    .last()
-                    .is_some_and(|word| word >> tail != 0))
-        {
-            return Err(invalid(
-                "Seed ledger contributors exceed the approved ranges",
-            ));
-        }
+        self.validate_contributors(members.ranges.len())?;
         self.validate_confirmed_tallies()?;
         if self.intent == SeedIntent::RatioStopped
             && (self.pending.is_some() || !self.no_full_request_fits())
@@ -353,6 +389,85 @@ impl Record {
             && self.no_full_request_fits()
         {
             return Err(invalid("Seed ledger is active with no upload budget"));
+        }
+        Ok(())
+    }
+
+    fn expanded(
+        &self,
+        info_hash: &InfoHash,
+        members: &ApprovedMembers,
+        legacy_member_indices: &[u64],
+    ) -> io::Result<Self> {
+        self.validate_identity(info_hash)?;
+        let previous_indices = self
+            .member_indices
+            .as_deref()
+            .unwrap_or(legacy_member_indices);
+        if previous_indices.is_empty() || previous_indices.len() >= members.ranges.len() {
+            return Err(invalid("Seed ledger requires an additive approval"));
+        }
+        let mut previous_slots = previous_indices
+            .iter()
+            .map(|index| {
+                members
+                    .ranges
+                    .binary_search_by_key(index, |member| member.file_index)
+                    .map_err(|_| invalid("Expanded approval omits a previously approved member"))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        previous_slots.sort_unstable();
+        // Validate the old exact geometry and accounting before changing the
+        // denominator, including when an older record has no saved index list.
+        let previous_members = ApprovedMembers::new(
+            previous_slots
+                .iter()
+                .map(|&slot| members.ranges[slot])
+                .collect(),
+            self.minimum_request_bytes,
+        )
+        .map_err(|_| invalid("Expanded approval cannot reconstruct the previous members"))?;
+        self.validate(info_hash, &previous_members)?;
+        if self.pending.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Reconcile the pending upload before expanding seed approval",
+            ));
+        }
+        let mut next = self.clone();
+        next.version = SCHEMA_VERSION;
+        next.approved_members = members.identity;
+        next.member_indices = Some(members.member_indices());
+        next.minimum_request_bytes = members.minimum_request_bytes;
+        next.verified_payload_bytes = members.payload_bytes();
+        next.contributed_members = vec![0; members.contributor_word_count()];
+        for (previous_slot, new_slot) in previous_slots.into_iter().enumerate() {
+            let previous_word = self.contributed_members[previous_slot / MEMBERS_PER_WORD];
+            if previous_word & (1 << (previous_slot % MEMBERS_PER_WORD)) != 0 {
+                next.mark_contributors(new_slot..new_slot + 1);
+            }
+        }
+        match (next.intent, next.no_full_request_fits()) {
+            (SeedIntent::Active, true) => next.intent = SeedIntent::RatioStopped,
+            (SeedIntent::RatioStopped, false) => next.intent = SeedIntent::Active,
+            _ => {}
+        }
+        next.validate(info_hash, members)?;
+        Ok(next)
+    }
+
+    fn validate_contributors(&self, member_count: usize) -> io::Result<()> {
+        let tail = member_count % MEMBERS_PER_WORD;
+        if self.contributed_members.len() != member_count.div_ceil(MEMBERS_PER_WORD)
+            || (tail != 0
+                && self
+                    .contributed_members
+                    .last()
+                    .is_some_and(|word| word >> tail != 0))
+        {
+            return Err(invalid(
+                "Seed ledger contributors exceed the approved ranges",
+            ));
         }
         Ok(())
     }
@@ -439,6 +554,7 @@ impl SeedLedger {
             version: SCHEMA_VERSION,
             info_hash: InfoHash::parse(info_hash)?,
             approved_members: members.identity,
+            member_indices: Some(members.member_indices()),
             minimum_request_bytes: members.minimum_request_bytes,
             verified_payload_bytes: members.payload_bytes(),
             confirmed_payload_bytes: 0,
@@ -475,11 +591,39 @@ impl SeedLedger {
     /// Open existing accounting after independently rechecking the approved
     /// payload. Missing or corrupt state must be reconciled by the caller.
     pub fn open(directory: &Path, info_hash: &str, members: ApprovedMembers) -> io::Result<Self> {
+        Self::open_existing(directory, info_hash, members, None)
+    }
+
+    /// Reopen or durably extend approval after the caller verifies the full
+    /// new set. Legacy indices describe the prior approval only for a version
+    /// 2 ledger. A changed approval requires a quiescent ledger.
+    pub fn open_expanding(
+        directory: &Path,
+        info_hash: &str,
+        members: ApprovedMembers,
+        legacy_member_indices: &[u64],
+    ) -> io::Result<Self> {
+        Self::open_existing(directory, info_hash, members, Some(legacy_member_indices))
+    }
+
+    fn open_existing(
+        directory: &Path,
+        info_hash: &str,
+        members: ApprovedMembers,
+        legacy_member_indices: Option<&[u64]>,
+    ) -> io::Result<Self> {
         let info_hash = InfoHash::parse(info_hash)?;
         let directory = absolute(directory)?;
         let store = Store::acquire(&directory, false)?;
-        let record = store.read()?;
-        record.validate(&info_hash, &members)?;
+        let mut record = store.read()?;
+        if let Some(legacy_indices) = legacy_member_indices
+            && !record.matches_members(&members)
+        {
+            record = record.expanded(&info_hash, &members, legacy_indices)?;
+            store.write(&record, true)?;
+        } else {
+            record.validate(&info_hash, &members)?;
+        }
         Ok(Self {
             store,
             members,
@@ -499,8 +643,15 @@ impl SeedLedger {
         let hash = InfoHash::parse(hash)?;
         let store = Store::acquire(directory, false)?;
         let record = store.read()?;
-        if record.version != SCHEMA_VERSION || record.info_hash != hash {
-            return Err(invalid("Seed ledger version or torrent identity disagrees"));
+        record.validate_identity(&hash)?;
+        if let Some(indices) = record.member_indices.as_deref() {
+            if indices.is_empty()
+                || indices.len() > MAX_APPROVED_MEMBERS
+                || indices.windows(2).any(|pair| pair[0] >= pair[1])
+            {
+                return Err(invalid("Invalid saved seed ledger member indices"));
+            }
+            record.validate_contributors(indices.len())?;
         }
         record.validate_confirmed_tallies()?;
         let hold = record
@@ -747,15 +898,24 @@ impl Store {
         if contents.len() as u64 > MAX_RECORD_BYTES {
             return Err(invalid("Seed ledger exceeds its size bound"));
         }
-        serde_json::from_slice(&contents)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        let record: Record = serde_json::from_slice(&contents)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if record.version == LEGACY_SCHEMA_VERSION
+            && contents.len() as u64 > MAX_LEGACY_RECORD_BYTES
+        {
+            return Err(invalid("Legacy seed ledger exceeds its size bound"));
+        }
+        Ok(record)
     }
 
     fn write(&self, record: &Record, replace: bool) -> io::Result<()> {
         self.directory.verify_current()?;
         let mut temporary = tempfile::NamedTempFile::new_in(self.directory.path())?;
-        serde_json::to_writer(&mut temporary, record).map_err(io::Error::other)?;
-        temporary.flush()?;
+        {
+            let mut writer = BufWriter::new(&mut temporary);
+            serde_json::to_writer(&mut writer, record).map_err(io::Error::other)?;
+            writer.flush()?;
+        }
         self.directory.verify_current()?;
         let target = self.directory.path().join(LEDGER_FILE);
         if replace {

@@ -8,6 +8,7 @@ const WORKER_PATH: &str = "RETRO_FETCHER_TEST_LEDGER_PATH";
 const WORKER_ACTION: &str = "RETRO_FETCHER_TEST_LEDGER_ACTION";
 const CRASH_EXIT: i32 = 91;
 const CONTENDED_EXIT: i32 = 92;
+const EXPANDED_EXIT: i32 = 93;
 
 fn member(file_index: u64, offset: u64, bytes: u64) -> VerifiedMemberRange {
     VerifiedMemberRange::new(
@@ -32,6 +33,12 @@ fn with_tail_request() -> ApprovedMembers {
 
 fn fixture_members() -> ApprovedMembers {
     approve(vec![member(0, 0, 36_864), member(1, 36_864, 12_288)]).expect("valid fixture layout")
+}
+
+fn expanded_fixture_members() -> io::Result<ApprovedMembers> {
+    let mut members = fixture_members().ranges;
+    members.push(member(2, 49_152, 16_384));
+    approve(members)
 }
 
 fn ratio(value: u64) -> RatioLimit {
@@ -283,7 +290,7 @@ fn corruption_and_missing_ledgers_do_not_reset_accounting() -> io::Result<()> {
     )?);
     let record = path.join(LEDGER_FILE);
     let initial: serde_json::Value = serde_json::from_slice(&fs::read(&record)?)?;
-    for field in ["pending", "ratio_limit"] {
+    for field in ["pending", "ratio_limit", "member_indices"] {
         let mut incomplete = initial.clone();
         incomplete
             .as_object_mut()
@@ -303,14 +310,22 @@ fn corruption_and_missing_ledgers_do_not_reset_accounting() -> io::Result<()> {
         current_ledger(&path).err().expect("invalid ledger").kind(),
         io::ErrorKind::InvalidData
     );
-    fs::write(&record, vec![b' '; 4_097])?;
-    assert_eq!(
-        current_ledger(&path)
-            .err()
-            .expect("oversized ledger")
-            .kind(),
-        io::ErrorKind::InvalidData
-    );
+    fs::write(&record, serde_json::to_vec(&initial)?)?;
+    let legacy = write_legacy_record(&path)?;
+    for (mut bytes, bound) in [
+        (legacy, MAX_LEGACY_RECORD_BYTES),
+        (serde_json::to_vec(&initial)?, MAX_RECORD_BYTES),
+    ] {
+        bytes.resize(usize::try_from(bound).expect("test record bound") + 1, b' ');
+        fs::write(&record, bytes)?;
+        assert_eq!(
+            current_ledger(&path)
+                .err()
+                .expect("oversized ledger")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
     fs::remove_file(record)?;
     assert_eq!(
         current_ledger(&path).err().expect("missing ledger").kind(),
@@ -356,7 +371,14 @@ fn process_exit_holds_uncertain_reservation_and_keeps_confirmed_totals() -> io::
     drop(ledger);
 
     run_worker(&path, "interrupt", CRASH_EXIT)?;
-    let mut ledger = current_ledger(&path)?;
+    let before_expansion = fs::read(path.join(LEDGER_FILE))?;
+    let expansion = SeedLedger::open_expanding(&path, INFO_HASH, expanded_fixture_members()?, &[]);
+    assert_eq!(
+        expansion.err().expect("interrupted reservation").kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(fs::read(path.join(LEDGER_FILE))?, before_expansion);
+    let mut ledger = SeedLedger::open_expanding(&path, INFO_HASH, fixture_members(), &[])?;
     let snapshot = ledger.snapshot();
     assert_eq!(snapshot.intent, SeedIntent::Paused);
     assert_eq!(snapshot.hold, Some(SeedHold::InterruptedUpload));
@@ -492,7 +514,9 @@ fn all_approved_member_positions_fit_the_saved_record_bound() -> io::Result<()> 
     let root = private_state()?;
     let path = root.path().join("seed");
     let count = u64::try_from(MAX_APPROVED_MEMBERS).expect("fixture member count");
-    let ranges: Vec<_> = (0..count).map(|index| member(index, index, 1)).collect();
+    let ranges: Vec<_> = (0..count)
+        .map(|offset| member(u64::MAX - count + offset, offset, 1))
+        .collect();
     let mut ledger = SeedLedger::initialize(&path, INFO_HASH, approve(ranges.clone())?, None)?;
     let reservation = reserve(
         &mut ledger,
@@ -509,6 +533,147 @@ fn all_approved_member_positions_fit_the_saved_record_bound() -> io::Result<()> 
     let reopened = SeedLedger::open(&path, INFO_HASH, approve(ranges)?)?;
     assert_eq!(reopened.snapshot(), snapshot);
     assert!(approve(vec![member(0, 0, 1); MAX_APPROVED_MEMBERS + 1]).is_err());
+    Ok(())
+}
+
+fn write_legacy_record(path: &Path) -> io::Result<Vec<u8>> {
+    let stored = path.join(LEDGER_FILE);
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&stored)?)?;
+    record["version"] = LEGACY_SCHEMA_VERSION.into();
+    record
+        .as_object_mut()
+        .expect("ledger object")
+        .remove("member_indices");
+    let legacy = serde_json::to_vec(&record)?;
+    fs::write(stored, &legacy)?;
+    Ok(legacy)
+}
+
+#[test]
+fn legacy_expansion_remaps_contributors_across_words_and_survives_repeated_expansion()
+-> io::Result<()> {
+    let root = private_state()?;
+    let path = root.path().join("seed");
+    let original: Vec<_> = (1..=65).map(|i| member(2 * i, 2 * i, 1)).collect();
+    let mut ledger = SeedLedger::initialize(&path, INFO_HASH, approve(original.clone())?, None)?;
+    for index in [128, 130] {
+        let reservation = reserve(&mut ledger, index, 1)?;
+        ledger.settle(&reservation, 1)?;
+    }
+    let old_snapshot = ledger.snapshot();
+    drop(ledger);
+    let legacy_bytes = write_legacy_record(&path)?;
+    let reopen = SeedLedger::open(&path, INFO_HASH, approve(original.clone())?)?;
+    assert_eq!(reopen.snapshot(), old_snapshot);
+    drop(reopen);
+    assert_eq!(SeedLedger::saved_snapshot(&path, INFO_HASH)?, old_snapshot);
+    assert_eq!(fs::read(path.join(LEDGER_FILE))?, legacy_bytes);
+
+    let mut expanded = original.clone();
+    expanded.extend([member(1, 1, 1), member(129, 129, 1)]);
+    let reverse_indices: Vec<_> = original
+        .iter()
+        .rev()
+        .map(|member| member.file_index)
+        .collect();
+    let mut ledger = SeedLedger::open_expanding(
+        &path,
+        INFO_HASH,
+        approve(expanded.clone())?,
+        &reverse_indices,
+    )?;
+    assert_eq!(ledger.snapshot().confirmed_payload_bytes, 2);
+    assert_eq!(ledger.snapshot().confirmed_distinct_members, 2);
+    for (index, distinct) in [(128, 2), (130, 2), (1, 3), (129, 4)] {
+        let reservation = reserve(&mut ledger, index, 1)?;
+        assert_eq!(
+            ledger.settle(&reservation, 1)?.confirmed_distinct_members,
+            distinct
+        );
+    }
+    drop(ledger);
+
+    expanded.push(member(0, 0, 1));
+    let ledger = SeedLedger::open_expanding(&path, INFO_HASH, approve(expanded.clone())?, &[])?;
+    let snapshot = ledger.snapshot();
+    assert_eq!(snapshot.confirmed_payload_bytes, 6);
+    assert_eq!(snapshot.confirmed_distinct_members, 4);
+    assert_eq!(snapshot.verified_payload_bytes.get(), 68);
+    drop(ledger);
+    assert_eq!(
+        SeedLedger::open_expanding(&path, INFO_HASH, approve(expanded)?, &reverse_indices)?
+            .snapshot(),
+        snapshot
+    );
+    assert_eq!(SeedLedger::saved_snapshot(&path, INFO_HASH)?, snapshot);
+
+    let before_downgrade = fs::read(path.join(LEDGER_FILE))?;
+    let downgrade =
+        SeedLedger::open_expanding(&path, INFO_HASH, approve(original)?, &reverse_indices);
+    assert_eq!(
+        downgrade.err().expect("approval shrink").kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(fs::read(path.join(LEDGER_FILE))?, before_downgrade);
+    Ok(())
+}
+
+#[test]
+fn approved_expansion_reuses_saved_ratio_and_respects_explicit_intent() -> io::Result<()> {
+    let root = private_state()?;
+    let old_minimum = NonZeroU32::new(2).expect("positive fixture minimum");
+    let previous = || ApprovedMembers::new(vec![member(1, 4, 4)], old_minimum);
+    let expanded = || approve(vec![member(0, 0, 4), member(1, 4, 4)]);
+    let path = root.path().join("ratio");
+    let mut ledger = SeedLedger::initialize(&path, INFO_HASH, previous()?, Some(ratio(500)))?;
+    let reservation = reserve(&mut ledger, 4, 2)?;
+    assert_eq!(
+        ledger.settle(&reservation, 2)?.intent,
+        SeedIntent::RatioStopped
+    );
+    drop(ledger);
+    write_legacy_record(&path)?;
+
+    let mut ledger = SeedLedger::open_expanding(&path, INFO_HASH, expanded()?, &[1])?;
+    let snapshot = ledger.snapshot();
+    assert_eq!(snapshot.intent, SeedIntent::Active);
+    assert_eq!(snapshot.ratio_limit, Some(ratio(500)));
+    assert_eq!(snapshot.confirmed_payload_bytes, 2);
+    assert_eq!(snapshot.verified_payload_bytes.get(), 8);
+    assert!(matches!(
+        ledger.reserve(VerifiedBlock::new(0, 3)?)?,
+        ReserveOutcome::BeyondBudget
+    ));
+    let reservation = reserve(&mut ledger, 0, 2)?;
+    assert_eq!(
+        ledger.settle(&reservation, 2)?.intent,
+        SeedIntent::RatioStopped
+    );
+    drop(ledger);
+    let insufficient = approve(vec![member(0, 0, 4), member(1, 4, 4), member(2, 8, 1)])?;
+    assert_eq!(
+        SeedLedger::open_expanding(&path, INFO_HASH, insufficient, &[])?
+            .snapshot()
+            .intent,
+        SeedIntent::RatioStopped
+    );
+
+    for (name, expected) in [
+        ("paused", SeedIntent::Paused),
+        ("stopped", SeedIntent::Stopped),
+    ] {
+        let path = root.path().join(name);
+        let mut ledger = SeedLedger::initialize(&path, INFO_HASH, previous()?, Some(ratio(500)))?;
+        if expected == SeedIntent::Paused {
+            ledger.pause()?;
+        } else {
+            ledger.stop()?;
+        }
+        drop(ledger);
+        let expanded = SeedLedger::open_expanding(&path, INFO_HASH, expanded()?, &[])?;
+        assert_eq!(expanded.snapshot().intent, expected, "{name}");
+        assert_eq!(expanded.snapshot().ratio_limit, Some(ratio(500)), "{name}");
+    }
     Ok(())
 }
 
@@ -535,6 +700,106 @@ fn ledger_rejects_contributor_bits_outside_the_approved_members() -> io::Result<
 }
 
 #[test]
+fn expansion_refuses_lost_or_rebound_legacy_approval_without_rewriting() -> io::Result<()> {
+    let root = private_state()?;
+    let path = root.path().join("seed");
+    let original = vec![member(2, 20, 10), member(4, 40, 10)];
+    let earlier = member(0, 0, 10);
+    let expanded = vec![earlier, original[0], original[1]];
+    drop(SeedLedger::initialize(
+        &path,
+        INFO_HASH,
+        approve(original.clone())?,
+        None,
+    )?);
+    let legacy = write_legacy_record(&path)?;
+    for (case, hash, members, witness) in [
+        ("no witness", INFO_HASH, expanded.clone(), vec![]),
+        ("incomplete witness", INFO_HASH, expanded.clone(), vec![2]),
+        ("duplicate witness", INFO_HASH, expanded.clone(), vec![2, 2]),
+        ("wrong witness", INFO_HASH, expanded.clone(), vec![0, 2]),
+        (
+            "wrong torrent",
+            OTHER_INFO_HASH,
+            expanded.clone(),
+            vec![2, 4],
+        ),
+        (
+            "same size rebind",
+            INFO_HASH,
+            vec![earlier, original[0]],
+            vec![2, 4],
+        ),
+        (
+            "lost member",
+            INFO_HASH,
+            vec![earlier, member(1, 10, 10), original[0]],
+            vec![2, 4],
+        ),
+        (
+            "changed offset",
+            INFO_HASH,
+            vec![earlier, original[0], member(4, 41, 10)],
+            vec![2, 4],
+        ),
+        (
+            "changed length",
+            INFO_HASH,
+            vec![earlier, original[0], member(4, 40, 11)],
+            vec![2, 4],
+        ),
+    ] {
+        let attempt = SeedLedger::open_expanding(&path, hash, approve(members)?, &witness);
+        assert_eq!(
+            attempt.err().expect(case).kind(),
+            io::ErrorKind::InvalidData,
+            "{case}"
+        );
+        assert_eq!(fs::read(path.join(LEDGER_FILE))?, legacy, "{case}");
+    }
+    assert_eq!(
+        SeedLedger::open(&path, INFO_HASH, approve(original)?)?
+            .snapshot()
+            .verified_payload_bytes
+            .get(),
+        20
+    );
+    Ok(())
+}
+
+#[test]
+fn expansion_reopens_after_process_exit_and_rejects_corrupt_member_indices() -> io::Result<()> {
+    let root = private_state()?;
+    let path = root.path().join("seed");
+    let mut ledger = SeedLedger::initialize(&path, INFO_HASH, fixture_members(), Some(ratio(500)))?;
+    let reservation = reserve(&mut ledger, 0, 7)?;
+    ledger.settle(&reservation, 7)?;
+    drop(ledger);
+    write_legacy_record(&path)?;
+
+    run_worker(&path, "expand", EXPANDED_EXIT)?;
+    let ledger = SeedLedger::open(&path, INFO_HASH, expanded_fixture_members()?)?;
+    assert_eq!(ledger.snapshot().confirmed_payload_bytes, 7);
+    assert_eq!(ledger.snapshot().confirmed_distinct_members, 1);
+    assert_eq!(ledger.snapshot().verified_payload_bytes.get(), 65_536);
+    assert_eq!(ledger.snapshot().ratio_limit, Some(ratio(500)));
+    drop(ledger);
+
+    let stored = path.join(LEDGER_FILE);
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&stored)?)?;
+    // A different, ordered index list must still match the recorded geometry.
+    record["member_indices"] = serde_json::json!([0, 1, 3]);
+    let corrupt = serde_json::to_vec(&record)?;
+    fs::write(&stored, &corrupt)?;
+    assert!(SeedLedger::open(&path, INFO_HASH, expanded_fixture_members()?).is_err());
+    let mut candidate = expanded_fixture_members()?.ranges;
+    candidate.push(member(3, 65_536, 1));
+    assert!(SeedLedger::open_expanding(&path, INFO_HASH, approve(candidate)?, &[0, 1, 2]).is_err());
+    assert_eq!(fs::read(stored)?, corrupt);
+    Ok(())
+}
+
+#[test]
 fn ledger_worker() -> io::Result<()> {
     let Some(path) = std::env::var_os(WORKER_PATH) else {
         return Ok(());
@@ -548,6 +813,11 @@ fn ledger_worker() -> io::Result<()> {
             // Simulate process loss with an outstanding durable reservation,
             // before the reservation or its ledger can run their destructors.
             std::process::exit(CRASH_EXIT);
+        }
+        Ok("expand") => {
+            let _ledger =
+                SeedLedger::open_expanding(path, INFO_HASH, expanded_fixture_members()?, &[0, 1])?;
+            std::process::exit(EXPANDED_EXIT);
         }
         Ok("contended") => {
             assert_eq!(
