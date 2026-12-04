@@ -1,5 +1,6 @@
 //! Read-only storage for locally approved torrent payloads.
 
+use std::collections::{HashMap, hash_map::Entry};
 use std::fs::File;
 use std::io;
 use std::num::NonZeroU32;
@@ -24,6 +25,31 @@ use super::{
     seed::ApprovedSeedMember, selected_file,
 };
 
+pub(super) struct SeedWorkspace {
+    root: DirectoryAnchor,
+    cache: DirectoryAnchor,
+}
+
+impl SeedWorkspace {
+    pub(super) fn open(workspace: &Path) -> io::Result<Self> {
+        let root = DirectoryAnchor::open(workspace)?;
+        #[cfg(windows)]
+        let workspace = root.extended_path()?;
+        let cache = DirectoryAnchor::open(&workspace.join("downloads"))?;
+        root.verify_current()?;
+        Ok(Self { root, cache })
+    }
+
+    pub(super) fn cache_path(&self) -> &Path {
+        self.cache.path()
+    }
+
+    pub(super) fn verify_current(&self) -> io::Result<()> {
+        self.root.verify_current()?;
+        self.cache.verify_current()
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct SeedStorageFactory(Arc<SeedPayload>);
 
@@ -47,10 +73,10 @@ struct SeedFile {
 
 impl SeedStorageFactory {
     pub(super) fn open(
-        cache: &DirectoryAnchor,
         listing: &ListOnlyResponse,
         approved: &[ApprovedSeedMember<'_>],
-    ) -> io::Result<Self> {
+        first_workspace: SeedWorkspace,
+    ) -> io::Result<(Self, Vec<SeedWorkspace>)> {
         let info = listing.info.info();
         let piece_length = u64::from(info.piece_length);
         if piece_length == 0
@@ -74,6 +100,8 @@ impl SeedStorageFactory {
             });
             total = end;
         }
+        let first_path = first_workspace.root.path().to_owned();
+        let mut workspaces = HashMap::from([(first_path.as_path(), first_workspace)]);
         let stopped = AtomicBool::new(false);
         let mut seven_zip_budget = SevenZipBudget::default();
         for approved_member in approved {
@@ -94,7 +122,13 @@ impl SeedStorageFactory {
                     "Torrent seed member differs from the recorded geometry",
                 ));
             }
-            let file = super::storage::open_seed_member(cache, source)?;
+            let workspace = match workspaces.entry(approved_member.workspace) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    entry.insert(SeedWorkspace::open(approved_member.workspace)?)
+                }
+            };
+            let file = super::storage::open_seed_member(&workspace.cache, source)?;
             let format = ArchiveFormat::for_member(&source.path, &rom.name);
             let mut package = PreparedDownload::from_file(file.try_clone()?, format, &stopped)?;
             package.write_verified(rom, &mut io::sink(), &stopped, &mut seven_zip_budget)?;
@@ -135,7 +169,7 @@ impl SeedStorageFactory {
                 "The approved torrent files cover no complete pieces",
             ));
         }
-        Ok(Self(Arc::new(SeedPayload {
+        let storage = Self(Arc::new(SeedPayload {
             info_hash: listing.info_hash.as_string(),
             files,
             total,
@@ -144,7 +178,8 @@ impl SeedStorageFactory {
             bitmap,
             initializing: AtomicBool::new(true),
             piece: Mutex::new(None),
-        })))
+        }));
+        Ok((storage, workspaces.into_values().collect()))
     }
 
     pub(super) fn minimum_request_bytes(&self) -> io::Result<NonZeroU32> {

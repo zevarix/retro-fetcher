@@ -27,13 +27,14 @@ use ledger::{
 pub use ledger::{RatioLimit, SeedHold, SeedIntent, SeedSnapshot};
 
 use super::{
-    MAX_METADATA_BYTES, METADATA_TIMEOUT, TorrentFile, invalid, seed_storage::SeedStorageFactory,
+    MAX_METADATA_BYTES, METADATA_TIMEOUT, TorrentFile, invalid,
+    seed_storage::{SeedStorageFactory, SeedWorkspace},
 };
-use crate::directory::DirectoryAnchor;
 use crate::download::TorrentReceipt;
 use crate::plan::Rom;
 
 pub(crate) struct ApprovedSeedMember<'a> {
+    pub(crate) workspace: &'a Path,
     pub(crate) source: &'a TorrentFile,
     pub(crate) receipt: &'a TorrentReceipt,
     pub(crate) rom: &'a Rom,
@@ -83,6 +84,8 @@ pub(crate) struct DesktopSeedOptions {
     pub(super) discover: bool,
     pub(super) enabled: bool,
     pub(super) initialize: bool,
+    /// The approved indices recorded by a legacy ledger before it could grow.
+    pub(super) original_member_indices: Vec<u64>,
     pub(super) pacing: Option<Arc<Pacing>>,
     pub(super) generation: CancellationToken,
     pub(super) store: Arc<super::seed_jobs::SeedJobStore>,
@@ -271,7 +274,6 @@ pub(super) fn saved_snapshot(directory: &Path, info_hash: &str) -> io::Result<Se
 }
 
 pub(crate) async fn start_with_options(
-    workspace: &Path,
     metainfo: tokio_util::bytes::Bytes,
     approved: &[ApprovedSeedMember<'_>],
     settings: SeedOptions,
@@ -303,13 +305,10 @@ pub(crate) async fn start_with_options(
         .map_err(io::Error::other)?
         .try_into()
         .map_err(|_| invalid("Invalid seed info hash"))?;
-    let workspace: PathBuf = workspace.components().collect();
-    let root = DirectoryAnchor::open(&workspace)?;
-    #[cfg(windows)]
-    let workspace = root.extended_path()?;
-    let cache = DirectoryAnchor::open(&workspace.join("downloads"))?;
-    let cache_path = cache.path().to_owned();
-    let meta_session = super::start_session(cache.path(), false).await?;
+    let workspace: PathBuf = first.workspace.components().collect();
+    let first_workspace = SeedWorkspace::open(&workspace)?;
+    let cache_path = first_workspace.cache_path().to_owned();
+    let meta_session = super::start_session(&cache_path, false).await?;
     let reader = meta_session.clone();
     let mut inspect = tokio::spawn(async move {
         reader
@@ -338,11 +337,12 @@ pub(crate) async fn start_with_options(
             "Torrent seed metadata differs from the reviewed torrent",
         ));
     }
-    root.verify_current()?;
+    first_workspace.verify_current()?;
     let inputs = approved
         .iter()
         .map(|member| {
             (
+                member.workspace.components().collect::<PathBuf>(),
                 member.source.clone(),
                 TorrentReceipt {
                     member: member.receipt.member,
@@ -352,22 +352,24 @@ pub(crate) async fn start_with_options(
             )
         })
         .collect::<Vec<_>>();
-    let (storage, listing) = tokio::task::spawn_blocking(move || {
+    let (storage, listing, workspaces) = tokio::task::spawn_blocking(move || {
         let approved = inputs
             .iter()
-            .map(|(source, receipt, rom)| ApprovedSeedMember {
+            .map(|(workspace, source, receipt, rom)| ApprovedSeedMember {
+                workspace,
                 source,
                 receipt,
                 rom,
             })
             .collect::<Vec<_>>();
-        let storage = SeedStorageFactory::open(&cache, &listing, &approved)?;
-        cache.verify_current()?;
-        Ok::<_, io::Error>((storage, listing))
+        let (storage, workspaces) = SeedStorageFactory::open(&listing, &approved, first_workspace)?;
+        Ok::<_, io::Error>((storage, listing, workspaces))
     })
     .await
     .map_err(io::Error::other)??;
-    root.verify_current()?;
+    workspaces
+        .iter()
+        .try_for_each(SeedWorkspace::verify_current)?;
     let members = approved
         .iter()
         .map(|member| {
@@ -382,7 +384,15 @@ pub(crate) async fn start_with_options(
     abort_if_superseded()?;
     let state = settings.state_root.join(&hash);
     let mut ledger = if state.try_exists()? {
-        SeedLedger::open(&state, &hash, members)?
+        match &desktop {
+            Some(desktop) if desktop.enabled => SeedLedger::open_expanding(
+                &state,
+                &hash,
+                members,
+                &desktop.original_member_indices,
+            )?,
+            _ => SeedLedger::open(&state, &hash, members)?,
+        }
     } else {
         let can_initialize = match &desktop {
             Some(desktop) => desktop.enabled && desktop.initialize,
@@ -434,6 +444,9 @@ pub(crate) async fn start_with_options(
         pacing,
     });
 
+    workspaces
+        .iter()
+        .try_for_each(SeedWorkspace::verify_current)?;
     abort_if_superseded()?;
     let session = Session::new_with_opts(
         cache_path,
@@ -485,6 +498,9 @@ pub(crate) async fn start_with_options(
         if have.as_raw_slice() != storage.expected_bitmap() {
             return Err(invalid("Torrent seed has a different verified piece set"));
         }
+        workspaces
+            .iter()
+            .try_for_each(SeedWorkspace::verify_current)?;
         abort_if_superseded()?;
         if resume {
             let mut ledger = control
