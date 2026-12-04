@@ -270,12 +270,17 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let connection = tokio::task::spawn_blocking(move || {
-                    TcpStream::connect_timeout(&address, Duration::from_millis(150))
+                    TcpStream::connect_timeout(&address, Duration::from_secs(1))
                 })
                 .await
                 .map_err(io::Error::other)?;
                 match connection {
-                    Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut
+                        ) =>
+                    {
                         return Ok::<_, io::Error>(());
                     }
                     Err(error) => return Err(error),

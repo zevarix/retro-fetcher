@@ -43,6 +43,7 @@ const ADDITION_MAGIC: [u8; 8] = *b"RFADD01U";
 #[cfg(windows)]
 const ADDITION_MAGIC: [u8; 8] = *b"RFADD01W";
 
+#[derive(Clone)]
 pub(crate) struct SavedSeedApproval {
     pub(crate) info_hash: String,
     pub(crate) plan_path: PathBuf,
