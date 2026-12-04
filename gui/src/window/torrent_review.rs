@@ -1,4 +1,4 @@
-use gpui_base::{Scrollbar, ScrollbarMode, StyledExt};
+use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
@@ -229,7 +229,7 @@ pub(super) fn render_files(
                 }),
         )
         .child(
-            div()
+            v_flex()
                 .relative()
                 .flex_1()
                 .min_h_0()
@@ -239,9 +239,12 @@ pub(super) fn render_files(
                         .id((group.label(), index))
                         .role(Role::Group)
                         .aria_label(group.label())
-                        .size_full()
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(scroll)
+                        .lock_scroll_axis()
                         .pr_4()
                         .text_sm()
                         .child(

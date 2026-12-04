@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui_base::{Scrollbar, ScrollbarMode, StyledExt};
+use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::sidebar::{
@@ -1304,7 +1304,7 @@ impl FetcherWindow {
             .min_h_0()
             .bg(plan_background(cx))
             .child(
-                div()
+                v_flex()
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -1314,11 +1314,14 @@ impl FetcherWindow {
                         }
                     })
                     .child(
-                        div()
+                        v_flex()
                             .id("plan-scroll")
-                            .size_full()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.plan_scroll)
+                            .lock_scroll_axis()
                             .child(self.render_plan_content(cx)),
                     )
                     .child(Scrollbar::vertical(&self.plan_scroll).mode(ScrollbarMode::Always)),
@@ -1377,6 +1380,7 @@ impl FetcherWindow {
             .filter(|folder| Some(*folder) == workspace.as_ref());
         v_flex()
             .w_full()
+            .flex_none()
             .gap_3()
             .p_4()
             .pr_6()

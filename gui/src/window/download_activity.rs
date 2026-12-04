@@ -235,6 +235,11 @@ fn render_rate(row: &DownloadRow, cx: &App) -> Div {
                 ),
         )
         .when_some(peak.filter(|_| recent.len() > 1), |panel, peak| {
+            let (unit, scale) = if peak < 1024 {
+                ("B/s", 1.)
+            } else {
+                ("KiB/s", 1024.)
+            };
             panel.child(
                 v_flex()
                     .gap_1()
@@ -245,7 +250,7 @@ fn render_rate(row: &DownloadRow, cx: &App) -> Div {
                             .child(Text::new(
                                 "recent-transfer-speed".into(),
                                 format!(
-                                    "Recent measured speed · KiB/s · peak {}/s",
+                                    "Recent measured speed · {unit} · peak {}/s",
                                     format_bytes(peak)
                                 )
                                 .into(),
@@ -255,8 +260,8 @@ fn render_rate(row: &DownloadRow, cx: &App) -> Div {
                         div().h(px(86.)).child(
                             LineChart::new(recent.into_iter().enumerate())
                                 .x(|(index, _)| index.to_string())
-                                .y(|(_, rate)| *rate as f64 / 1024.)
-                                .y_domain(0., (peak as f64 / 1024.).max(1.))
+                                .y(move |(_, rate)| *rate as f64 / scale)
+                                .y_domain(0., peak as f64 / scale)
                                 .x_axis(false)
                                 .stroke(cx.theme().primary)
                                 .appear(false)
