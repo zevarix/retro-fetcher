@@ -4,6 +4,8 @@ Retro Fetcher is a free, open-source Rust app for finding, downloading, and veri
 
 Built-in adapters handle each source's catalog, file identifiers, and transfer rules. They use the app's shared plan review, Stop and Resume, DAT verification, and handoff. This lets new sources and transfer methods extend the same workflow. Retro Fetcher opens Retro Distro FixDAT exports and prepares verified files for reviewed import back into Retro Distro. [Source catalog](docs/source-catalog.md)
 
+[Getting started and troubleshooting](https://github.com/zevarix/retro-fetcher/wiki) · [Discussions](https://github.com/zevarix/retro-fetcher/discussions) · [Report a bug or request a feature](https://github.com/zevarix/retro-fetcher/issues/new/choose)
+
 ## Development
 
 See [Install Retro Fetcher](docs/install.md) for archived builds, [Build and check a candidate](docs/candidate-build.md) to produce one from a reviewed commit, and the [first release candidate notes](docs/first-release-notes.md) for the included features.
