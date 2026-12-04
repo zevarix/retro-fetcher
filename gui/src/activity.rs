@@ -2,10 +2,11 @@ use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use retro_fetcher::application::{DownloadProgress, RowOutcome};
+use retro_fetcher::application::{DownloadProgress, RowOutcome, TransferRate};
 
 const MAX_LINES: usize = 120;
 const MAX_LINE_BYTES: usize = 1200;
+const RATE_HISTORY_SAMPLES: usize = 20;
 
 #[derive(Clone, Default)]
 pub(crate) struct ActivityWriter(Arc<Mutex<ActivityBuffer>>);
@@ -102,6 +103,8 @@ pub(crate) struct DownloadRow {
     pub(crate) name: String,
     pub(crate) source: Option<String>,
     pub(crate) bytes: Option<(u64, u64)>,
+    pub(crate) rate: Option<TransferRate>,
+    pub(crate) recent_rates: VecDeque<TransferRate>,
 }
 
 impl DownloadActivity {
@@ -119,12 +122,30 @@ impl DownloadActivity {
                     name: name.to_owned(),
                     source: source.map(str::to_owned),
                     bytes: None,
+                    rate: None,
+                    recent_rates: VecDeque::new(),
                 });
             }
-            DownloadProgress::Transferring { received, total } => {
+            DownloadProgress::Transferring {
+                received,
+                total,
+                rate,
+            } => {
                 self.phase = DownloadPhase::Transferring;
                 if let Some(row) = &mut self.current {
+                    if row.bytes.is_some_and(|(previous, _)| received < previous) {
+                        row.recent_rates.clear();
+                    }
+                    if let Some(rate) = rate
+                        && row.recent_rates.back() != Some(&rate)
+                    {
+                        if row.recent_rates.len() == RATE_HISTORY_SAMPLES {
+                            row.recent_rates.pop_front();
+                        }
+                        row.recent_rates.push_back(rate);
+                    }
                     row.bytes = Some((received, total));
+                    row.rate = rate;
                 }
             }
             DownloadProgress::Verifying => self.phase = DownloadPhase::Verifying,
