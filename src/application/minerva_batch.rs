@@ -26,6 +26,8 @@ impl Session {
                 "Enable a MiNERVA catalog and BitTorrent magnet links to check torrent metadata",
             ));
         }
+        control.check_stopped()?;
+        self.minerva_review.discard_unselected_checks(&self.plan);
         let DiscoveryControl {
             stopped,
             on_progress,
@@ -117,6 +119,7 @@ impl Session {
 
     fn apply_minerva_checks(&mut self, mut checks: MemberChecks) -> io::Result<usize> {
         let mut checked_rows = HashSet::new();
+        let mut retained_bytes = self.minerva_review.retained_bytes();
         for (row, rom) in self
             .plan
             .sets()
@@ -169,8 +172,11 @@ impl Session {
                     Some("This file name cannot be used as a portable output path");
                 continue;
             }
-            self.minerva_review.checked.insert(row, member);
-            checked_rows.insert(row);
+            if self.minerva_review.record(row, member, &mut retained_bytes) {
+                checked_rows.insert(row);
+            } else {
+                listing.review_reason = Some(BATCH_LIMIT);
+            }
         }
         if !checked_rows.is_empty() {
             self.mark_selection_changed()?;

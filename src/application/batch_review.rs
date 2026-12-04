@@ -412,6 +412,7 @@ impl Session {
                 }
                 rom.skipped = skipped;
             } else {
+                self.minerva_review.set_excluded(row, rom, skipped);
                 skip(rom, skipped);
                 self.forget_row(row);
             }
@@ -453,6 +454,7 @@ impl Session {
         {
             let skipped = !keep.contains(&row);
             if rom.skipped != skipped {
+                self.minerva_review.set_excluded(row, rom, skipped);
                 skip(rom, skipped);
                 changes.push(row);
             }
