@@ -190,7 +190,7 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         id: SourceId::BitTorrentMagnet,
         provider: ProviderId::BitTorrent,
         name: "BitTorrent magnet links",
-        coverage: "Approved v1 torrent files. Contacts peers with upload disabled.",
+        coverage: "Approved v1 torrent files. The desktop can share verified pieces.",
         availability: SourceAvailability::Available,
         discovery: None,
         transfer: Some(TransferCapability::BitTorrentFile),

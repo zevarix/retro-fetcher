@@ -105,7 +105,23 @@ impl FetcherWindow {
         let download_stop = Arc::clone(&stop);
         let preferences = self.preferences.clone();
         let restart = self.restart_review.take();
-        let share = if self.sharing_enabled() {
+        let row = match action {
+            DownloadAction::Batch => None,
+            DownloadAction::RetryRow(row) | DownloadAction::RestartPartial(row) => Some(row),
+        };
+        let review = self
+            .session
+            .as_ref()
+            .map(|session| {
+                session
+                    .torrent_sharing_review(row)
+                    .into_iter()
+                    .filter(|payload| !self.torrent_is_registered(&payload.info_hash))
+                    .map(|payload| (payload.info_hash.clone(), payload))
+                    .collect::<std::collections::HashMap<_, _>>()
+            })
+            .unwrap_or_default();
+        let share = if self.sharing_enabled() && !review.is_empty() {
             self.apply_sharing_settings(cx);
             self.sharing_runtime
                 .clone()
@@ -145,17 +161,6 @@ impl FetcherWindow {
                         ),
                     };
                 };
-                let row = match action {
-                    DownloadAction::Batch => None,
-                    DownloadAction::RetryRow(row) | DownloadAction::RestartPartial(row) => {
-                        Some(row)
-                    }
-                };
-                let reviewed = session
-                    .torrent_sharing_review(row)
-                    .into_iter()
-                    .map(|payload| (payload.info_hash.clone(), payload))
-                    .collect::<std::collections::HashMap<_, _>>();
                 let fingerprint = session
                     .saved_plan_sha256()
                     .ok_or_else(|| io::Error::other("Save the reviewed plan before downloading"))?;
@@ -176,7 +181,7 @@ impl FetcherWindow {
                     &download_stop,
                     output,
                     &mut |completed| {
-                        if let Some(review) = reviewed.get(&completed.info_hash)
+                        if let Some(review) = review.get(&completed.info_hash)
                             && let Err(error) = sharing.register_verified(
                                 &plan,
                                 fingerprint,

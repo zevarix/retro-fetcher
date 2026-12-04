@@ -15,6 +15,9 @@ use super::{MAX_METADATA_BYTES, invalid};
 const JOB_SUFFIX: &str = ".seed-job";
 const STOP_SUFFIX: &str = ".seed-stop";
 const STOP_MAGIC: [u8; 8] = *b"RFSTOP01";
+const READY_SUFFIX: &str = ".seed-ready";
+const READY_MAGIC: [u8; 8] = *b"RFREADY1";
+const MANAGER_LOCK: &str = "sharing.lock";
 const HASH_BYTES: usize = 40;
 const FINGERPRINT_BYTES: usize = 64;
 const MAX_PATH_BYTES: usize = 64 * 1024;
@@ -101,13 +104,37 @@ impl SeedJobStore {
         &self.root
     }
 
+    /// One desktop manager owns live sharing and controls for this state root.
+    pub(crate) fn claim_manager(&self) -> io::Result<File> {
+        match self.write_private(MANAGER_LOCK, |_| Ok(())) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let (file, length) = self.open_private(MANAGER_LOCK)?;
+        if length != 0 {
+            return Err(invalid("Invalid torrent sharing manager lock"));
+        }
+        file.try_lock().map_err(|error| {
+            io::Error::other(format!(
+                "Another Retro Fetcher window owns torrent sharing. {error}"
+            ))
+        })?;
+        self.verify_root()?;
+        Ok(file)
+    }
+
     pub(crate) fn register(&self, job: &SavedSeedJob) -> anyhow::Result<()> {
         let name = job_name(&job.info_hash)?;
         validate_hex(&job.plan_fingerprint, FINGERPRINT_BYTES)?;
         let plan_path = encode_path(&job.plan_path)?;
         let workspace = encode_path(&job.workspace)?;
         validate_lengths(job.rows.len(), job.metainfo.len())?;
-        if job.rows.iter().any(|&row| row >= MAX_PLAN_RECORDS) {
+        if job
+            .rows
+            .iter()
+            .any(|row| !(1..=MAX_PLAN_RECORDS).contains(row))
+        {
             return Err(invalid("Invalid seed job row index").into());
         }
 
@@ -190,7 +217,7 @@ impl SeedJobStore {
         let mut rows = Vec::with_capacity(row_count);
         for _ in 0..row_count {
             let row = read_number(&mut input)?;
-            if row >= MAX_PLAN_RECORDS {
+            if !(1..=MAX_PLAN_RECORDS).contains(&row) {
                 return Err(invalid("Invalid seed job row index").into());
             }
             rows.push(row);
@@ -211,16 +238,34 @@ impl SeedJobStore {
 
     /// A user can stop even a registered job whose cache cannot be reopened.
     pub(crate) fn mark_stopped(&self, info_hash: &str) -> anyhow::Result<()> {
+        self.write_marker(info_hash, STOP_SUFFIX, STOP_MAGIC)
+    }
+
+    pub(crate) fn is_stopped(&self, info_hash: &str) -> anyhow::Result<bool> {
+        self.read_marker(info_hash, STOP_SUFFIX, STOP_MAGIC)
+    }
+
+    /// Commit the accounting boundary before starting a transport. A pending
+    /// registration can initialize its ledger after an interrupted first start.
+    pub(super) fn mark_ready(&self, info_hash: &str) -> anyhow::Result<()> {
+        self.write_marker(info_hash, READY_SUFFIX, READY_MAGIC)
+    }
+
+    pub(super) fn is_ready(&self, info_hash: &str) -> anyhow::Result<bool> {
+        self.read_marker(info_hash, READY_SUFFIX, READY_MAGIC)
+    }
+
+    fn write_marker(&self, info_hash: &str, suffix: &str, magic: [u8; 8]) -> anyhow::Result<()> {
         self.open_private(&job_name(info_hash)?)?;
-        let name = format!("{info_hash}{STOP_SUFFIX}");
+        let name = format!("{info_hash}{suffix}");
         match self.write_private(&name, |output| {
-            output.write_all(&STOP_MAGIC)?;
+            output.write_all(&magic)?;
             output.write_all(info_hash.as_bytes())
         }) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if !self.is_stopped(info_hash)? {
-                    return Err(invalid("Seed job stop marker changed during publication").into());
+                if !self.read_marker(info_hash, suffix, magic)? {
+                    return Err(invalid("Seed job marker changed during publication").into());
                 }
                 #[cfg(unix)]
                 self.directory.sync_all()?;
@@ -230,9 +275,9 @@ impl SeedJobStore {
         }
     }
 
-    pub(crate) fn is_stopped(&self, info_hash: &str) -> anyhow::Result<bool> {
+    fn read_marker(&self, info_hash: &str, suffix: &str, magic: [u8; 8]) -> anyhow::Result<bool> {
         validate_hex(info_hash, HASH_BYTES)?;
-        let name = format!("{info_hash}{STOP_SUFFIX}");
+        let name = format!("{info_hash}{suffix}");
         let (mut file, len) = match self.open_private(&name) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -241,11 +286,11 @@ impl SeedJobStore {
             }
             Err(error) => return Err(error.into()),
         };
-        if len != u64::try_from(STOP_MAGIC.len() + HASH_BYTES)?
-            || read_array::<8>(&mut file)? != STOP_MAGIC
+        if len != u64::try_from(magic.len() + HASH_BYTES)?
+            || read_array::<8>(&mut file)? != magic
             || read_array::<HASH_BYTES>(&mut file)? != info_hash.as_bytes()
         {
-            return Err(invalid("Invalid seed job stop marker").into());
+            return Err(invalid("Invalid seed job marker").into());
         }
         require_end(&mut file)?;
         self.verify_root()?;

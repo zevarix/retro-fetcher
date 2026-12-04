@@ -383,6 +383,50 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
                 false,
             )
         };
+        let gated_jobs = temporary.path().join("gated-sharing");
+        let gated =
+            DesktopSharing::open_on(gated_jobs, settings, (Ipv4Addr::LOCALHOST, 0).into(), false)?;
+        gated.register_verified(
+            &plan_path,
+            app.saved_plan_sha256().unwrap(),
+            &workspace,
+            &reviewed,
+            CompletedTorrent {
+                row: 1,
+                info_hash: hash.clone(),
+                metainfo: metainfo.clone(),
+            },
+        )?;
+        wait_for_sharing(&gated, TorrentShareState::Checking).await?;
+        gated.configure(DesktopSharingSettings {
+            enabled: false,
+            ..settings
+        })?;
+        let disabled = wait_for_sharing(&gated, TorrentShareState::Unavailable).await?;
+        assert!(disabled.listen_addr.is_none());
+        assert!(disabled.snapshot.is_none());
+        stop_sharing_manager(&gated).await?;
+        let gated_jobs = temporary.path().join("gated-sharing");
+        let open_gated = || {
+            DesktopSharing::open_on(
+                gated_jobs.clone(),
+                settings,
+                (Ipv4Addr::LOCALHOST, 0).into(),
+                false,
+            )
+        };
+        let recovered = open_gated()?;
+        let recovered_status = wait_for_sharing(&recovered, TorrentShareState::Sharing).await?;
+        assert!(recovered_status.listen_addr.is_some());
+        stop_sharing_manager(&recovered).await?;
+        // Once a transport was allowed to start, missing accounting is a hold.
+        let ledger_path = gated_jobs.join(&hash);
+        fs::rename(&ledger_path, temporary.path().join("retained-ledger"))?;
+        let lost = open_gated()?;
+        let held = wait_for_sharing(&lost, TorrentShareState::NeedsReview).await?;
+        assert!(held.listen_addr.is_none());
+        stop_sharing_manager(&lost).await?;
+
         let manager = open_share()?;
         manager.register_verified(
             &plan_path,
@@ -396,6 +440,15 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
             },
         )?;
         let status = wait_for_sharing(&manager, TorrentShareState::Sharing).await?;
+        let other = open_share()?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !other.is_closed() {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await?;
+        assert!(other.view().error.unwrap().contains("owns torrent sharing"));
+        assert!(other.control(&hash, TorrentShareAction::Stop).is_err());
         let address = status.listen_addr.unwrap();
         let (_, payload) = tokio::task::spawn_blocking(move || {
             request_seed_block(address, info_hash, first_piece, b'7')
@@ -436,13 +489,17 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
         reopened.control(&hash, TorrentShareAction::Stop)?;
         wait_for_sharing(&reopened, TorrentShareState::Stopped).await?;
         stop_sharing_manager(&reopened).await?;
+        let moved_workspace = temporary.path().join("moved-for-history");
+        fs::rename(&workspace, &moved_workspace)?;
         let stopped = open_share()?;
         let status = wait_for_sharing(&stopped, TorrentShareState::Stopped).await?;
         assert_eq!(
             status.snapshot.unwrap().confirmed_payload_bytes,
             piece_length
         );
+        assert!(status.listen_addr.is_none());
         stop_sharing_manager(&stopped).await?;
+        fs::rename(moved_workspace, &workspace)?;
 
         let restore_root = private_seed_state(temporary.path())?;
         let restore = || SeedOptions {

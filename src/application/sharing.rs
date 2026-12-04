@@ -13,6 +13,7 @@ use crate::torrent::seed_jobs::SavedSeedJob;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TorrentShareMember {
     pub row: usize,
+    pub index: usize,
     pub path: String,
     pub bytes: u64,
 }
@@ -50,6 +51,7 @@ impl Session {
                     .or_default()
                     .push(TorrentShareMember {
                         row,
+                        index: source.index,
                         path: source.path.clone(),
                         bytes: source.size,
                     });

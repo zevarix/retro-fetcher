@@ -319,14 +319,7 @@ impl Record {
                 "Seed ledger contributors exceed the approved ranges",
             ));
         }
-        let distinct = u64::from(self.confirmed_distinct_members());
-        if distinct > self.confirmed_payload_bytes
-            || (distinct == 0) != (self.confirmed_payload_bytes == 0)
-        {
-            return Err(invalid(
-                "Inconsistent confirmed upload and contributor totals",
-            ));
-        }
+        self.validate_confirmed_tallies()?;
         if self.intent == SeedIntent::RatioStopped
             && (self.pending.is_some() || !self.no_full_request_fits())
         {
@@ -362,6 +355,39 @@ impl Record {
             return Err(invalid("Seed ledger is active with no upload budget"));
         }
         Ok(())
+    }
+
+    fn validate_confirmed_tallies(&self) -> io::Result<()> {
+        if self.contributed_members.is_empty()
+            || self.contributed_members.len() > MAX_APPROVED_MEMBERS.div_ceil(MEMBERS_PER_WORD)
+        {
+            return Err(invalid("The saved contributor count exceeds its bounds"));
+        }
+        let distinct = u64::from(self.confirmed_distinct_members());
+        if distinct > self.confirmed_payload_bytes
+            || (distinct == 0) != (self.confirmed_payload_bytes == 0)
+        {
+            return Err(invalid(
+                "Inconsistent confirmed upload and contributor totals",
+            ));
+        }
+        Ok(())
+    }
+
+    fn snapshot(&self, hold: Option<SeedHold>) -> SeedSnapshot {
+        SeedSnapshot {
+            intent: self.intent,
+            hold,
+            confirmed_payload_bytes: self.confirmed_payload_bytes,
+            confirmed_distinct_members: self.confirmed_distinct_members(),
+            verified_payload_bytes: self.verified_payload_bytes,
+            ratio_limit: self.ratio_limit,
+            unsettled_payload_bytes: self.pending.map(VerifiedBlock::byte_count),
+            can_resume: hold.is_none()
+                && self.pending.is_none()
+                && matches!(self.intent, SeedIntent::Paused | SeedIntent::RatioStopped)
+                && !self.no_full_request_fits(),
+        }
     }
 
     fn confirmed_distinct_members(&self) -> u32 {
@@ -464,22 +490,24 @@ impl SeedLedger {
     }
 
     pub fn snapshot(&self) -> SeedSnapshot {
-        SeedSnapshot {
-            intent: self.record.intent,
-            hold: self.hold(),
-            confirmed_payload_bytes: self.record.confirmed_payload_bytes,
-            confirmed_distinct_members: self.record.confirmed_distinct_members(),
-            verified_payload_bytes: self.record.verified_payload_bytes,
-            ratio_limit: self.record.ratio_limit,
-            unsettled_payload_bytes: self.record.pending.map(VerifiedBlock::byte_count),
-            can_resume: self.hold().is_none()
-                && self.record.pending.is_none()
-                && matches!(
-                    self.record.intent,
-                    SeedIntent::Paused | SeedIntent::RatioStopped
-                )
-                && !self.record.no_full_request_fits(),
+        self.record.snapshot(self.hold())
+    }
+
+    /// Read historical accounting without reopening the approved payload.
+    /// Opening a transport still checks exact member identity and piece coverage.
+    pub(super) fn saved_snapshot(directory: &Path, hash: &str) -> io::Result<SeedSnapshot> {
+        let hash = InfoHash::parse(hash)?;
+        let store = Store::acquire(directory, false)?;
+        let record = store.read()?;
+        if record.version != SCHEMA_VERSION || record.info_hash != hash {
+            return Err(invalid("Seed ledger version or torrent identity disagrees"));
         }
+        record.validate_confirmed_tallies()?;
+        let hold = record
+            .pending
+            .is_some()
+            .then_some(SeedHold::InterruptedUpload);
+        Ok(record.snapshot(hold))
     }
 
     /// Reserve the entire verified block before sending any frame bytes.

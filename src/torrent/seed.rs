@@ -84,6 +84,8 @@ pub(crate) struct DesktopSeedOptions {
     pub(super) enabled: bool,
     pub(super) initialize: bool,
     pub(super) pacing: Option<Arc<Pacing>>,
+    pub(super) generation: CancellationToken,
+    pub(super) store: Arc<super::seed_jobs::SeedJobStore>,
 }
 
 pub(crate) enum SeedStart {
@@ -264,6 +266,10 @@ impl Drop for VerifiedSeed {
     }
 }
 
+pub(super) fn saved_snapshot(directory: &Path, info_hash: &str) -> io::Result<SeedSnapshot> {
+    SeedLedger::saved_snapshot(directory, info_hash)
+}
+
 pub(crate) async fn start_with_options(
     workspace: &Path,
     metainfo: tokio_util::bytes::Bytes,
@@ -271,6 +277,19 @@ pub(crate) async fn start_with_options(
     settings: SeedOptions,
     desktop: Option<DesktopSeedOptions>,
 ) -> io::Result<SeedStart> {
+    let generation = desktop.as_ref().map(|options| &options.generation);
+    let cancelled = generation.map_or_else(CancellationToken::new, CancellationToken::child_token);
+    let abort_if_superseded = || {
+        if cancelled.is_cancelled() {
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Torrent sharing Settings changed",
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    abort_if_superseded()?;
     if metainfo.is_empty() || metainfo.len() > MAX_METADATA_BYTES {
         return Err(invalid(
             "Torrent seed metadata exceeds the supported limits",
@@ -360,16 +379,13 @@ pub(crate) async fn start_with_options(
         })
         .collect::<io::Result<Vec<_>>>()?;
     let members = ApprovedMembers::new(members, storage.minimum_request_bytes()?)?;
+    abort_if_superseded()?;
     let state = settings.state_root.join(&hash);
     let mut ledger = if state.try_exists()? {
         SeedLedger::open(&state, &hash, members)?
     } else {
         let can_initialize = match &desktop {
-            Some(desktop) => {
-                desktop.enabled
-                    && desktop.initialize
-                    && approved.iter().any(|member| member.receipt.fresh)
-            }
+            Some(desktop) => desktop.enabled && desktop.initialize,
             None => approved.iter().all(|member| member.receipt.fresh),
         };
         if !can_initialize {
@@ -379,6 +395,10 @@ pub(crate) async fn start_with_options(
     };
     let mut snapshot = ledger.snapshot();
     if let Some(desktop) = &desktop {
+        abort_if_superseded()?;
+        if desktop.enabled {
+            desktop.store.mark_ready(&hash).map_err(io::Error::other)?;
+        }
         if snapshot.hold.is_none() && snapshot.intent != SeedIntent::Stopped {
             ledger.set_ratio_limit(settings.ratio_limit)?;
             snapshot = ledger.snapshot();
@@ -407,13 +427,14 @@ pub(crate) async fn start_with_options(
     let control = Arc::new(UploadControl {
         storage: storage.clone(),
         ledger: Arc::new(Mutex::new(ledger)),
-        cancelled: CancellationToken::new(),
+        cancelled: cancelled.clone(),
         writer: Arc::new(Semaphore::new(1)),
         info_hash,
         piece_length: u64::from(listing.info.info().piece_length),
         pacing,
     });
 
+    abort_if_superseded()?;
     let session = Session::new_with_opts(
         cache_path,
         SessionOptions {
@@ -464,6 +485,7 @@ pub(crate) async fn start_with_options(
         if have.as_raw_slice() != storage.expected_bitmap() {
             return Err(invalid("Torrent seed has a different verified piece set"));
         }
+        abort_if_superseded()?;
         if resume {
             let mut ledger = control
                 .ledger
