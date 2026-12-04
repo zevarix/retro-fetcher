@@ -486,7 +486,7 @@ impl Session {
                 workspace,
                 preferences,
                 review.row,
-                Some(review),
+                Some(*review),
                 stopped,
                 reporter,
             ),

@@ -163,9 +163,9 @@ impl FetcherWindow {
                     DownloadAction::Batch => DownloadSelection::All,
                     DownloadAction::RetryRow(row) => DownloadSelection::RetryRow(row),
                     DownloadAction::RestartPartial(_) => {
-                        DownloadSelection::RestartPartial(restart.ok_or_else(|| {
+                        DownloadSelection::RestartPartial(Box::new(restart.ok_or_else(|| {
                             io::Error::other("Review the partial transfer before restarting")
-                        })?)
+                        })?))
                     }
                 };
                 let mut activity = output.clone();

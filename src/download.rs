@@ -84,7 +84,7 @@ pub(crate) fn workspace_torrent_receipts(
 pub enum DownloadSelection {
     All,
     RetryRow(usize),
-    RestartPartial(PartialRestartReview),
+    RestartPartial(Box<PartialRestartReview>),
 }
 
 /// Fresh verification of a reviewed BitTorrent payload in the download workspace.
