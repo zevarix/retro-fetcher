@@ -46,14 +46,34 @@ sha256sum --check "$archive.sha256" && mkdir retro-fetcher-install && \
 
 From the extracted folder run `./retro-fetcher --help`.
 
+## macOS
+
+Use the `x86_64-apple-darwin` tarball on an Intel Mac or the
+`aarch64-apple-darwin` tarball on Apple Silicon. The archive contains the CLI and
+desktop executables. `VERSION.json` records the builder's macOS version and SDK.
+
+From Terminal, set `archive` to the candidate filename and verify and extract it
+into a new folder.
+
+```sh
+archive=retro-fetcher-candidate.tar.gz
+shasum -a 256 -c "$archive.sha256" && mkdir retro-fetcher-install && \
+  tar -xzf "$archive" -C retro-fetcher-install
+```
+
+Open the extracted package folder in Terminal. Run `./retro-fetcher --help`
+for the CLI or `./retro-fetcher-desktop` for the graphical app. Desktop use
+requires a logged-in macOS desktop session with Metal support.
+
 ## Local files
 
 Extract each build into its own folder. Choose a separate, writable workspace
 per download job. Keep the reviewed plan and workspace together for Resume.
 Source preferences are stored separately in `%LOCALAPPDATA%\Retro Fetcher\sources.json`
-on Windows or `$XDG_CONFIG_HOME/retro-fetcher/sources.json` on Linux. Linux
-defaults to `~/.config/retro-fetcher/sources.json` when `XDG_CONFIG_HOME` is
-unset. `RETRO_FETCHER_SOURCE_PREFERENCES` can select a separate settings file.
+on Windows or `$XDG_CONFIG_HOME/retro-fetcher/sources.json` on Linux and macOS.
+On Linux and macOS it defaults to `~/.config/retro-fetcher/sources.json` when
+`XDG_CONFIG_HOME` is unset. `RETRO_FETCHER_SOURCE_PREFERENCES` can select a
+separate settings file.
 
 See the [Retro Fetcher project guide](https://github.com/zevarix/retro-fetcher#readme)
 for source selection, plan review and sharing, and the Retro Distro handoff.
