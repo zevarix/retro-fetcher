@@ -29,7 +29,8 @@ try {
   // Supply the bundled worker directly so the page can keep evaluation disabled.
   const workerUrl = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
   try {
-    const worker = new Worker(workerUrl, { type: "module" });
+    // The bundled source has no module imports; classic works with file:// opaque origins.
+    const worker = new Worker(workerUrl, { type: "classic" });
     engine = await perspective.worker(Promise.resolve(worker));
   } finally {
     URL.revokeObjectURL(workerUrl);
