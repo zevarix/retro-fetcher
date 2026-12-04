@@ -10,6 +10,7 @@ use crate::{
     Error, Result, UploadBlock, UploadHook, session::CheckedIncomingConnection,
     stream_connect::ConnectionKind, upload_hook::UploadInProgress,
 };
+use anyhow::Context;
 use buffers::{ByteBuf, ByteBufOwned};
 use futures::TryFutureExt;
 use librqbit_core::{
