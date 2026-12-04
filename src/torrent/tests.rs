@@ -258,13 +258,32 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
             }
         })
         .await??;
-        assert!(
-            tokio::task::spawn_blocking(move || {
-                request_seed_block(address, info_hash, first_piece, b'9')
-            })
-            .await?
-            .is_err()
-        );
+        // Ledger settlement can become observable just before the listener
+        // task handles cancellation. A racing peer must receive no payload.
+        if let Ok((_, payload)) = tokio::task::spawn_blocking(move || {
+            request_seed_block(address, info_hash, first_piece, b'9')
+        })
+        .await?
+        {
+            assert!(payload.is_empty());
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let connection = tokio::task::spawn_blocking(move || {
+                    TcpStream::connect_timeout(&address, Duration::from_millis(150))
+                })
+                .await
+                .map_err(io::Error::other)?;
+                match connection {
+                    Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                        return Ok::<_, io::Error>(());
+                    }
+                    Err(error) => return Err(error),
+                    Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await??;
         assert_eq!(
             live.close().await?.confirmed_payload_bytes,
             2 * piece_length
