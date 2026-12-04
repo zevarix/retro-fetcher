@@ -32,7 +32,8 @@ sevenz-turbo = { version = "0.31.1", default-features = false }
 sha1 = "0.11"
 sha2 = "0.11.0"
 tempfile = "3.27.0"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 url = "2.5"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

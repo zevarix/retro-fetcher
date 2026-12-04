@@ -58,6 +58,24 @@ pub(crate) fn workspace_status(
     recovery::inspect(plan, fingerprint, folder)
 }
 
+pub(crate) struct TorrentReceipt {
+    pub(crate) member: TorrentMemberVerification,
+    pub(crate) fresh: bool,
+}
+
+pub(crate) fn workspace_torrent_receipts(
+    plan: &Plan,
+    fingerprint: &str,
+    folder: &Path,
+    rows: &[usize],
+) -> io::Result<HashMap<usize, TorrentReceipt>> {
+    let mut receipts = HashMap::new();
+    recovery::inspect_with_receipts(plan, fingerprint, folder, rows, |row, member, fresh| {
+        receipts.insert(row, TorrentReceipt { member, fresh });
+    })?;
+    Ok(receipts)
+}
+
 pub(crate) enum RunSelection {
     All,
     Row {

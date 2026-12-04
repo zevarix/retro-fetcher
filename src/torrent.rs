@@ -20,6 +20,8 @@ use url::Url;
 use crate::directory::DirectoryAnchor;
 use crate::download::portable_relative_path;
 
+pub(crate) mod seed;
+mod seed_storage;
 mod storage;
 
 const MAX_MAGNET_BYTES: usize = 16 * 1024;
@@ -84,13 +86,33 @@ pub(crate) struct VerifiedTorrentMember {
 
 /// Records the geometry of a verified torrent payload. Sharing still requires
 /// local approval and rechecking every piece against current torrent metadata.
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct TorrentMemberVerification {
     member_offset: u64,
     piece_length: u64,
     torrent_size: u64,
     first_complete_piece: u64,
     complete_piece_count: u64,
+}
+
+impl TorrentMemberVerification {
+    fn from_range(member: &std::ops::Range<u64>, piece_length: u64, torrent_size: u64) -> Self {
+        let first = member.start.div_ceil(piece_length);
+        // Only the actual last piece can be shorter than the nominal length.
+        let end = if member.end == torrent_size {
+            member.end.div_ceil(piece_length)
+        } else {
+            member.end / piece_length
+        };
+        Self {
+            member_offset: member.start,
+            piece_length,
+            torrent_size,
+            first_complete_piece: first,
+            complete_piece_count: end.saturating_sub(first),
+        }
+    }
 }
 
 pub(crate) fn fetch(

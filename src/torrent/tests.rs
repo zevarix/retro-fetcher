@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
-use std::io::{Read, Seek};
-use std::net::Ipv4Addr;
-use std::num::NonZeroU32;
+use std::io::{Read, Seek, Write};
+use std::net::{Ipv4Addr, TcpStream};
+use std::num::{NonZeroU32, NonZeroU64};
 use std::process::{Command, Stdio};
 
 use librqbit::limits::LimitsConfig;
@@ -11,6 +11,7 @@ use librqbit::{CreateTorrentOptions, ListenerOptions, create_torrent};
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::application::{self, RatioLimit, SeedIntent, SeedOptions};
 use crate::download::{self, RecoveryFailure, RowOutcome};
 use crate::plan::{Plan, ProviderLocator};
 
@@ -211,7 +212,179 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
         assert_eq!(handoff.verified_row_indices, vec![1]);
         assert_eq!(published.len(), 1);
         assert_eq!(fs::read(handoff.folder.join(&published[0]))?, expected);
+        let app = application::Session::open_plan(&plan_path)?;
+        let settings_root = private_seed_state(temporary.path())?;
+        let metainfo = torrent.as_bytes()?;
+        let info_hash: [u8; 20] = hex::decode(&hash)?.try_into().unwrap();
+        let ratio = RatioLimit::from_thousandths(NonZeroU64::new(16).unwrap());
+        let settings = || SeedOptions {
+            state_root: settings_root.path().to_owned(),
+            bind: (Ipv4Addr::LOCALHOST, 0).into(),
+            ratio_limit: Some(ratio),
+            bytes_per_second: None,
+            resume_paused: false,
+        };
+        let member_path = job.join("member.partial");
+        let from = usize::try_from(first * piece_length - member_offset)?;
+        {
+            let mut member = fs::OpenOptions::new().write(true).open(&member_path)?;
+            member.seek(io::SeekFrom::Start(u64::try_from(from)?))?;
+            member.write_all(&[expected[from] ^ 1])?;
+        }
+        assert!(matches!(
+            app.start_verified_seeding(&workspace, metainfo.clone(), &[1], settings()).await,
+            Err(error) if error.kind() == io::ErrorKind::InvalidData
+        ));
+        {
+            let mut member = fs::OpenOptions::new().write(true).open(&member_path)?;
+            member.seek(io::SeekFrom::Start(u64::try_from(from)?))?;
+            member.write_all(&[expected[from]])?;
+        }
+        let live = app
+            .start_verified_seeding(&workspace, metainfo.clone(), &[1, 1], settings())
+            .await?;
+        let address = live.listen_addr().unwrap();
+        let first_piece = u32::try_from(first)?;
+        let denied_piece = if first > 0 { first - 1 } else { end };
+        let (bitmap, denied) = tokio::task::spawn_blocking(move || {
+            request_seed_block(address, info_hash, u32::try_from(denied_piece)?, b'1')
+        })
+        .await??;
+        assert!(denied.is_empty());
+        for piece in 0..torrent_size.div_ceil(piece_length) {
+            let index = usize::try_from(piece)?;
+            let advertised = bitmap[index / 8] & (0x80 >> (index % 8)) != 0;
+            assert_eq!(advertised, (first..end).contains(&piece), "piece {piece}");
+        }
+        assert_eq!(live.status()?.confirmed_payload_bytes, 0);
+        let (_, payload) = tokio::task::spawn_blocking(move || {
+            request_seed_block(address, info_hash, first_piece, b'2')
+        })
+        .await??;
+        assert_eq!(payload, expected[from..][..usize::try_from(piece_length)?]);
+        let saved = live.close().await?;
+        assert_eq!(saved.confirmed_payload_bytes, piece_length);
+        assert_eq!(saved.confirmed_distinct_members, 1);
+        assert_eq!(saved.intent, SeedIntent::Active);
+        let live = app
+            .start_verified_seeding(&workspace, metainfo.clone(), &[1], settings())
+            .await?;
+        let address = live.listen_addr().unwrap();
+        assert_eq!(live.status()?.confirmed_payload_bytes, piece_length);
+        assert_eq!(live.status()?.confirmed_distinct_members, 1);
+        let (_, payload) = tokio::task::spawn_blocking(move || {
+            request_seed_block(address, info_hash, first_piece, b'3')
+        })
+        .await??;
+        assert_eq!(payload, expected[from..][..usize::try_from(piece_length)?]);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if live.status()?.intent == SeedIntent::RatioStopped {
+                    return Ok::<_, io::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        assert!(
+            tokio::task::spawn_blocking(move || {
+                request_seed_block(address, info_hash, first_piece, b'9')
+            })
+            .await?
+            .is_err()
+        );
+        assert_eq!(
+            live.close().await?.confirmed_payload_bytes,
+            2 * piece_length
+        );
+        assert!(matches!(
+            app.start_verified_seeding(&workspace, metainfo.clone(), &[1], settings()).await,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock
+        ));
+
+        let manual_root = private_seed_state(temporary.path())?;
+        let manual = || SeedOptions {
+            state_root: manual_root.path().to_owned(),
+            ratio_limit: None,
+            ..settings()
+        };
+        let live = app
+            .start_verified_seeding(&workspace, metainfo.clone(), &[1], manual())
+            .await?;
+        assert_eq!(live.pause().await?.intent, SeedIntent::Paused);
+        assert_eq!(live.close().await?.confirmed_payload_bytes, 0);
+        assert!(matches!(
+            app.start_verified_seeding(&workspace, metainfo.clone(), &[1], manual()).await,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock
+        ));
+        let resume = || SeedOptions {
+            resume_paused: true,
+            bytes_per_second: NonZeroU32::new(12 * 1024),
+            ..manual()
+        };
+        let live = app
+            .start_verified_seeding(&workspace, metainfo.clone(), &[1], resume())
+            .await?;
+        assert_eq!(live.status()?.intent, SeedIntent::Active);
+        let address = live.listen_addr().unwrap();
+        let started = std::time::Instant::now();
+        let (peer_a, peer_b) = tokio::try_join!(
+            tokio::task::spawn_blocking(move || request_seed_block(
+                address,
+                info_hash,
+                first_piece,
+                b'4'
+            )),
+            tokio::task::spawn_blocking(move || request_seed_block(
+                address,
+                info_hash,
+                first_piece,
+                b'5'
+            )),
+        )?;
+        assert_eq!(
+            peer_a?.1,
+            expected[from..][..usize::try_from(piece_length)?]
+        );
+        assert_eq!(
+            peer_b?.1,
+            expected[from..][..usize::try_from(piece_length)?]
+        );
+        assert!(started.elapsed() >= Duration::from_millis(1250));
+        assert_eq!(live.stop().await?.intent, SeedIntent::Stopped);
+        assert_eq!(
+            live.close().await?.confirmed_payload_bytes,
+            2 * piece_length
+        );
+        assert!(matches!(
+            app.start_verified_seeding(&workspace, metainfo.clone(), &[1], resume()).await,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock
+        ));
+
+        let restore_root = private_seed_state(temporary.path())?;
+        let restore = || SeedOptions {
+            state_root: restore_root.path().to_owned(),
+            ..manual()
+        };
+        let live = app
+            .start_verified_seeding(&workspace, metainfo.clone(), &[1], restore())
+            .await?;
+        let original = live.close().await?;
         run_worker("already-verified", &plan_path, &workspace, None)?;
+        let live = app
+            .start_verified_seeding(&workspace, metainfo.clone(), &[1], restore())
+            .await?;
+        assert_eq!(live.close().await?, original);
+        let new_root = private_seed_state(temporary.path())?;
+        let new_job = SeedOptions {
+            state_root: new_root.path().to_owned(),
+            ..manual()
+        };
+        assert!(
+            app.start_verified_seeding(&workspace, metainfo, &[1], new_job)
+                .await
+                .is_err()
+        );
 
         run_worker(
             "unavailable",
@@ -227,9 +400,175 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
             &temporary.path().join("bad-dat"),
             Some(peer),
         )?;
+        let fixture_members = listing
+            .info
+            .iter_file_details()
+            .enumerate()
+            .map(|(index, details)| {
+                let path = details.filename.to_pathbuf();
+                let file = selected_file(&listing, index)?;
+                let bytes = fs::read(input.join(path))?;
+                let digest = hex::encode(Sha256::digest(&bytes));
+                Ok::<_, io::Error>((file, bytes, digest))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let fixture_rows = fixture_members
+            .iter()
+            .map(|(file, _, digest)| {
+                let name = file.path.rsplit('/').next().unwrap();
+                (name, file, digest.as_str())
+            })
+            .collect::<Vec<_>>();
+        let multi_plan = temporary.path().join("all-members.json");
+        save_plan_members(&multi_plan, &fixture_rows)?;
+        let multi_workspace = temporary.path().join("all-member-downloads");
+        run_worker("verify-all", &multi_plan, &multi_workspace, Some(peer))?;
+        let multi_app = application::Session::open_plan(&multi_plan)?;
+        let multi_root = private_seed_state(temporary.path())?;
+        let multi_settings = || SeedOptions {
+            state_root: multi_root.path().to_owned(),
+            ..manual()
+        };
+        let metainfo = torrent.as_bytes()?;
+        let mixed_piece = fixture_members[0].0.size / piece_length;
+        let mixed_start = mixed_piece * piece_length;
+        let mixed_end = mixed_start + piece_length;
+        assert!(fixture_members[0].0.size % piece_length != 0);
+        let mut distinct_members = 0;
+        let mut expected_mixed = Vec::new();
+        let mut offset = 0;
+        for (file, bytes, _) in &fixture_members {
+            let end = offset + file.size;
+            let start_in_piece = mixed_start.max(offset);
+            let end_in_piece = mixed_end.min(end);
+            if start_in_piece < end_in_piece {
+                distinct_members += 1;
+                expected_mixed.extend_from_slice(
+                    &bytes[usize::try_from(start_in_piece - offset)?
+                        ..usize::try_from(end_in_piece - offset)?],
+                );
+            }
+            offset = end;
+        }
+        assert!(distinct_members >= 2);
+        let live = multi_app
+            .start_verified_seeding(
+                &multi_workspace,
+                metainfo.clone(),
+                &[1, 2, 3],
+                multi_settings(),
+            )
+            .await?;
+        let address = live.listen_addr().unwrap();
+        let (_, received) = tokio::task::spawn_blocking(move || {
+            request_seed_block(address, info_hash, u32::try_from(mixed_piece)?, b'6')
+        })
+        .await??;
+        assert_eq!(received, expected_mixed);
+        let settled = live.close().await?;
+        assert_eq!(settled.confirmed_payload_bytes, piece_length);
+        assert_eq!(settled.confirmed_distinct_members, distinct_members);
+        let live = multi_app
+            .start_verified_seeding(&multi_workspace, metainfo, &[3, 1, 2], multi_settings())
+            .await?;
+        assert_eq!(live.close().await?, settled);
+
         seed.stop().await;
         Ok(())
     })
+}
+
+fn private_seed_state(parent: &Path) -> io::Result<tempfile::TempDir> {
+    let directory = tempfile::tempdir_in(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(directory)
+}
+
+fn request_seed_block(
+    address: SocketAddr,
+    hash: [u8; 20],
+    piece: u32,
+    peer: u8,
+) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    fn frame(socket: &mut TcpStream) -> io::Result<Vec<u8>> {
+        let mut prefix = [0; 4];
+        socket.read_exact(&mut prefix)?;
+        let count = u32::from_be_bytes(prefix);
+        if count > 20 * 1024 {
+            return Err(invalid("Oversized fixture message"));
+        }
+        let mut message = vec![0; count as usize];
+        socket.read_exact(&mut message)?;
+        Ok(message)
+    }
+
+    assert!(address.ip().is_loopback());
+    let mut socket = TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let mut handshake = [0; 68];
+    handshake[0] = 19;
+    handshake[1..20].copy_from_slice(b"BitTorrent protocol");
+    handshake[28..48].copy_from_slice(&hash);
+    handshake[48..68].copy_from_slice(b"-RF0001-012345678901");
+    handshake[67] = peer;
+    socket.write_all(&handshake)?;
+    let mut reply = [0; 68];
+    socket.read_exact(&mut reply)?;
+    assert_eq!(reply[28..48], hash);
+    let mut bitmap = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        anyhow::ensure!(std::time::Instant::now() < deadline, "seed did not unchoke");
+        let message = frame(&mut socket)?;
+        match message.first() {
+            Some(5) => bitmap.extend_from_slice(&message[1..]),
+            Some(1) => break,
+            Some(6) => anyhow::bail!("upload-only seed requested a download"),
+            _ => {}
+        }
+    }
+
+    socket.write_all(&[0, 0, 0, 1, 2])?;
+    let mut request = [0; 17];
+    request[3] = 13;
+    request[4] = 6;
+    request[5..9].copy_from_slice(&piece.to_be_bytes());
+    request[13..].copy_from_slice(&16_384_u32.to_be_bytes());
+    socket.write_all(&request)?;
+    loop {
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "seed did not settle a request"
+        );
+        match frame(&mut socket) {
+            Ok(message) if message.first() == Some(&7) => {
+                assert_eq!(message[1..5], piece.to_be_bytes());
+                assert_eq!(message[5..9], [0; 4]);
+                return Ok((bitmap, message[9..].to_vec()));
+            }
+            Ok(message) if message.first() == Some(&6) => {
+                anyhow::bail!("upload-only seed requested a download")
+            }
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                return Ok((bitmap, Vec::new()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 fn last_result(workspace: &Path) -> anyhow::Result<serde_json::Value> {
@@ -246,14 +585,27 @@ fn last_result(workspace: &Path) -> anyhow::Result<serde_json::Value> {
 }
 
 fn save_plan(path: &Path, file: &TorrentFile, sha256: &str) -> io::Result<()> {
-    let dat = format!(
-        "<datafile><game name=\"Owned fixture\"><rom name=\"member.bin\" size=\"{}\" sha256=\"{sha256}\"/></game></datafile>",
-        file.size
-    );
+    save_plan_members(path, &[("member.bin", file, sha256)])
+}
+
+fn save_plan_members(path: &Path, files: &[(&str, &TorrentFile, &str)]) -> io::Result<()> {
+    let mut dat = String::from("<datafile><game name=\"Owned fixture\">");
+    for (name, file, sha256) in files {
+        use std::fmt::Write;
+        write!(
+            dat,
+            "<rom name=\"{name}\" size=\"{}\" sha256=\"{sha256}\"/>",
+            file.size
+        )
+        .unwrap();
+    }
+    dat.push_str("</game></datafile>");
     let dat_path = path.with_extension("dat");
     fs::write(&dat_path, dat)?;
     let mut plan = Plan::open_dat(&dat_path)?;
-    plan.sets_mut()[0].roms[0].source = Some(ProviderLocator::BitTorrent(file.clone()));
+    for (rom, (_, file, _)) in plan.sets_mut()[0].roms.iter_mut().zip(files) {
+        rom.source = Some(ProviderLocator::BitTorrent((*file).clone()));
+    }
     plan.upgrade();
     plan.save(path)
 }
@@ -347,6 +699,17 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
         &mut io::sink(),
     );
     let status = download::workspace_status(&plan, &fingerprint, workspace)?;
+    if mode == "verify-all" {
+        result?;
+        assert_eq!(status.rows.len(), 3);
+        assert!(
+            status
+                .rows
+                .iter()
+                .all(|row| row.outcome == RowOutcome::Verified)
+        );
+        return Ok(());
+    }
     let row = &status.rows[0];
     let report = last_result(workspace)?;
     assert_eq!(report.get("torrent_member").is_some(), mode == "resume");

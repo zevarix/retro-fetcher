@@ -26,6 +26,9 @@ use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubRel
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::minerva;
 use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
+pub use crate::torrent::seed::{
+    RatioLimit, SeedHold, SeedIntent, SeedOptions, SeedSnapshot, VerifiedSeed,
+};
 use crate::torrent::{self, TorrentFile};
 
 use crate::source_suggestions::{self, AlreadySelected};
@@ -453,6 +456,43 @@ impl Session {
         download::workspace_status(&self.plan, self.reviewed_fingerprint()?, workspace)
     }
 
+    /// Start upload-only sharing for selected torrent rows in this saved plan.
+    pub async fn start_verified_seeding(
+        &self,
+        workspace: &Path,
+        metainfo: impl Into<tokio_util::bytes::Bytes>,
+        rows: &[usize],
+        settings: SeedOptions,
+    ) -> io::Result<VerifiedSeed> {
+        let receipts = download::workspace_torrent_receipts(
+            &self.plan,
+            self.reviewed_fingerprint()?,
+            workspace,
+            rows,
+        )?;
+        let mut selected = HashSet::new();
+        let mut approved = Vec::with_capacity(rows.len());
+        for &row in rows {
+            let rom = self.reviewed_rom(row)?;
+            let Some(ProviderLocator::BitTorrent(source)) = &rom.source else {
+                return Err(io::Error::other(
+                    "A selected sharing row has no approved torrent source",
+                ));
+            };
+            let receipt = receipts.get(&row).ok_or_else(|| {
+                io::Error::other("A selected sharing row has no verified torrent receipt")
+            })?;
+            if selected.insert((source.info_hash.as_str(), source.index)) {
+                approved.push(torrent::seed::ApprovedSeedMember {
+                    source,
+                    receipt,
+                    rom,
+                });
+            }
+        }
+        torrent::seed::start(workspace, metainfo.into(), &approved, settings).await
+    }
+
     /// Retry one one-based row of the exact approved plan in an existing workspace.
     pub fn retry_row(
         &self,
@@ -503,6 +543,13 @@ impl Session {
     }
 
     fn reviewed_source(&self, row: usize) -> io::Result<&ProviderLocator> {
+        self.reviewed_rom(row)?
+            .source
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Choose and approve a source for this row"))
+    }
+
+    fn reviewed_rom(&self, row: usize) -> io::Result<&Rom> {
         let rom = row
             .checked_sub(1)
             .and_then(|index| self.plan.sets().iter().flat_map(|set| &set.roms).nth(index))
@@ -515,9 +562,7 @@ impl Session {
         if let Some(reason) = self.plan.kind().review_reason(rom) {
             return Err(io::Error::other(reason));
         }
-        rom.source
-            .as_ref()
-            .ok_or_else(|| io::Error::other("Choose and approve a source for this row"))
+        Ok(rom)
     }
 
     fn submit_row(
