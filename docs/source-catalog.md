@@ -78,7 +78,7 @@ The names and candidate methods below follow the [registry][registry] and [scrap
 | [hShop][hshop] | Provider documentation returned 200. Covers 3DS-family software, including games, updates, DLC, and other categories. | Catalog pages offer direct CIA links, QR codes, and a 3hs installation route. The [assessment](#console-package-assessment) records whole-package and content verification boundaries. | **Unsupported** — An authorized CIA transfer with exact DAT verification has yet to qualify. |
 | [Vimm's Lair][vimm] | The Vault returned 200. The tested Genesis and Game Boy family searches found neither 240p Test Suite nor Tobu Tobu Girl in their respective systems. | System and title search with media selection. Exact packaging and transfer requirements vary with the media offered. | **Deferred** — Selectable media and an authorized transfer still need qualification. |
 | [LoLROMs][lolroms] | The home page and public Dreamcast Aftermarket catalog both returned 403 from the test host. The indexed catalog shows computers, arcade, consoles and handhelds. | The comparator reports directory listings and HTTPS delivery. Package format and transfer access remain unverified. | **Unavailable in our check** — Access to the catalog was blocked. |
-| [RetroGameSets][retrogamesets] | Catalog returned 200 and listed many arcade, computer and console collections, including Nintendo, Sega and Sony. | Search packs or use the comparator's parsed JSON metadata. The provider advertises 1fichier and other hosts. Pack formats vary and actual packaging is unverified. HTTPS transfer access follows the selected host's policy. | **Deferred** — This catalog needs a qualified file host route and an authorized pack. |
+| [RetroGameSets][retrogamesets] | The Vircon32 catalog links to a public Internet Archive item. Other catalog packs use 1fichier or other hosts. | The app verified a member from the linked Vircon32 item through the built-in Archive adapter. Exact ZIP identity came from the Archive listing. [Catalog and transfer evidence][qualified-rgs] | Open the linked Archive item with **Review URL** or add it in Sources. Direct RetroGameSets catalog search remains deferred. |
 | [StartGame][startgame] | Direct request returned 503. The indexed upstream catalog describes No-Intro and Redump sets for multiple systems. | Comparator follows system pages to 1fichier and skips listings that redirect to sign-in. ZIP is an inferred comparator package name. Current catalog access, hosted transfer, and actual packaging are unverified. | **Unavailable in our check** — The catalog returned a service error. Hosted transfer also needs qualification. |
 | [EdgeEmu][edgeemu] | The site and system lists returned 200. Public search returned distinct Game Boy and Game Boy Color ZIPs for the two Tobu Tobu Girl variants. | Ranked discovery checks at most 32 new titles within 30 seconds. A result needs a separate ZIP metadata check to bind its exact size and ETag. Transfers require the reviewed validator and exact HTTPS file. Other systems and provider-wide limits still need qualification. | **Available** — Enable EdgeEmu in Sources. Review its candidates in the desktop or use `plan-edgeemu` in the CLI. |
 
@@ -130,6 +130,13 @@ The earlier No-Intro and TOSEC transfers established DAT verification for their 
 
 A passive optical-disc audit checked 12 Redump candidates across five official v1 torrents. Each candidate needed bytes from both adjacent archives to verify its boundary pieces. The nearest source-disc candidate still needed neighboring data and independently authorized disc bytes matching Redump. The audit used public catalog and torrent metadata. [Optical-disc audit](https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7395630488)
 
+The Windows release of Warzone 2100, Japan Disc 1, provided an optical candidate
+whose adjacent pieces use other original discs covered by the same publisher
+permission. The packaged CLI matched the exact MiNERVA locator and resolved
+peer metadata. The transfer and retry received zero pieces. An owned nested
+optical fixture separately passed CUE and multi-track verification.
+[Optical transfer and fixture evidence][redump-optical-review]
+
 A supported gateway would still need a qualified upstream locator and package, a documented provider access path, expiring URLs kept outside the plan, and byte verification. An optional debrid account adds provider credentials and an external service dependency even if the app owns the transfer. The initial HTTPS routes have no gateway or debrid dependency.
 
 ## Hosted download qualification
@@ -139,7 +146,7 @@ The [December 3 Windows recheck][hosted-recheck] separated catalog reachability,
 | Route | Evidence | Qualification |
 | --- | --- | --- |
 | [RomsXISOs][romsxisos] | The index returned HTTP 200. The comparator reports per-system listings and links served by external hosts. | Deferred until an authorized listed file can be matched to an exact host and DAT digest. |
-| [RetroGameSets][retrogamesets] | The index returned HTTP 200 and names 1fichier among its transfer hosts. | Deferred until an authorized pack and its actual transfer host are qualified together. |
+| [RetroGameSets][retrogamesets] | A Vircon32 pack link led to an Internet Archive item. The packaged CLI verified the licensed Bricks demo and rejected a changed DAT hash. [Catalog and transfer evidence][qualified-rgs] | Verified through the public Archive adapter. Other linked hosts and direct RetroGameSets search remain deferred. |
 | [StartGame][startgame] | The prior check returned HTTP 503. The latest Windows check failed DNS resolution. | Unavailable in our checks. |
 | [1fichier][fichier-api] | The public RPI2DMD guide share resolved from `1fichier.com` to `o-1.1fichier.com`. The packaged app verified the file, reused it, and rejected an unapproved redirect host. [Packaged proof][qualified-fichier] | Direct public share via Custom HTTPS, with both exact hosts approved. Browser-gated shares and the account download-token API still need qualification. |
 | [AllDebrid][alldebrid] | The public docs describe account-scoped link resolution and limits of 12 requests per second and 600 per minute. | Deferred. Transfer access and package verification depend on an authorized fixture and an optional account. |
@@ -154,6 +161,16 @@ resolved resource and strong ETag. When the share resolved to a new resource,
 the app restarted from byte zero and checked the same manifest and DAT digest.
 The portable plan kept the stable manifest asset identity. The share and
 temporary URLs stayed local. [Transfer and recovery evidence][qualified-fichier]
+
+### RetroGameSets catalog link
+
+The [Vircon32 catalog][rgs-vircon32] provides an item link. Open the link in
+Retro Fetcher's **Review URL** or use it as an Internet Archive source for DAT
+discovery. The Archive listing supplies the exact ZIP path and digest. The
+packaged Linux CLI confirmed the ZIP directory, verified its sole Bricks demo
+member against the publisher's original and the Libretro DAT, and rejected a
+wrong DAT hash. The sampled 1fichier packs lacked exact member evidence.
+[Catalog and transfer evidence][qualified-rgs]
 
 ### Public cross-host reference
 
@@ -261,6 +278,8 @@ printf '%s  %s\n' "$expected_sha256" "$sample_dir/dmg-acid2.gb" | sha256sum --ch
 [vimm]: https://vimm.net/vault
 [lolroms]: https://lolroms.com/
 [retrogamesets]: https://retrogamesets.fr/
+[rgs-vircon32]: https://retrogamesets.fr/?constructeur=56&console=220
+[qualified-rgs]: https://github.com/zevarix/retro-fetcher/issues/32#issuecomment-7404765758
 [startgame]: https://startgame.world/
 [edgeemu]: https://edgeemu.net/
 [romhustler-access]: https://romhustler.org/buy/premium
@@ -278,6 +297,7 @@ printf '%s  %s\n' "$expected_sha256" "$sample_dir/dmg-acid2.gb" | sha256sum --ch
 [fichier-api]: https://1fichier.com/api.html
 [qualified-fichier]: https://github.com/zevarix/retro-fetcher/issues/32#issuecomment-7404604751
 [qualified-seeding]: https://github.com/zevarix/retro-fetcher/issues/38#issuecomment-7404186944
+[redump-optical-review]: https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7404757856
 [alldebrid]: https://docs.alldebrid.com/
 [realdebrid]: https://api.real-debrid.com/
 [github-releases]: https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name
