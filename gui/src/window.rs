@@ -83,6 +83,12 @@ enum OpenInput {
     },
 }
 
+#[derive(Clone)]
+enum DiscoveryScope {
+    ConfiguredSources,
+    InternetArchiveItems(Vec<String>),
+}
+
 enum Work {
     Open,
     OpenWorkspace,
@@ -168,6 +174,7 @@ pub(crate) struct FetcherWindow {
     minerva_scope: Entity<InputState>,
     catalog_item: Entity<InputState>,
     catalog_selection: Vec<String>,
+    last_discovery_scope: Option<DiscoveryScope>,
     session: Option<Session>,
     document_path: Option<PathBuf>,
     saved_plan_path: Option<PathBuf>,
@@ -292,6 +299,7 @@ impl FetcherWindow {
             minerva_scope,
             catalog_item,
             catalog_selection: Vec::new(),
+            last_discovery_scope: None,
             session: None,
             document_path: None,
             saved_plan_path: None,
@@ -497,6 +505,7 @@ impl FetcherWindow {
                         this.update_sharing_review();
                         this.estimate = Some(estimate);
                         this.catalog_selection.clear();
+                        this.last_discovery_scope = None;
                         this.document_path = path;
                         this.resume_workspace = workspace;
                         this.clear_workspace_review();
@@ -521,7 +530,11 @@ impl FetcherWindow {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
-        if self.is_archive_review(cx) || !self.preferences_ready() {
+        if self.busy()
+            || self.session.is_none()
+            || self.is_archive_review(cx)
+            || !self.preferences_ready()
+        {
             return;
         }
         if !self.preferences.has_configured_discovery() {
@@ -531,9 +544,20 @@ impl FetcherWindow {
             return;
         }
         let preferences = self.preferences.clone();
+        self.last_discovery_scope = Some(DiscoveryScope::ConfiguredSources);
         self.run_session(Work::Search, cx, move |session, output| {
             session.search(&preferences, output)
         });
+    }
+
+    fn retry_discovery(&mut self, cx: &mut Context<Self>) {
+        match self.last_discovery_scope.clone() {
+            Some(DiscoveryScope::ConfiguredSources) => self.search(cx),
+            Some(DiscoveryScope::InternetArchiveItems(items)) => {
+                self.search_archive_items(items, cx)
+            }
+            None => {}
+        }
     }
 
     fn saved_sources_check_label(&self, default: &'static str) -> &'static str {
@@ -1206,7 +1230,7 @@ impl FetcherWindow {
                 },
             )
             .when_some(self.plan_overview.as_ref(), |view, overview| {
-                view.child(overview.render(cx))
+                view.child(overview.render(busy || !self.preferences_ready(), cx))
             })
             .child(
                 h_flex()

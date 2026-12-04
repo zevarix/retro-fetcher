@@ -3,6 +3,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use crate::discovery::{CatalogMatches, ListedCandidate, ListedManifestAsset, ListedScope, Match};
+use crate::discovery_diagnostics::{DiscoveryDiagnostic, DiscoveryProblem};
 use crate::edgeemu::{self, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
@@ -26,7 +27,8 @@ pub struct ItemAmbiguity {
 pub(crate) enum SearchNote {
     Candidate(&'static str),
     Review(&'static str),
-    Unresolved(&'static str),
+    Unchecked(&'static str),
+    NoMatch(&'static str),
     SavedSourceCheck(Result<(), SourceReview>),
     Ambiguous(Box<ItemAmbiguity>),
     Minerva(Box<MinervaListing>),
@@ -107,6 +109,7 @@ pub(crate) fn search_preferences(
         save_candidates,
         record,
         output,
+        &mut Vec::new(),
         DiscoveryProviders {
             list_item: |id: &str| archive.list_item(id),
             list_release: |scope: &GithubReleaseScope| github.list_release(scope),
@@ -129,6 +132,7 @@ pub(crate) fn search_with_listings(
         save_candidates,
         record,
         output,
+        &mut Vec::new(),
         DiscoveryProviders {
             list_item,
             list_release: unexpected_release,
@@ -152,26 +156,37 @@ pub(crate) fn search_with_providers(
     save_candidates: bool,
     record: &mut impl FnMut(SearchNote),
     output: &mut impl Write,
+    diagnostics: &mut Vec<DiscoveryDiagnostic>,
     providers: DiscoveryProviders<
         impl FnMut(&str) -> io::Result<ItemListing>,
         impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
     >,
 ) -> io::Result<()> {
     let loaded = load_listings(preferences, providers, output)?;
+    for (scope, error) in &loaded.unavailable {
+        record_diagnostic(
+            diagnostics,
+            scope.source(),
+            DiscoveryProblem::from_error(error),
+        );
+    }
     let mut catalog = BatchSearch::new();
     let mut edge_emu = edgeemu::BatchSearch::new();
-    review_loaded(
+    let mut pass = CatalogPass::new(
+        |rom, set, scope| catalog.search(rom, set, scope),
+        |set, rom| edge_emu.search(set, rom),
+    );
+    let result = review_loaded(
         plan,
         preferences,
         &loaded,
         save_candidates,
         record,
         output,
-        CatalogPass::new(
-            |rom, set, scope| catalog.search(rom, set, scope),
-            |set, rom| edge_emu.search(set, rom),
-        ),
-    )
+        &mut pass,
+    );
+    diagnostics.extend(pass.diagnostics);
+    result
 }
 
 fn review_loaded(
@@ -181,7 +196,7 @@ fn review_loaded(
     save_candidates: bool,
     record: &mut impl FnMut(SearchNote),
     output: &mut impl Write,
-    mut catalogs: CatalogPass<
+    catalogs: &mut CatalogPass<
         impl FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
         impl FnMut(&str, &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
     >,
@@ -193,7 +208,7 @@ fn review_loaded(
         save_candidates,
         record,
         output,
-        &mut catalogs,
+        catalogs,
     );
     if save_candidates {
         plan.upgrade();
@@ -228,6 +243,27 @@ enum UnavailableScope {
     InternetArchive(String),
     GithubRelease(GithubReleaseScope),
     HttpsManifest(String),
+}
+
+impl UnavailableScope {
+    fn source(&self) -> SourceId {
+        match self {
+            Self::InternetArchive(_) => SourceId::InternetArchiveItems,
+            Self::GithubRelease(_) => SourceId::GithubReleases,
+            Self::HttpsManifest(_) => SourceId::CustomHttps,
+        }
+    }
+}
+
+fn record_diagnostic(
+    diagnostics: &mut Vec<DiscoveryDiagnostic>,
+    source: SourceId,
+    problem: DiscoveryProblem,
+) {
+    let diagnostic = DiscoveryDiagnostic { source, problem };
+    if !diagnostics.contains(&diagnostic) {
+        diagnostics.push(diagnostic);
+    }
 }
 
 pub(crate) fn load_listings(
@@ -408,10 +444,12 @@ struct CatalogPass<M, E> {
     minerva_rate_limited: bool,
     edge_emu_exceeded: bool,
     edge_emu_rate_limited: bool,
+    diagnostics: Vec<DiscoveryDiagnostic>,
 }
 
 enum BatchMatch<'a> {
     Listed(Match<'a>),
+    Unchecked(&'static str),
     Minerva(SourceId, &'a str, minerva::SearchResults),
     EdgeEmu(Vec<EdgeEmuCandidate>),
 }
@@ -431,6 +469,7 @@ where
             minerva_rate_limited: false,
             edge_emu_exceeded: false,
             edge_emu_rate_limited: false,
+            diagnostics: Vec::new(),
         }
     }
 
@@ -444,6 +483,7 @@ where
     ) -> io::Result<BatchMatch<'a>> {
         let mut listings = matches.find_each(set, rom);
         let mut review = None;
+        let mut unchecked = None;
         for route in order {
             match route {
                 MatchRoute::Listing => {
@@ -460,17 +500,32 @@ where
                         Ok(Some(results)) => {
                             self.reachable = true;
                             if results.truncated {
+                                record_diagnostic(
+                                    &mut self.diagnostics,
+                                    *source,
+                                    DiscoveryProblem::IncompleteListing,
+                                );
                                 writeln!(
                                     output,
                                     "    {} has more catalog results",
                                     source.definition().name
                                 )?;
+                                if results.candidates.is_empty() {
+                                    unchecked.get_or_insert(
+                                        "MiNERVA returned incomplete results. Search this row individually.",
+                                    );
+                                }
                             }
                             if !results.candidates.is_empty() {
                                 return Ok(BatchMatch::Minerva(*source, scope, results));
                             }
                         }
                         Ok(None) => {
+                            record_diagnostic(
+                                &mut self.diagnostics,
+                                *source,
+                                DiscoveryProblem::SearchLimit,
+                            );
                             if !self.minerva_exceeded {
                                 writeln!(
                                     output,
@@ -478,11 +533,16 @@ where
                                 )?;
                                 self.minerva_exceeded = true;
                             }
-                            review.get_or_insert(
+                            unchecked.get_or_insert(
                                 "MiNERVA search limit reached. Search this row individually.",
                             );
                         }
                         Err(error) => {
+                            record_diagnostic(
+                                &mut self.diagnostics,
+                                *source,
+                                DiscoveryProblem::from_error(&error),
+                            );
                             self.minerva_rate_limited = error.kind() == io::ErrorKind::WouldBlock;
                             if self.failed.insert(*source) {
                                 writeln!(
@@ -492,12 +552,13 @@ where
                                     safe_diagnostic(&error.to_string()),
                                 )?;
                             }
-                            review.get_or_insert("A MiNERVA scope could not be checked.");
+                            unchecked.get_or_insert("A MiNERVA scope could not be checked.");
                         }
                     }
                 }
-                MatchRoute::Minerva(..) => {
-                    review.get_or_insert("MiNERVA rate limited the batch. Retry later.");
+                MatchRoute::Minerva(source, _) => {
+                    record_diagnostic(&mut self.diagnostics, *source, DiscoveryProblem::RetryLater);
+                    unchecked.get_or_insert("MiNERVA rate limited the batch. Retry later.");
                 }
                 MatchRoute::EdgeEmu if !self.edge_emu_rate_limited => {
                     match (self.search_edge_emu)(set, &rom.name) {
@@ -516,6 +577,11 @@ where
                             }
                         }
                         Ok(None) => {
+                            record_diagnostic(
+                                &mut self.diagnostics,
+                                SourceId::EdgeEmu,
+                                DiscoveryProblem::SearchLimit,
+                            );
                             if !self.edge_emu_exceeded {
                                 writeln!(
                                     output,
@@ -523,11 +589,16 @@ where
                                 )?;
                                 self.edge_emu_exceeded = true;
                             }
-                            review.get_or_insert(
+                            unchecked.get_or_insert(
                                 "EdgeEmu search limit reached. Search this row individually.",
                             );
                         }
                         Err(error) => {
+                            record_diagnostic(
+                                &mut self.diagnostics,
+                                SourceId::EdgeEmu,
+                                DiscoveryProblem::from_error(&error),
+                            );
                             self.edge_emu_rate_limited = error.kind() == io::ErrorKind::WouldBlock;
                             if self.failed.insert(SourceId::EdgeEmu) {
                                 writeln!(
@@ -536,18 +607,20 @@ where
                                     safe_diagnostic(&error.to_string()),
                                 )?;
                             }
-                            review.get_or_insert("The EdgeEmu catalog could not be checked.");
+                            unchecked.get_or_insert("The EdgeEmu catalog could not be checked.");
                         }
                     }
                 }
                 MatchRoute::EdgeEmu => {
-                    review.get_or_insert("EdgeEmu rate limited the batch. Retry later.");
+                    unchecked.get_or_insert("EdgeEmu rate limited the batch. Retry later.");
                 }
             }
         }
-        Ok(BatchMatch::Listed(
-            review.map_or(Match::Unresolved, Match::Review),
-        ))
+        Ok(match (review, unchecked) {
+            (Some(reason), _) => BatchMatch::Listed(Match::Review(reason)),
+            (None, Some(reason)) => BatchMatch::Unchecked(reason),
+            (None, None) => BatchMatch::Listed(Match::Unresolved),
+        })
     }
 }
 
@@ -624,6 +697,12 @@ fn review_candidates(
             }
             let found = match catalogs.find(&loaded.order, &mut matches, &set.name, rom, output)? {
                 BatchMatch::Listed(found) => found,
+                BatchMatch::Unchecked(reason) => {
+                    counts.needs_review += 1;
+                    record(SearchNote::Unchecked(reason));
+                    writeln!(output, "    Source unresolved. Needs review — {reason}")?;
+                    continue;
+                }
                 BatchMatch::Minerva(source, scope, results) => {
                     let candidates = results.candidates;
                     let bytes = scope.len()
@@ -742,7 +821,11 @@ fn review_candidates(
                     } else {
                         "No compatible source in the current listings. Choose another source scope."
                     };
-                    record(SearchNote::Unresolved(reason));
+                    if loaded.order.is_empty() || !loaded.unavailable.is_empty() {
+                        record(SearchNote::Unchecked(reason));
+                    } else {
+                        record(SearchNote::NoMatch(reason));
+                    }
                     writeln!(output, "    Source unresolved. {reason}")?;
                 }
             }
@@ -907,6 +990,7 @@ mod tests {
             true,
             &mut |_| {},
             &mut output,
+            &mut Vec::new(),
             providers(),
         )?;
         let portable = directory.path().join("portable.json");
@@ -945,6 +1029,7 @@ mod tests {
             true,
             &mut |note| notes.push(note),
             &mut output,
+            &mut Vec::new(),
             providers(),
         )?;
         assert!(matches!(
@@ -1021,7 +1106,7 @@ mod tests {
             true,
             &mut |note| notes.push(note),
             &mut output,
-            CatalogPass::new(
+            &mut CatalogPass::new(
                 |_, _, _| panic!("MiNERVA is disabled"),
                 |set, rom| {
                     assert_eq!(set, "Sample");
@@ -1063,7 +1148,7 @@ mod tests {
             true,
             &mut |_| {},
             &mut io::sink(),
-            CatalogPass::new(|_, _, _| panic!("MiNERVA is disabled"), unexpected_edge_emu),
+            &mut CatalogPass::new(|_, _, _| panic!("MiNERVA is disabled"), unexpected_edge_emu),
         )?;
         assert!(plan.sets()[0].roms.iter().all(|rom| rom.source.is_some()));
         Ok(())
@@ -1120,7 +1205,7 @@ mod tests {
             true,
             &mut |note| notes.push(note),
             &mut output,
-            CatalogPass::new(
+            &mut CatalogPass::new(
                 |rom, set, scope| {
                     assert_eq!((set, scope), ("Sample", "tosec"));
                     requested.push(rom.to_owned());
@@ -1165,7 +1250,7 @@ mod tests {
             true,
             &mut |_| {},
             &mut io::sink(),
-            CatalogPass::new(
+            &mut CatalogPass::new(
                 |_, _, _| panic!("The higher priority archive has exact candidates for both rows"),
                 unexpected_edge_emu,
             ),
@@ -1254,6 +1339,7 @@ mod tests {
             true,
             &mut |note| notes.push(note),
             &mut output,
+            &mut Vec::new(),
             DiscoveryProviders {
                 list_item: |item: &str| {
                     requested.borrow_mut().push(item.to_owned());
@@ -1421,7 +1507,7 @@ mod tests {
                 true,
                 &mut |note| notes.push(note),
                 &mut output,
-                CatalogPass::new(
+                &mut CatalogPass::new(
                     |_, _, _| panic!("No MiNERVA scope was enabled"),
                     unexpected_edge_emu,
                 ),
@@ -1438,7 +1524,7 @@ mod tests {
                 ["test-128.bin", "another-folder/test-128.bin"]
             );
             assert!(
-                matches!(notes[count - 1], SearchNote::Unresolved(reason) if reason.contains("Retry unavailable scopes"))
+                matches!(notes[count - 1], SearchNote::Unchecked(reason) if reason.contains("Retry unavailable scopes"))
             );
             let roms = &plan.sets()[0].roms;
             assert_eq!(
