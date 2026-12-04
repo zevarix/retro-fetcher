@@ -130,9 +130,7 @@ def build_candidate(repository, scratch, revision, toolchain):
     metadata = json.loads(command_output(
         [*cargo, "metadata", "--locked", "--no-deps", "--format-version=1"], source,
     ))
-    packages = {"retro-fetcher"}
-    if target != LINUX:
-        packages.add("retro-fetcher-desktop")
+    packages = {"retro-fetcher", "retro-fetcher-desktop"}
     versions = {
         package["name"]: package["version"] for package in metadata["packages"]
         if package["name"] in packages
@@ -181,7 +179,11 @@ def build_candidate(repository, scratch, revision, toolchain):
         "binaries_sha256": {name: sha256(path) for name, path in binaries.items()},
     }
     if target == LINUX:
-        manifest["glibc_minimum"] = linux_glibc_minimum(binaries["retro-fetcher"])
+        glibc_by_binary = {name: linux_glibc_minimum(path) for name, path in binaries.items()}
+        manifest["glibc_minimum_by_binary"] = glibc_by_binary
+        manifest["glibc_minimum"] = max(
+            glibc_by_binary.values(), key=lambda version: tuple(map(int, version.split("."))),
+        )
     if target in MACOS:
         manifest["macos_builder"] = platform.mac_ver()[0]
         manifest["macos_sdk"] = command_output(

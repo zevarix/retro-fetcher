@@ -34,8 +34,9 @@ CLI, open PowerShell in the same folder and run `./retro-fetcher.exe --help`.
 
 Use the `x86_64-unknown-linux-gnu` archive on a distribution with
 `libgcc_s.so.1` and at least the glibc version recorded as `glibc_minimum` in
-the archive's `VERSION.json`. This requirement comes from the executable's
-imported symbols and can vary with the builder. The archive contains the CLI.
+the archive's `VERSION.json`. The `glibc_minimum_by_binary` entry records each
+executable's requirement for installations that only run one of them. These
+requirements come from imported symbols and can vary with the builder.
 Replace `retro-fetcher-candidate.tar.gz` with the actual filename.
 
 ```sh
@@ -44,7 +45,13 @@ sha256sum --check "$archive.sha256" && mkdir retro-fetcher-install && \
   tar -xzf "$archive" -C retro-fetcher-install
 ```
 
-From the extracted folder run `./retro-fetcher --help`.
+Open the extracted package folder in a terminal. Run `./retro-fetcher --help`
+for the CLI or `./retro-fetcher-desktop` for the graphical app. The desktop
+uses an X11 or Wayland session, a working Vulkan driver, and the system
+Fontconfig, XCB, Wayland, and XKB libraries. Its open and save dialogs also
+need XDG Desktop Portal with an active file chooser backend. An existing
+desktop environment may provide it. On minimal Ubuntu sessions, use
+`xdg-desktop-portal` with `xdg-desktop-portal-gtk`.
 
 ## macOS
 
