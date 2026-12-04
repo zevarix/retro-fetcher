@@ -33,7 +33,7 @@ Use a fresh workspace for this walkthrough. The [MIT-licensed dmg-acid2 release]
 </datafile>
 ```
 
-In the desktop app, enable **GitHub Releases** in **Sources**, add `mattcurrie/dmg-acid2@v1.0`, and save preferences. In **Plan**, open the DAT and choose **Find candidates**. Review that the candidate is `dmg-acid2.gb` from that release. Use **Approve & save plan…** to save `dmg-acid2-plan.json`, choose an unused download workspace, and start the download. Reopen the same plan and workspace to check it or resume an interrupted run.
+In the desktop app, enable **GitHub Releases** in **Sources**, add `mattcurrie/dmg-acid2@v1.0`, and save preferences. In **Plan**, open the DAT and choose **Find candidates**. Review that the candidate is `dmg-acid2.gb` from that release. Enter an unused download workspace and select **Start download**. Retro Fetcher records the approved plan inside the workspace. Enter that path and select **Open workspace** to review or resume the run later. Use **Export plan…** to save a portable copy.
 
 To run the same walkthrough from an extracted CLI, save these preferences as `sources.json` next to the DAT.
 
@@ -255,7 +255,7 @@ On the desktop, enable the MiNERVA catalogs you want in **Sources** and arrange 
 
 Batch discovery reuses catalog responses for equivalent queries. MiNERVA limits each pass to 32 new requests within 30 seconds and 500,000 catalog row comparisons. When a lookup reaches a limit, that row can still use a lower-priority provider or be searched individually. In the CLI, `discover --sources` prints the candidate keys beside their rows. Its saved plan carries approved selections and HTTP candidate locators. MiNERVA listings stay in the active review or CLI output until you choose a file and resolve its torrent metadata.
 
-On the desktop, enable **BitTorrent magnet links** and click **Check torrent** for the file you want to resolve. Review the exact file and save a new plan before starting its download.
+On the desktop, enable **BitTorrent magnet links** and click **Check torrent** for the file you want to resolve. Review the exact file and choose a workspace before starting its download.
 
 Run a metadata-only search in `no-intro`, `redump`, `tosec`, or a directory such as `path:No-Intro/Nintendo - Game Boy`. The search sends the selected row's filename stem and, if different, the set name to MiNERVA. Review any matching paths before copying a candidate key.
 
@@ -269,7 +269,7 @@ Use `--plan existing.json` to add a selection to an existing DAT plan. The searc
 
 ## Recover a batch
 
-Reopen the same reviewed plan and choose its workspace. **Check workspace** shows the last recorded outcome, transferred bytes, and failure reason for each row. A resume checks existing bytes again before reusing output. Select a row to retry it or to review a partial restart when the checkpoint can no longer resume.
+Enter the workspace path and use **Open workspace** to load its approved plan and outcomes. For a workspace created from a separate plan file, open that plan and use **Check workspace**. A resume checks existing bytes again before reusing output. Select a row to retry it or to review a partial restart when the checkpoint can no longer resume.
 
 ```sh
 cargo run --locked -- workspace-status reviewed.json --workspace collection-download
@@ -298,21 +298,21 @@ Run from a graphical session.
 cargo run --locked -p retro-fetcher-desktop
 ```
 
-On Linux, **Browse…**, **Approve & save plan…**, and **Export review CSV…**
+On Linux, **Browse…**, **Export plan…**, and **Export review CSV…**
 use the XDG Desktop Portal file chooser. On a minimal Ubuntu desktop, use
 `xdg-desktop-portal` with a file chooser backend such as
 `xdg-desktop-portal-gtk`. An existing desktop environment may supply its own
 backend.
 
-Open a DAT or saved plan in **Plan**. In **Sources**, browse coverage and availability, enable supported sources, and set search priority. Drag rows or use their Move up and Move down buttons. Add public Internet Archive item IDs or links, or add public GitHub releases as `owner/repo@tag`. Save preferences to keep them between sessions. Find candidates, then save and review the plan before choosing a download workspace. Use **Check saved sources** to review current public listings for a saved plan's exact selections. **Activity** shows download progress and verification outcomes. Keep the workspace when you stop a transfer so you can resume it.
+Open a DAT or saved plan in **Plan**. In **Sources**, browse coverage and availability, enable supported sources, and set search priority. Drag rows or use their Move up and Move down buttons. Add public Internet Archive item IDs or links, or add public GitHub releases as `owner/repo@tag`. Save preferences to keep them between sessions. Find candidates, review the selection, and choose a workspace for the download. Use **Check saved sources** to review current public listings for a saved plan's exact selections. **Activity** shows download progress and verification outcomes. Keep the workspace when you stop a transfer so you can resume it.
 
 Choose **Suggest items** in **Plan** to review Internet Archive items based on the DAT header. The **Internet Archive** screen also accepts an item ID or link for **Review item**. Check the item evidence, select the items you want, and choose **Search selected items** to review their ROM candidates in **Plan**.
 
-Select a ROM row to compare candidates, choose a replacement, or skip or restore the row. Review the transfer and output estimates, then save the revised plan to share or approve it. Use **Export CSV** to open the current review in a spreadsheet.
+Select a ROM row to compare candidates, choose a replacement, or skip or restore the row. Review the transfer and output estimates before starting a download. Use **Export plan…** to share the selection or **Export review CSV…** to open it in a spreadsheet.
 
 ## Download from an Internet Archive URL
 
-Paste a public item or exact file link into **Review URL** in the desktop, or open it from the CLI. Item links show the public listing with files excluded until you include them. Exact file links begin with that file included. Review the path, size, and listed MD5 before saving a plan.
+Paste a public item or exact file link into **Review URL** in the desktop, or open it from the CLI. Item links show the public listing with files excluded until you include them. Exact file links begin with that file included. Review the path, size, and listed MD5 before starting a download.
 
 ```sh
 cargo run --locked -- plan-url https://archive.org/details/ITEM_ID listing.json

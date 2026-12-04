@@ -3,6 +3,7 @@
 mod handoff;
 mod rate;
 mod recovery;
+mod workspace_plan;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -18,6 +19,7 @@ pub use handoff::VerifiedHandoff;
 pub(crate) use handoff::inspect as verified_handoff;
 use rate::RateMeter;
 pub use rate::TransferRate;
+pub(crate) use workspace_plan::{approve_workspace_plan, open_workspace_plan, workspace_plan_path};
 
 use crate::batch;
 use crate::directory::{DirectoryAnchor, is_link};
@@ -995,7 +997,10 @@ impl Workspace {
                 "Could not lock the Retro Fetcher workspace. {error}"
             ))
         })?;
-        if new {
+        if !new {
+            recovery::verify_plan(&root, fingerprint)?;
+        }
+        if !recovery::verify_legacy_plan(&root, fingerprint)? {
             root.verify_current()?;
             let mut temporary = tempfile::NamedTempFile::new_in(&filesystem_root)?;
             temporary.write_all(fingerprint.as_bytes())?;
@@ -1004,8 +1009,6 @@ impl Workspace {
             temporary
                 .persist_noclobber(&marker)
                 .map_err(|error| error.error)?;
-        } else {
-            recovery::verify_plan(&root, fingerprint)?;
         }
         let cache = filesystem_root.join("downloads");
         let verified = filesystem_root.join(match kind {

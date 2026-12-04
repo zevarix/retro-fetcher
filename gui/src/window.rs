@@ -76,6 +76,7 @@ impl InputKind {
 
 enum OpenInput {
     File(PathBuf, InputKind),
+    Workspace(PathBuf),
     ArchiveUrl {
         url: String,
         preferences: SourcePreferences,
@@ -84,6 +85,7 @@ enum OpenInput {
 
 enum Work {
     Open,
+    OpenWorkspace,
     OpenArchiveUrl,
     Suggest,
     Search,
@@ -93,7 +95,7 @@ enum Work {
     CheckTorrent(Arc<AtomicBool>),
     Skip(bool),
     CheckSources,
-    Save(PathBuf),
+    ExportPlan,
     ExportCsv,
     CheckWorkspace(PathBuf),
     VerifyHandoff,
@@ -108,6 +110,7 @@ impl Work {
     fn label(&self, archive_review: bool) -> &'static str {
         match self {
             Self::Open => "Opening file",
+            Self::OpenWorkspace => "Opening approved workspace",
             Self::OpenArchiveUrl => "Reading Internet Archive listing",
             Self::Suggest => "Checking Internet Archive items",
             Self::Search => "Finding candidates",
@@ -125,7 +128,7 @@ impl Work {
             Self::Skip(true) => "Skipping row",
             Self::Skip(false) => "Restoring row",
             Self::CheckSources => "Checking saved sources",
-            Self::Save(_) => "Saving plan",
+            Self::ExportPlan => "Exporting plan",
             Self::ExportCsv => "Exporting review CSV",
             Self::CheckWorkspace(_) => "Reading workspace outcomes",
             Self::VerifyHandoff => "Rechecking verified files",
@@ -438,17 +441,23 @@ impl FetcherWindow {
         }
         let work = match input {
             OpenInput::File(..) => Work::Open,
+            OpenInput::Workspace(..) => Work::OpenWorkspace,
             OpenInput::ArchiveUrl { .. } => Work::OpenArchiveUrl,
         };
         let activity = self.begin(work, cx);
         let mut writer = activity.clone();
         let job = cx.background_spawn(async move {
-            let (path, result) = match input {
+            let (path, workspace, result) = match input {
                 OpenInput::File(path, kind) => {
                     let result = kind.open(&path);
-                    (Some(path), result)
+                    (Some(path), None, result)
                 }
+                OpenInput::Workspace(folder) => match Session::open_workspace(&folder) {
+                    Ok((session, path)) => (Some(path), Some(folder), Ok(session)),
+                    Err(error) => (None, None, Err(error)),
+                },
                 OpenInput::ArchiveUrl { url, preferences } => (
+                    None,
                     None,
                     Session::open_archive_url(&url, &preferences, &mut writer),
                 ),
@@ -456,17 +465,27 @@ impl FetcherWindow {
             let result = result.map(|session| {
                 let estimate = session.estimate();
                 let row_count = session.review_rows().count();
-                (session, estimate, row_count)
+                let review = workspace.as_ref().map(|folder| {
+                    session
+                        .workspace_status(folder)
+                        .map(|status| WorkspaceReview {
+                            folder: folder.clone(),
+                            status,
+                        })
+                });
+                (session, estimate, row_count, review)
             });
-            (path, result)
+            (path, workspace, result)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (path, result) = job.await;
+            let (path, workspace, result) = job.await;
             let _ = this.update(cx, |this, cx| {
                 let _ = this.finish(&activity);
                 match result {
-                    Ok((session, estimate, row_count)) => {
-                        this.status = if session.is_archive_download() {
+                    Ok((session, estimate, row_count, review)) => {
+                        this.status = if workspace.is_some() {
+                            "Approved workspace opened"
+                        } else if session.is_archive_download() {
                             "Internet Archive file review ready"
                         } else {
                             "File opened"
@@ -479,8 +498,11 @@ impl FetcherWindow {
                         this.estimate = Some(estimate);
                         this.catalog_selection.clear();
                         this.document_path = path;
-                        this.resume_workspace = None;
+                        this.resume_workspace = workspace;
                         this.clear_workspace_review();
+                        if let Some(review) = review {
+                            this.set_workspace_review(review, cx);
+                        }
                         this.section = Section::Plan;
                         this.page = 0;
                         this.row_count = row_count;
@@ -660,7 +682,7 @@ impl FetcherWindow {
             .as_ref()
             .map(|session| {
                 session
-                    .torrent_sharing_review(None)
+                    .proposed_torrent_sharing(None)
                     .iter()
                     .map(sharing_payload)
                     .collect()
@@ -678,7 +700,13 @@ impl FetcherWindow {
     }
 
     fn start_download(&mut self, cx: &mut Context<Self>) {
-        if !self.preferences_ready() || !self.session.as_ref().is_some_and(Session::can_download) {
+        if self.busy()
+            || !self.preferences_ready()
+            || !self
+                .session
+                .as_ref()
+                .is_some_and(Session::can_start_download)
+        {
             return;
         }
         if let Some(review) = self
@@ -730,8 +758,8 @@ impl FetcherWindow {
                 | Work::Search
                 | Work::Choose
                 | Work::Skip(_)
-                | Work::Save(_)
                 | Work::ExportCsv
+                | Work::OpenWorkspace
                 | Work::VerifyHandoff
                 | Work::Download { .. }
         ) {
@@ -868,11 +896,8 @@ impl FetcherWindow {
                     (Some(Work::CheckSources), Ok(())) => {
                         this.status = "Saved source check finished".into()
                     }
-                    (Some(Work::Save(path)), Ok(())) => {
-                        this.saved_plan_path = Some(path);
-                        this.clear_workspace_review();
-                        this.resume_workspace = None;
-                        this.status = "Reviewed plan saved".into();
+                    (Some(Work::ExportPlan), Ok(())) => {
+                        this.status = "Plan exported".into();
                     }
                     (Some(Work::ExportCsv), Ok(())) => this.status = "Review CSV exported".into(),
                     (Some(Work::Download { action, .. }), Ok(())) => {
@@ -1094,6 +1119,10 @@ impl FetcherWindow {
         let archive_download = self.is_archive_review(cx);
         let selection_empty = self.archive_selection_empty(cx);
         let can_download = self.session.as_ref().is_some_and(Session::can_download);
+        let can_start = self
+            .session
+            .as_ref()
+            .is_some_and(Session::can_start_download);
         let has_saved_sources = self
             .session
             .as_ref()
@@ -1328,7 +1357,7 @@ impl FetcherWindow {
                         )
                         .child(
                             Button::new("save-plan")
-                                .label("Approve & save plan…")
+                                .label("Export plan…")
                                 .disabled(busy || !has_plan || selection_empty)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.save_review(ReviewExport::Plan, cx);
@@ -1348,6 +1377,12 @@ impl FetcherWindow {
                         ),
                     )
                     .child(
+                        Button::new("open-approved-workspace")
+                            .label("Open workspace")
+                            .disabled(busy || workspace.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| this.open_approved_workspace(cx))),
+                    )
+                    .child(
                         Button::new("check-workspace")
                             .label("Check workspace")
                             .disabled(busy || !can_download || workspace.is_none())
@@ -1364,7 +1399,8 @@ impl FetcherWindow {
                             })
                             .custom(plan_action(cx))
                             .disabled(
-                                busy || !can_download
+                                busy || !can_start
+                                    || workspace.is_none()
                                     || !self.preferences_ready()
                                     || source_review.is_some(),
                             )
@@ -1404,15 +1440,15 @@ impl FetcherWindow {
                         ),
                 )
             })
-            .when(has_plan && !can_download, |view| {
+            .when(has_plan && !can_start, |view| {
                 view.child(
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child(if selection_empty {
-                            "Include at least one file to approve this plan."
+                            "Include at least one file to download."
                         } else {
-                            "Approve and save the current selection before downloading."
+                            "Choose a source for at least one file to start downloads."
                         }),
                 )
             })
