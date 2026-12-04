@@ -13,7 +13,7 @@ Each supported route uses a built-in adapter. Catalog adapters provide candidate
 | Public EdgeEmu ZIPs | Reviewed system, exact ZIP name, length, and strong ETag. The shared verifier handed off the selected DAT member. | A changed validator and a disabled source were rejected. [App evidence][qualified-edgeemu] |
 | Custom HTTPS manifests | Local stable asset ID, size, SHA-256, and exact host approvals. Standalone files and members of ZIP and 7z packages. The public 1fichier share passed through this adapter. | Missing URL, unapproved redirect, and wrong DAT digest each blocked handoff. [Live ZIP and recovery][verified-https] · [7z evidence][verified-7z] · [Public 1fichier evidence][qualified-fichier] |
 | File-scoped BitTorrent | Approved v1 members verified through the built-in queue. Separate processes stopped and resumed both an authorized loopback fixture and the official Debian installer ISO from public peers. [Packaged optical evidence][verified-optical] | Unreachable peers remained retryable. A wrong DAT digest failed verification. Tracker-only and v2-only torrents are outside this scope. [Transport evidence][qualified-torrent] |
-| MiNERVA | Live No-Intro and TOSEC/custom-directory member handoff, plus a Redump SBI metadata transfer. | An unavailable index and a disabled peer transfer were rejected. Redump rejected a changed locator and a wrong DAT digest for the SBI fixture. The official TOSEC directory magnet was resolved independently, and the live TOSEC payload used a custom directory. Redump optical-disc payload qualification remains open. [Scope evidence](#minerva-myrient-and-hosted-transfer-gateways) |
+| MiNERVA | Live No-Intro and TOSEC/custom-directory member handoff. Redump handoff verified SBI metadata on Windows and a full BIN/CUE disc on Linux. | An unavailable index and a disabled peer transfer were rejected. Redump rejected a changed locator and a wrong DAT digest for the SBI fixture. A standard TOSEC search resolved the same member as the custom-directory download. [Scope evidence](#minerva-myrient-and-hosted-transfer-gateways) |
 
 The release checklist tracks the candidate and clean-machine evidence in [#18](https://github.com/zevarix/retro-fetcher/issues/18) alongside the provider qualifications in [#29](https://github.com/zevarix/retro-fetcher/issues/29). The hosted qualification section describes deferred catalog and account-backed routes. Reviewed plans carry stable file locators and verification evidence. Credentials, temporary access links, and download state stay local.
 
@@ -119,7 +119,7 @@ Tracker-only and v2-only torrents remain outside the qualified route. [Transport
 | --- | --- | --- | --- |
 | [BitTorrent magnet links](../README.md#review-a-bittorrent-file) | Manual v1 magnet for an individual DAT row. | Resolve the selected file before approval. Pass `--file-index` for a collection magnet without a selection. The embedded engine downloads the approved member and verifies it against the DAT. | Enable **BitTorrent magnet links** in Sources to allow the desktop to contact peers. For CLI downloads, pass `--allow-peers`. |
 | [MiNERVA No-Intro][minerva-nointro] | System folders include cartridge and other media such as tape and flux captures. | On Windows, Retro Fetcher retrieved the reviewed 80,208-byte 240p Test Suite v1.23 Genesis ZIP at torrent index 11. The single 262,144-byte ROM matched independent SHA-1 and MD5 values. Handoff and verified reuse passed. [Live transfer evidence](https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7391863242) | Enable **MiNERVA No-Intro**. |
-| [MiNERVA Redump][minerva-redump] | Optical media and related subchannel data across console and computer systems. | The Windows app downloaded a 325-byte ZIP at index 1 and handed off one 158-byte Apple Macintosh SBI file. Both staged files matched the reconstruction from Redump's official SBI export, accounting for all 658 bytes of the sole torrent piece. Separate runs rejected a changed archive size before transfer and a wrong DAT SHA-256 before handoff. The Yellow Dog Linux Source DVD matched at the locator and peer metadata stage. Optical-disc transfer still needs matching independent ISO bytes and authorization for the boundary pieces. [Verified SBI transfer](https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7394602029) · [Live rejections](https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7395562123) · [Disc locator evidence](https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7392159896) | Enable **MiNERVA Redump**. |
+| [MiNERVA Redump][minerva-redump] | Optical media and related subchannel data across console and computer systems. | The packaged Linux CLI downloaded a 282,687,222-byte disc ZIP from live v1 DHT peers and verified the BIN and CUE against Redump. The single-member torrent required no neighboring file bytes. Windows separately verified an Apple Macintosh SBI download and rejected a conflicting archive size and DAT digest. [Live disc transfer][redump-live-optical] · [Verified SBI transfer](https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7394602029) · [Live rejections](https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7395562123) | Enable **MiNERVA Redump**. |
 | [MiNERVA TOSEC][minerva-tosec] | Vendor and platform groups including historical computer formats. | A standard TOSEC query and peer metadata review resolved the same torrent member verified through a custom TOSEC directory. [Standard scope evidence][standard-tosec] · [Live custom scope evidence](https://github.com/zevarix/retro-fetcher/pull/39#issuecomment-7390432454) | Enable **MiNERVA TOSEC**. |
 | [MiNERVA custom catalog scopes][minerva] | One chosen directory within No-Intro, Redump, or TOSEC. | Catalog search limits results to the selected directory and its descendants. Transfer still requires a specific approved torrent file. The live TOSEC test used a custom directory. | Set a directory and enable **MiNERVA custom directory**. |
 | [Myrient HTTP][myrient] | Provider reports shutdown on 2026-03-31. The remaining status page returned 200. The former site covered No-Intro, Redump, TOSEC, and other organized collections. | Formerly HTTP(S) directory listing and direct file transfer, typically archive or disc packages by collection. The retired route has no current download access. | **Retired** — Myrient ended its HTTP download service on 2026-03-31. |
@@ -144,9 +144,14 @@ whose permission still needs to be established.
 [Independent archive and piece evidence][redump-europe-pieces]
 
 The packaged Linux CLI downloaded the byte-identical Disc 2 archive through an
-isolated, single-member torrent and verified its four Redump files. Official
-MiNERVA optical delivery remains open.
+isolated, single-member torrent and verified its four Redump files.
 [Exact optical replay][redump-optical-control]
+
+A live Panasonic M2 optical test used the official single-member torrent. The
+packaged Linux CLI reviewed the catalog match, received all 1,079 pieces over
+v1 DHT, and verified both files against Redump's published digests. Handoff
+reported two verified files and zero remaining.
+[Live optical evidence][redump-live-optical]
 
 A supported gateway would still need a qualified upstream locator and package, a documented provider access path, expiring URLs kept outside the plan, and byte verification. An optional debrid account adds provider credentials and an external service dependency even if the app owns the transfer. The initial HTTPS routes have no gateway or debrid dependency.
 
@@ -321,6 +326,7 @@ printf '%s  %s\n' "$expected_sha256" "$sample_dir/dmg-acid2.gb" | sha256sum --ch
 [redump-optical-review]: https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7404757856
 [redump-europe-pieces]: https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7404850065
 [redump-optical-control]: https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7405308776
+[redump-live-optical]: https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7416034951
 [alldebrid]: https://docs.alldebrid.com/
 [realdebrid]: https://api.real-debrid.com/
 [github-releases]: https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name
