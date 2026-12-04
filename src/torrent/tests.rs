@@ -131,6 +131,9 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
         let file = selected_file(&listing, index)?;
         assert_eq!(file.path, "nested/member.bin");
         assert_eq!(file.size, expected.len() as u64);
+        assert_eq!(selected_file_by_path(&listing, "nested/member.bin")?, file);
+        assert!(selected_file_by_path(&listing, "other/member.bin").is_err());
+        assert!(selected_file_by_path(&listing, "nested/Member.bin").is_err());
         assert!(selected_file(&listing, 99).is_err());
         let member_offset: u64 = listing.info.iter_file_lengths().take(index).sum();
         let torrent_size: u64 = listing.info.iter_file_lengths().sum();

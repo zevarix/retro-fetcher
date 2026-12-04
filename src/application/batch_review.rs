@@ -12,7 +12,7 @@ use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::minerva;
 use crate::plan::ProviderLocator;
 use crate::sources::{SourceDefinition, SourceId};
-use crate::torrent::{self, TorrentFile};
+use crate::torrent::TorrentFile;
 
 impl Session {
     pub fn estimate(&self) -> BatchEstimate {
@@ -154,6 +154,12 @@ impl Session {
                 "Reviewing batch results from {} catalog {scope:?}",
                 source.name
             )?;
+            if listing.truncated {
+                writeln!(
+                    output,
+                    "The MiNERVA listing is incomplete or has conflicting results."
+                )?;
+            }
             let candidates = listing
                 .candidates
                 .iter()
@@ -187,12 +193,20 @@ impl Session {
             if results.truncated {
                 writeln!(
                     output,
-                    "{} has more results beyond the search limit",
+                    "{} has an incomplete or conflicting catalog listing",
                     source.name
                 )?;
             }
             for candidate in results.candidates {
-                if seen.insert((candidate.info_hash.clone(), candidate.file_index)) {
+                let unindexed_path = candidate
+                    .file_index
+                    .is_none()
+                    .then(|| candidate.path.clone());
+                if seen.insert((
+                    candidate.info_hash.clone(),
+                    candidate.file_index,
+                    unindexed_path,
+                )) {
                     candidates.push(CandidateChoice::minerva(source, scope, candidate));
                 }
             }
@@ -214,8 +228,8 @@ impl Session {
         preferences: &SourcePreferences,
         stopped: &AtomicBool,
     ) -> io::Result<()> {
-        self.choose_minerva_candidate_with(row, index, preferences, |magnet, index| {
-            torrent::inspect(magnet, Some(index), stopped)
+        self.choose_minerva_candidate_with(row, index, preferences, |magnet, index, path| {
+            Self::inspect_minerva_member(magnet, index, path, stopped)
         })
     }
 
@@ -224,7 +238,7 @@ impl Session {
         row: usize,
         index: usize,
         preferences: &SourcePreferences,
-        inspect: impl FnOnce(&str, usize) -> io::Result<TorrentFile>,
+        inspect: impl FnOnce(&str, Option<usize>, &str) -> io::Result<TorrentFile>,
     ) -> io::Result<()> {
         let choice = self.compared_candidate(row, index)?;
         let CandidateSource::Minerva(source, candidate) = &choice.source else {
@@ -465,7 +479,7 @@ impl Session {
         }
     }
 
-    fn mark_selection_changed(&mut self) {
+    pub(super) fn mark_selection_changed(&mut self) {
         self.plan.upgrade();
         self.fingerprint = None;
         self.comparison = None;
@@ -611,9 +625,11 @@ mod tests {
                 candidates: vec![minerva::Candidate {
                     path: path.into(),
                     info_hash: hash.clone(),
-                    file_index: 3,
+                    file_index: None,
                     id: 11,
                 }],
+                truncated: true,
+                review_reason: None,
             })));
         assert!(preferences.set_enabled(SourceId::MinervaCustom, true));
         assert!(preferences.set_minerva_custom_scope(Some(other_scope))?);
@@ -645,7 +661,7 @@ mod tests {
         assert!(session.choose_candidate(0, 0).is_err());
         assert!(
             session
-                .choose_minerva_candidate_with(0, 0, &preferences, |_, _| {
+                .choose_minerva_candidate_with(0, 0, &preferences, |_, _, _| {
                     panic!("Reviewing batch candidates must not grant peer access")
                 })
                 .is_err()
@@ -659,9 +675,10 @@ mod tests {
             index: 3,
             size: 42,
         };
-        session.choose_minerva_candidate_with(0, 0, &preferences, |magnet, index| {
+        session.choose_minerva_candidate_with(0, 0, &preferences, |magnet, index, path| {
             assert_eq!(magnet, format!("magnet:?xt=urn:btih:{hash}"));
-            assert_eq!(index, file.index);
+            assert_eq!(index, None);
+            assert_eq!(path, file.path);
             Ok(file.clone())
         })?;
         assert_eq!(
@@ -701,7 +718,7 @@ mod tests {
                 candidates: vec![minerva::Candidate {
                     path: "./TOSEC/Example/Sample.zip".into(),
                     info_hash: hash.clone(),
-                    file_index: 3,
+                    file_index: Some(3),
                     id: 11,
                 }],
                 truncated: false,
@@ -714,7 +731,8 @@ mod tests {
         assert!(choice[0].requires_peers());
         assert!(session.choose_candidate(0, 0).is_err());
 
-        let must_not_contact_peers = |_: &str, _: usize| panic!("Peer inspection was not approved");
+        let must_not_contact_peers =
+            |_: &str, _: Option<usize>, _: &str| panic!("Peer inspection was not approved");
         assert!(
             session
                 .choose_minerva_candidate_with(0, 0, &preferences, must_not_contact_peers)
@@ -728,13 +746,14 @@ mod tests {
                 .is_err()
         );
         assert!(preferences.set_enabled(SourceId::MinervaTosec, true));
-        session.choose_minerva_candidate_with(0, 0, &preferences, |magnet, index| {
+        session.choose_minerva_candidate_with(0, 0, &preferences, |magnet, index, path| {
             assert_eq!(magnet, format!("magnet:?xt=urn:btih:{hash}"));
-            assert_eq!(index, 3);
+            assert_eq!(index, Some(3));
+            assert_eq!(path, "TOSEC/Example/Sample.zip");
             Ok(TorrentFile {
                 path: "TOSEC/Example/Sample.zip".into(),
                 info_hash: hash,
-                index,
+                index: index.unwrap(),
                 size: 42,
             })
         })?;

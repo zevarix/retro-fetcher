@@ -89,6 +89,7 @@ enum Work {
     OpenArchiveUrl,
     Suggest,
     Search,
+    SearchAndCheckTorrents(Arc<AtomicBool>),
     Compare,
     FindMinerva,
     Choose,
@@ -117,12 +118,15 @@ impl Work {
             Self::Compare => "Comparing candidates",
             Self::FindMinerva => "Searching MiNERVA catalogs",
             Self::Choose => "Selecting candidate",
-            Self::Download { stop, .. } | Self::CheckTorrent(stop)
+            Self::Download { stop, .. }
+            | Self::CheckTorrent(stop)
+            | Self::SearchAndCheckTorrents(stop)
                 if stop.load(Ordering::Relaxed) =>
             {
                 "Stopping"
             }
             Self::CheckTorrent(_) => "Checking torrent metadata",
+            Self::SearchAndCheckTorrents(_) => "Finding and checking torrents",
             Self::Skip(true) if archive_review => "Excluding file",
             Self::Skip(false) if archive_review => "Including file",
             Self::Skip(true) => "Skipping row",
@@ -138,7 +142,9 @@ impl Work {
 
     fn stop_flag(&self) -> Option<&AtomicBool> {
         match self {
-            Self::Download { stop, .. } | Self::CheckTorrent(stop) => Some(stop),
+            Self::Download { stop, .. }
+            | Self::CheckTorrent(stop)
+            | Self::SearchAndCheckTorrents(stop) => Some(stop),
             _ => None,
         }
     }
@@ -149,6 +155,7 @@ impl Work {
             Self::OpenArchiveUrl
                 | Self::Suggest
                 | Self::Search
+                | Self::SearchAndCheckTorrents(_)
                 | Self::Compare
                 | Self::FindMinerva
                 | Self::CheckSources
@@ -531,9 +538,23 @@ impl FetcherWindow {
             return;
         }
         let preferences = self.preferences.clone();
-        self.run_session(Work::Search, cx, move |session, output| {
-            session.search(&preferences, output)
-        });
+        if self.find_checks_torrents() {
+            let stop = Arc::new(AtomicBool::new(false));
+            self.run_session(
+                Work::SearchAndCheckTorrents(Arc::clone(&stop)),
+                cx,
+                move |session, output| session.find_and_check_minerva(&preferences, &stop, output),
+            );
+        } else {
+            self.run_session(Work::Search, cx, move |session, output| {
+                session.search(&preferences, output)
+            });
+        }
+    }
+
+    fn find_checks_torrents(&self) -> bool {
+        self.preferences.is_enabled(SourceId::BitTorrentMagnet)
+            && self.preferences.minerva_scopes().next().is_some()
     }
 
     fn saved_sources_check_label(&self, default: &'static str) -> &'static str {
@@ -756,6 +777,7 @@ impl FetcherWindow {
             Work::Open
                 | Work::OpenArchiveUrl
                 | Work::Search
+                | Work::SearchAndCheckTorrents(_)
                 | Work::Choose
                 | Work::Skip(_)
                 | Work::ExportCsv
@@ -807,7 +829,10 @@ impl FetcherWindow {
         let Some(mut session) = self.session.take() else {
             return;
         };
-        let changes_selection = matches!(work, Work::Search | Work::Choose | Work::Skip(_));
+        let changes_selection = matches!(
+            work,
+            Work::Search | Work::SearchAndCheckTorrents(_) | Work::Choose | Work::Skip(_)
+        );
         let checks_torrent = matches!(work, Work::CheckTorrent(_));
         let workspace_to_check = match &work {
             Work::CheckWorkspace(folder) => Some(folder.clone()),
@@ -854,11 +879,22 @@ impl FetcherWindow {
                         Err(_) => DownloadPhase::Failed,
                     };
                 }
-                let resets_review = matches!(work, Some(Work::Search));
+                let resets_review =
+                    matches!(work, Some(Work::Search | Work::SearchAndCheckTorrents(_)));
                 let checking_workspace = matches!(work, Some(Work::CheckWorkspace(_)));
                 match (work, result) {
                     (Some(Work::Suggest), Ok(())) => this.status = "Item review ready".into(),
                     (Some(Work::Search), Ok(())) => this.status = "Candidate review ready".into(),
+                    (Some(Work::SearchAndCheckTorrents(_)), Ok(())) => {
+                        this.status = "Torrent batch review ready".into();
+                    }
+                    (Some(Work::SearchAndCheckTorrents(_)), Err(error))
+                        if error.kind() == io::ErrorKind::Interrupted =>
+                    {
+                        this.status =
+                            "Batch metadata check stopped. Already checked rows are available."
+                                .into();
+                    }
                     (Some(Work::Compare), Ok(())) => {
                         this.comparison_open = true;
                         this.status = "Candidate comparison ready".into();
@@ -1222,7 +1258,11 @@ impl FetcherWindow {
                         )
                         .child(
                             Button::new("find-candidates")
-                                .label("Find candidates")
+                                .label(if self.find_checks_torrents() {
+                                    "Find and check torrents"
+                                } else {
+                                    "Find candidates"
+                                })
                                 .custom(plan_action(cx))
                                 .disabled(busy || !has_plan || !self.preferences_ready())
                                 .on_click(cx.listener(|this, _, _, cx| this.search(cx))),

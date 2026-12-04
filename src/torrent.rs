@@ -21,6 +21,7 @@ use url::Url;
 use crate::directory::DirectoryAnchor;
 use crate::download::portable_relative_path;
 
+pub(crate) mod catalog_batch;
 pub(crate) mod seed;
 pub(crate) mod seed_jobs;
 mod seed_storage;
@@ -73,11 +74,35 @@ pub(crate) fn inspect(
     stopped: &AtomicBool,
 ) -> io::Result<TorrentFile> {
     let (hash, index) = reviewed_selection(magnet, index)?;
+    inspect_listing(&hash, stopped, |listing| selected_file(listing, index))
+}
+
+pub(crate) fn inspect_path(
+    magnet: &str,
+    path: &str,
+    stopped: &AtomicBool,
+) -> io::Result<TorrentFile> {
+    let (hash, hint) = magnet_selection(magnet)?;
+    if hint.is_some() || portable_relative_path(path).is_none() {
+        return Err(invalid("Choose an exact portable torrent member path"));
+    }
+    inspect_listing(&hash, stopped, |listing| {
+        selected_file_by_path(listing, path)
+    })
+}
+
+fn inspect_listing(
+    hash: &str,
+    stopped: &AtomicBool,
+    select: impl FnOnce(&ListOnlyResponse) -> io::Result<TorrentFile>,
+) -> io::Result<TorrentFile> {
     check_stopped(stopped)?;
     let directory = tempfile::tempdir()?;
     runtime()?.block_on(async {
         let session = start_session(directory.path(), true).await?;
-        let result = inspect_member(&session, &hash, index, &[], stopped).await;
+        let result = resolve(&session, hash, &[], stopped)
+            .await
+            .and_then(|listing| select(&listing));
         session.stop().await;
         result
     })
@@ -260,6 +285,22 @@ pub(crate) fn reviewed_selection(
     magnet: &str,
     explicit: Option<usize>,
 ) -> io::Result<(String, usize)> {
+    let (hash, hinted_index) = magnet_selection(magnet)?;
+    if let (Some(explicit), Some(hint)) = (explicit, hinted_index)
+        && explicit != hint
+    {
+        return Err(invalid(
+            "The requested index disagrees with the magnet file selection",
+        ));
+    }
+    let index = explicit
+        .or(hinted_index)
+        .filter(|&index| index < MAX_TORRENT_FILES)
+        .ok_or_else(|| invalid("Choose one valid torrent file index"))?;
+    Ok((hash, index))
+}
+
+pub(crate) fn magnet_selection(magnet: &str) -> io::Result<(String, Option<usize>)> {
     if magnet.len() > MAX_MAGNET_BYTES || !magnet.starts_with("magnet:?") {
         return Err(invalid("Expected a magnet link of at most 16 KiB"));
     }
@@ -300,29 +341,10 @@ pub(crate) fn reviewed_selection(
         }
     }
     let hash = hash.ok_or_else(|| invalid("BitTorrent v2-only magnets are not supported"))?;
-    if let (Some(explicit), Some(hint)) = (explicit, hinted_index)
-        && explicit != hint
-    {
-        return Err(invalid(
-            "The requested index disagrees with the magnet file selection",
-        ));
+    if hinted_index.is_some_and(|index| index >= MAX_TORRENT_FILES) {
+        return Err(invalid("Choose one valid torrent file index"));
     }
-    let index = explicit
-        .or(hinted_index)
-        .filter(|&index| index < MAX_TORRENT_FILES)
-        .ok_or_else(|| invalid("Choose one valid torrent file index"))?;
-    Ok((hash, index))
-}
-
-async fn inspect_member(
-    session: &Arc<Session>,
-    hash: &str,
-    index: usize,
-    peers: &[SocketAddr],
-    stopped: &AtomicBool,
-) -> io::Result<TorrentFile> {
-    let listing = resolve(session, hash, peers, stopped).await?;
-    selected_file(&listing, index)
+    Ok((hash, hinted_index))
 }
 
 async fn resolve(
@@ -330,6 +352,16 @@ async fn resolve(
     hash: &str,
     peers: &[SocketAddr],
     stopped: &AtomicBool,
+) -> io::Result<ListOnlyResponse> {
+    resolve_with_timeout(session, hash, peers, stopped, METADATA_TIMEOUT).await
+}
+
+async fn resolve_with_timeout(
+    session: &Arc<Session>,
+    hash: &str,
+    peers: &[SocketAddr],
+    stopped: &AtomicBool,
+    timeout: Duration,
 ) -> io::Result<ListOnlyResponse> {
     check_stopped(stopped)?;
     let magnet = format!("magnet:?xt=urn:btih:{hash}");
@@ -346,7 +378,7 @@ async fn resolve(
             .add_torrent(AddTorrent::from_url(magnet), Some(options))
             .await
     });
-    match wait_task(&mut task, METADATA_TIMEOUT, stopped).await? {
+    match wait_task(&mut task, timeout, stopped).await? {
         Ok(AddTorrentResponse::ListOnly(listing)) if listing.info_hash.as_string() == hash => {
             if listing.torrent_bytes.len() > MAX_METADATA_BYTES
                 || listing.info.info().piece_length > MAX_PIECE_BYTES
@@ -395,6 +427,29 @@ fn selected_file(listing: &ListOnlyResponse, index: usize) -> io::Result<Torrent
     };
     file.validate()?;
     Ok(file)
+}
+
+fn selected_file_by_path(listing: &ListOnlyResponse, path: &str) -> io::Result<TorrentFile> {
+    let components = path.split('/').map(str::as_bytes);
+    let mut matches = listing
+        .info
+        .iter_file_details()
+        .enumerate()
+        .filter(|(_, details)| {
+            details
+                .filename
+                .iter_components_bytes()
+                .eq(components.clone())
+        });
+    let (index, _) = matches
+        .next()
+        .ok_or_else(|| invalid("Torrent metadata has no member at the MiNERVA catalog path"))?;
+    if matches.next().is_some() {
+        return Err(invalid(
+            "Torrent metadata has more than one member at the MiNERVA catalog path",
+        ));
+    }
+    selected_file(listing, index)
 }
 
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
