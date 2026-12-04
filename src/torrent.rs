@@ -21,6 +21,8 @@ use crate::directory::DirectoryAnchor;
 use crate::download::portable_relative_path;
 
 pub(crate) mod seed;
+pub(crate) mod seed_jobs;
+pub(crate) mod sharing_service;
 mod seed_storage;
 mod storage;
 

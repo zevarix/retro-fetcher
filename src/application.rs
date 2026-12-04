@@ -1,6 +1,13 @@
 //! Shared plan and source operations for the desktop presentation.
 
 mod batch_review;
+mod sharing;
+
+pub use sharing::{TorrentShareMember, TorrentShareReview};
+pub use crate::torrent::sharing_service::{
+    DesktopSharing, DesktopSharingSettings, DesktopSharingView, TorrentShareAction,
+    TorrentShareState, TorrentShareStatus,
+};
 mod source_checks;
 
 use std::borrow::Cow;
@@ -464,33 +471,14 @@ impl Session {
         rows: &[usize],
         settings: SeedOptions,
     ) -> io::Result<VerifiedSeed> {
-        let receipts = download::workspace_torrent_receipts(
-            &self.plan,
-            self.reviewed_fingerprint()?,
-            workspace,
-            rows,
-        )?;
-        let mut selected = HashSet::new();
-        let mut approved = Vec::with_capacity(rows.len());
-        for &row in rows {
-            let rom = self.reviewed_rom(row)?;
-            let Some(ProviderLocator::BitTorrent(source)) = &rom.source else {
-                return Err(io::Error::other(
-                    "A selected sharing row has no approved torrent source",
-                ));
-            };
-            let receipt = receipts.get(&row).ok_or_else(|| {
-                io::Error::other("A selected sharing row has no verified torrent receipt")
-            })?;
-            if selected.insert((source.info_hash.as_str(), source.index)) {
-                approved.push(torrent::seed::ApprovedSeedMember {
-                    source,
-                    receipt,
-                    rom,
-                });
-            }
+        use torrent::seed::SeedStart;
+        match self.seed_reviewed_rows(workspace, metainfo.into(), rows, settings, None).await? {
+            SeedStart::Live(seed) => Ok(seed),
+            SeedStart::Inactive(_) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Saved torrent sharing is paused, stopped, or needs review",
+            )),
         }
-        torrent::seed::start(workspace, metainfo.into(), &approved, settings).await
     }
 
     /// Retry one one-based row of the exact approved plan in an existing workspace.

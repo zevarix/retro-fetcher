@@ -62,12 +62,33 @@ struct UploadControl {
     writer: Arc<Semaphore>,
     info_hash: [u8; 20],
     piece_length: u64,
-    pacing: Option<Pacing>,
+    pacing: Option<Arc<Pacing>>,
 }
 
-struct Pacing {
+pub(super) struct Pacing {
     bytes_per_second: NonZeroU32,
     next: AsyncMutex<Instant>,
+}
+
+impl Pacing {
+    pub(super) fn new(bytes_per_second: NonZeroU32) -> Arc<Self> {
+        Arc::new(Self {
+            bytes_per_second,
+            next: AsyncMutex::new(Instant::now()),
+        })
+    }
+}
+
+pub(crate) struct DesktopSeedOptions {
+    pub(super) discover: bool,
+    pub(super) enabled: bool,
+    pub(super) initialize: bool,
+    pub(super) pacing: Option<Arc<Pacing>>,
+}
+
+pub(crate) enum SeedStart {
+    Live(VerifiedSeed),
+    Inactive(SeedSnapshot),
 }
 
 struct UploadPermit {
@@ -243,12 +264,13 @@ impl Drop for VerifiedSeed {
     }
 }
 
-pub(crate) async fn start(
+pub(crate) async fn start_with_options(
     workspace: &Path,
     metainfo: tokio_util::bytes::Bytes,
     approved: &[ApprovedSeedMember<'_>],
     settings: SeedOptions,
-) -> io::Result<VerifiedSeed> {
+    desktop: Option<DesktopSeedOptions>,
+) -> io::Result<SeedStart> {
     if metainfo.is_empty() || metainfo.len() > MAX_METADATA_BYTES {
         return Err(invalid(
             "Torrent seed metadata exceeds the supported limits",
@@ -267,6 +289,7 @@ pub(crate) async fn start(
     #[cfg(windows)]
     let workspace = root.extended_path()?;
     let cache = DirectoryAnchor::open(&workspace.join("downloads"))?;
+    let cache_path = cache.path().to_owned();
     let meta_session = super::start_session(cache.path(), false).await?;
     let reader = meta_session.clone();
     let mut inspect = tokio::spawn(async move {
@@ -297,8 +320,21 @@ pub(crate) async fn start(
         ));
     }
     root.verify_current()?;
-    let storage = SeedStorageFactory::open(&cache, &listing, approved)?;
-    cache.verify_current()?;
+    let inputs = approved.iter().map(|member| {
+        (member.source.clone(), TorrentReceipt {
+            member: member.receipt.member,
+            fresh: member.receipt.fresh,
+        }, member.rom.clone())
+    }).collect::<Vec<_>>();
+    let (storage, listing) = tokio::task::spawn_blocking(move || {
+        let approved = inputs.iter().map(|(source, receipt, rom)| {
+            ApprovedSeedMember { source, receipt, rom }
+        }).collect::<Vec<_>>();
+        let storage = SeedStorageFactory::open(&cache, &listing, &approved)?;
+        cache.verify_current()?;
+        Ok::<_, io::Error>((storage, listing))
+    }).await.map_err(io::Error::other)??;
+    root.verify_current()?;
     let members = approved
         .iter()
         .map(|member| {
@@ -311,27 +347,49 @@ pub(crate) async fn start(
         .collect::<io::Result<Vec<_>>>()?;
     let members = ApprovedMembers::new(members, storage.minimum_request_bytes()?)?;
     let state = settings.state_root.join(&hash);
-    let ledger = if state.try_exists()? {
+    let mut ledger = if state.try_exists()? {
         SeedLedger::open(&state, &hash, members)?
     } else {
-        if approved.iter().any(|member| !member.receipt.fresh) {
+        let can_initialize = match &desktop {
+            Some(desktop) => {
+                desktop.enabled
+                    && desktop.initialize
+                    && approved.iter().any(|member| member.receipt.fresh)
+            }
+            None => approved.iter().all(|member| member.receipt.fresh),
+        };
+        if !can_initialize {
             return Err(invalid("A new sharing job needs a fresh verified download"));
         }
         SeedLedger::initialize(&state, &hash, members, settings.ratio_limit)?
     };
-    let snapshot = ledger.snapshot();
-    if snapshot.ratio_limit != settings.ratio_limit {
+    let mut snapshot = ledger.snapshot();
+    if let Some(desktop) = &desktop {
+        if snapshot.hold.is_none() && snapshot.intent != SeedIntent::Stopped {
+            ledger.set_ratio_limit(settings.ratio_limit)?;
+            snapshot = ledger.snapshot();
+        }
+        if !desktop.enabled {
+            return Ok(SeedStart::Inactive(snapshot));
+        }
+    } else if snapshot.ratio_limit != settings.ratio_limit {
         return Err(invalid(
             "Torrent seed ratio setting differs from the saved sharing job",
         ));
     }
-    let resume = settings.resume_paused && snapshot.intent == SeedIntent::Paused;
+    let resume = settings.resume_paused
+        && matches!(
+            snapshot.intent,
+            SeedIntent::Paused | SeedIntent::RatioStopped,
+        );
     if snapshot.hold.is_some() || (snapshot.intent != SeedIntent::Active && !resume) {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "Saved torrent sharing is paused, stopped, or needs review",
-        ));
+        return Ok(SeedStart::Inactive(snapshot));
     }
+    let pacing = match &desktop {
+        Some(desktop) => desktop.pacing.clone(),
+        None => settings.bytes_per_second.map(Pacing::new),
+    };
+    let discover = desktop.is_some_and(|desktop| desktop.discover);
     let control = Arc::new(UploadControl {
         storage: storage.clone(),
         ledger: Arc::new(Mutex::new(ledger)),
@@ -339,16 +397,17 @@ pub(crate) async fn start(
         writer: Arc::new(Semaphore::new(1)),
         info_hash,
         piece_length: u64::from(listing.info.info().piece_length),
-        pacing: settings.bytes_per_second.map(|bytes_per_second| Pacing {
-            bytes_per_second,
-            next: AsyncMutex::new(Instant::now()),
-        }),
+        pacing,
     });
 
     let session = Session::new_with_opts(
-        cache.path().to_owned(),
+        cache_path,
         SessionOptions {
-            dht: None,
+            dht: discover.then(|| librqbit::DhtSessionConfig {
+                persistence: None,
+                ..Default::default()
+            }),
+            ipv4_only: settings.bind.is_ipv4(),
             disable_upload: false,
             disable_trackers: true,
             disable_local_service_discovery: true,
@@ -392,28 +451,29 @@ pub(crate) async fn start(
             return Err(invalid("Torrent seed has a different verified piece set"));
         }
         if resume {
-            let mut ledger = control
-                .ledger
-                .lock()
+            let mut ledger = control.ledger.lock()
                 .map_err(|_| invalid("Torrent upload ledger is unavailable"))?;
-            if ledger.resume()?.intent != SeedIntent::Active {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "Torrent sharing cannot resume with the saved ratio limit",
-                ));
+            let snapshot = ledger.resume()?;
+            if snapshot.intent != SeedIntent::Active {
+                return Ok(Err(snapshot));
             }
         }
         storage.finish_initialization();
         session.unpause(&job).await.map_err(io::Error::other)?;
-        Ok::<_, io::Error>(job)
+        Ok::<_, io::Error>(Ok(job))
     }
     .await;
     match result {
-        Ok(job) => Ok(VerifiedSeed {
+        Ok(Ok(job)) => Ok(SeedStart::Live(VerifiedSeed {
             session,
             job,
             control,
-        }),
+        })),
+        Ok(Err(snapshot)) => {
+            control.cancelled.cancel();
+            session.stop().await;
+            Ok(SeedStart::Inactive(snapshot))
+        }
         Err(error) => {
             control.cancelled.cancel();
             session.stop().await;

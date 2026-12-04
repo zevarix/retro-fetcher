@@ -222,6 +222,7 @@ pub struct SeedSnapshot {
     pub verified_payload_bytes: NonZeroU64,
     pub ratio_limit: Option<RatioLimit>,
     pub unsettled_payload_bytes: Option<NonZeroU32>,
+    pub can_resume: bool,
 }
 
 impl SeedSnapshot {
@@ -331,7 +332,6 @@ impl Record {
         {
             return Err(invalid("Inconsistent seed ledger ratio stop"));
         }
-        let mut largest_possible_total = self.confirmed_payload_bytes;
         if let Some(block) = self.pending {
             let length = u64::from(block.byte_count.get());
             if !block.has_valid_bounds()
@@ -342,17 +342,14 @@ impl Record {
             {
                 return Err(invalid("Pending block exceeds verified payload bounds"));
             }
-            largest_possible_total = largest_possible_total
+            let largest_possible_total = self.confirmed_payload_bytes
                 .checked_add(length)
                 .ok_or_else(|| invalid("Pending block exceeds upload counter capacity"))?;
-        }
-        if self
-            .maximum_payload_bytes()
-            .is_some_and(|maximum| u128::from(largest_possible_total) > maximum)
-        {
-            return Err(invalid(
-                "Persisted upload accounting exceeds the ratio limit",
-            ));
+            if self.maximum_payload_bytes()
+                .is_some_and(|maximum| u128::from(largest_possible_total) > maximum)
+            {
+                return Err(invalid("A persisted upload reservation exceeds the ratio limit"));
+            }
         }
         if self.intent == SeedIntent::Active
             && self.pending.is_none()
@@ -471,6 +468,10 @@ impl SeedLedger {
             verified_payload_bytes: self.record.verified_payload_bytes,
             ratio_limit: self.record.ratio_limit,
             unsettled_payload_bytes: self.record.pending.map(VerifiedBlock::byte_count),
+            can_resume: self.hold().is_none()
+                && self.record.pending.is_none()
+                && matches!(self.record.intent, SeedIntent::Paused | SeedIntent::RatioStopped)
+                && !self.record.no_full_request_fits(),
         }
     }
 
@@ -580,7 +581,10 @@ impl SeedLedger {
                 "Prior upload must be reconciled before resuming",
             ));
         }
-        if self.record.intent != SeedIntent::Paused {
+        if !matches!(
+            self.record.intent,
+            SeedIntent::Paused | SeedIntent::RatioStopped
+        ) {
             return Ok(self.snapshot());
         }
         let intent = if self.record.no_full_request_fits() {
@@ -589,6 +593,27 @@ impl SeedLedger {
             SeedIntent::Active
         };
         self.set_intent(intent)
+    }
+
+    /// Apply the current saved Settings at a quiescent transport boundary.
+    pub(super) fn set_ratio_limit(&mut self, limit: Option<RatioLimit>) -> io::Result<()> {
+        if self.record.ratio_limit == limit {
+            return Ok(());
+        }
+        if self.hold().is_some() || self.record.pending.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Settle the prior upload before changing its ratio limit",
+            ));
+        }
+        let mut next = self.record.clone();
+        next.ratio_limit = limit;
+        match (next.intent, next.no_full_request_fits()) {
+            (SeedIntent::Active, true) => next.intent = SeedIntent::RatioStopped,
+            (SeedIntent::RatioStopped, false) => next.intent = SeedIntent::Paused,
+            _ => {}
+        }
+        self.commit(next)
     }
 
     /// Persist terminal stop intent. The transport must drain any pending
