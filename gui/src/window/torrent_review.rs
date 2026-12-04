@@ -8,7 +8,7 @@ use gpui_kit::*;
 use retro_fetcher::application::TorrentBatchReview;
 
 use super::FetcherWindow;
-use super::batch::estimated_bytes;
+use super::batch::{estimated_bytes, workspace_breakdown};
 use super::plan_overview::plan_card;
 use crate::review::display_text;
 
@@ -102,6 +102,9 @@ pub(super) fn render_summary(
                 .child(Text::new("minerva-transfer-estimate".into(), transfer.into()))
                 .child(Text::new("minerva-output-estimate".into(), output.into())),
         )
+        .when_some(review.transfer_bytes.zip(review.output_bytes), |card, (transfer, output)| {
+            card.child(workspace_breakdown(transfer, output, cx))
+        })
         .when(!review.companions.is_empty(), |card| {
             card.child(
                 div()

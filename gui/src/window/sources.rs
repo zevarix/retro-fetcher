@@ -254,6 +254,8 @@ impl FetcherWindow {
 
     pub(super) fn render_sources(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let preferences_busy = self.preferences_busy();
+        let has_changes =
+            self.preferences_dirty || self.sharing.changed(self.saved_sharing_settings(), cx);
         let (available, unavailable): (Vec<_>, Vec<_>) = self
             .preferences
             .ordered_sources()
@@ -273,6 +275,7 @@ impl FetcherWindow {
                 .px_3()
                 .py_2()
                 .gap_1()
+                .bg(cx.theme().muted)
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(
@@ -325,22 +328,57 @@ impl FetcherWindow {
                     .child(div().pb_2().font_bold().child("Sources"))
                     .child(div().pb_1().text_sm().child("Search priority"))
                     .children(available_rows)
-                    .child(div().pt_4().pb_1().font_bold().child("Other sources"))
+                    .child(
+                        div()
+                            .pt_4()
+                            .pb_1()
+                            .font_bold()
+                            .child("Other sources · reference only"),
+                    )
+                    .child(
+                        div()
+                            .pb_2()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("These sources can’t be enabled."),
+                    )
                     .children(unavailable_rows),
             )
             .child(
-                Button::new("save-sources")
-                    .label(if self.saving_preferences {
-                        "Saving preferences"
-                    } else {
-                        "Save preferences"
-                    })
-                    .disabled(
-                        preferences_busy
-                            || (!self.preferences_dirty
-                                && !self.sharing.changed(self.saved_sharing_settings(), cx)),
+                h_flex()
+                    .gap_3()
+                    .flex_wrap()
+                    .items_center()
+                    .child(
+                        Button::new("save-sources")
+                            .label(if self.saving_preferences {
+                                "Saving preferences"
+                            } else {
+                                "Save preferences"
+                            })
+                            .disabled(preferences_busy || !has_changes)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.save_preferences(window, cx)
+                                }),
+                            ),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| this.save_preferences(window, cx))),
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(if self.preferences_read_failed {
+                                "Reload preferences before saving."
+                            } else if self.saving_preferences {
+                                "Saving your changes…"
+                            } else if self.loading_preferences {
+                                "Loading preferences…"
+                            } else if has_changes {
+                                "Unsaved changes"
+                            } else {
+                                "No changes to save."
+                            }),
+                    ),
             )
     }
 

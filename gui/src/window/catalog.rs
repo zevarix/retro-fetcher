@@ -4,7 +4,9 @@ use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{ItemAvailability, ItemSuggestion, internet_archive_item_id};
@@ -36,8 +38,16 @@ impl FetcherWindow {
 
     fn review_typed_item(&mut self, cx: &mut Context<Self>) {
         let text = self.catalog_item.read(cx).value();
-        match internet_archive_item_id(&text) {
-            Ok(item_id) => self.suggest_items(Some(item_id.to_owned()), cx),
+        let input = text.trim();
+        match internet_archive_item_id(input) {
+            Ok(item_id) if self.session.is_some() && !self.is_archive_review(cx) => {
+                self.dismissed_catalog_items.remove(item_id);
+                self.suggest_items(Some(item_id.to_owned()), cx);
+            }
+            Ok(item_id) => {
+                self.review_archive_download(&format!("https://archive.org/details/{item_id}"), cx);
+            }
+            Err(_) if input.contains("://") => self.review_archive_download(input, cx),
             Err(error) => {
                 self.error = Some(error.to_string());
                 cx.notify();
@@ -76,38 +86,46 @@ impl FetcherWindow {
             .session
             .as_ref()
             .and_then(|session| session.item_suggestions());
+        let visible_items = suggestions
+            .into_iter()
+            .flat_map(|suggestions| &suggestions.items)
+            .filter(|item| !self.dismissed_catalog_items.contains(&item.item_id))
+            .collect::<Vec<_>>();
         v_flex()
             .size_full()
             .min_h_0()
             .p_4()
             .gap_3()
             .child(div().text_xl().font_bold().child("Internet Archive"))
-            .child(self.render_archive_url_input(cx))
-            .when(!has_session && !self.busy(), |view| {
-                view.child("Open a DAT, FixDAT, or plan to look up matching items.")
-            })
-            .when(!archive_download, |view| view.child(
+            .child(
                 h_flex()
                     .gap_2()
                     .child(
                         Button::new("catalog-lookup")
                             .label("Suggest from DAT")
-                            .disabled(!ready)
+                            .disabled(!ready || archive_download)
                             .on_click(cx.listener(|this, _, _, cx| this.suggest_items(None, cx))),
                     )
                     .child(
                         div().min_w_0().flex_1().child(
                             Input::new(&self.catalog_item)
-                                .aria_label("Internet Archive item ID or link")
-                                .disabled(!ready),
+                                .aria_label("Internet Archive item ID, item URL, or file URL")
+                                .disabled(self.busy()),
                         ),
                     )
                     .child(
                         Button::new("catalog-scope")
-                            .label("Review item")
-                            .disabled(!ready)
+                            .label("Review")
+                            .disabled(self.busy() || !self.preferences_ready())
                             .on_click(cx.listener(|this, _, _, cx| this.review_typed_item(cx))),
                     ),
+            )
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
+                if has_session && !archive_download {
+                    "Review an item against the DAT, or enter a file URL for direct download review."
+                } else {
+                    "Enter an item ID or URL to review files. Open a DAT or FixDAT to use suggestions."
+                },
             ))
             .when_some(suggestions, |view, suggestions| {
                 view.when(!suggestions.catalog_terms.is_empty(), |view| {
@@ -117,33 +135,43 @@ impl FetcherWindow {
                     )))
                 })
                 .when(!suggestions.items.is_empty(), |view| {
-                    view.child(div().text_sm().child(format!(
-                        "Coverage uses listings for {} of {} searchable rows. Files still need verification.",
-                        suggestions.sampled_rows, suggestions.searchable_rows
-                    )))
+                    let total = suggestions.searchable_rows;
+                    let checked = suggestions.sampled_rows;
+                    view.child(v_flex().gap_1()
+                        .child(div().text_sm().child(format!(
+                            "Listings checked for {checked} of {total} eligible rows. Files still need verification."
+                        )))
+                        .when(total > 0, |coverage| coverage.child(
+                            Progress::new("archive-suggestion-coverage")
+                                .with_size(px(6.))
+                                .accessibility_label("Internet Archive listing coverage")
+                                .value((checked as f64 / total as f64 * 100.) as f32)
+                        )))
                 })
-                .when(suggestions.items.is_empty(), |view| {
-                    view.child("No items found. Try a known Internet Archive item ID or link.")
+                .when(visible_items.is_empty(), |view| {
+                    view.child("No suggestions to show. Try a known Internet Archive item ID or link.")
                 })
                 .child(
                     v_flex()
-                        .id("catalog-items")
                         .min_h_0()
                         .flex_1()
-                        .overflow_y_scroll()
+                        .pr_3()
                         .gap_2()
-                        .children(suggestions.items.iter().map(|item| {
+                        .children(visible_items.iter().map(|item| {
                             self.render_catalog_item(item, ready, cx)
-                        })),
+                        }))
+                        .overflow_y_scrollbar(),
                 )
-                .when(!suggestions.items.is_empty(), |view| {
-                    view.child(
+                .when(!visible_items.is_empty(), |view| {
+                    view.child(h_flex().gap_3().flex_wrap().child(
                         Button::new("search-reviewed-items")
                             .label(format!("Search selected items ({})", self.catalog_selection.len()))
                             .primary()
                             .disabled(!ready || self.catalog_selection.is_empty())
                             .on_click(cx.listener(|this, _, _, cx| this.search_reviewed_items(cx))),
-                    )
+                    ).when(self.catalog_selection.is_empty(), |line| line.child(
+                        div().text_sm().child("Select at least one item to search.")
+                    )))
                 })
             })
     }
@@ -156,6 +184,11 @@ impl FetcherWindow {
     ) -> AnyElement {
         let selected = self.catalog_selection.contains(&item.item_id);
         let item_id = item.item_id.clone();
+        let dismiss_id = item.item_id.clone();
+        let weak_match = item.system_collection.is_none()
+            && !item.matching_terms.is_empty()
+            && matches!(&item.availability, ItemAvailability::Listed { coverage: Ok(counts), .. }
+                if counts.digest_matches == 0 && counts.name_matches == 0);
         let (availability, coverage) = match &item.availability {
             ItemAvailability::Listed {
                 public_files,
@@ -163,11 +196,8 @@ impl FetcherWindow {
             } => {
                 let coverage = match coverage {
                     Ok(counts) => format!(
-                        "{} digest matches · {} name-based candidates · {} ambiguous · {} unresolved",
-                        counts.digest_matches,
-                        counts.name_matches,
-                        counts.ambiguous,
-                        counts.unresolved,
+                        "{} digest matches · {} name-based candidates · {} ambiguous",
+                        counts.digest_matches, counts.name_matches, counts.ambiguous,
                     ),
                     Err(error) => format!("Coverage unavailable. {error}"),
                 };
@@ -202,6 +232,9 @@ impl FetcherWindow {
                     })),
             )
             .child(div().child(format!("archive.org/details/{}", item.item_id)))
+            .when(weak_match, |card| {
+                card.child(div().font_semibold().child("Weak match"))
+            })
             .when(!item.collections.is_empty(), |view| {
                 view.child(div().child(format!("Collections: {}", item.collections.join(", "))))
             })
@@ -222,6 +255,18 @@ impl FetcherWindow {
             )
             .child(div().child(availability))
             .when_some(coverage, |view, coverage| view.child(div().child(coverage)))
+            .child(
+                h_flex().child(
+                    Button::new(SharedString::from(format!("dismiss-{}", item.item_id)))
+                        .small()
+                        .label("Dismiss")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.catalog_selection.retain(|id| id != &dismiss_id);
+                            this.dismissed_catalog_items.insert(dismiss_id.clone());
+                            cx.notify();
+                        })),
+                ),
+            )
             .into_any_element()
     }
 }

@@ -23,9 +23,10 @@ use retro_fetcher::sources::SourceId;
 
 mod sources;
 
-use crate::activity::{ActivityWriter, DownloadActivity, DownloadPhase};
-use crate::review::{PAGE_SIZE, ReviewEntry, ReviewTable};
+use crate::activity::{ActivityWriter, DownloadActivity, DownloadPhase, RunLog};
+use crate::review::{CoverageFilter, PAGE_SIZE, ReviewEntry, ReviewTable};
 
+mod activity_log;
 mod batch;
 mod catalog;
 mod download_activity;
@@ -186,6 +187,7 @@ pub(crate) struct FetcherWindow {
     minerva_scope: Entity<InputState>,
     catalog_item: Entity<InputState>,
     catalog_selection: Vec<String>,
+    dismissed_catalog_items: std::collections::HashSet<String>,
     last_discovery_scope: Option<DiscoveryScope>,
     session: Option<Session>,
     document_path: Option<PathBuf>,
@@ -195,6 +197,8 @@ pub(crate) struct FetcherWindow {
     comparison_open: bool,
     estimate: Option<BatchEstimate>,
     plan_overview: Option<PlanOverview>,
+    plan_filter: Option<CoverageFilter>,
+    show_size_distribution: bool,
     plan_scroll: ScrollHandle,
     torrent_review_page: Option<TorrentReviewPage>,
     torrent_files_scroll: ScrollHandle,
@@ -228,6 +232,9 @@ pub(crate) struct FetcherWindow {
     discovery_progress: DiscoveryProgress,
     download_activity: Option<DownloadActivity>,
     show_activity_log: bool,
+    show_download_results: bool,
+    discovery_log: Option<RunLog>,
+    activity_filter: Option<&'static str>,
     build_label: SharedString,
     status: String,
     error: Option<String>,
@@ -315,6 +322,7 @@ impl FetcherWindow {
             minerva_scope,
             catalog_item,
             catalog_selection: Vec::new(),
+            dismissed_catalog_items: std::collections::HashSet::new(),
             last_discovery_scope: None,
             session: None,
             document_path: None,
@@ -324,6 +332,8 @@ impl FetcherWindow {
             comparison_open: false,
             estimate: None,
             plan_overview: None,
+            plan_filter: None,
+            show_size_distribution: false,
             plan_scroll: ScrollHandle::new(),
             torrent_review_page: None,
             torrent_files_scroll: ScrollHandle::new(),
@@ -357,6 +367,9 @@ impl FetcherWindow {
             discovery_progress: DiscoveryProgress::LoadingSources,
             download_activity: None,
             show_activity_log: false,
+            show_download_results: false,
+            discovery_log: None,
+            activity_filter: None,
             build_label: build_label.into(),
             status: "Ready".into(),
             error: None,
@@ -439,11 +452,14 @@ impl FetcherWindow {
     }
 
     fn open_typed_archive_url(&mut self, cx: &mut Context<Self>) {
+        let value = self.archive_url.read(cx).value();
+        self.review_archive_download(value.trim(), cx);
+    }
+
+    fn review_archive_download(&mut self, url: &str, cx: &mut Context<Self>) {
         if self.busy() || !self.preferences_ready() {
             return;
         }
-        let value = self.archive_url.read(cx).value();
-        let url = value.trim();
         if url.is_empty() {
             self.error = Some("Paste an Internet Archive item or file URL.".into());
             cx.notify();
@@ -525,6 +541,7 @@ impl FetcherWindow {
                         this.update_sharing_review();
                         this.estimate = Some(estimate);
                         this.catalog_selection.clear();
+                        this.dismissed_catalog_items.clear();
                         this.last_discovery_scope = None;
                         this.document_path = path;
                         this.resume_workspace = workspace;
@@ -535,6 +552,7 @@ impl FetcherWindow {
                         this.section = Section::Plan;
                         this.plan_scroll.set_offset(Point::default());
                         this.page = 0;
+                        this.plan_filter = None;
                         this.torrent_review_page = None;
                         this.row_count = row_count;
                         this.update_plan_overview();
@@ -850,13 +868,18 @@ impl FetcherWindow {
         if reports_activity {
             self.activity.clear();
             self.activity_revision = 0;
+            self.show_activity_log = false;
         }
         if matches!(work, Work::Search(_) | Work::SearchAndCheckTorrents(_)) {
             self.discovery_progress = DiscoveryProgress::LoadingSources;
+            self.show_download_results = false;
+            self.discovery_log = None;
+            self.activity_filter = None;
         }
         if matches!(work, Work::Download { .. }) {
             self.download_activity = Some(DownloadActivity::default());
-            self.show_activity_log = false;
+            self.show_download_results = true;
+            self.activity_filter = None;
             self.section = Section::Activity;
         }
         self.error = None;
@@ -895,6 +918,9 @@ impl FetcherWindow {
             Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::Choose | Work::Skip(_)
         );
         let checks_torrent = matches!(work, Work::CheckTorrent(_));
+        let discovery_preferences =
+            matches!(work, Work::Search(_) | Work::SearchAndCheckTorrents(_))
+                .then(|| self.preferences.clone());
         let workspace_to_check = match &work {
             Work::CheckWorkspace(folder) => Some(folder.clone()),
             Work::Download { folder, .. } => {
@@ -904,19 +930,23 @@ impl FetcherWindow {
             _ => None,
         };
         let output = self.begin(work, cx);
+        let started = Instant::now();
         let mut writer = output.clone();
         let task = cx.background_spawn(async move {
             let result = run(&mut session, &mut writer);
+            let log = discovery_preferences
+                .as_ref()
+                .map(|preferences| RunLog::discovery(&session, preferences, started.elapsed()));
             let estimate = (changes_selection || (checks_torrent && result.is_ok()))
                 .then(|| session.estimate());
             let review = workspace_to_check.map(|folder| {
                 let status = session.workspace_status(&folder);
                 status.map(|status| WorkspaceReview { folder, status })
             });
-            (session, result, estimate, review)
+            (session, result, estimate, review, log)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (session, result, estimate, workspace_review) = task.await;
+            let (session, result, estimate, workspace_review, log) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let archive_download = session.is_archive_download();
                 if let Some(estimate) = estimate {
@@ -927,6 +957,9 @@ impl FetcherWindow {
                     }
                 }
                 this.session = Some(session);
+                if let Some(log) = log {
+                    this.discovery_log = Some(log);
+                }
                 this.update_sharing_review();
                 let work = this.finish(&output);
                 if matches!(work, Some(Work::Download { .. }))
@@ -1125,6 +1158,12 @@ impl FetcherWindow {
         }
     }
 
+    fn displayed_row_count(&self) -> usize {
+        self.plan_filter
+            .zip(self.plan_overview.as_ref())
+            .map_or(self.row_count, |(filter, overview)| overview.count(filter))
+    }
+
     fn update_visible_review_rows(&mut self, cx: &mut Context<Self>) {
         // Background work temporarily owns the session. Keep its displayed rows
         // until the session returns and can be rendered from current preferences.
@@ -1133,9 +1172,19 @@ impl FetcherWindow {
         };
         let archive_download = session.is_archive_download();
         let review = self.current_workspace_review(cx);
-        let rows = session
+        let selected = self
+            .selected_row
+            .and_then(|index| self.table.read(cx).delegate().rows.get(index))
+            .and_then(|row| row.index);
+        let last_page = self.displayed_row_count().saturating_sub(1) / PAGE_SIZE;
+        let page = self.page.min(last_page);
+        let rows: Vec<_> = session
             .review_rows_with_preferences(Some(&self.preferences))
-            .skip(self.page * PAGE_SIZE)
+            .filter(|row| {
+                self.plan_filter
+                    .is_none_or(|filter| CoverageFilter::from_row(row) == Some(filter))
+            })
+            .skip(page * PAGE_SIZE)
             .take(PAGE_SIZE)
             .map(|row| {
                 let outcome = review
@@ -1147,15 +1196,35 @@ impl FetcherWindow {
                 entry
             })
             .collect();
+        let has_review = review.is_some();
+        let retained = if self.plan_filter.is_some() && selected.is_some() {
+            rows.iter().position(|entry| entry.index == selected)
+        } else {
+            self.selected_row
+        };
+        self.page = page;
+        let selection_changed = retained != self.selected_row;
+        if selection_changed {
+            self.selected_row = retained;
+            self.comparison_open = false;
+            self.restart_review = None;
+        }
         self.table.update(cx, |table, cx| {
             let columns_changed = table.delegate().archive_download != archive_download
-                || table.delegate().workspace_checked != review.is_some();
+                || table.delegate().workspace_checked != has_review;
             table.delegate_mut().archive_download = archive_download;
-            table.delegate_mut().workspace_checked = review.is_some();
+            table.delegate_mut().workspace_checked = has_review;
             table.delegate_mut().rows = rows;
             if columns_changed {
                 table.refresh(cx);
                 table.scroll_to_col(0, cx);
+            }
+            if selection_changed {
+                if let Some(index) = retained {
+                    table.set_selected_row(index, cx);
+                } else {
+                    table.clear_selection(cx);
+                }
             }
             cx.notify();
         });
@@ -1297,7 +1366,8 @@ impl FetcherWindow {
             .and_then(Session::torrent_batch_review);
         let torrent_files = torrent_review.as_ref().zip(self.torrent_review_page);
         let page_start = self.page * PAGE_SIZE;
-        let page_end = (page_start + PAGE_SIZE).min(self.row_count);
+        let displayed_rows = self.displayed_row_count();
+        let page_end = (page_start + PAGE_SIZE).min(displayed_rows);
         let typed_document = input_path(&self.document, cx);
         let workspace = input_path(&self.workspace, cx);
         let workspace_checked = self.current_workspace_review(cx).is_some();
@@ -1370,7 +1440,7 @@ impl FetcherWindow {
                 },
             )
             .when_some(self.plan_overview.as_ref(), |view, overview| {
-                view.child(overview.render(busy || !self.preferences_ready(), cx))
+                view.child(overview.render(self.plan_filter, self.show_size_distribution, busy || !self.preferences_ready(), cx))
             })
             .when_some(discovery_stopping, |view, stopping| {
                 view.child(plan_overview::render_discovery(
@@ -1420,7 +1490,7 @@ impl FetcherWindow {
                         )
                     })
                     .child(div().flex_1())
-                    .when(self.row_count > 0, |row| {
+                    .when(displayed_rows > 0, |row| {
                         let records = if archive_download { "Files" } else { "Rows" };
                         row.child(
                             div()
@@ -1430,11 +1500,11 @@ impl FetcherWindow {
                                     "{records} {}–{} of {}",
                                     page_start + 1,
                                     page_end,
-                                    self.row_count
+                                    displayed_rows
                                 )),
                         )
                     })
-                    .when(self.row_count > PAGE_SIZE, |row| {
+                    .when(displayed_rows > PAGE_SIZE, |row| {
                         row.child(
                             Button::new("previous-rows")
                                 .label("Previous rows")
@@ -1449,7 +1519,7 @@ impl FetcherWindow {
                             Button::new("next-rows")
                                 .label("Next rows")
                                 .small()
-                                .disabled(busy || page_end == self.row_count)
+                                .disabled(busy || page_end == displayed_rows)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.page += 1;
                                     this.refresh_page(cx);
@@ -1467,7 +1537,7 @@ impl FetcherWindow {
                     .border_color(cx.theme().border)
                     .bg(plan_card(cx))
                     .overflow_hidden()
-                    .when(self.row_count > 0, |area| {
+                    .when(displayed_rows > 0, |area| {
                         area.child(
                             DataTable::new(&self.table)
                                 .accessibility_label(if archive_download {
@@ -1476,10 +1546,11 @@ impl FetcherWindow {
                                     "Plan ROM candidates"
                                 })
                                 .stripe(true)
+                                .with_size(px(if archive_download { 32. } else { 48. }))
                                 .scrollbar_mode(ScrollbarMode::Always),
                         )
                     })
-                    .when(self.row_count == 0, |area| {
+                    .when(displayed_rows == 0, |area| {
                         area.child(
                             v_flex()
                                 .size_full()
@@ -1487,7 +1558,9 @@ impl FetcherWindow {
                                 .justify_center()
                                 .gap_2()
                                 .px_4()
-                                .child(div().text_lg().font_semibold().child(if has_plan {
+                                .child(div().text_lg().font_semibold().child(if self.plan_filter.is_some() {
+                                    "No rows in this coverage category"
+                                } else if has_plan {
                                     "No review rows in this file"
                                 } else {
                                     "Open a catalog or plan"
@@ -1503,7 +1576,7 @@ impl FetcherWindow {
                         )
                     }),
             )
-            .when(self.row_count > 0, |view| view.child(self.render_details(cx)))
+            .when(displayed_rows > 0, |view| view.child(self.render_details(cx)))
             .when_some(torrent_review.as_ref(), |view, review| {
                 view.child(torrent_review::render_summary(
                     review,
@@ -1863,6 +1936,13 @@ impl FetcherWindow {
     }
 
     fn render_activity(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let log = if self.show_download_results {
+            self.download_activity
+                .as_ref()
+                .and_then(|download| download.log.as_deref())
+        } else {
+            self.discovery_log.as_ref()
+        };
         let torrents = self
             .sharing_view
             .torrents
@@ -1920,39 +2000,36 @@ impl FetcherWindow {
                         self.give_back_dismissed,
                         cx,
                     ))
+                    .when_some(log.filter(|log| log.total != 0), |body, log| {
+                        body.child(activity_log::render(log, self.activity_filter, cx))
+                    })
+                    .when(!self.activity.is_empty(), |body| {
+                        body.child(
+                            Button::new("toggle-activity-log")
+                                .label(if self.show_activity_log {
+                                    "Hide diagnostics"
+                                } else {
+                                    "Show diagnostics"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_activity_log = !this.show_activity_log;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .when(
-                        self.download_activity.is_some() && !self.activity.is_empty(),
-                        |body| {
-                            body.child(
-                                Button::new("toggle-activity-log")
-                                    .label(if self.show_activity_log {
-                                        "Hide log"
-                                    } else {
-                                        "Show log"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_activity_log = !this.show_activity_log;
-                                        cx.notify();
-                                    })),
-                            )
-                        },
-                    )
-                    .when(
-                        self.activity.is_empty() && self.download_activity.is_none(),
+                        log.is_none()
+                            && self.activity.is_empty()
+                            && self.download_activity.is_none(),
                         |body| {
                             body.text_color(cx.theme().muted_foreground).child(
                                 "Start a download from a reviewed plan to see its progress here.",
                             )
                         },
                     )
-                    .when(
-                        self.download_activity.is_none() || self.show_activity_log,
-                        |body| {
-                            body.children(
-                                self.activity.iter().cloned().map(|line| div().child(line)),
-                            )
-                        },
-                    ),
+                    .when(self.show_activity_log, |body| {
+                        body.children(self.activity.iter().cloned().map(|line| div().child(line)))
+                    }),
             )
     }
 

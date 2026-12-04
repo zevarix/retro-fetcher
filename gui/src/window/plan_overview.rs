@@ -1,5 +1,6 @@
 use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonCustomVariant};
+use gpui_kit::component::chart::BarChart;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -10,7 +11,7 @@ use retro_fetcher::application::{
 
 use super::FetcherWindow;
 use super::batch::estimated_bytes;
-use crate::review::{ReviewCoverage, display_text};
+use crate::review::{CoverageFilter, ReviewCoverage, display_text};
 
 pub(super) struct PlanOverview {
     name: Option<SharedString>,
@@ -20,7 +21,17 @@ pub(super) struct PlanOverview {
     size: u128,
     unknown_sizes: usize,
     sha256_count: usize,
+    size_counts: [usize; 6],
 }
+
+const SIZE_RANGES: [(&str, u64); 6] = [
+    ("≤32 KiB", 32 << 10),
+    ("≤128 KiB", 128 << 10),
+    ("≤512 KiB", 512 << 10),
+    ("≤1 MiB", 1 << 20),
+    ("≤4 MiB", 4 << 20),
+    (">4 MiB", u64::MAX),
+];
 
 pub(super) fn render_discovery(
     progress: DiscoveryProgress,
@@ -90,6 +101,7 @@ impl PlanOverview {
             size: 0,
             unknown_sizes: 0,
             sha256_count: 0,
+            size_counts: [0; 6],
         };
         for row in session.review_rows_with_preferences(Some(preferences)) {
             overview.coverage.record(&row);
@@ -97,6 +109,9 @@ impl PlanOverview {
                 overview.sha256_count += usize::from(row.sha256.is_some());
                 if let Some(size) = row.size {
                     overview.size += u128::from(size);
+                    if let Some(bucket) = SIZE_RANGES.iter().position(|(_, limit)| size <= *limit) {
+                        overview.size_counts[bucket] += 1;
+                    }
                 } else {
                     overview.unknown_sizes += 1;
                 }
@@ -105,8 +120,14 @@ impl PlanOverview {
         overview
     }
 
+    pub(super) fn count(&self, filter: CoverageFilter) -> usize {
+        self.coverage.count(filter)
+    }
+
     pub(super) fn render(
         &self,
+        filter: Option<CoverageFilter>,
+        show_size_distribution: bool,
         retry_disabled: bool,
         cx: &mut Context<FetcherWindow>,
     ) -> impl IntoElement {
@@ -125,27 +146,27 @@ impl PlanOverview {
         );
         let segments = [
             (
-                "Source selected",
+                CoverageFilter::Selected,
                 self.coverage.selected,
-                rgb(if dark { 0x67c48a } else { 0x247844 }),
+                rgb(if dark { 0x9db1c7 } else { 0x4b637e }),
             ),
             (
-                "Needs review",
+                CoverageFilter::NeedsReview,
                 self.coverage.needs_review,
                 rgb(if dark { 0xe3ac55 } else { 0x9d6608 }),
             ),
             (
-                "No match",
+                CoverageFilter::NoMatch,
                 self.coverage.no_match,
                 rgb(if dark { 0x9bb2c1 } else { 0x5c7688 }),
             ),
             (
-                "Unchecked",
+                CoverageFilter::Unchecked,
                 self.coverage.unchecked,
                 rgb(if dark { 0x9d9992 } else { 0x827d73 }),
             ),
             (
-                "Skipped",
+                CoverageFilter::Skipped,
                 self.coverage.skipped,
                 rgb(if dark { 0x77717c } else { 0xb8aeb9 }),
             ),
@@ -213,14 +234,31 @@ impl PlanOverview {
             .child(track)
             .child(
                 h_flex()
-                    .gap_4()
-                    .children(segments.into_iter().map(|(label, count, color)| {
-                        h_flex()
-                            .gap_1()
-                            .text_xs()
-                            .child(div().size(px(7.)).rounded_full().bg(color))
-                            .child(div().font_semibold().child(count.to_string()))
-                            .child(div().text_color(cx.theme().muted_foreground).child(label))
+                    .gap_2()
+                    .flex_wrap()
+                    .children(segments.into_iter().map(|(status, count, _)| {
+                        Button::new(status.label())
+                            .small()
+                            .label(format!("{} {count}", status.label()))
+                            .toggled(filter == Some(status))
+                            .disabled(count == 0 || retry_disabled)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.plan_filter =
+                                    (this.plan_filter != Some(status)).then_some(status);
+                                this.page = 0;
+                                this.refresh_page(cx);
+                            }))
+                    }))
+                    .children(filter.map(|_| {
+                        Button::new("clear-plan-filter")
+                            .small()
+                            .label("Show all rows")
+                            .disabled(retry_disabled)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.plan_filter = None;
+                                this.page = 0;
+                                this.refresh_page(cx);
+                            }))
                     }))
                     .children((self.coverage.warnings > 0).then(|| {
                         div()
@@ -229,6 +267,48 @@ impl PlanOverview {
                             .child(format!("Set notes {}", self.coverage.warnings))
                     })),
             )
+            .child(
+                h_flex().child(
+                    Button::new("plan-size-distribution")
+                        .small()
+                        .label(if show_size_distribution {
+                            "Hide ROM sizes"
+                        } else {
+                            "Show ROM sizes"
+                        })
+                        .aria_expanded(show_size_distribution)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_size_distribution = !this.show_size_distribution;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .when(show_size_distribution, |overview| {
+                let data = SIZE_RANGES
+                    .into_iter()
+                    .zip(self.size_counts)
+                    .map(|((label, _), count)| (label, count));
+                overview.child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_sm().child("ROM counts by size range"))
+                        .child(
+                            div().h(px(110.)).child(
+                                BarChart::new(data)
+                                    .band(|(range, _)| *range)
+                                    .value(|(_, count)| *count as f64)
+                                    .appear(false),
+                            ),
+                        )
+                        .when(self.unknown_sizes > 0, |chart| {
+                            chart.child(
+                                div()
+                                    .text_sm()
+                                    .child(format!("{} ROM sizes unavailable", self.unknown_sizes)),
+                            )
+                        }),
+                )
+            })
             .when(!self.diagnostics.is_empty(), |overview| {
                 overview.child(
                     h_flex()

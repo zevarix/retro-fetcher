@@ -41,6 +41,51 @@ impl ReviewCoverage {
     pub(crate) fn total(&self) -> usize {
         self.selected + self.needs_review + self.no_match + self.unchecked + self.skipped
     }
+
+    pub(crate) fn count(&self, filter: CoverageFilter) -> usize {
+        match filter {
+            CoverageFilter::Selected => self.selected,
+            CoverageFilter::NeedsReview => self.needs_review,
+            CoverageFilter::NoMatch => self.no_match,
+            CoverageFilter::Unchecked => self.unchecked,
+            CoverageFilter::Skipped => self.skipped,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoverageFilter {
+    Selected,
+    NeedsReview,
+    NoMatch,
+    Unchecked,
+    Skipped,
+}
+
+impl CoverageFilter {
+    pub(crate) fn from_row(row: &ReviewRow<'_>) -> Option<Self> {
+        row.index?;
+        Some(match RowStatus::from_row(row) {
+            RowStatus::Selected => Self::Selected,
+            RowStatus::Ambiguous
+            | RowStatus::Minerva
+            | RowStatus::EdgeEmu
+            | RowStatus::NeedsReview => Self::NeedsReview,
+            RowStatus::NoMatch => Self::NoMatch,
+            RowStatus::Unchecked => Self::Unchecked,
+            RowStatus::Skipped => Self::Skipped,
+        })
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Selected => "Source selected",
+            Self::NeedsReview => "Needs review",
+            Self::NoMatch => "No match",
+            Self::Unchecked => "Unchecked",
+            Self::Skipped => "Skipped",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -83,7 +128,7 @@ impl RowStatus {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Selected => "Candidate",
+            Self::Selected => "Source selected",
             Self::Ambiguous => "Ambiguous",
             Self::Minerva => "Review MiNERVA",
             Self::EdgeEmu => "Review EdgeEmu",
@@ -96,7 +141,7 @@ impl RowStatus {
 
     fn chip_colors(self, dark: bool) -> (u32, u32) {
         let (light, dark_colors) = match self {
-            Self::Selected => ((0xe8f4eb, 0x195a30), (0x1c3827, 0xb2ebc0)),
+            Self::Selected => ((0xe8eff4, 0x36566c), (0x253947, 0xb6d5ec)),
             Self::Ambiguous | Self::Minerva | Self::EdgeEmu | Self::NeedsReview => {
                 ((0xfff2dc, 0x805109), (0x46321c, 0xffd797))
             }
@@ -209,17 +254,14 @@ impl ReviewEntry {
             };
         }
         match column {
-            0 => self.set.clone(),
-            1 => self.rom.clone(),
-            2 => self.status.label().into(),
-            3 => self.provider.clone().unwrap_or_else(|| {
-                if self.index.is_some() {
-                    "None selected".into()
-                } else {
-                    "—".into()
-                }
-            }),
-            4 => self.item_id.clone().unwrap_or_else(|| "—".into()),
+            0 => format!("{}\n{}", self.set, self.rom).into(),
+            1 => self.status.label().into(),
+            2 => match (&self.provider, &self.item_id) {
+                (Some(provider), Some(scope)) => format!("{provider}\n{scope}").into(),
+                (Some(provider), None) => provider.clone(),
+                _ if self.index.is_some() => "None selected".into(),
+                _ => "—".into(),
+            },
             _ => self.file_path.clone().unwrap_or_else(|| "—".into()),
         }
     }
@@ -251,7 +293,7 @@ impl TableDelegate for ReviewTable {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         if !self.archive_download
-            && column == 2
+            && column == 1
             && let Some(entry) = self.rows.get(row)
         {
             let (background, foreground) = entry.status.chip_colors(cx.theme().is_dark());
@@ -265,6 +307,22 @@ impl TableDelegate for ReviewTable {
                     .font_semibold()
                     .child(entry.status.label()),
             );
+        }
+        if !self.archive_download && matches!(column, 0 | 2) {
+            let label = self.cell(row, column).unwrap_or_default();
+            let (first, second) = label.split_once('\n').unwrap_or((&label, ""));
+            return div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().truncate().font_semibold().child(first.to_owned()))
+                .child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(second.to_owned()),
+                );
         }
         div()
             .truncate()
@@ -295,11 +353,9 @@ impl ReviewTable {
             ]
         } else {
             &[
-                ("set", "Set", 176.),
-                ("rom", "ROM", 248.),
+                ("set-rom", "Set / ROM", 340.),
                 ("status", "Status", 140.),
-                ("provider", "Provider", 120.),
-                ("item", "Source scope", 144.),
+                ("provider-scope", "Provider / scope", 205.),
                 ("file", "Source file", 176.),
             ]
         }

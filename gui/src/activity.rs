@@ -1,12 +1,18 @@
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use retro_fetcher::application::{DiscoveryProgress, DownloadProgress, RowOutcome, TransferRate};
+use retro_fetcher::application::{
+    DiscoveryProgress, DownloadProgress, RowOutcome, Session, SourcePreferences, TransferRate,
+};
+
+use crate::review::CoverageFilter;
 
 const MAX_LINES: usize = 120;
 const MAX_LINE_BYTES: usize = 1200;
 const RATE_HISTORY_SAMPLES: usize = 20;
+const ENTRIES_PER_OUTCOME: usize = 24;
 
 #[derive(Clone, Default)]
 pub(crate) struct ActivityWriter(Arc<Mutex<ActivityBuffer>>);
@@ -25,6 +31,79 @@ pub(crate) struct ActivitySnapshot {
     pub(crate) lines: Vec<String>,
     pub(crate) download: Option<DownloadActivity>,
     pub(crate) discovery: Option<DiscoveryProgress>,
+}
+
+#[derive(Clone)]
+pub(crate) struct RunLog {
+    pub(crate) title: &'static str,
+    pub(crate) outcomes: Vec<LoggedOutcome>,
+    pub(crate) total: usize,
+}
+
+#[derive(Clone)]
+pub(crate) struct LoggedOutcome {
+    pub(crate) label: &'static str,
+    pub(crate) count: usize,
+    pub(crate) entries: VecDeque<RunEntry>,
+}
+
+#[derive(Clone)]
+pub(crate) struct RunEntry {
+    pub(crate) elapsed: Duration,
+    pub(crate) row: usize,
+    pub(crate) name: Arc<str>,
+    pub(crate) source: Option<Arc<str>>,
+}
+
+impl RunLog {
+    pub(crate) fn discovery(
+        session: &Session,
+        preferences: &SourcePreferences,
+        elapsed: Duration,
+    ) -> Self {
+        let mut log = Self::new("Discovery results");
+        for row in session.review_rows_with_preferences(Some(preferences)) {
+            if let Some((index, outcome)) = row.index.zip(CoverageFilter::from_row(&row)) {
+                log.record(outcome.label(), || RunEntry {
+                    elapsed,
+                    row: index + 1,
+                    name: row.rom.into(),
+                    source: row.provider.or(row.review_reason).map(Arc::from),
+                });
+            }
+        }
+        log
+    }
+
+    fn new(title: &'static str) -> Self {
+        Self {
+            title,
+            outcomes: Vec::new(),
+            total: 0,
+        }
+    }
+
+    fn record(&mut self, label: &'static str, entry: impl FnOnce() -> RunEntry) {
+        self.total += 1;
+        let position = self.outcomes.iter().position(|group| group.label == label);
+        let group = match position {
+            Some(position) => &mut self.outcomes[position],
+            None => {
+                self.outcomes.push(LoggedOutcome {
+                    label,
+                    count: 0,
+                    entries: VecDeque::new(),
+                });
+                self.outcomes
+                    .last_mut()
+                    .expect("outcome group just inserted")
+            }
+        };
+        group.count += 1;
+        if group.entries.len() < ENTRIES_PER_OUTCOME {
+            group.entries.push_back(entry());
+        }
+    }
 }
 
 impl ActivityWriter {
@@ -114,13 +193,15 @@ pub(crate) struct DownloadActivity {
     pub(crate) review: usize,
     pub(crate) failed: usize,
     pub(crate) current: Option<DownloadRow>,
+    pub(crate) log: Option<Arc<RunLog>>,
+    started: Option<Instant>,
 }
 
 #[derive(Clone)]
 pub(crate) struct DownloadRow {
     pub(crate) index: usize,
-    pub(crate) name: String,
-    pub(crate) source: Option<String>,
+    pub(crate) name: Arc<str>,
+    pub(crate) source: Option<Arc<str>>,
     pub(crate) expected_digest: Option<(&'static str, String)>,
     pub(crate) outcome: Option<RowOutcome>,
     pub(crate) bytes: Option<(u64, u64)>,
@@ -135,7 +216,10 @@ impl DownloadActivity {
 
     fn report(&mut self, progress: DownloadProgress<'_>) {
         match progress {
-            DownloadProgress::Started { rows } => self.rows = rows,
+            DownloadProgress::Started { rows } => {
+                self.rows = rows;
+                self.started = Some(Instant::now());
+            }
             DownloadProgress::RowStarted {
                 row,
                 name,
@@ -145,8 +229,8 @@ impl DownloadActivity {
                 self.phase = DownloadPhase::Preparing;
                 self.current = Some(DownloadRow {
                     index: row,
-                    name: name.to_owned(),
-                    source: source.map(str::to_owned),
+                    name: name.into(),
+                    source: source.map(Arc::from),
                     expected_digest: expected_digest
                         .map(|(algorithm, digest)| (algorithm, digest.to_owned())),
                     outcome: None,
@@ -181,6 +265,15 @@ impl DownloadActivity {
             DownloadProgress::RowFinished(outcome) => {
                 if let Some(row) = &mut self.current {
                     row.outcome = Some(outcome);
+                    let log = self
+                        .log
+                        .get_or_insert_with(|| Arc::new(RunLog::new("Download results")));
+                    Arc::make_mut(log).record(outcome.label(), || RunEntry {
+                        elapsed: self.started.map_or(Duration::ZERO, |start| start.elapsed()),
+                        row: row.index,
+                        name: row.name.clone(),
+                        source: row.source.clone(),
+                    });
                 }
                 match outcome {
                     RowOutcome::Verified | RowOutcome::AlreadyVerified => self.verified += 1,
