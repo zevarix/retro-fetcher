@@ -249,7 +249,7 @@ Sharing state and confirmed upload totals carry over when the app reopens.
 
 ### Search MiNERVA
 
-MiNERVA Redump lists optical media. SBI transfers have been verified. Optical-disc transfers are still being qualified. See the [evidence by scope](docs/source-catalog.md#minerva-myrient-and-hosted-transfer-gateways).
+MiNERVA Redump has passed live transfers for a subchannel descriptor and a full optical disc with BIN and CUE files. Transfers require reachable BitTorrent v1 DHT peers. See the [evidence by scope](docs/source-catalog.md#minerva-myrient-and-hosted-transfer-gateways).
 
 On the desktop, enable the MiNERVA catalogs you want in **Sources** and arrange them relative to your other providers. Open a DAT or FixDAT and click **Find candidates**. A MiNERVA match from the highest-priority matching scope appears as **Review MiNERVA**. Select the row and click **Review MiNERVA candidates** to see its listings. You can also select an unresolved row and click **Find in MiNERVA** for a fresh row search.
 
