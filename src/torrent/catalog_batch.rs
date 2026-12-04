@@ -72,11 +72,21 @@ pub(crate) fn inspect(
 }
 
 fn check_members(listing: &ListOnlyResponse, members: &[CatalogMember]) -> MemberChecks {
+    let Ok(review) = PieceReview::new(listing) else {
+        return members
+            .iter()
+            .map(|member| {
+                (
+                    member.row,
+                    Err("Torrent metadata has an invalid file or piece layout."),
+                )
+            })
+            .collect();
+    };
     let mut by_path: HashMap<&str, Option<Result<TorrentFile, &'static str>>> = members
         .iter()
         .map(|member| (member.path.as_str(), None))
         .collect();
-    let review = PieceReview::new(listing);
     let hash = listing.info_hash.as_string();
     let mut path = String::new();
     for (index, file) in review.files().iter().enumerate() {

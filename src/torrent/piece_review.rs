@@ -3,30 +3,58 @@
 use std::io;
 use std::ops::Range;
 
-use librqbit::{ByteBufOwned, FileDetails, FileDetailsExt, ListOnlyResponse};
+use librqbit::{ByteBufOwned, FileDetails, ListOnlyResponse};
 
 use super::piece_coverage::{ReviewedMember, ReviewedPieces, piece_window};
 use super::{TorrentFile, invalid};
 
 pub(super) struct PieceReview<'a> {
-    files: Vec<FileDetailsExt<'a, ByteBufOwned>>,
+    files: Vec<PieceMember<'a>>,
     hash: String,
     piece_size: u64,
     total: u64,
 }
 
+pub(super) struct PieceMember<'a> {
+    pub(super) details: FileDetails<'a, ByteBufOwned>,
+    bytes: Range<u64>,
+}
+
 impl<'a> PieceReview<'a> {
     /// Index the file order and byte offsets once for the bounded peer listing.
-    pub(super) fn new(listing: &'a ListOnlyResponse) -> Self {
-        Self {
-            files: listing.info.iter_file_details_ext().collect(),
-            hash: listing.info_hash.as_string(),
-            piece_size: u64::from(listing.info.info().piece_length),
-            total: listing.info.lengths().total_length(),
+    pub(super) fn new(listing: &'a ListOnlyResponse) -> io::Result<Self> {
+        let mut files = Vec::new();
+        let mut total = 0_u64;
+        for details in listing.info.iter_file_details() {
+            let end = total
+                .checked_add(details.len)
+                .ok_or_else(|| invalid("Torrent file lengths overflow"))?;
+            files.push(PieceMember {
+                details,
+                bytes: total..end,
+            });
+            total = end;
         }
+        let piece_size = u64::from(listing.info.info().piece_length);
+        let hashes = listing.info.info().pieces.as_ref();
+        if piece_size == 0
+            || total != listing.info.lengths().total_length()
+            || !hashes.len().is_multiple_of(20)
+            || Some(hashes.len() / 20) != usize::try_from(total.div_ceil(piece_size)).ok()
+        {
+            return Err(invalid(
+                "Torrent file lengths disagree with the piece hashes",
+            ));
+        }
+        Ok(Self {
+            files,
+            hash: listing.info_hash.as_string(),
+            piece_size,
+            total,
+        })
     }
 
-    pub(super) fn files(&self) -> &[FileDetailsExt<'a, ByteBufOwned>] {
+    pub(super) fn files(&self) -> &[PieceMember<'a>] {
         &self.files
     }
 
@@ -50,7 +78,7 @@ impl<'a> PieceReview<'a> {
             let Some(file) = self.files.get(locator.index) else {
                 continue;
             };
-            let bytes = member_bytes(file)?;
+            let bytes = &file.bytes;
             if !bytes.is_empty() && bytes.start < window.end && bytes.end > window.start {
                 reviewed.push(self.exact_member(locator, file)?);
             }
@@ -67,7 +95,7 @@ impl<'a> PieceReview<'a> {
     fn exact_member(
         &self,
         locator: &TorrentFile,
-        file: &FileDetailsExt<'_, ByteBufOwned>,
+        file: &PieceMember<'_>,
     ) -> io::Result<ReviewedMember> {
         locator.validate()?;
         if locator.info_hash != self.hash
@@ -85,7 +113,7 @@ impl<'a> PieceReview<'a> {
         }
         Ok(ReviewedMember {
             index: locator.index,
-            bytes: member_bytes(file)?,
+            bytes: file.bytes.clone(),
         })
     }
 }
@@ -93,14 +121,6 @@ impl<'a> PieceReview<'a> {
 pub(super) fn is_regular_member(file: &FileDetails<'_, ByteBufOwned>) -> bool {
     let attrs = file.attrs();
     !attrs.symlink && !attrs.padding && file.symlink_path.is_none()
-}
-
-fn member_bytes(file: &FileDetailsExt<'_, ByteBufOwned>) -> io::Result<Range<u64>> {
-    let end = file
-        .offset
-        .checked_add(file.details.len)
-        .ok_or_else(|| invalid("Torrent file lengths overflow"))?;
-    Ok(file.offset..end)
 }
 
 #[cfg(test)]
@@ -112,6 +132,14 @@ mod tests {
     use super::*;
 
     fn listing(files: &[(&str, usize, &str)]) -> ListOnlyResponse {
+        let total: usize = files.iter().map(|(_, len, _)| len).sum();
+        listing_with_hash_count(files, total.div_ceil(8) * 20)
+    }
+
+    fn listing_with_hash_count(
+        files: &[(&str, usize, &str)],
+        hash_bytes: usize,
+    ) -> ListOnlyResponse {
         let mut bytes = String::from("d4:infod5:filesl");
         for (path, len, attrs) in files {
             bytes.push('d');
@@ -124,8 +152,7 @@ mod tests {
             }
             bytes.push_str("ee");
         }
-        let total: usize = files.iter().map(|(_, len, _)| len).sum();
-        let piece_hashes = "0".repeat(20 * total.div_ceil(8));
+        let piece_hashes = "0".repeat(hash_bytes);
         write!(
             bytes,
             "e4:name7:fixture12:piece lengthi8e6:pieces{}:{piece_hashes}ee",
@@ -165,7 +192,7 @@ mod tests {
             ("later.bin", 6, ""),
             ("final.bin", 5, ""),
         ]);
-        let review = PieceReview::new(&listing);
+        let review = PieceReview::new(&listing).unwrap();
         let target = locator(&listing, 3, "nested/Target.bin", 2);
         let prefix = locator(&listing, 1, "prefix.bin", 6);
         let tiny = locator(&listing, 2, "tiny.bin", 1);
@@ -189,7 +216,7 @@ mod tests {
     #[test]
     fn rejects_a_stale_index_path_size_or_info_hash_for_a_touched_member() {
         let listing = listing(&[("nested/Left.bin", 4, ""), ("target.bin", 4, "")]);
-        let review = PieceReview::new(&listing);
+        let review = PieceReview::new(&listing).unwrap();
         let target = locator(&listing, 1, "target.bin", 4);
         let left = locator(&listing, 0, "nested/Left.bin", 4);
         assert_eq!(review.verify(&target, &[&left]).unwrap(), 0..8);
@@ -212,10 +239,20 @@ mod tests {
     fn rejects_padding_symlinks_and_nonportable_reviewed_paths() {
         for (path, attrs) in [("pad.bin", "p"), ("link.bin", "l"), ("CON", "")] {
             let listing = listing(&[(path, 4, attrs), ("target.bin", 4, "")]);
-            let review = PieceReview::new(&listing);
+            let review = PieceReview::new(&listing).unwrap();
             let target = locator(&listing, 1, "target.bin", 4);
             let forbidden = locator(&listing, 0, path, 4);
             assert!(review.verify(&target, &[&forbidden]).is_err());
         }
+    }
+
+    #[test]
+    fn requires_exactly_one_hash_per_piece() {
+        let files = [("a.bin", 8, ""), ("tail.bin", 1, "")];
+        for hash_bytes in [20, 39, 41, 60] {
+            let listing = listing_with_hash_count(&files, hash_bytes);
+            assert!(PieceReview::new(&listing).is_err());
+        }
+        assert!(PieceReview::new(&listing(&files)).is_ok());
     }
 }
