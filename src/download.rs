@@ -28,7 +28,7 @@ use crate::https_manifest::HttpsManifestScope;
 use crate::package::ArchiveFormat;
 use crate::plan::{Hashes, Plan, PlanKind, ProviderLocator, Rom};
 use crate::sources::SourceReview;
-use crate::torrent::TorrentMemberVerification;
+use crate::torrent::{TorrentFile, TorrentMemberVerification};
 use crate::verification::{self, PreparedDownload, SevenZipBudget};
 use crate::{safe_diagnostic, torrent, transfer};
 
@@ -281,6 +281,7 @@ pub(crate) fn run_selection(
         manifest_rate_limits: HashMap::new(),
         progress: TransferProgress::default(),
         restart,
+        torrent_piece_reviews: TorrentPieceReviews::from_plan(plan),
         capture_torrent_metainfo: reporter.on_torrent_completed.is_some(),
     };
     let mut row_index = 0;
@@ -736,7 +737,10 @@ fn stage_rom<'a>(
         };
         let file = match source {
             ProviderLocator::BitTorrent(file) => torrent::fetch(
-                file,
+                torrent::DownloadMember {
+                    file,
+                    reviewed_members: active.torrent_piece_reviews.members_for(file),
+                },
                 &workspace.cache,
                 stopped,
                 &mut progress,
@@ -861,7 +865,35 @@ struct ActiveTransfers<'a> {
     manifest_rate_limits: HashMap<&'a str, String>,
     progress: TransferProgress,
     restart: Option<transfer::CheckpointReview>,
+    torrent_piece_reviews: TorrentPieceReviews<'a>,
     capture_torrent_metainfo: bool,
+}
+
+struct TorrentPieceReviews<'a> {
+    targets: HashSet<&'a TorrentFile>,
+    groups: HashMap<&'a str, Vec<&'a TorrentFile>>,
+}
+
+impl<'a> TorrentPieceReviews<'a> {
+    fn from_plan(plan: &'a Plan) -> Self {
+        let targets = plan.torrent_piece_targets();
+        let mut groups: HashMap<&str, Vec<&TorrentFile>> = HashMap::new();
+        for file in targets.iter().chain(plan.torrent_piece_companions()) {
+            groups.entry(&file.info_hash).or_default().push(file);
+        }
+        Self {
+            targets: targets.iter().collect(),
+            groups,
+        }
+    }
+
+    fn members_for(&self, file: &TorrentFile) -> Option<&[&'a TorrentFile]> {
+        self.targets.contains(file).then(|| {
+            self.groups
+                .get(file.info_hash.as_str())
+                .map_or(&[][..], Vec::as_slice)
+        })
+    }
 }
 
 #[derive(Default)]

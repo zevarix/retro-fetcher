@@ -32,9 +32,17 @@ pub struct BatchEstimate {
 }
 
 pub(crate) fn estimate(plan: &Plan) -> BatchEstimate {
+    estimate_with(plan, |_| None)
+}
+
+pub(crate) fn estimate_with(
+    plan: &Plan,
+    checked_piece_bytes: impl Fn(usize) -> Option<u64>,
+) -> BatchEstimate {
     let mut result = BatchEstimate::default();
     let mut transfers = HashSet::new();
-    for rom in plan.sets().iter().flat_map(|set| &set.roms) {
+    let strict: HashSet<_> = plan.torrent_piece_targets().iter().collect();
+    for (row, rom) in plan.sets().iter().flat_map(|set| &set.roms).enumerate() {
         if rom.skipped {
             result.skipped += 1;
         } else if let Some(source) = &rom.source {
@@ -44,7 +52,13 @@ pub(crate) fn estimate(plan: &Plan) -> BatchEstimate {
                 None => result.unknown_outputs += 1,
             }
             if transfers.insert(source) {
-                match source.file_size() {
+                let bytes = match source {
+                    ProviderLocator::BitTorrent(file) if strict.contains(file) => {
+                        checked_piece_bytes(row)
+                    }
+                    _ => source.file_size(),
+                };
+                match bytes {
                     Some(bytes) => result.transfer_bytes += u128::from(bytes),
                     None => result.unknown_transfers += 1,
                 }

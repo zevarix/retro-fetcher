@@ -58,6 +58,20 @@ impl<'a> PieceReview<'a> {
         &self.files
     }
 
+    /// Find the metadata indices that may supply bytes of the target's pieces.
+    /// Empty ranges inside the window do not contribute bytes.
+    pub(super) fn touched_files(&self, index: usize) -> Option<Range<usize>> {
+        let bytes = &self.files.get(index)?.bytes;
+        let window = piece_window(bytes, self.piece_size, self.total)?;
+        let first = self
+            .files
+            .partition_point(|file| file.bytes.end <= window.start);
+        let end = self
+            .files
+            .partition_point(|file| file.bytes.start < window.end);
+        Some(first..end)
+    }
+
     /// Check the target and its exact piece window. The other reviewed
     /// locators may share its hash and must exclude the target itself.
     /// An empty slice still requires every touched byte to belong to the target.
@@ -124,14 +138,14 @@ pub(super) fn is_regular_member(file: &FileDetails<'_, ByteBufOwned>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::fmt::Write;
 
     use librqbit::CloneToOwned;
 
     use super::*;
 
-    fn listing(files: &[(&str, usize, &str)]) -> ListOnlyResponse {
+    pub(in crate::torrent) fn listing(files: &[(&str, usize, &str)]) -> ListOnlyResponse {
         let total: usize = files.iter().map(|(_, len, _)| len).sum();
         listing_with_hash_count(files, total.div_ceil(8) * 20)
     }

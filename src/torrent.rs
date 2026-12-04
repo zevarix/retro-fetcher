@@ -43,7 +43,7 @@ const PEER_LIMIT: usize = 16;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct TorrentFile {
+pub struct TorrentFile {
     pub info_hash: String,
     pub index: usize,
     pub path: String,
@@ -147,23 +147,30 @@ impl TorrentMemberVerification {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct DownloadMember<'a> {
+    pub(crate) file: &'a TorrentFile,
+    /// Includes the selected file. None keeps a legacy single-file review.
+    pub(crate) reviewed_members: Option<&'a [&'a TorrentFile]>,
+}
+
 pub(crate) fn fetch(
-    file: &TorrentFile,
+    member: DownloadMember<'_>,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
     capture_metainfo: bool,
 ) -> io::Result<VerifiedTorrentMember> {
-    file.validate()?;
+    member.file.validate()?;
     check_stopped(stopped)?;
     #[cfg(test)]
     if let Some(result) =
-        tests::fetch_from_loopback_fixture(file, cache, stopped, progress, capture_metainfo)
+        tests::fetch_from_loopback_fixture(member, cache, stopped, progress, capture_metainfo)
     {
         return result;
     }
     runtime()?.block_on(fetch_member(
-        file,
+        member,
         cache,
         stopped,
         progress,
@@ -174,7 +181,7 @@ pub(crate) fn fetch(
 }
 
 async fn fetch_member(
-    file: &TorrentFile,
+    member: DownloadMember<'_>,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
@@ -184,9 +191,10 @@ async fn fetch_member(
 ) -> io::Result<VerifiedTorrentMember> {
     cache.verify_current()?;
     let session = start_session(cache.path(), dht).await?;
+    let size = member.file.size;
     let result = transfer_member(
         &session,
-        file,
+        member,
         cache,
         stopped,
         progress,
@@ -199,22 +207,33 @@ async fn fetch_member(
     staging.sync()?;
     result?;
     check_stopped(stopped)?;
-    staging.verified_member(file.size, metainfo)
+    staging.verified_member(size, metainfo)
 }
 
 async fn transfer_member(
     session: &Arc<Session>,
-    file: &TorrentFile,
+    member: DownloadMember<'_>,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
     peers: &[SocketAddr],
     capture_metainfo: bool,
 ) -> io::Result<(storage::Staging, io::Result<()>, Option<Bytes>)> {
+    let file = member.file;
     let listing = resolve(session, &file.info_hash, peers, stopped).await?;
-    if selected_file(&listing, file.index)? != *file {
+    if let Some(reviewed) = member.reviewed_members {
+        let other_members: Vec<_> = reviewed
+            .iter()
+            .copied()
+            .filter(|other| *other != file)
+            .collect();
+        // Check the current metadata before opening partial files or permitting
+        // the engine to fetch payload. Companions only cover this file's pieces.
+        piece_review::PieceReview::new(&listing)?.verify(file, &other_members)?;
+    } else if selected_file(&listing, file.index)? != *file {
         return Err(invalid("Torrent metadata does not match the reviewed file"));
     }
+    check_stopped(stopped)?;
     let (staging, factory) = storage::Staging::open(cache, file, &listing)?;
     let options = AddTorrentOptions {
         only_files: Some(vec![file.index]),

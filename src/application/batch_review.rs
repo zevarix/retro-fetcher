@@ -16,7 +16,7 @@ use crate::torrent::TorrentFile;
 
 impl Session {
     pub fn estimate(&self) -> BatchEstimate {
-        batch::estimate(&self.plan)
+        batch::estimate_with(&self.plan, |row| self.checked_piece_bytes(row))
     }
 
     pub fn export_csv(&self, path: &Path) -> io::Result<()> {
@@ -259,8 +259,7 @@ impl Session {
         }
         let candidate = candidate.clone();
         self.choose_minerva_with(row, &candidate, inspect)?;
-        self.retain_reviewed_row(row, SearchNote::Candidate("Torrent file metadata checked"));
-        Ok(())
+        self.retain_reviewed_row(row, SearchNote::Candidate("Torrent file metadata checked"))
     }
 
     pub fn choose_candidate(&mut self, row: usize, candidate: usize) -> io::Result<()> {
@@ -284,8 +283,7 @@ impl Session {
         rom.source = Some(locator);
         rom.evidence = Some(method);
         rom.skipped = false;
-        self.retain_reviewed_row(row, SearchNote::Candidate(method.label()));
-        Ok(())
+        self.retain_reviewed_row(row, SearchNote::Candidate(method.label()))
     }
 
     /// Review the retained batch results or search this row in the public catalog.
@@ -373,8 +371,7 @@ impl Session {
         }
         let candidate = candidate.clone();
         self.choose_edge_emu_with(row, &candidate, inspect)?;
-        self.retain_reviewed_row(row, SearchNote::Candidate("ZIP metadata checked"));
-        Ok(())
+        self.retain_reviewed_row(row, SearchNote::Candidate("ZIP metadata checked"))
     }
 
     fn compared_candidate(&self, row: usize, index: usize) -> io::Result<&CandidateChoice> {
@@ -385,7 +382,7 @@ impl Session {
             .ok_or_else(|| io::Error::other("Compare this row before choosing a candidate"))
     }
 
-    fn retain_reviewed_row(&mut self, row: usize, note: SearchNote) {
+    fn retain_reviewed_row(&mut self, row: usize, note: SearchNote) -> io::Result<()> {
         // Deliberate choices survive subsequent searches. A new file fingerprint
         // is still required before the edited plan can start a download.
         if self.saved_sources.len() <= row {
@@ -396,7 +393,7 @@ impl Session {
         if let Some(previous) = self.evidence.get_mut(row) {
             *previous = note;
         }
-        self.mark_selection_changed();
+        self.mark_selection_changed()
     }
 
     pub fn set_skipped(&mut self, row: usize, skipped: bool) -> io::Result<()> {
@@ -418,7 +415,7 @@ impl Session {
                 skip(rom, skipped);
                 self.forget_row(row);
             }
-            self.mark_selection_changed();
+            self.mark_selection_changed()?;
         }
         Ok(())
     }
@@ -444,8 +441,7 @@ impl Session {
             for (row, file) in files.iter_mut().enumerate() {
                 file.skipped = !keep.contains(&row);
             }
-            self.mark_selection_changed();
-            return Ok(());
+            return self.mark_selection_changed();
         }
         let mut changes = Vec::new();
         for (row, rom) in self
@@ -465,7 +461,7 @@ impl Session {
             for row in changes {
                 self.forget_row(row);
             }
-            self.mark_selection_changed();
+            self.mark_selection_changed()?;
         }
         Ok(())
     }
@@ -479,12 +475,14 @@ impl Session {
         }
     }
 
-    pub(super) fn mark_selection_changed(&mut self) {
+    pub(super) fn mark_selection_changed(&mut self) -> io::Result<()> {
         self.plan.upgrade();
         self.fingerprint = None;
         self.comparison = None;
+        let review = self.refresh_minerva_review();
         self.checked_sources
             .update_pending_after_search(&self.saved_sources);
+        review
     }
 }
 

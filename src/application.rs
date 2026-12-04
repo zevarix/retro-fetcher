@@ -2,12 +2,14 @@
 
 mod batch_review;
 mod minerva_batch;
+mod minerva_review;
 mod sharing;
 
 pub use crate::torrent::sharing_service::{
     DesktopSharing, DesktopSharingSettings, DesktopSharingView, TorrentShareAction,
     TorrentShareState, TorrentShareStatus,
 };
+pub use minerva_review::TorrentBatchReview;
 pub(crate) use sharing::VerifiedSeedRows;
 pub use sharing::{TorrentShareMember, TorrentShareReview};
 mod source_checks;
@@ -39,10 +41,11 @@ use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubRel
 use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::minerva;
 use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
+use crate::torrent;
+pub use crate::torrent::TorrentFile;
 pub use crate::torrent::seed::{
     RatioLimit, SeedHold, SeedIntent, SeedOptions, SeedSnapshot, VerifiedSeed,
 };
-use crate::torrent::{self, TorrentFile};
 
 use crate::source_suggestions::{self, AlreadySelected};
 pub use crate::source_suggestions::{
@@ -63,6 +66,7 @@ pub struct Session {
     suggestions: Option<ItemSuggestions>,
     comparison: Option<RowComparison>,
     last_items: Vec<String>,
+    minerva_review: minerva_review::MinervaReview,
 }
 
 impl Session {
@@ -206,7 +210,7 @@ impl Session {
         self.plan.upgrade();
         self.fingerprint = None;
         self.checked_sources = CheckedSources::default();
-        Ok(())
+        self.refresh_minerva_review()
     }
 
     fn reviewable_dat_names(&self, row: usize) -> io::Result<(&str, &str)> {
@@ -300,11 +304,12 @@ impl Session {
         self.plan.upgrade();
         self.fingerprint = None;
         self.checked_sources = CheckedSources::default();
-        Ok(())
+        self.refresh_minerva_review()
     }
 
     fn new(plan: Plan, fingerprint: Option<String>) -> Self {
         let (saved_sources, saved_source_ids) = source_rows(&plan);
+        let minerva_review = minerva_review::MinervaReview::opened(&plan);
         Self {
             plan,
             fingerprint,
@@ -316,6 +321,7 @@ impl Session {
             suggestions: None,
             comparison: None,
             last_items: Vec::new(),
+            minerva_review,
         }
     }
 
@@ -486,7 +492,8 @@ impl Session {
             providers,
         );
         checked.update_pending_after_search(&self.saved_sources);
-        result
+        let review = self.refresh_minerva_review();
+        result.and(review)
     }
 
     /// Redacted provider failures observed in the most recent discovery pass.

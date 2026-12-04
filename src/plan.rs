@@ -29,7 +29,7 @@ const HTTPS_MANIFEST_PLAN_VERSION: u32 = 6;
 const TORRENT_PIECE_PLAN_VERSION: u32 = 7;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
-const MAX_TORRENT_REVIEW_MEMBERS: usize = 8_192;
+pub(crate) const MAX_TORRENT_REVIEW_MEMBERS: usize = 8_192;
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -367,20 +367,49 @@ impl Plan {
         }
     }
 
-    fn validate(&self) -> io::Result<()> {
-        self.validate_structure()?;
-        // Loading or writing an approved plan must remain disabled until the
-        // queue enforces these identities against the current piece window.
-        if self.torrent_piece_review.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Reviewed torrent piece approvals are not supported by this build",
-            ));
+    pub(crate) fn torrent_piece_targets(&self) -> &[TorrentFile] {
+        self.torrent_piece_review
+            .as_ref()
+            .map_or(&[], |review| &review.targets)
+    }
+
+    pub(crate) fn torrent_piece_companions(&self) -> &[TorrentFile] {
+        self.torrent_piece_review
+            .as_ref()
+            .map_or(&[], |review| &review.companions)
+    }
+
+    pub(crate) fn set_torrent_piece_review(
+        &mut self,
+        mut targets: Vec<TorrentFile>,
+        mut companions: Vec<TorrentFile>,
+    ) -> io::Result<()> {
+        if targets.is_empty() && companions.is_empty() && self.torrent_piece_review.is_none() {
+            return Ok(());
+        }
+        // Stable ordering keeps the same selection bound to the same workspace.
+        let order = |left: &TorrentFile, right: &TorrentFile| {
+            (&left.info_hash, left.index).cmp(&(&right.info_hash, right.index))
+        };
+        targets.sort_unstable_by(order);
+        companions.sort_unstable_by(order);
+        let review =
+            (!targets.is_empty() || !companions.is_empty()).then_some(TorrentPieceReview {
+                targets,
+                companions,
+            });
+        let previous = std::mem::replace(&mut self.torrent_piece_review, review);
+        let version = self.schema_version;
+        self.upgrade();
+        if let Err(error) = self.validate_torrent_piece_review() {
+            self.torrent_piece_review = previous;
+            self.schema_version = version;
+            return Err(error);
         }
         Ok(())
     }
 
-    fn validate_structure(&self) -> io::Result<()> {
+    fn validate(&self) -> io::Result<()> {
         if !matches!(
             (self.kind, self.schema_version),
             (
@@ -1249,37 +1278,31 @@ mod tests {
     }
 
     #[test]
-    fn companion_approval_bytes_are_exact_but_current_workflows_reject_them() -> io::Result<()> {
+    fn companion_approval_round_trips_and_changes_the_workspace_fingerprint() -> io::Result<()> {
         let mut plan = companion_plan()?;
         assert_eq!(plan.schema_version, TORRENT_PIECE_PLAN_VERSION);
-        plan.validate_structure()?;
-        let serialized = serde_json::to_vec(&plan).map_err(io::Error::other)?;
-        let decoded: Plan = serde_json::from_slice(&serialized).map_err(io::Error::other)?;
-        assert_eq!(decoded, plan);
-        assert_eq!(decoded.sets[0].roms.len(), 1);
-        assert_eq!(decoded.torrent_piece_review.unwrap().companions[0].index, 8);
-
-        let fingerprint = Plan::read_fingerprint(serialized.as_slice())?;
-        plan.torrent_piece_review.as_mut().unwrap().companions[0].size += 1;
-        let changed = serde_json::to_vec(&plan).map_err(io::Error::other)?;
-        assert_ne!(Plan::read_fingerprint(changed.as_slice())?, fingerprint);
-
         let directory = tempfile::tempdir()?;
-        let path = directory.path().join("companion-plan.json");
-        let error = plan.save(&path).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-        assert!(!path.exists());
-        std::fs::write(&path, &serialized)?;
-        assert_eq!(
-            Plan::open(&path).unwrap_err().kind(),
-            io::ErrorKind::Unsupported
-        );
-        assert_eq!(
-            Plan::read_with_fingerprint(serialized.as_slice())
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::Unsupported
-        );
+        let original_path = directory.path().join("companion-plan.json");
+        plan.save(&original_path)?;
+        let (original, fingerprint) = Plan::open_with_fingerprint(&original_path)?;
+        assert_eq!(original, plan);
+        assert_eq!(original.sets[0].roms.len(), 1);
+        assert_eq!(original.torrent_piece_companions()[0].index, 8);
+
+        let mut changed = plan.torrent_piece_companions().to_vec();
+        changed[0].size += 1;
+        plan.set_torrent_piece_review(plan.torrent_piece_targets().to_vec(), changed)?;
+        let updated_path = directory.path().join("companion-plan-updated.json");
+        plan.save(&updated_path)?;
+        let (updated, updated_fingerprint) = Plan::open_with_fingerprint(&updated_path)?;
+        assert_eq!(updated, plan);
+        assert_ne!(updated_fingerprint, fingerprint);
+
+        plan.set_torrent_piece_review(Vec::new(), Vec::new())?;
+        assert_eq!(plan.schema_version, TORRENT_PLAN_VERSION);
+        let mut saved = Vec::new();
+        plan.write_json(&mut saved)?;
+        assert_eq!(saved, LEGACY_TORRENT_PLAN);
         Ok(())
     }
 
@@ -1309,7 +1332,7 @@ mod tests {
             member.index = index;
             member.path = path.into();
             member.info_hash = info_hash;
-            let error = plan.validate_structure().unwrap_err();
+            let error = plan.validate().unwrap_err();
             assert!(error.to_string().contains(reason), "{error}");
         }
 
@@ -1318,17 +1341,12 @@ mod tests {
         let mut second = companions[0].clone();
         second.index += 1;
         companions.push(second);
-        assert!(
-            plan.validate_structure()
-                .unwrap_err()
-                .to_string()
-                .contains("unique")
-        );
+        assert!(plan.validate().unwrap_err().to_string().contains("unique"));
 
         plan.torrent_piece_review.as_mut().unwrap().companions.pop();
         plan.schema_version = TORRENT_PLAN_VERSION;
         assert!(
-            plan.validate_structure()
+            plan.validate()
                 .unwrap_err()
                 .to_string()
                 .contains("version 7")
@@ -1336,7 +1354,7 @@ mod tests {
         plan.upgrade();
         plan.sets[0].roms[0].source = None;
         assert!(
-            plan.validate_structure()
+            plan.validate()
                 .unwrap_err()
                 .to_string()
                 .contains("selected DAT member")
@@ -1354,7 +1372,7 @@ mod tests {
         row.source = Some(ProviderLocator::BitTorrent(neighbor));
         plan.sets[0].roms.push(row);
         assert!(
-            plan.validate_structure()
+            plan.validate()
                 .unwrap_err()
                 .to_string()
                 .contains("overlaps an independently selected DAT member")
@@ -1362,7 +1380,7 @@ mod tests {
         let review = plan.torrent_piece_review.as_mut().unwrap();
         review.targets.push(review.companions.pop().unwrap());
 
-        plan.validate_structure()?;
+        plan.validate()?;
         let json = serde_json::to_value(&plan).map_err(io::Error::other)?;
         assert_eq!(json["schema_version"], TORRENT_PIECE_PLAN_VERSION);
         assert_eq!(
@@ -1374,16 +1392,13 @@ mod tests {
         );
         assert!(json["torrent_piece_review"].get("companions").is_none());
         let bytes = serde_json::to_vec(&json).map_err(io::Error::other)?;
-        assert_eq!(
-            Plan::from_json(&bytes).unwrap_err().kind(),
-            io::ErrorKind::Unsupported
-        );
+        assert_eq!(Plan::from_json(&bytes)?, plan);
 
         let skipped = &mut plan.sets[0].roms[1];
         skipped.source = None;
         skipped.skipped = true;
         assert!(
-            plan.validate_structure()
+            plan.validate()
                 .unwrap_err()
                 .to_string()
                 .contains("no longer an exact selected DAT member")
@@ -1406,7 +1421,7 @@ mod tests {
         plan.sets[0].roms.push(row);
         plan.upgrade();
         assert_eq!(plan.schema_version, TORRENT_PIECE_PLAN_VERSION);
-        plan.validate_structure()?;
+        plan.validate()?;
         Ok(())
     }
 
