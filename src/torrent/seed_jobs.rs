@@ -5,6 +5,8 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 #[cfg(windows)]
 use crate::directory::DirectoryAnchor;
 use crate::directory::is_link;
@@ -18,9 +20,17 @@ const STOP_MAGIC: [u8; 8] = *b"RFSTOP01";
 const READY_SUFFIX: &str = ".seed-ready";
 const READY_MAGIC: [u8; 8] = *b"RFREADY1";
 const MANAGER_LOCK: &str = "sharing.lock";
+const ADDITION_SUFFIX: &str = ".seed-addition";
+const ADDITIONS_LOCK: &str = "sharing-additions.lock";
 const HASH_BYTES: usize = 40;
 const FINGERPRINT_BYTES: usize = 64;
 const MAX_PATH_BYTES: usize = 64 * 1024;
+const ADDITION_HEADER_BYTES: usize = 8 + HASH_BYTES + FINGERPRINT_BYTES + 3 * 4;
+const MAX_ADDITION_FILE_BYTES: usize =
+    ADDITION_HEADER_BYTES + 2 * MAX_PATH_BYTES + 4 * MAX_PLAN_RECORDS;
+// Bound both the number of saved fragment opens and the total data restored for a job.
+const MAX_SEED_ADDITIONS: usize = 128;
+const MAX_SEED_ADDITION_BYTES: u64 = 16 * 1024 * 1024;
 
 // Each platform encodes its native path representation. Reject files copied
 // from another platform instead of decoding their paths with the wrong encoding.
@@ -28,6 +38,19 @@ const MAX_PATH_BYTES: usize = 64 * 1024;
 const JOB_MAGIC: [u8; 8] = *b"RFJOB01U";
 #[cfg(windows)]
 const JOB_MAGIC: [u8; 8] = *b"RFJOB01W";
+
+#[cfg(unix)]
+const ADDITION_MAGIC: [u8; 8] = *b"RFADD01U";
+#[cfg(windows)]
+const ADDITION_MAGIC: [u8; 8] = *b"RFADD01W";
+
+pub(crate) struct SavedSeedApproval {
+    pub(crate) info_hash: String,
+    pub(crate) plan_path: PathBuf,
+    pub(crate) plan_fingerprint: String,
+    pub(crate) workspace: PathBuf,
+    pub(crate) rows: Vec<usize>,
+}
 
 pub(crate) struct SavedSeedJob {
     pub(crate) info_hash: String,
@@ -236,6 +259,124 @@ impl SeedJobStore {
         })
     }
 
+    /// Add an immutable approval to an existing registration. An exact retry
+    /// succeeds without consuming another slot, including when the job is full.
+    pub(crate) fn register_addition(&self, approval: &SavedSeedApproval) -> anyhow::Result<bool> {
+        let _job = self.open_private(&job_name(&approval.info_hash)?)?;
+        let contents = encode_addition(approval)?;
+        let name = addition_name(&approval.info_hash, &contents);
+        // Serialize the admission check and publication across store instances.
+        let _admission = self.lock_additions()?;
+        match self.open_private(&name) {
+            Ok((file, len)) => {
+                self.confirm_addition(file, len, &contents)?;
+                return Ok(false);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+
+        let names = self.addition_names(&approval.info_hash)?;
+        if names.len() == MAX_SEED_ADDITIONS {
+            return Err(invalid("Too many saved approvals for this seed job").into());
+        }
+        let mut total = u64::try_from(contents.len())?;
+        for existing in names {
+            let (_, len) = self.open_private(&existing)?;
+            addition_length(len)?;
+            total = account_addition_bytes(total, len)?;
+        }
+
+        match self.write_private(&name, |output| output.write_all(&contents)) {
+            Ok(()) => {
+                self.verify_root()?;
+                Ok(true)
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let (file, len) = self.open_private(&name)?;
+                self.confirm_addition(file, len, &contents)?;
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Return approvals in content-key order, independent of filesystem times.
+    pub(crate) fn load_additions(&self, info_hash: &str) -> anyhow::Result<Vec<SavedSeedApproval>> {
+        let _job = self.open_private(&job_name(info_hash)?)?;
+        let names = self.addition_names(info_hash)?;
+        let mut approvals = Vec::with_capacity(names.len());
+        let mut total = 0;
+        for name in names {
+            let (file, len) = self.open_private(&name)?;
+            total = account_addition_bytes(total, len)?;
+            let contents = read_addition_bytes(file, len)?;
+            if addition_name(info_hash, &contents) != name {
+                return Err(invalid("Saved seed approval does not match its filename").into());
+            }
+            approvals.push(decode_addition(info_hash, &contents)?);
+        }
+        self.verify_root()?;
+        Ok(approvals)
+    }
+
+    fn addition_names(&self, info_hash: &str) -> io::Result<Vec<String>> {
+        self.verify_root()?;
+        let prefix = format!("{info_hash}-");
+        let mut names = Vec::new();
+        for entry in fs::read_dir(self.root())? {
+            let filename = entry?.file_name();
+            if let Some((name, key)) = filename.to_str().and_then(|name| {
+                let key = name.strip_prefix(&prefix)?.strip_suffix(ADDITION_SUFFIX)?;
+                Some((name, key))
+            }) {
+                validate_hex(key, FINGERPRINT_BYTES)?;
+                if names.len() == MAX_SEED_ADDITIONS {
+                    return Err(invalid("Too many saved approvals for this seed job"));
+                }
+                names.push(name.to_owned());
+            }
+        }
+        self.verify_root()?;
+        names.sort_unstable();
+        Ok(names)
+    }
+
+    fn confirm_addition(&self, file: File, len: u64, contents: &[u8]) -> io::Result<()> {
+        if u64::try_from(contents.len()).map_err(io::Error::other)? != len
+            || read_addition_bytes(file, len)? != contents
+        {
+            return Err(invalid(
+                "Existing seed approval differs from the requested approval",
+            ));
+        }
+        self.verify_root()?;
+        #[cfg(unix)]
+        self.directory.sync_all()?;
+        Ok(())
+    }
+
+    fn lock_additions(&self) -> io::Result<File> {
+        let (file, len) = match self.open_private(ADDITIONS_LOCK) {
+            Ok(opened) => opened,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match self.write_private(ADDITIONS_LOCK, |_| Ok(())) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+                self.open_private(ADDITIONS_LOCK)?
+            }
+            Err(error) => return Err(error),
+        };
+        if len != 0 {
+            return Err(invalid("Invalid seed approval registration lock"));
+        }
+        file.lock()?;
+        self.verify_root()?;
+        Ok(file)
+    }
+
     /// A user can stop even a registered job whose cache cannot be reopened.
     pub(crate) fn mark_stopped(&self, info_hash: &str) -> anyhow::Result<()> {
         self.write_marker(info_hash, STOP_SUFFIX, STOP_MAGIC)
@@ -440,6 +581,112 @@ impl SeedJobStore {
     }
 }
 
+fn addition_name(info_hash: &str, contents: &[u8]) -> String {
+    let key = hex::encode(Sha256::digest(contents));
+    format!("{info_hash}-{key}{ADDITION_SUFFIX}")
+}
+
+fn account_addition_bytes(total: u64, len: u64) -> io::Result<u64> {
+    total
+        .checked_add(len)
+        .filter(|&bytes| bytes <= MAX_SEED_ADDITION_BYTES)
+        .ok_or_else(|| invalid("Saved seed approvals exceed the per-job byte limit"))
+}
+
+fn addition_length(len: u64) -> io::Result<usize> {
+    let len = usize::try_from(len).map_err(io::Error::other)?;
+    if !(ADDITION_HEADER_BYTES..=MAX_ADDITION_FILE_BYTES).contains(&len) {
+        return Err(invalid("Invalid saved seed approval size"));
+    }
+    Ok(len)
+}
+
+fn read_addition_bytes(mut file: File, len: u64) -> io::Result<Vec<u8>> {
+    let mut contents = vec![0; addition_length(len)?];
+    file.read_exact(&mut contents)?;
+    require_end(&mut file)?;
+    Ok(contents)
+}
+
+fn encode_addition(approval: &SavedSeedApproval) -> io::Result<Vec<u8>> {
+    validate_hex(&approval.info_hash, HASH_BYTES)?;
+    validate_hex(&approval.plan_fingerprint, FINGERPRINT_BYTES)?;
+    let plan = encode_path(&approval.plan_path)?;
+    let workspace = encode_path(&approval.workspace)?;
+    let row_count = approval.rows.len();
+    if !(1..=MAX_PLAN_RECORDS).contains(&row_count)
+        || approval
+            .rows
+            .iter()
+            .any(|row| !(1..=MAX_PLAN_RECORDS).contains(row))
+    {
+        return Err(invalid("Invalid saved seed approval rows"));
+    }
+
+    let mut output = Vec::new();
+    output.extend_from_slice(&ADDITION_MAGIC);
+    output.extend_from_slice(approval.info_hash.as_bytes());
+    output.extend_from_slice(approval.plan_fingerprint.as_bytes());
+    for len in [plan.len(), workspace.len(), row_count] {
+        write_number(&mut output, len)?;
+    }
+    output.extend_from_slice(&plan);
+    output.extend_from_slice(&workspace);
+    for &row in &approval.rows {
+        write_number(&mut output, row)?;
+    }
+    Ok(output)
+}
+
+fn decode_addition(info_hash: &str, mut input: &[u8]) -> io::Result<SavedSeedApproval> {
+    if read_array::<8>(&mut input)? != ADDITION_MAGIC
+        || read_array::<HASH_BYTES>(&mut input)? != info_hash.as_bytes()
+    {
+        return Err(invalid(
+            "Saved seed approval version or identity does not match",
+        ));
+    }
+    let fingerprint = read_array::<FINGERPRINT_BYTES>(&mut input)?;
+    let plan_fingerprint = String::from_utf8(fingerprint.to_vec()).map_err(io::Error::other)?;
+    validate_hex(&plan_fingerprint, FINGERPRINT_BYTES)?;
+    let plan_len = read_number(&mut input)?;
+    let workspace_len = read_number(&mut input)?;
+    let row_count = read_number(&mut input)?;
+    validate_path_length(plan_len)?;
+    validate_path_length(workspace_len)?;
+    if !(1..=MAX_PLAN_RECORDS).contains(&row_count) {
+        return Err(invalid("Invalid saved seed approval row count"));
+    }
+
+    let expected = row_count
+        .checked_mul(4)
+        .and_then(|rows| rows.checked_add(plan_len))
+        .and_then(|sum| sum.checked_add(workspace_len));
+    if expected != Some(input.len()) {
+        return Err(invalid(
+            "Saved seed approval length does not match its header",
+        ));
+    }
+    let plan_path = read_path(&mut input, plan_len)?;
+    let workspace = read_path(&mut input, workspace_len)?;
+    let mut rows = Vec::with_capacity(row_count);
+    for _ in 0..row_count {
+        let row = read_number(&mut input)?;
+        if !(1..=MAX_PLAN_RECORDS).contains(&row) {
+            return Err(invalid("Invalid saved seed approval row index"));
+        }
+        rows.push(row);
+    }
+    require_end(&mut input)?;
+    Ok(SavedSeedApproval {
+        info_hash: info_hash.to_owned(),
+        plan_path,
+        plan_fingerprint,
+        workspace,
+        rows,
+    })
+}
+
 fn job_name(info_hash: &str) -> io::Result<String> {
     validate_hex(info_hash, HASH_BYTES)?;
     Ok(format!("{info_hash}{JOB_SUFFIX}"))
@@ -617,6 +864,156 @@ mod tests {
         }
     }
 
+    fn approval(job: &SavedSeedJob, rows: Vec<usize>) -> SavedSeedApproval {
+        SavedSeedApproval {
+            info_hash: job.info_hash.clone(),
+            plan_path: job.plan_path.clone(),
+            plan_fingerprint: job.plan_fingerprint.clone(),
+            workspace: job.workspace.clone(),
+            rows,
+        }
+    }
+
+    #[test]
+    fn later_approvals_survive_restart_in_content_order() -> anyhow::Result<()> {
+        let base = tempfile::tempdir()?;
+        let root = base.path().join("seeds");
+        let store = SeedJobStore::open(&root)?;
+        let original = job(base.path(), "1");
+        let first = approval(&original, vec![2, 1]);
+        let mut second = approval(&original, vec![3]);
+        #[cfg(unix)]
+        let native_name = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![b'w', 0xfe])
+        };
+        #[cfg(windows)]
+        let native_name = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[b'w'.into(), 0xd800])
+        };
+        second.workspace.set_file_name(native_name);
+
+        assert!(store.register_addition(&first).is_err());
+        store.register(&original)?;
+        assert!(store.load_additions(&original.info_hash)?.is_empty());
+        store.mark_ready(&original.info_hash)?;
+        store.mark_stopped(&original.info_hash)?;
+        let mut approvals = [
+            (
+                addition_name(&original.info_hash, &encode_addition(&first)?),
+                &first,
+            ),
+            (
+                addition_name(&original.info_hash, &encode_addition(&second)?),
+                &second,
+            ),
+        ];
+        approvals.sort_by(|left, right| left.0.cmp(&right.0));
+        for (_, approval) in approvals.iter().rev() {
+            assert!(store.register_addition(approval)?);
+            assert!(!store.register_addition(approval)?);
+        }
+        drop(store);
+
+        let store = SeedJobStore::open(&root)?;
+        assert_eq!(
+            store.list_hashes()?,
+            std::slice::from_ref(&original.info_hash)
+        );
+        assert!(store.is_ready(&original.info_hash)?);
+        assert!(store.is_stopped(&original.info_hash)?);
+        let registration = store.load(&original.info_hash)?;
+        assert_eq!(registration.rows, original.rows);
+        assert_eq!(registration.metainfo, original.metainfo);
+        let restored = store.load_additions(&original.info_hash)?;
+        assert_eq!(restored.len(), approvals.len());
+        for (found, (_, expected)) in restored.iter().zip(approvals) {
+            assert_eq!(found.info_hash, expected.info_hash);
+            assert_eq!(found.plan_fingerprint, expected.plan_fingerprint);
+            assert_eq!(found.plan_path.as_os_str(), expected.plan_path.as_os_str());
+            assert_eq!(found.workspace.as_os_str(), expected.workspace.as_os_str());
+            assert_eq!(found.rows, expected.rows);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_approvals_share_the_fragment_limit() -> anyhow::Result<()> {
+        let base = tempfile::tempdir()?;
+        let root = base.path().join("seeds");
+        let store = SeedJobStore::open(&root)?;
+        let original = job(base.path(), "1");
+        store.register(&original)?;
+        for row in 1..MAX_SEED_ADDITIONS {
+            assert!(store.register_addition(&approval(&original, vec![row]))?);
+        }
+
+        let start = std::sync::Barrier::new(2);
+        let attempts = std::thread::scope(|scope| {
+            let register = |row| {
+                start.wait();
+                let store = SeedJobStore::open(&root)?;
+                store.register_addition(&approval(&original, vec![row]))
+            };
+            let first = scope.spawn(move || register(MAX_SEED_ADDITIONS));
+            let second = scope.spawn(move || register(MAX_SEED_ADDITIONS + 1));
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+        assert_eq!(attempts.iter().filter(|r| matches!(r, Ok(true))).count(), 1);
+        let error = attempts.into_iter().find_map(Result::err).unwrap();
+        assert_eq!(
+            error.to_string(),
+            "Too many saved approvals for this seed job"
+        );
+        assert_eq!(
+            store.load_additions(&original.info_hash)?.len(),
+            MAX_SEED_ADDITIONS
+        );
+        assert!(!store.register_addition(&approval(&original, vec![1]))?);
+        assert!(account_addition_bytes(MAX_SEED_ADDITION_BYTES, 1).is_err());
+        assert!(account_addition_bytes(u64::MAX, 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn approvals_reject_tampering_and_invalid_declared_lengths() -> anyhow::Result<()> {
+        let base = tempfile::tempdir()?;
+        let root = base.path().join("seeds");
+        let store = SeedJobStore::open(&root)?;
+        let original = job(base.path(), "1");
+        let addition = approval(&original, vec![1]);
+        store.register(&original)?;
+        assert!(store.register_addition(&addition)?);
+
+        let mut contents = encode_addition(&addition)?;
+        let name = addition_name(&original.info_hash, &contents);
+        contents[ADDITION_HEADER_BYTES - 4..ADDITION_HEADER_BYTES]
+            .copy_from_slice(&u32::MAX.to_le_bytes());
+        let path = root.join(name);
+        fs::write(&path, &contents)?;
+        assert!(store.load_additions(&original.info_hash).is_err());
+        assert!(store.register_addition(&addition).is_err());
+
+        fs::rename(
+            &path,
+            root.join(addition_name(&original.info_hash, &contents)),
+        )?;
+        assert!(store.load_additions(&original.info_hash).is_err());
+        assert_eq!(store.load(&original.info_hash)?.rows, original.rows);
+        assert!(
+            store
+                .register_addition(&approval(&original, vec![0]))
+                .is_err()
+        );
+        assert!(
+            store
+                .register_addition(&approval(&original, vec![]))
+                .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn restart_preserves_native_paths_and_maximum_metainfo_without_overwriting()
     -> anyhow::Result<()> {
@@ -738,12 +1135,27 @@ mod tests {
         fs::set_permissions(&original_path, fs::Permissions::from_mode(0o644))?;
         assert!(store.load(&original.info_hash).is_err());
         assert!(store.load("../../outside").is_err());
+        fs::set_permissions(&original_path, fs::Permissions::from_mode(0o600))?;
+
+        let addition = approval(&original, vec![3]);
+        assert!(store.register_addition(&addition)?);
+        let approval_path = root.join(addition_name(
+            &original.info_hash,
+            &encode_addition(&addition)?,
+        ));
+        let second_link = root.join("unrelated");
+        fs::hard_link(&approval_path, &second_link)?;
+        assert!(store.load_additions(&original.info_hash).is_err());
+        assert!(store.register_addition(&addition).is_err());
+        fs::remove_file(second_link)?;
 
         let moved = base.path().join("moved");
         fs::rename(&root, &moved)?;
         let replacement = SeedJobStore::open(&root)?;
         assert!(store.list_hashes().is_err());
         assert!(store.register(&other).is_err());
+        assert!(store.register_addition(&addition).is_err());
+        assert!(store.load_additions(&original.info_hash).is_err());
         assert!(replacement.list_hashes()?.is_empty());
         assert!(moved.join(job_name(&original.info_hash)?).is_file());
         Ok(())
