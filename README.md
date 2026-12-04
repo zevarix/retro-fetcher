@@ -242,7 +242,7 @@ when every byte in it is covered by an approved, verified file. Later approvals
 can add files to the same sharing job.
 
 In **Activity**, use **Pause**, **Resume**, or **Stop sharing**. In
-**Sources → Torrent sharing**, set a **Maximum upload rate (KiB/s)** or
+**Settings → Torrent sharing**, set a **Maximum upload rate (KiB/s)** or
 **Automatically stop at ratio**. Leave either field blank to disable that
 limit. A ratio of `1.000` caps uploads at the size of the verified files.
 Sharing state and confirmed upload totals carry over when the app reopens.
