@@ -10,6 +10,9 @@ use serde::de::{self, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 
+use crate::discovery_diagnostics::{
+    DiscoveryProblem, certificate_error, copy_catalog_error, is_certificate_error,
+};
 use crate::download::portable_relative_path;
 use crate::package::ArchiveFormat;
 use crate::torrent::reviewed_selection;
@@ -40,21 +43,30 @@ pub(crate) struct Candidate {
     pub(crate) info_hash: String,
     pub(crate) file_index: Option<usize>,
     pub(crate) id: u64,
+    pub(crate) origin: CandidateOrigin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CandidateOrigin {
+    Targeted,
+    Directory,
 }
 
 impl Candidate {
     pub(crate) fn key(&self) -> String {
-        match self.file_index {
-            Some(index) => format!("{}:{}:{index}", self.id, self.info_hash),
-            None => self.directory_key(),
+        if self.origin == CandidateOrigin::Targeted
+            && let Some(index) = self.file_index
+        {
+            return format!("{}:{}:{index}", self.id, self.info_hash);
         }
-    }
 
-    pub(crate) fn directory_key(&self) -> String {
-        // Bind the same exact path on the fresh CLI lookup even when the
-        // directory only supplied a collection magnet.
+        // A fresh directory lookup must preserve the row's exact path and
+        // the file index when its magnet specifies one.
         let path = hex::encode(Sha256::digest(self.path.as_bytes()));
-        format!("{}:{}:{path}:directory", self.id, self.info_hash)
+        match self.file_index {
+            Some(index) => format!("{}:{}:{path}:{index}:directory", self.id, self.info_hash),
+            None => format!("{}:{}:{path}:directory", self.id, self.info_hash),
+        }
     }
 }
 
@@ -120,7 +132,13 @@ impl BatchSearch {
     ) -> io::Result<Option<SearchResults>> {
         match self.search_directory(rom_name, set_name, scope, directory::fetch) {
             Ok(Some(results)) => return Ok(Some(results)),
-            Err(error) if error.kind() == ErrorKind::WouldBlock => return Err(error),
+            Err(error)
+                if error.kind() == ErrorKind::WouldBlock
+                    || DiscoveryProblem::from_error(&error)
+                        == DiscoveryProblem::CertificateValidation =>
+            {
+                return Err(error);
+            }
             // The targeted API still works for systems without usable directory
             // pages. Cache a failed directory attempt as well as a successful one.
             _ => {}
@@ -157,9 +175,7 @@ impl BatchSearch {
                 entry.insert(index)
             }
         };
-        let index = index
-            .as_ref()
-            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        let index = index.as_ref().map_err(copy_catalog_error)?;
         let names = SearchNames::new(rom_name, set_name)?;
         Ok(index.search(&names, &mut self.remaining_row_checks))
     }
@@ -193,9 +209,7 @@ impl BatchSearch {
                     entry.insert(fetched)
                 }
             };
-            let page = page
-                .as_ref()
-                .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+            let page = page.as_ref().map_err(copy_catalog_error)?;
             let Some(remaining) = self.remaining_row_checks.checked_sub(page.rows.len()) else {
                 return Ok(None);
             };
@@ -335,13 +349,19 @@ fn search_page(
         .build()
         .call()
         .map_err(|error| {
-            let kind = match error {
+            let kind = match &error {
                 ureq::Error::Timeout(_) => ErrorKind::TimedOut,
                 ureq::Error::HostNotFound => ErrorKind::HostUnreachable,
                 ureq::Error::ConnectionFailed => ErrorKind::ConnectionAborted,
                 ureq::Error::Io(error) => error.kind(),
                 _ => ErrorKind::Other,
             };
+            if is_certificate_error(&error) {
+                return certificate_error(
+                    kind,
+                    "MiNERVA catalog search: TLS certificate validation failed".into(),
+                );
+            }
             io::Error::new(
                 kind,
                 format!("Could not reach MiNERVA catalog search ({kind})"),
@@ -466,6 +486,7 @@ impl CatalogRow {
             info_hash,
             file_index: Some(file_index),
             id: self.id,
+            origin: CandidateOrigin::Targeted,
         })
     }
 }

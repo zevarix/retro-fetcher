@@ -10,7 +10,8 @@ use html5ever::tokenizer::{
 };
 use url::Url;
 
-use super::{Candidate, SearchNames, SearchResults};
+use super::{Candidate, CandidateOrigin, SearchNames, SearchResults};
+use crate::discovery_diagnostics::{certificate_error, is_certificate_error};
 use crate::download::portable_relative_path;
 use crate::torrent::magnet_selection;
 
@@ -74,14 +75,19 @@ pub(super) fn fetch(
         .build()
         .call()
         .map_err(|error| {
-            let kind = match error {
+            let kind = match &error {
                 ureq::Error::Timeout(_) => ErrorKind::TimedOut,
                 ureq::Error::HostNotFound => ErrorKind::HostUnreachable,
                 ureq::Error::ConnectionFailed => ErrorKind::ConnectionAborted,
                 ureq::Error::Io(error) => error.kind(),
                 _ => ErrorKind::Other,
             };
-            io::Error::new(kind, format!("Could not read MiNERVA directory ({kind})"))
+            let context = format!("Could not read MiNERVA directory ({kind})");
+            if is_certificate_error(&error) {
+                certificate_error(kind, context)
+            } else {
+                io::Error::new(kind, context)
+            }
         })?;
     let status = response.status().as_u16();
     if status != 200 {
@@ -332,6 +338,7 @@ impl DirectoryRow {
             info_hash,
             file_index,
             id: self.id?,
+            origin: CandidateOrigin::Directory,
         })
     }
 }
@@ -350,6 +357,8 @@ fn attribute<'a>(tag: &'a Tag, name: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    use sha2::{Digest, Sha256};
+
     use super::*;
 
     const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -389,13 +398,6 @@ mod tests {
         assert_eq!(results.candidates.len(), 2);
         assert_eq!(results.candidates[0].file_index, None);
         assert_eq!(results.candidates[1].file_index, Some(87));
-        let original = &results.candidates[0];
-        let mut shifted = original.clone();
-        shifted.path = format!("./{SCOPE}/Renamed.zip");
-        assert_ne!(original.directory_key(), shifted.directory_key());
-        shifted.path.clone_from(&original.path);
-        shifted.file_index = Some(87);
-        assert_eq!(original.directory_key(), shifted.directory_key());
         assert_eq!(
             results.candidates[0].path,
             format!("./{SCOPE}/Rock & Roll (World).zip")
@@ -408,6 +410,42 @@ mod tests {
                 .unwrap()
                 .candidates
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn directory_keys_bind_the_exact_path_and_optional_index() {
+        let search_fixture = |actual: &str, hint| {
+            let fixture = format!(
+                "<div class='dir'>{}</div>",
+                entry(42, &actual.to_ascii_lowercase(), actual, hint)
+            );
+            let index = read_directory(fixture.as_bytes(), SCOPE).unwrap();
+            let names = SearchNames::new("sample.gb", "Sample").unwrap();
+            let mut budget = 1;
+            index
+                .search(&names, &mut budget)
+                .unwrap()
+                .candidates
+                .pop()
+                .unwrap()
+        };
+        let plain = search_fixture("Sample.zip", "");
+        let hinted = search_fixture("Sample.zip", "&amp;so=87");
+        let path = hex::encode(Sha256::digest(plain.path.as_bytes()));
+        assert_eq!(plain.key(), format!("42:{HASH}:{path}:directory"));
+        assert_eq!(hinted.key(), format!("42:{HASH}:{path}:87:directory"));
+        assert_eq!(
+            hinted.key(),
+            search_fixture("Sample.zip", "&amp;so=87").key()
+        );
+        assert_ne!(
+            hinted.key(),
+            search_fixture("Sample.zip", "&amp;so=88").key()
+        );
+        assert_ne!(
+            hinted.key(),
+            search_fixture("SAMPLE.ZIP", "&amp;so=87").key()
         );
     }
 

@@ -475,7 +475,7 @@ impl Session {
             *retained = false;
         }
         if let Some(note) = self.evidence.get_mut(row) {
-            *note = SearchNote::Unresolved("No source selected");
+            *note = SearchNote::Unchecked("No source selected");
         }
     }
 
@@ -627,6 +627,7 @@ mod tests {
                     info_hash: hash.clone(),
                     file_index: None,
                     id: 11,
+                    origin: minerva::CandidateOrigin::Directory,
                 }],
                 truncated: true,
                 review_reason: None,
@@ -720,6 +721,7 @@ mod tests {
                     info_hash: hash.clone(),
                     file_index: Some(3),
                     id: 11,
+                    origin: minerva::CandidateOrigin::Targeted,
                 }],
                 truncated: false,
             })

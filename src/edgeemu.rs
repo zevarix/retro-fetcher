@@ -251,7 +251,7 @@ impl BatchSearch {
         }
         let page = self.pages[title]
             .as_ref()
-            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+            .map_err(crate::discovery_diagnostics::copy_catalog_error)?;
         let Some(remaining) = self.row_checks_left.checked_sub(page.len()) else {
             return Ok(None);
         };

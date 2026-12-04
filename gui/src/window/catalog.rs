@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{ItemAvailability, ItemSuggestion, internet_archive_item_id};
 
-use super::{FetcherWindow, Section, Work};
+use super::{DiscoveryScope, FetcherWindow, Section, Work};
 
 impl FetcherWindow {
     pub(super) fn suggest_items(&mut self, item: Option<String>, cx: &mut Context<Self>) {
@@ -46,8 +46,13 @@ impl FetcherWindow {
     }
 
     fn search_reviewed_items(&mut self, cx: &mut Context<Self>) {
+        self.search_archive_items(self.catalog_selection.clone(), cx);
+    }
+
+    pub(super) fn search_archive_items(&mut self, items: Vec<String>, cx: &mut Context<Self>) {
         if self.busy()
-            || self.catalog_selection.is_empty()
+            || self.session.is_none()
+            || items.is_empty()
             || self.is_archive_review(cx)
             || !self.preferences_ready()
         {
@@ -60,12 +65,7 @@ impl FetcherWindow {
             cx.notify();
             return;
         }
-        let preferences = self.preferences.clone();
-        let items = self.catalog_selection.clone();
-        self.section = Section::Plan;
-        self.run_session(Work::Search, cx, move |session, output| {
-            session.search_internet_archive(&preferences, &items, output)
-        });
+        self.run_discovery(DiscoveryScope::InternetArchiveItems(items), cx);
     }
 
     pub(super) fn render_catalog(&self, cx: &mut Context<Self>) -> impl IntoElement {

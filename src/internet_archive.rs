@@ -149,18 +149,36 @@ impl InternetArchive {
             .header("Accept", "application/json")
             .call()
             .map_err(|error| {
-                io::Error::other(format!(
-                    "Could not reach Internet Archive for {item_id:?}. {error}"
-                ))
+                use crate::discovery_diagnostics::{certificate_error, is_certificate_error};
+
+                let context = format!("Could not reach Internet Archive for {item_id:?}");
+                if is_certificate_error(&error) {
+                    return certificate_error(
+                        io::ErrorKind::Other,
+                        format!("{context}. TLS certificate validation failed"),
+                    );
+                }
+                let kind = match &error {
+                    ureq::Error::Timeout(_) => io::ErrorKind::TimedOut,
+                    ureq::Error::Io(error) => error.kind(),
+                    _ => io::ErrorKind::Other,
+                };
+                io::Error::new(kind, format!("{context}. {error}"))
             })?;
         match response.status().as_u16() {
             200 => {}
             401 | 403 => return Err(restricted_item(item_id)),
             404 | 410 => return Err(missing_item(item_id)),
             status => {
-                return Err(io::Error::other(format!(
-                    "Internet Archive returned HTTP {status} for {item_id:?}"
-                )));
+                let kind = match status {
+                    408 => io::ErrorKind::TimedOut,
+                    429 => io::ErrorKind::WouldBlock,
+                    _ => io::ErrorKind::Other,
+                };
+                return Err(io::Error::new(
+                    kind,
+                    format!("Internet Archive returned HTTP {status} for {item_id:?}"),
+                ));
             }
         }
 

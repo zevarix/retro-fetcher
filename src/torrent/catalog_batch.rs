@@ -34,10 +34,10 @@ pub(crate) fn inspect(
     output: &mut impl Write,
     completed: &mut MemberChecks,
 ) -> io::Result<()> {
+    check_stopped(stopped)?;
     if groups.is_empty() {
         return Ok(());
     }
-    check_stopped(stopped)?;
     let directory = tempfile::tempdir()?;
     runtime()?.block_on(async {
         let session = start_session(directory.path(), true).await?;

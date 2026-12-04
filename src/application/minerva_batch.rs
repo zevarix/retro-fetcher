@@ -1,21 +1,22 @@
-use std::fmt;
 use std::io::{self, ErrorKind, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::torrent::catalog_batch::{
     self, BATCH_LIMIT, CatalogGroups, CatalogMember, MAX_BATCH_MEMBERS, MAX_BATCH_TORRENTS,
     MemberChecks,
 };
 
-use super::{ProviderLocator, SearchNote, Session, SourceId, SourcePreferences};
+use super::{
+    DiscoveryControl, DiscoveryProgress, ProviderLocator, SearchNote, Session, SourceId,
+    SourcePreferences,
+};
 
 impl Session {
     /// Prepare unambiguous MiNERVA matches by checking peer metadata only.
     pub fn find_and_check_minerva(
         &mut self,
         preferences: &SourcePreferences,
-        stopped: &AtomicBool,
         output: &mut impl Write,
+        control: DiscoveryControl<'_>,
     ) -> io::Result<()> {
         if !preferences.is_enabled(SourceId::BitTorrentMagnet)
             || preferences.minerva_scopes().next().is_none()
@@ -24,20 +25,36 @@ impl Session {
                 "Enable a MiNERVA catalog and BitTorrent magnet links to check torrent metadata",
             ));
         }
-        let mut output = SearchOutput { output, stopped };
-        output.flush().map_err(batch_error)?;
-        self.search(preferences, &mut output).map_err(batch_error)?;
-        self.check_minerva_batch(&mut output, |groups, output, completed| {
-            catalog_batch::inspect(groups, stopped, output, completed)
-        })
-        .map_err(batch_error)
+        let DiscoveryControl {
+            stopped,
+            on_progress,
+        } = control;
+        self.search_observed(
+            preferences,
+            output,
+            DiscoveryControl {
+                stopped,
+                on_progress: &mut *on_progress,
+            },
+        )?;
+        self.check_minerva_batch(
+            output,
+            DiscoveryControl {
+                stopped,
+                on_progress,
+            },
+            |groups, output, completed| catalog_batch::inspect(groups, stopped, output, completed),
+        )
     }
 
     fn check_minerva_batch<W: Write>(
         &mut self,
         output: &mut W,
+        control: DiscoveryControl<'_>,
         inspect: impl FnOnce(&CatalogGroups, &mut W, &mut MemberChecks) -> io::Result<()>,
     ) -> io::Result<()> {
+        control.check_stopped()?;
+        (control.on_progress)(DiscoveryProgress::CheckingTorrentMetadata);
         let mut groups = CatalogGroups::new();
         let mut queued = 0;
         for (row, note) in self.evidence.iter_mut().enumerate() {
@@ -73,7 +90,7 @@ impl Session {
             queued += 1;
         }
         let mut checks = MemberChecks::new();
-        let result = inspect(&groups, output, &mut checks).map_err(batch_error);
+        let result = inspect(&groups, output, &mut checks);
         if result.is_err() {
             let reason = if result
                 .as_ref()
@@ -158,62 +175,13 @@ impl Session {
     }
 }
 
-struct SearchOutput<'a, W> {
-    output: &'a mut W,
-    stopped: &'a AtomicBool,
-}
-
-// Write::write_all retries Interrupted. Restore Interrupted only when the
-// cancellation has returned from the Write boundary.
-#[derive(Debug)]
-struct SearchStopped;
-
-impl fmt::Display for SearchStopped {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Batch search stopped")
-    }
-}
-
-impl std::error::Error for SearchStopped {}
-
-fn batch_error(error: io::Error) -> io::Error {
-    if error
-        .get_ref()
-        .is_some_and(|inner| inner.is::<SearchStopped>())
-    {
-        io::Error::new(ErrorKind::Interrupted, error)
-    } else {
-        error
-    }
-}
-
-impl<W> SearchOutput<'_, W> {
-    fn check_running(&self) -> io::Result<()> {
-        if self.stopped.load(Ordering::Relaxed) {
-            return Err(io::Error::other(SearchStopped));
-        }
-        Ok(())
-    }
-}
-
-impl<W: Write> Write for SearchOutput<'_, W> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.check_running()?;
-        self.output.write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.check_running()?;
-        self.output.flush()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::discover_command::MinervaListing;
-    use crate::minerva::Candidate;
+    use crate::minerva::{Candidate, CandidateOrigin};
     use crate::torrent::TorrentFile;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn batch_keeps_checked_rows_and_reports_exceptions_when_stopped() -> io::Result<()> {
@@ -254,6 +222,7 @@ mod tests {
             path: format!("./No-Intro/Example/{name}.zip"),
             info_hash: hash.clone(),
             file_index: None,
+            origin: CandidateOrigin::Directory,
         };
         session.evidence = vec![
             listing(vec![candidate(1, "first")], false),
@@ -266,26 +235,34 @@ mod tests {
             listing(vec![candidate(5, "waiting")], false),
             listing(vec![candidate(6, "incomplete")], true),
         ];
+        let mut progress = Vec::new();
         let interrupted = session
-            .check_minerva_batch(&mut Vec::new(), |groups, _, results| {
-                assert_eq!(groups.len(), 1);
-                let members = &groups[&hash];
-                assert_eq!(
-                    members.iter().map(|member| member.row).collect::<Vec<_>>(),
-                    [0, 1, 4]
-                );
-                results.insert(
-                    0,
-                    Ok(TorrentFile {
-                        info_hash: hash.clone(),
-                        index: 17,
-                        path: members[0].path.clone(),
-                        size: 16,
-                    }),
-                );
-                results.insert(1, Err("Torrent boundary pieces include neighboring files."));
-                Err(io::Error::new(ErrorKind::Interrupted, "stopped"))
-            })
+            .check_minerva_batch(
+                &mut Vec::new(),
+                DiscoveryControl {
+                    stopped: &AtomicBool::new(false),
+                    on_progress: &mut |event| progress.push(event),
+                },
+                |groups, _, results| {
+                    assert_eq!(groups.len(), 1);
+                    let members = &groups[&hash];
+                    assert_eq!(
+                        members.iter().map(|member| member.row).collect::<Vec<_>>(),
+                        [0, 1, 4]
+                    );
+                    results.insert(
+                        0,
+                        Ok(TorrentFile {
+                            info_hash: hash.clone(),
+                            index: 17,
+                            path: members[0].path.clone(),
+                            size: 16,
+                        }),
+                    );
+                    results.insert(1, Err("Torrent boundary pieces include neighboring files."));
+                    Err(io::Error::new(ErrorKind::Interrupted, "stopped"))
+                },
+            )
             .unwrap_err();
         assert_eq!(interrupted.kind(), ErrorKind::Interrupted);
         let rows = session.review_rows().collect::<Vec<_>>();
@@ -304,37 +281,30 @@ mod tests {
         assert!(rows[5].file_path.is_none());
         assert!(rows[5].has_minerva_candidates);
         assert!(!session.can_download());
+        assert_eq!(progress, [DiscoveryProgress::CheckingTorrentMetadata]);
         Ok(())
     }
 
     #[test]
-    fn stopped_batch_output_returns_from_write_all_and_formatting() {
-        let (send, receive) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let mut sink = Vec::new();
-            let stopped = AtomicBool::new(true);
-            let mut output = SearchOutput {
-                output: &mut sink,
-                stopped: &stopped,
-            };
-            for error in [
-                output.write_all(b"stopped").unwrap_err(),
-                writeln!(output, "stopped").unwrap_err(),
-                output.flush().unwrap_err(),
-            ] {
-                assert_eq!(error.kind(), ErrorKind::Other);
-                assert_eq!(batch_error(error).kind(), ErrorKind::Interrupted);
-            }
-            assert!(sink.is_empty());
-            send.send(()).unwrap();
-        });
-        receive
-            .recv_timeout(std::time::Duration::from_secs(3))
-            .expect("sticky stop must not cause Write to retry");
-        worker.join().unwrap();
-        assert_eq!(
-            batch_error(io::Error::other("disk write failed")).kind(),
-            ErrorKind::Other
-        );
+    fn cancellation_before_metadata_leaves_the_phase_unstarted() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let dat = root.path().join("batch.dat");
+        std::fs::write(
+            &dat,
+            r#"<datafile><game name="Sample"><rom name="sample.gb" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/></game></datafile>"#,
+        )?;
+        let mut session = Session::open_dat(&dat)?;
+        let error = session
+            .check_minerva_batch(
+                &mut Vec::new(),
+                DiscoveryControl {
+                    stopped: &AtomicBool::new(true),
+                    on_progress: &mut |_| panic!("cancelled before entering the metadata phase"),
+                },
+                |_, _, _| panic!("cancelled before contacting peers"),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Interrupted);
+        Ok(())
     }
 }

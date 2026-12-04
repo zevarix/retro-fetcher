@@ -389,10 +389,7 @@ fn plan_minerva(
         let candidate = results
             .candidates
             .iter()
-            .find(|candidate| {
-                (from_directory && candidate.directory_key() == key)
-                    || (!from_directory && candidate.key() == key)
-            })
+            .find(|candidate| candidate.key() == key)
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
