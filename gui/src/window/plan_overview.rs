@@ -1,9 +1,12 @@
 use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonCustomVariant};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{DiscoveryDiagnostic, Session, SourcePreferences};
+use retro_fetcher::application::{
+    DiscoveryDiagnostic, DiscoveryProgress, Session, SourcePreferences,
+};
 
 use super::FetcherWindow;
 use super::batch::estimated_bytes;
@@ -17,6 +20,55 @@ pub(super) struct PlanOverview {
     size: u128,
     unknown_sizes: usize,
     sha256_count: usize,
+}
+
+pub(super) fn render_discovery(
+    progress: DiscoveryProgress,
+    stopping: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let status = if stopping {
+        "Stopping"
+    } else {
+        "Finding candidates"
+    };
+    let (label, value) = match progress {
+        DiscoveryProgress::LoadingSources => (
+            if stopping {
+                "Stopping after the current source check…".into()
+            } else {
+                "Loading discovery sources…".into()
+            },
+            None,
+        ),
+        DiscoveryProgress::MatchingRows { completed, total } => (
+            format!("{status} · {completed} of {total} rows processed"),
+            Some(if total == 0 {
+                0.
+            } else {
+                (completed as f64 / total as f64 * 100.) as f32
+            }),
+        ),
+    };
+    v_flex()
+        .p_2()
+        .gap_2()
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(cx.theme().radius)
+        .bg(plan_card(cx))
+        .child(
+            div()
+                .text_sm()
+                .child(Text::new("discovery-progress-label".into(), label.into())),
+        )
+        .child(
+            Progress::new("discovery-progress")
+                .with_size(px(8.))
+                .accessibility_label("Discovery progress")
+                .loading(value.is_none())
+                .value(value.unwrap_or(0.)),
+        )
 }
 
 impl PlanOverview {

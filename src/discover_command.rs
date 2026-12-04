@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::discovery::{CatalogMatches, ListedCandidate, ListedManifestAsset, ListedScope, Match};
 use crate::discovery_diagnostics::{DiscoveryDiagnostic, DiscoveryProblem};
@@ -15,6 +17,37 @@ use crate::{path_error, safe_diagnostic};
 pub(crate) const MAX_LISTED_FILES: usize = 100_000;
 pub(crate) const MAX_CANDIDATE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const AMBIGUOUS_REVIEW: &str = "Multiple equally ranked candidates. Compare the candidates or choose a different source scope.";
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
+
+/// Live discovery work, separate from the outcome of each row and from completion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscoveryProgress {
+    LoadingSources,
+    MatchingRows { completed: usize, total: usize },
+}
+
+/// Optional observation and cooperative cancellation of a discovery pass.
+pub struct DiscoveryControl<'a> {
+    pub stopped: &'a AtomicBool,
+    pub on_progress: &'a mut dyn FnMut(DiscoveryProgress),
+}
+
+impl DiscoveryControl<'_> {
+    pub fn check_stopped(&self) -> io::Result<()> {
+        check_stopped(Some(self.stopped))
+    }
+}
+
+fn check_stopped(stopped: Option<&AtomicBool>) -> io::Result<()> {
+    if stopped.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Discovery stopped",
+        ))
+    } else {
+        Ok(())
+    }
+}
 
 /// Listing evidence retained for an unresolved match in desktop review.
 pub struct ItemAmbiguity {
@@ -162,7 +195,48 @@ pub(crate) fn search_with_providers(
         impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
     >,
 ) -> io::Result<()> {
-    let loaded = load_listings(preferences, providers, output)?;
+    search_with_providers_observed(
+        plan,
+        preferences,
+        save_candidates,
+        DiscoveryReporting {
+            record,
+            output,
+            diagnostics,
+            control: None,
+        },
+        providers,
+    )
+}
+
+pub(crate) struct DiscoveryReporting<'a, 'control, Record, Output> {
+    pub(crate) record: &'a mut Record,
+    pub(crate) output: &'a mut Output,
+    pub(crate) diagnostics: &'a mut Vec<DiscoveryDiagnostic>,
+    pub(crate) control: Option<DiscoveryControl<'control>>,
+}
+
+pub(crate) fn search_with_providers_observed(
+    plan: &mut Plan,
+    preferences: &SourcePreferences,
+    save_candidates: bool,
+    reporting: DiscoveryReporting<'_, '_, impl FnMut(SearchNote), impl Write>,
+    providers: DiscoveryProviders<
+        impl FnMut(&str) -> io::Result<ItemListing>,
+        impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
+    >,
+) -> io::Result<()> {
+    let DiscoveryReporting {
+        record,
+        output,
+        diagnostics,
+        mut control,
+    } = reporting;
+    if let Some(control) = &mut control {
+        (control.on_progress)(DiscoveryProgress::LoadingSources);
+    }
+    let stopped = control.as_ref().map(|control| control.stopped);
+    let loaded = load_listings_until(preferences, providers, output, stopped)?;
     for (scope, error) in &loaded.unavailable {
         record_diagnostic(
             diagnostics,
@@ -176,6 +250,7 @@ pub(crate) fn search_with_providers(
         |rom, set, scope| catalog.search(rom, set, scope),
         |set, rom| edge_emu.search(set, rom),
     );
+    pass.control = control;
     let result = review_loaded(
         plan,
         preferences,
@@ -197,6 +272,7 @@ fn review_loaded(
     record: &mut impl FnMut(SearchNote),
     output: &mut impl Write,
     catalogs: &mut CatalogPass<
+        '_,
         impl FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
         impl FnMut(&str, &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
     >,
@@ -268,19 +344,33 @@ fn record_diagnostic(
 
 pub(crate) fn load_listings(
     preferences: &SourcePreferences,
-    mut providers: DiscoveryProviders<
+    providers: DiscoveryProviders<
         impl FnMut(&str) -> io::Result<ItemListing>,
         impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
     >,
     output: &mut impl Write,
 ) -> io::Result<LoadedListings> {
+    load_listings_until(preferences, providers, output, None)
+}
+
+fn load_listings_until(
+    preferences: &SourcePreferences,
+    mut providers: DiscoveryProviders<
+        impl FnMut(&str) -> io::Result<ItemListing>,
+        impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
+    >,
+    output: &mut impl Write,
+    stopped: Option<&AtomicBool>,
+) -> io::Result<LoadedListings> {
     let mut loaded = LoadedListings::default();
     let mut files_left = MAX_LISTED_FILES;
     // Preserve source priority, then scope priority within the source.
     for route in preferences.discovery_routes() {
+        check_stopped(stopped)?;
         match route {
             DiscoveryRoute::InternetArchive(items) => {
                 for (index, item) in items.iter().enumerate() {
+                    check_stopped(stopped)?;
                     writeln!(
                         output,
                         "Reading Internet Archive item {}/{} {item:?}",
@@ -302,6 +392,7 @@ pub(crate) fn load_listings(
             DiscoveryRoute::GithubReleases(releases) => {
                 let mut rate_limited = false;
                 for (index, release) in releases.iter().enumerate() {
+                    check_stopped(stopped)?;
                     if rate_limited {
                         loaded.unavailable.push((
                             UnavailableScope::GithubRelease(release.clone()),
@@ -336,6 +427,7 @@ pub(crate) fn load_listings(
             }
             DiscoveryRoute::HttpsManifests(scopes) => {
                 for (index, scope) in scopes.iter().enumerate() {
+                    check_stopped(stopped)?;
                     writeln!(
                         output,
                         "Reading Custom HTTPS manifest {}/{} {:?}",
@@ -379,6 +471,7 @@ pub(crate) fn load_listings(
             DiscoveryRoute::EdgeEmu => loaded.order.push(MatchRoute::EdgeEmu),
         }
     }
+    check_stopped(stopped)?;
     if loaded.order.is_empty() && loaded.unavailable.is_empty() {
         writeln!(
             output,
@@ -435,7 +528,7 @@ struct ReviewCounts {
     needs_review: usize,
 }
 
-struct CatalogPass<M, E> {
+struct CatalogPass<'a, M, E> {
     search_minerva: M,
     search_edge_emu: E,
     failed: HashSet<SourceId>,
@@ -445,6 +538,7 @@ struct CatalogPass<M, E> {
     edge_emu_exceeded: bool,
     edge_emu_rate_limited: bool,
     diagnostics: Vec<DiscoveryDiagnostic>,
+    control: Option<DiscoveryControl<'a>>,
 }
 
 enum BatchMatch<'a> {
@@ -454,7 +548,7 @@ enum BatchMatch<'a> {
     EdgeEmu(Vec<EdgeEmuCandidate>),
 }
 
-impl<M, E> CatalogPass<M, E>
+impl<M, E> CatalogPass<'_, M, E>
 where
     M: FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
     E: FnMut(&str, &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
@@ -470,6 +564,19 @@ where
             edge_emu_exceeded: false,
             edge_emu_rate_limited: false,
             diagnostics: Vec::new(),
+            control: None,
+        }
+    }
+
+    fn check_stopped(&self) -> io::Result<()> {
+        self.control
+            .as_ref()
+            .map_or(Ok(()), DiscoveryControl::check_stopped)
+    }
+
+    fn report_rows(&mut self, completed: usize, total: usize) {
+        if let Some(control) = &mut self.control {
+            (control.on_progress)(DiscoveryProgress::MatchingRows { completed, total });
         }
     }
 
@@ -485,6 +592,7 @@ where
         let mut review = None;
         let mut unchecked = None;
         for route in order {
+            self.check_stopped()?;
             match route {
                 MatchRoute::Listing => {
                     match listings.next().expect("each listing route has an index")? {
@@ -632,6 +740,7 @@ fn review_candidates(
     record: &mut impl FnMut(SearchNote),
     output: &mut impl Write,
     catalogs: &mut CatalogPass<
+        '_,
         impl FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
         impl FnMut(&str, &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
     >,
@@ -642,9 +751,19 @@ fn review_candidates(
     writeln!(output, "DAT SHA-256 {}", plan.catalog().sha256)?;
     let total: usize = plan.sets().iter().map(|set| set.roms.len()).sum();
     let mut checked = 0;
+    let mut last_report = catalogs.control.as_ref().map(|_| Instant::now());
+    catalogs.report_rows(0, total);
     for set in plan.sets_mut() {
         writeln!(output, "\nSet {:?}", set.name)?;
         for rom in &mut set.roms {
+            if let Err(error) = catalogs.check_stopped() {
+                catalogs.report_rows(checked, total);
+                return Err(error);
+            }
+            if last_report.is_some_and(|time| time.elapsed() >= PROGRESS_INTERVAL) {
+                catalogs.report_rows(checked, total);
+                last_report = Some(Instant::now());
+            }
             if checked % 100 == 0 {
                 writeln!(output, "Matching ROM rows {checked}/{total}")?;
                 output.flush()?;
@@ -695,7 +814,14 @@ fn review_candidates(
                 writeln!(output, "    Source unresolved. Needs review — {reason}")?;
                 continue;
             }
-            let found = match catalogs.find(&loaded.order, &mut matches, &set.name, rom, output)? {
+            let found = catalogs.find(&loaded.order, &mut matches, &set.name, rom, output);
+            if found
+                .as_ref()
+                .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted)
+            {
+                catalogs.report_rows(checked - 1, total);
+            }
+            let found = match found? {
                 BatchMatch::Listed(found) => found,
                 BatchMatch::Unchecked(reason) => {
                     counts.needs_review += 1;
@@ -831,6 +957,9 @@ fn review_candidates(
             }
         }
     }
+    if checked > 0 {
+        catalogs.report_rows(checked, total);
+    }
     loaded.write_unavailable(output)?;
     writeln!(
         output,
@@ -919,6 +1048,7 @@ fn invalid_data(message: impl Into<String>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
     use std::fs;
 
     use crate::github_releases::GithubReleaseAsset;
@@ -928,6 +1058,241 @@ mod tests {
 
     fn unexpected_edge_emu(_: &str, _: &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>> {
         panic!("This discovery should not request EdgeEmu")
+    }
+
+    fn sample_plan(rows: usize) -> io::Result<Plan> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sample.dat");
+        let mut dat = String::from(r#"<datafile><game name="Sample">"#);
+        for row in 1..=rows {
+            write!(
+                dat,
+                r#"<rom name="row-{row}.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/>"#
+            )
+            .expect("writing to a String is infallible");
+        }
+        dat.push_str("</game></datafile>");
+        fs::write(&path, dat)?;
+        Plan::open_dat(&path)
+    }
+
+    #[test]
+    fn observed_full_dat_reports_row_pass_without_changing_discovery_output() -> io::Result<()> {
+        let total = 2006;
+        let mut plan = sample_plan(total)?;
+        let preferences = SourcePreferences::from_internet_archive_items(
+            true,
+            vec!["working-item".into(), "unavailable-item".into()],
+        )?;
+        let providers = || DiscoveryProviders {
+            list_item: |id: &str| {
+                if id == "unavailable-item" {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                Ok(ItemListing {
+                    item_id: id.into(),
+                    files: vec![ListedFile {
+                        path: "row-1.bin".into(),
+                        size: Some(3),
+                        md5: None,
+                        sha1: None,
+                        crc32: None,
+                    }],
+                })
+            },
+            list_release: unexpected_release,
+        };
+        let mut notes = Vec::new();
+        let mut output = Vec::new();
+        let mut diagnostics = Vec::new();
+        let mut progress = Vec::new();
+        search_with_providers_observed(
+            &mut plan,
+            &preferences,
+            true,
+            DiscoveryReporting {
+                record: &mut |note| notes.push(note),
+                output: &mut output,
+                diagnostics: &mut diagnostics,
+                control: Some(DiscoveryControl {
+                    stopped: &AtomicBool::new(false),
+                    on_progress: &mut |event| progress.push(event),
+                }),
+            },
+            providers(),
+        )?;
+        assert_eq!(progress[0], DiscoveryProgress::LoadingSources);
+        assert_eq!(
+            progress[1],
+            DiscoveryProgress::MatchingRows {
+                completed: 0,
+                total,
+            }
+        );
+        assert_eq!(
+            progress.last(),
+            Some(&DiscoveryProgress::MatchingRows {
+                completed: total,
+                total,
+            })
+        );
+        assert_eq!(notes.len(), total);
+        assert!(matches!(notes[0], SearchNote::Candidate(_)));
+        assert!(
+            notes[1..]
+                .iter()
+                .all(|note| matches!(note, SearchNote::Unchecked(_)))
+        );
+        assert_eq!(diagnostics.len(), 1);
+        let mut plain = Vec::new();
+        search_with_providers(
+            &mut sample_plan(total)?,
+            &preferences,
+            true,
+            &mut |_| {},
+            &mut plain,
+            &mut Vec::new(),
+            providers(),
+        )?;
+        assert_eq!(output, plain);
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_row_pass_does_not_make_an_unavailable_source_a_success() -> io::Result<()> {
+        let mut plan = sample_plan(2)?;
+        let preferences =
+            SourcePreferences::from_internet_archive_items(true, vec!["unavailable-item".into()])?;
+        let mut progress = Vec::new();
+        let mut notes = Vec::new();
+        let result = search_with_providers_observed(
+            &mut plan,
+            &preferences,
+            false,
+            DiscoveryReporting {
+                record: &mut |note| notes.push(note),
+                output: &mut io::sink(),
+                diagnostics: &mut Vec::new(),
+                control: Some(DiscoveryControl {
+                    stopped: &AtomicBool::new(false),
+                    on_progress: &mut |event| progress.push(event),
+                }),
+            },
+            DiscoveryProviders {
+                list_item: |_: &str| Err(io::ErrorKind::TimedOut.into()),
+                list_release: unexpected_release,
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            progress.last(),
+            Some(&DiscoveryProgress::MatchingRows {
+                completed: 2,
+                total: 2,
+            })
+        );
+        assert!(matches!(
+            notes.as_slice(),
+            [SearchNote::Unchecked(_), SearchNote::Unchecked(_)]
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_during_row_review_keeps_only_completed_results() -> io::Result<()> {
+        let mut plan = sample_plan(3)?;
+        let preferences =
+            SourcePreferences::from_internet_archive_items(true, vec!["working-item".into()])?;
+        let stopped = AtomicBool::new(false);
+        let mut progress = Vec::new();
+        let mut notes = Vec::new();
+        let result = search_with_providers_observed(
+            &mut plan,
+            &preferences,
+            true,
+            DiscoveryReporting {
+                record: &mut |note| {
+                    notes.push(note);
+                    stopped.store(true, Ordering::Relaxed);
+                },
+                output: &mut io::sink(),
+                diagnostics: &mut Vec::new(),
+                control: Some(DiscoveryControl {
+                    stopped: &stopped,
+                    on_progress: &mut |event| progress.push(event),
+                }),
+            },
+            DiscoveryProviders {
+                list_item: |id: &str| {
+                    Ok(ItemListing {
+                        item_id: id.into(),
+                        files: vec![ListedFile {
+                            path: "row-1.bin".into(),
+                            size: Some(3),
+                            md5: None,
+                            sha1: None,
+                            crc32: None,
+                        }],
+                    })
+                },
+                list_release: unexpected_release,
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(
+            progress.last(),
+            Some(&DiscoveryProgress::MatchingRows {
+                completed: 1,
+                total: 3,
+            })
+        );
+        assert!(matches!(notes.as_slice(), [SearchNote::Candidate(_)]));
+        assert!(plan.sets()[0].roms[0].source.is_some());
+        assert!(
+            plan.sets()[0].roms[1..]
+                .iter()
+                .all(|rom| rom.source.is_none())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_in_source_setup_prevents_the_next_request() -> io::Result<()> {
+        let mut plan = sample_plan(3)?;
+        let preferences = SourcePreferences::from_internet_archive_items(
+            true,
+            vec!["first-item".into(), "second-item".into()],
+        )?;
+        let stopped = AtomicBool::new(false);
+        let mut progress = Vec::new();
+        let result = search_with_providers_observed(
+            &mut plan,
+            &preferences,
+            false,
+            DiscoveryReporting {
+                record: &mut |_| panic!("Cancelling source setup must prevent row evaluation"),
+                output: &mut io::sink(),
+                diagnostics: &mut Vec::new(),
+                control: Some(DiscoveryControl {
+                    stopped: &stopped,
+                    on_progress: &mut |event| progress.push(event),
+                }),
+            },
+            DiscoveryProviders {
+                list_item: |id: &str| {
+                    assert_eq!(id, "first-item");
+                    stopped.store(true, Ordering::Relaxed);
+                    Ok(ItemListing {
+                        item_id: id.into(),
+                        files: Vec::new(),
+                    })
+                },
+                list_release: unexpected_release,
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(progress, [DiscoveryProgress::LoadingSources]);
+        Ok(())
     }
 
     #[test]

@@ -20,10 +20,11 @@ use std::sync::atomic::AtomicBool;
 use source_checks::{CheckedSources, local_locator_review, local_review};
 
 pub use crate::batch::{BatchEstimate, CandidateChoice, RowComparison};
-pub use crate::discover_command::ItemAmbiguity;
 use crate::discover_command::{
-    AMBIGUOUS_REVIEW, DiscoveryProviders, SearchNote, search_with_providers,
+    AMBIGUOUS_REVIEW, DiscoveryProviders, DiscoveryReporting, SearchNote,
+    search_with_providers_observed,
 };
+pub use crate::discover_command::{DiscoveryControl, DiscoveryProgress, ItemAmbiguity};
 pub use crate::discovery_diagnostics::{
     DiscoveryDiagnostic, DiscoveryProblem, UnresolvedDiscovery,
 };
@@ -350,11 +351,31 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
     ) -> io::Result<()> {
+        self.search_using(preferences, output, None)
+    }
+
+    /// Find candidates with typed progress and a stop request between provider calls.
+    pub fn search_observed(
+        &mut self,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+        control: DiscoveryControl<'_>,
+    ) -> io::Result<()> {
+        self.search_using(preferences, output, Some(control))
+    }
+
+    fn search_using(
+        &mut self,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+        control: Option<DiscoveryControl<'_>>,
+    ) -> io::Result<()> {
         let archive = InternetArchive::new();
         let github = GithubReleases::new();
         self.search_providers(
             preferences,
             output,
+            control,
             DiscoveryProviders {
                 list_item: |id: &str| archive.list_item(id),
                 list_release: |scope: &GithubReleaseScope| github.list_release(scope),
@@ -372,6 +393,7 @@ impl Session {
         self.search_providers(
             preferences,
             output,
+            None,
             DiscoveryProviders {
                 list_item,
                 list_release: |_: &GithubReleaseScope| Err(io::ErrorKind::NotFound.into()),
@@ -383,12 +405,16 @@ impl Session {
         &mut self,
         preferences: &SourcePreferences,
         output: &mut impl Write,
+        control: Option<DiscoveryControl<'_>>,
         providers: DiscoveryProviders<
             impl FnMut(&str) -> io::Result<ItemListing>,
             impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
         >,
     ) -> io::Result<()> {
         self.require_dat()?;
+        if let Some(control) = &control {
+            control.check_stopped()?;
+        }
         for (index, rom) in self
             .plan
             .sets_mut()
@@ -409,18 +435,21 @@ impl Session {
         self.last_items = preferences.internet_archive_items().to_vec();
         let evidence = &mut self.evidence;
         let checked = &mut self.checked_sources;
-        let result = search_with_providers(
+        let result = search_with_providers_observed(
             &mut self.plan,
             preferences,
             true,
-            &mut |note| {
-                if let SearchNote::SavedSourceCheck(outcome) = note {
-                    checked.record_search_check(evidence.len(), outcome);
-                }
-                evidence.push(note);
+            DiscoveryReporting {
+                record: &mut |note| {
+                    if let SearchNote::SavedSourceCheck(outcome) = note {
+                        checked.record_search_check(evidence.len(), outcome);
+                    }
+                    evidence.push(note);
+                },
+                output,
+                diagnostics: &mut self.discovery_diagnostics,
+                control,
             },
-            output,
-            &mut self.discovery_diagnostics,
             providers,
         );
         checked.update_pending_after_search(&self.saved_sources);
@@ -439,11 +468,32 @@ impl Session {
         items: &[String],
         output: &mut impl Write,
     ) -> io::Result<()> {
+        self.search_internet_archive_using(preferences, items, output, None)
+    }
+
+    /// Observe and stop discovery within the explicitly reviewed item IDs.
+    pub fn search_internet_archive_observed(
+        &mut self,
+        preferences: &SourcePreferences,
+        items: &[String],
+        output: &mut impl Write,
+        control: DiscoveryControl<'_>,
+    ) -> io::Result<()> {
+        self.search_internet_archive_using(preferences, items, output, Some(control))
+    }
+
+    fn search_internet_archive_using(
+        &mut self,
+        preferences: &SourcePreferences,
+        items: &[String],
+        output: &mut impl Write,
+        control: Option<DiscoveryControl<'_>>,
+    ) -> io::Result<()> {
         if !preferences.internet_archive_enabled() {
             return Err(io::Error::other(SourceReview::Disabled.reason()));
         }
         let scoped = preferences.for_internet_archive_search(items.to_vec())?;
-        self.search(&scoped, output)
+        self.search_using(&scoped, output, control)
     }
 
     pub fn suggest_items(
@@ -863,6 +913,7 @@ pub struct ReviewRow<'a> {
     pub transfer_size: Option<u64>,
     pub transfer_md5: Option<&'a str>,
     pub source_listing_sha256: Option<&'a str>,
+    pub crc32: Option<&'a str>,
     pub md5: Option<&'a str>,
     pub sha1: Option<&'a str>,
     pub sha256: Option<&'a str>,
@@ -932,6 +983,7 @@ impl<'a> ReviewRow<'a> {
             transfer_size: source.and_then(ProviderLocator::file_size),
             transfer_md5: source.and_then(ProviderLocator::listing_md5),
             source_listing_sha256: source.and_then(ProviderLocator::listing_sha256),
+            crc32: rom.hashes.crc32.as_deref(),
             md5: rom.hashes.md5.as_deref(),
             sha1: rom.hashes.sha1.as_deref(),
             sha256: rom.hashes.sha256.as_deref(),
@@ -971,6 +1023,7 @@ impl<'a> ReviewRow<'a> {
             transfer_size: None,
             transfer_md5: None,
             source_listing_sha256: None,
+            crc32: None,
             md5: None,
             sha1: None,
             sha256: None,
@@ -994,6 +1047,64 @@ fn dat_row_required() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_rows_keep_expected_dat_hashes_separate_from_listing_evidence() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let dat = directory.path().join("expectations.dat");
+        std::fs::write(
+            &dat,
+            r#"<datafile><game name="Example">
+            <rom name="complete.bin" size="3" crc="352441c2" md5="900150983cd24fb0d6963f7d28e17f72" sha1="a9993e364706816aba3e25717850c26c9cd0d89d" sha256="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"/>
+            <rom name="fallback.bin" size="4" crc="ed82cd11" md5="e2fc714c4727ee9395f324cd2e7f331f" sha1="81fe8bfe87576c3ecb22426f8e57847382917acf"/>
+            </game></datafile>"#,
+        )?;
+        let mut session = Session::open_dat(&dat)?;
+
+        {
+            let mut rows = session.review_rows();
+            let complete = rows.next().unwrap();
+            assert_eq!(complete.size, Some(3));
+            assert_eq!(complete.crc32, Some("352441c2"));
+            assert_eq!(complete.md5, Some("900150983cd24fb0d6963f7d28e17f72"));
+            assert_eq!(
+                complete.sha1,
+                Some("a9993e364706816aba3e25717850c26c9cd0d89d")
+            );
+            assert_eq!(
+                complete.sha256,
+                Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            );
+            assert_eq!(complete.provider, None);
+            assert_eq!(complete.transfer_md5, None);
+            let fallback = rows.next().unwrap();
+            assert_eq!(fallback.sha256, None);
+            assert_eq!(fallback.crc32, Some("ed82cd11"));
+            assert_eq!(fallback.md5, Some("e2fc714c4727ee9395f324cd2e7f331f"));
+            assert_eq!(
+                fallback.sha1,
+                Some("81fe8bfe87576c3ecb22426f8e57847382917acf")
+            );
+        }
+
+        session.plan.sets_mut()[0].roms[1].source = Some(ProviderLocator::InternetArchive {
+            item_id: "sample".into(),
+            file_path: "candidate.zip".into(),
+            file_size: Some(100),
+            file_md5: Some("0123456789abcdef0123456789abcdef".into()),
+        });
+        let selected = session.review_rows().nth(1).unwrap();
+        assert!(selected.provider.is_some());
+        assert_eq!(selected.crc32, Some("ed82cd11"));
+        assert_eq!(selected.md5, Some("e2fc714c4727ee9395f324cd2e7f331f"));
+        assert_eq!(selected.size, Some(4));
+        assert_eq!(selected.transfer_size, Some(100));
+        assert_eq!(
+            selected.transfer_md5,
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        Ok(())
+    }
 
     fn download_ready_dat(directory: &Path) -> io::Result<Session> {
         let dat = directory.join("catalog.dat");

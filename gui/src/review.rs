@@ -1,6 +1,8 @@
+use gpui_base::StyledExt;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::{
-    App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px,
+    App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px, rgb,
 };
 use retro_fetcher::application::{ReviewRow, RowOutcome, SourceReview, UnresolvedDiscovery};
 
@@ -91,6 +93,19 @@ impl RowStatus {
             Self::Skipped => "Skipped",
         }
     }
+
+    fn chip_colors(self, dark: bool) -> (u32, u32) {
+        let (light, dark_colors) = match self {
+            Self::Selected => ((0xe8f4eb, 0x195a30), (0x1c3827, 0xb2ebc0)),
+            Self::Ambiguous | Self::Minerva | Self::EdgeEmu | Self::NeedsReview => {
+                ((0xfff2dc, 0x805109), (0x46321c, 0xffd797))
+            }
+            Self::NoMatch => ((0xe8eff4, 0x36566c), (0x253947, 0xb6d5ec)),
+            Self::Unchecked => ((0xf2efea, 0x5b574f), (0x353430, 0xe0d9cc)),
+            Self::Skipped => ((0xf0ebf2, 0x64556a), (0x3a303d, 0xe1cee5)),
+        };
+        if dark { dark_colors } else { light }
+    }
 }
 
 #[derive(Default)]
@@ -112,6 +127,7 @@ pub(crate) struct ReviewEntry {
     pub(crate) transfer_size: Option<u64>,
     pub(crate) transfer_md5: Option<SharedString>,
     pub(crate) source_listing_sha256: Option<SharedString>,
+    pub(crate) crc32: Option<SharedString>,
     pub(crate) md5: Option<SharedString>,
     pub(crate) sha1: Option<SharedString>,
     pub(crate) sha256: Option<SharedString>,
@@ -145,6 +161,7 @@ impl From<ReviewRow<'_>> for ReviewEntry {
             transfer_size: row.transfer_size,
             transfer_md5: row.transfer_md5.map(display_text),
             source_listing_sha256: row.source_listing_sha256.map(display_text),
+            crc32: row.crc32.map(display_text),
             md5: row.md5.map(display_text),
             sha1: row.sha1.map(display_text),
             sha256: row.sha256.map(display_text),
@@ -195,9 +212,15 @@ impl ReviewEntry {
             0 => self.set.clone(),
             1 => self.rom.clone(),
             2 => self.status.label().into(),
-            3 => self.provider.clone().unwrap_or_default(),
-            4 => self.item_id.clone().unwrap_or_default(),
-            _ => self.file_path.clone().unwrap_or_default(),
+            3 => self.provider.clone().unwrap_or_else(|| {
+                if self.index.is_some() {
+                    "None selected".into()
+                } else {
+                    "—".into()
+                }
+            }),
+            4 => self.item_id.clone().unwrap_or_else(|| "—".into()),
+            _ => self.file_path.clone().unwrap_or_else(|| "—".into()),
         }
     }
 }
@@ -225,8 +248,24 @@ impl TableDelegate for ReviewTable {
         row: usize,
         column: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
+        if !self.archive_download
+            && column == 2
+            && let Some(entry) = self.rows.get(row)
+        {
+            let (background, foreground) = entry.status.chip_colors(cx.theme().is_dark());
+            return div().flex().items_center().child(
+                div()
+                    .px_2()
+                    .rounded_full()
+                    .bg(rgb(background))
+                    .text_color(rgb(foreground))
+                    .text_xs()
+                    .font_semibold()
+                    .child(entry.status.label()),
+            );
+        }
         div()
             .truncate()
             .child(self.cell(row, column).unwrap_or_default())

@@ -15,8 +15,9 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
-    BatchEstimate, DesktopSharing, DesktopSharingSettings, DesktopSharingView, Session,
-    SourcePreferences, SourceReview, TorrentShareAction, TorrentShareReview, TorrentShareState,
+    BatchEstimate, DesktopSharing, DesktopSharingSettings, DesktopSharingView, DiscoveryControl,
+    DiscoveryProgress, Session, SourcePreferences, SourceReview, TorrentShareAction,
+    TorrentShareReview, TorrentShareState,
 };
 use retro_fetcher::sources::SourceId;
 
@@ -94,7 +95,7 @@ enum Work {
     OpenWorkspace,
     OpenArchiveUrl,
     Suggest,
-    Search,
+    Search(Arc<AtomicBool>),
     Compare,
     FindMinerva,
     Choose,
@@ -119,7 +120,8 @@ impl Work {
             Self::OpenWorkspace => "Opening approved workspace",
             Self::OpenArchiveUrl => "Reading Internet Archive listing",
             Self::Suggest => "Checking Internet Archive items",
-            Self::Search => "Finding candidates",
+            Self::Search(stop) if stop.load(Ordering::Relaxed) => "Stopping",
+            Self::Search(_) => "Finding candidates",
             Self::Compare => "Comparing candidates",
             Self::FindMinerva => "Searching MiNERVA catalogs",
             Self::Choose => "Selecting candidate",
@@ -144,7 +146,9 @@ impl Work {
 
     fn stop_flag(&self) -> Option<&AtomicBool> {
         match self {
-            Self::Download { stop, .. } | Self::CheckTorrent(stop) => Some(stop),
+            Self::Download { stop, .. } | Self::CheckTorrent(stop) | Self::Search(stop) => {
+                Some(stop)
+            }
             _ => None,
         }
     }
@@ -154,7 +158,7 @@ impl Work {
             self,
             Self::OpenArchiveUrl
                 | Self::Suggest
-                | Self::Search
+                | Self::Search(_)
                 | Self::Compare
                 | Self::FindMinerva
                 | Self::CheckSources
@@ -210,6 +214,7 @@ pub(crate) struct FetcherWindow {
     handoff: Option<HandoffReview>,
     activity: Vec<String>,
     activity_revision: u64,
+    discovery_progress: DiscoveryProgress,
     download_activity: Option<DownloadActivity>,
     show_activity_log: bool,
     build_label: SharedString,
@@ -335,6 +340,7 @@ impl FetcherWindow {
             handoff: None,
             activity: Vec::new(),
             activity_revision: 0,
+            discovery_progress: DiscoveryProgress::LoadingSources,
             download_activity: None,
             show_activity_log: false,
             build_label: build_label.into(),
@@ -543,11 +549,32 @@ impl FetcherWindow {
             cx.notify();
             return;
         }
+        self.run_discovery(DiscoveryScope::ConfiguredSources, cx);
+    }
+
+    fn run_discovery(&mut self, scope: DiscoveryScope, cx: &mut Context<Self>) {
         let preferences = self.preferences.clone();
-        self.last_discovery_scope = Some(DiscoveryScope::ConfiguredSources);
-        self.run_session(Work::Search, cx, move |session, output| {
-            session.search(&preferences, output)
-        });
+        self.last_discovery_scope = Some(scope.clone());
+        self.section = Section::Plan;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.run_session(
+            Work::Search(Arc::clone(&stop)),
+            cx,
+            move |session, output| {
+                let progress = output.clone();
+                let control = DiscoveryControl {
+                    stopped: &stop,
+                    on_progress: &mut |event| progress.report_discovery(event),
+                };
+                match scope {
+                    DiscoveryScope::ConfiguredSources => {
+                        session.search_observed(&preferences, output, control)
+                    }
+                    DiscoveryScope::InternetArchiveItems(items) => session
+                        .search_internet_archive_observed(&preferences, &items, output, control),
+                }
+            },
+        );
     }
 
     fn retry_discovery(&mut self, cx: &mut Context<Self>) {
@@ -779,7 +806,7 @@ impl FetcherWindow {
             work,
             Work::Open
                 | Work::OpenArchiveUrl
-                | Work::Search
+                | Work::Search(_)
                 | Work::Choose
                 | Work::Skip(_)
                 | Work::ExportCsv
@@ -794,6 +821,9 @@ impl FetcherWindow {
         if reports_activity {
             self.activity.clear();
             self.activity_revision = 0;
+        }
+        if matches!(work, Work::Search(_)) {
+            self.discovery_progress = DiscoveryProgress::LoadingSources;
         }
         if matches!(work, Work::Download { .. }) {
             self.download_activity = Some(DownloadActivity::default());
@@ -831,7 +861,7 @@ impl FetcherWindow {
         let Some(mut session) = self.session.take() else {
             return;
         };
-        let changes_selection = matches!(work, Work::Search | Work::Choose | Work::Skip(_));
+        let changes_selection = matches!(work, Work::Search(_) | Work::Choose | Work::Skip(_));
         let checks_torrent = matches!(work, Work::CheckTorrent(_));
         let workspace_to_check = match &work {
             Work::CheckWorkspace(folder) => Some(folder.clone()),
@@ -878,11 +908,18 @@ impl FetcherWindow {
                         Err(_) => DownloadPhase::Failed,
                     };
                 }
-                let resets_review = matches!(work, Some(Work::Search));
+                let resets_review = matches!(work, Some(Work::Search(_)));
                 let checking_workspace = matches!(work, Some(Work::CheckWorkspace(_)));
                 match (work, result) {
                     (Some(Work::Suggest), Ok(())) => this.status = "Item review ready".into(),
-                    (Some(Work::Search), Ok(())) => this.status = "Candidate review ready".into(),
+                    (Some(Work::Search(_)), Ok(())) => {
+                        this.status = "Candidate review ready".into()
+                    }
+                    (Some(Work::Search(_)), Err(error))
+                        if error.kind() == io::ErrorKind::Interrupted =>
+                    {
+                        this.status = "Discovery stopped".into()
+                    }
                     (Some(Work::Compare), Ok(())) => {
                         this.comparison_open = true;
                         this.status = "Candidate comparison ready".into();
@@ -987,13 +1024,16 @@ impl FetcherWindow {
     }
 
     fn update_activity(&mut self, output: &ActivityWriter) -> bool {
-        let Some((revision, lines, download)) = output.snapshot(self.activity_revision) else {
+        let Some(snapshot) = output.snapshot(self.activity_revision) else {
             return false;
         };
-        self.activity_revision = revision;
-        self.activity = lines;
-        if download.is_some() {
-            self.download_activity = download;
+        self.activity_revision = snapshot.revision;
+        self.activity = snapshot.lines;
+        if let Some(download) = snapshot.download {
+            self.download_activity = Some(download);
+        }
+        if let Some(discovery) = snapshot.discovery {
+            self.discovery_progress = discovery;
         }
         true
     }
@@ -1139,6 +1179,10 @@ impl FetcherWindow {
 
     fn render_plan(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy();
+        let discovery_stopping = match &self.work {
+            Some(Work::Search(stop)) => Some(stop.load(Ordering::Relaxed)),
+            _ => None,
+        };
         let has_plan = self.session.is_some();
         let archive_download = self.is_archive_review(cx);
         let selection_empty = self.archive_selection_empty(cx);
@@ -1231,6 +1275,13 @@ impl FetcherWindow {
             )
             .when_some(self.plan_overview.as_ref(), |view, overview| {
                 view.child(overview.render(busy || !self.preferences_ready(), cx))
+            })
+            .when_some(discovery_stopping, |view, stopping| {
+                view.child(plan_overview::render_discovery(
+                    self.discovery_progress,
+                    stopping,
+                    cx,
+                ))
             })
             .child(
                 h_flex()
@@ -1478,6 +1529,44 @@ impl FetcherWindow {
             })
     }
 
+    fn render_dat_expectations(row: &ReviewEntry, cx: &App) -> Stateful<Div> {
+        let hashes = [
+            ("expected-sha256", "SHA-256", row.sha256.as_ref()),
+            ("expected-sha1", "SHA-1", row.sha1.as_ref()),
+            ("expected-md5", "MD5", row.md5.as_ref()),
+            ("expected-crc32", "CRC32", row.crc32.as_ref()),
+        ];
+        v_flex()
+            .id("dat-expectations")
+            .role(Role::Group)
+            .aria_label("Expected from DAT")
+            .gap_1()
+            .p_2()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().muted)
+            .child(div().font_semibold().child(Text::new(
+                "expected-dat-heading".into(),
+                "Expected from DAT".into(),
+            )))
+            .child(Text::new(
+                "expected-dat-size".into(),
+                row.size.map_or_else(
+                    || "Size unavailable".into(),
+                    |bytes| format!("Size {bytes} bytes").into(),
+                ),
+            ))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_xs()
+                    .children(hashes.into_iter().filter_map(|(id, label, hash)| {
+                        hash.map(|hash| Text::new(id.into(), format!("{label} {hash}").into()))
+                    })),
+            )
+    }
+
     fn render_details(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let archive_download = self.is_archive_review(cx);
         let selected = self
@@ -1511,7 +1600,9 @@ impl FetcherWindow {
                 !archive_download && self.comparison_open && Some(comparison.row) == row.index
             });
         if let Some(comparison) = comparison {
-            return panel.child(self.render_comparison(&row, comparison, cx));
+            return panel
+                .child(Self::render_dat_expectations(&row, cx))
+                .child(self.render_comparison(&row, comparison, cx));
         }
         let workspace_row = self
             .current_workspace_review(cx)
@@ -1538,6 +1629,9 @@ impl FetcherWindow {
                         |title, index| title.child(self.render_row_actions(index, row.skipped, cx)),
                     ),
             )
+            .when(!archive_download && row.index.is_some(), |panel| {
+                panel.child(Self::render_dat_expectations(&row, cx))
+            })
             .when_some(workspace_row, |panel, row| {
                 panel.child(self.render_workspace_row(row, cx))
             })
@@ -1640,23 +1734,15 @@ impl FetcherWindow {
             })
             .when(!archive_download, |panel| {
                 panel
+                    .when_some(row.transfer_size, |panel, bytes| {
+                        panel.child(div().child(format!("Listed transfer size {bytes} bytes")))
+                    })
+                    .when_some(row.transfer_md5.as_ref(), |panel, hash| {
+                        panel.child(div().child(format!("Listing MD5 {hash}")))
+                    })
                     .when_some(row.source_listing_sha256.as_ref(), |panel, hash| {
-                        panel.child(div().truncate().child(format!("Listing SHA-256 {hash}")))
+                        panel.child(div().child(format!("Listing SHA-256 {hash}")))
                     })
-                    .when_some(row.size, |panel, bytes| {
-                        panel.child(div().child(format!("{bytes} expected bytes")))
-                    })
-                    .children(
-                        [
-                            ("MD5", row.md5.as_ref()),
-                            ("SHA-1", row.sha1.as_ref()),
-                            ("SHA-256", row.sha256.as_ref()),
-                        ]
-                        .into_iter()
-                        .filter_map(|(label, hash)| {
-                            hash.map(|hash| div().truncate().child(format!("{label} {hash}")))
-                        }),
-                    )
             })
     }
 
