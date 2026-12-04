@@ -165,6 +165,12 @@ The manifest lists stable asset IDs, filenames, transfer sizes, SHA-256 digests,
 
 Use **Find candidates** in the desktop app or `discover --sources` in the CLI. Set `RETRO_FETCHER_SOURCE_PREFERENCES` to use those same settings when approving and running the plan. A saved plan shares the manifest ID and exact file identity. Each recipient supplies their own local manifest and host approvals. Update a temporary URL locally while keeping the file identity unchanged.
 
+A public file share that redirects directly to a download can use the same
+manifest workflow. Approve the share host and each redirect host by its exact
+name. Resume rechecks the resource and starts again at byte zero if the host
+supplies a different download resource. See the
+[tested 1fichier route](docs/source-catalog.md#public-1fichier-share).
+
 If candidates tie, use `compare candidates.json 1` to review the manifest and asset IDs for row 1. Save the exact choice with `select candidates.json reviewed.json --choose-manifest 1 MANIFEST_ID ASSET_ID`. The CLI compares the selected manifest again before saving. In the desktop app, **Check saved sources** shows the current approved initial host for exact manifest matches in Activity.
 
 The review shows known transfer and verified-output bytes for a new workspace. It counts shared transfers with the same item, file, size, and digest once and reports unknown sizes separately. Share the reviewed JSON to carry exact selections, skipped rows, and unresolved rows to another installation. Version 1 plans remain readable. Version 2 can save explicit skips and matching evidence. Download approval uses the fingerprint of the exact file being run. A replacement or skip changes that fingerprint when saved. Recipients choose their own workspace.
@@ -221,6 +227,11 @@ cargo run --locked -- download torrent-plan.json --workspace collection-download
 ```
 
 Use `--allow-peers` for the CLI run or enable **BitTorrent magnet links** in Sources before running the saved plan from the desktop. Downloads recheck the selected file in torrent metadata and verify it against the DAT before handoff. Use the same workspace to resume after Stop. The embedded engine uses DHT to find peers, with payload upload disabled. Tracker-only and v2-only torrents require a different transport.
+
+BitTorrent verifies whole pieces. A selected file can share its first or last
+piece with a neighboring file. The app may retain those neighboring fragments
+in the workspace transfer cache. Handoff includes only the approved files that
+pass DAT verification.
 
 ### Search MiNERVA
 

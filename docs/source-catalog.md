@@ -11,7 +11,7 @@ Each supported route uses a built-in adapter. Catalog adapters provide candidate
 | Public Internet Archive items | Reviewed item/file locators through DAT discovery and direct URLs. Raw files and supported ZIP and 7z members. | A mismatched DAT digest blocked handoff. [7z evidence][verified-7z] |
 | Public GitHub Releases | An exact repository, tag, release ID, and standalone asset ID. | Missing tag, changed asset identity, and wrong DAT digests were rejected. [App evidence][qualified-github] |
 | Public EdgeEmu ZIPs | Reviewed system, exact ZIP name, length, and strong ETag. The shared verifier handed off the selected DAT member. | A changed validator and a disabled source were rejected. [App evidence][qualified-edgeemu] |
-| Custom HTTPS manifests | Local stable asset ID, size, SHA-256, and exact host approvals. Standalone files and members of ZIP and 7z packages. | Missing URL, unapproved redirect, and wrong DAT digest each blocked handoff. [Live ZIP and recovery][verified-https] · [7z evidence][verified-7z] |
+| Custom HTTPS manifests | Local stable asset ID, size, SHA-256, and exact host approvals. Standalone files and members of ZIP and 7z packages. The public 1fichier share passed through this adapter. | Missing URL, unapproved redirect, and wrong DAT digest each blocked handoff. [Live ZIP and recovery][verified-https] · [7z evidence][verified-7z] · [Public 1fichier evidence][qualified-fichier] |
 | File-scoped BitTorrent | Approved v1 members verified through the built-in queue. Separate processes stopped and resumed both an authorized loopback fixture and the official Debian installer ISO from public peers. [Packaged optical evidence][verified-optical] | Unreachable peers remained retryable. A wrong DAT digest failed verification. Tracker-only and v2-only torrents are outside this scope. [Transport evidence][qualified-torrent] |
 | MiNERVA | Live No-Intro and TOSEC/custom-directory member handoff, plus a Redump SBI metadata transfer. | An unavailable index and a disabled peer transfer were rejected. Redump rejected a changed locator and a wrong DAT digest for the SBI fixture. The official TOSEC directory magnet was resolved independently, and the live TOSEC payload used a custom directory. Redump optical-disc payload qualification remains open. [Scope evidence](#minerva-myrient-and-hosted-transfer-gateways) |
 
@@ -111,7 +111,7 @@ An HTTPS metainfo check sampled the catalog's No-Intro, Redump, and TOSEC routes
 
 The Windows CLI at `1345d52` resolved live No-Intro and TOSEC directory magnets using indices 11 and 3239. Both plans were byte-identical to the earlier file-scoped plans. The No-Intro check rejected a missing or unavailable index and a transfer with peer access disabled. A separate local handoff reverified the earlier fixture and rejected a one-byte mutation. This run resolved metadata and rechecked existing bytes. [Directory metadata and verification evidence](https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7393990544)
 
-The embedded librqbit 9.1.0 engine uses v1 DHT and disables payload uploads. A small authorized multifile torrent on a loopback seeder proved Stop and Resume across separate app processes on native Linux and Windows. The selected member passed DAT verification and handoff. A job with no reachable peers remained retryable. A wrong DAT digest failed verification without publishing a file. A separate 792,723,456-byte Debian installer ISO transferred from public peers using the packaged CLI, resumed across processes, and matched Debian's signed SHA-256. [Packaged optical evidence][verified-optical] · [Release checklist][release-checklist]
+The embedded librqbit 9.1.0 engine uses v1 DHT. CLI transfers run with upload disabled. The desktop can seed approved pieces after verification. A small authorized multifile torrent on a loopback seeder proved Stop and Resume across separate app processes on native Linux and Windows. The selected member passed DAT verification and handoff. A job with no reachable peers remained retryable. A wrong DAT digest failed verification without publishing a file. A separate 792,723,456-byte Debian installer ISO transferred from public peers using the packaged CLI, resumed across processes, and matched Debian's signed SHA-256. [Desktop sharing evidence][qualified-seeding] · [Packaged optical evidence][verified-optical] · [Release checklist][release-checklist]
 
 Tracker-only and v2-only torrents remain outside the qualified route. [Transport qualification](https://github.com/zevarix/retro-fetcher/issues/35#issuecomment-7393457528)
 
@@ -123,7 +123,7 @@ Tracker-only and v2-only torrents remain outside the qualified route. [Transport
 | [MiNERVA TOSEC][minerva-tosec] | Vendor and platform groups including historical computer formats. | A standard TOSEC query and peer metadata review resolved the same torrent member verified through a custom TOSEC directory. [Standard scope evidence][standard-tosec] · [Live custom scope evidence](https://github.com/zevarix/retro-fetcher/pull/39#issuecomment-7390432454) | Enable **MiNERVA TOSEC**. |
 | [MiNERVA custom catalog scopes][minerva] | One chosen directory within No-Intro, Redump, or TOSEC. | Catalog search limits results to the selected directory and its descendants. Transfer still requires a specific approved torrent file. The live TOSEC test used a custom directory. | Set a directory and enable **MiNERVA custom directory**. |
 | [Myrient HTTP][myrient] | Provider reports shutdown on 2026-03-31. The remaining status page returned 200. The former site covered No-Intro, Redump, TOSEC, and other organized collections. | Formerly HTTP(S) directory listing and direct file transfer, typically archive or disc packages by collection. The retired route has no current download access. | **Retired** — Myrient ended its HTTP download service on 2026-03-31. |
-| [1fichier legacy gateway][fichier] | The homepage and [official API documentation][fichier-api] returned HTTP 200 in the Windows recheck. It hosts files linked from other catalogs. | The provider documents short-lived download tokens for paying customers and a maximum of three API requests per second. Payload format depends on the uploader. The [comparator][premium] also reports a browser path with wait limits. | **Transfer only** — A separate authorized transfer is needed to qualify this host. |
+| [1fichier][fichier] | Hosts files linked from other catalogs. A publisher's public file share passed through Custom HTTPS in the Windows and Linux packages. | Configure the exact share and redirect hosts in the local manifest. A browser challenge and account-token access need separate qualification. [Verified public transfer][qualified-fichier] | **Transfer only** — Use **Custom HTTPS manifests** for a qualifying direct public share. |
 | [AllDebrid][alldebrid] and [Real-Debrid][realdebrid] | Official API documentation was reachable. These are optional hosted-link intermediaries, with no independent system catalog. | The comparator accepts a local token and uses the service's link API to obtain a temporary transfer URL where supported. Account access and host coverage vary. Payload format comes from the original host. | **Deferred** — Optional account-backed transfer services are outside the supported public routes. |
 
 The earlier No-Intro and TOSEC transfers established DAT verification for their selected ROMs. Later inspection found that the torrents’ boundary pieces overlap other games. Fresh tests for the remaining MiNERVA payload cases require independently authorized bytes spanning every piece needed by the approved member. [Remaining payload qualification](https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7393990544)
@@ -141,9 +141,19 @@ The [December 3 Windows recheck][hosted-recheck] separated catalog reachability,
 | [RomsXISOs][romsxisos] | The index returned HTTP 200. The comparator reports per-system listings and links served by external hosts. | Deferred until an authorized listed file can be matched to an exact host and DAT digest. |
 | [RetroGameSets][retrogamesets] | The index returned HTTP 200 and names 1fichier among its transfer hosts. | Deferred until an authorized pack and its actual transfer host are qualified together. |
 | [StartGame][startgame] | The prior check returned HTTP 503. The latest Windows check failed DNS resolution. | Unavailable in our checks. |
-| [1fichier][fichier-api] | The provider documents a browser visitor tier with CAPTCHA, waiting, and speed limits. The official account API documents a customer download token valid for five minutes and range recovery in some cases. | Transfer only. The test checked public documentation. Account access, link renewal, and an authorized file transfer still need qualification. |
+| [1fichier][fichier-api] | The public RPI2DMD guide share resolved from `1fichier.com` to `o-1.1fichier.com`. The packaged app verified the file, reused it, and rejected an unapproved redirect host. [Packaged proof][qualified-fichier] | Direct public share via Custom HTTPS, with both exact hosts approved. Browser-gated shares and the account download-token API still need qualification. |
 | [AllDebrid][alldebrid] | The public docs describe account-scoped link resolution and limits of 12 requests per second and 600 per minute. | Deferred. Transfer access and package verification depend on an authorized fixture and an optional account. |
 | [Real-Debrid][realdebrid] | The public time endpoint returned HTTP 200. The API docs describe authenticated link resolution and a limit of 250 requests per minute, including refused requests. | Deferred. The public time response establishes reachability. Account access and payload verification need separate qualification. |
+
+### Public 1fichier share
+
+The Windows and Linux packages replayed one reviewed manifest plan for the
+publisher-authorized standalone RPI2DMD guide. Both handed off exactly
+608,531 verified bytes. The app resumed a partial when it reached the same
+resolved resource and strong ETag. When the share resolved to a new resource,
+the app restarted from byte zero and checked the same manifest and DAT digest.
+The portable plan kept the stable manifest asset identity. The share and
+temporary URLs stayed local. [Transfer and recovery evidence][qualified-fichier]
 
 ### Public cross-host reference
 
@@ -266,6 +276,8 @@ printf '%s  %s\n' "$expected_sha256" "$sample_dir/dmg-acid2.gb" | sha256sum --ch
 [myrient]: https://myrient.erista.me/
 [fichier]: https://1fichier.com/
 [fichier-api]: https://1fichier.com/api.html
+[qualified-fichier]: https://github.com/zevarix/retro-fetcher/issues/32#issuecomment-7404604751
+[qualified-seeding]: https://github.com/zevarix/retro-fetcher/issues/38#issuecomment-7404186944
 [alldebrid]: https://docs.alldebrid.com/
 [realdebrid]: https://api.real-debrid.com/
 [github-releases]: https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name
