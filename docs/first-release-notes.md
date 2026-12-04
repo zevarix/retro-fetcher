@@ -24,7 +24,7 @@ settings and workspace.
 The desktop shares approved pieces after downloads pass verification. Choose
 **Download only** before starting a job to keep its files out of sharing.
 **Activity** reports confirmed uploads and has Pause, Resume, and Stop sharing
-controls. Optional upload rate and stop ratio limits live in **Sources →
+controls. Optional upload rate and stop ratio limits live in **Settings →
 Torrent sharing**.
 
 ## Install and try a sample
