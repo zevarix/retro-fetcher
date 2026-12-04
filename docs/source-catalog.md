@@ -73,13 +73,13 @@ The names and candidate methods below follow the [registry][registry] and [scrap
 | [PlanetEmu][planetemu] | Home and FAQ returned 200. Lists console, handheld, arcade, and home computer systems. | The [provider FAQ][planetemu-faq] supports downloads through a regular browser. It documents temporary personalized links, IP-based request limits, browser resume, and verification challenges. | **Deferred** — The provider currently supports browser downloads only. |
 | [RomHustler][romhustler] | Public index returned 200. Search returned no results for Tobu Tobu Girl. | System and title pages. The [provider][romhustler-access] documents one connection and limits on downloads and speed for normal members. Premium offers direct downloading. | **Deferred** — An authorized sample and supported transfer path still need qualification. |
 | [CoolROM][coolrom] | The ROM index returned 200. Search returned no results for 240p Test Suite or Tobu Tobu Girl. | The [provider][coolrom-access] describes one simultaneous guest transfer at up to 1 MB/s and direct premium downloads. Exact packaging and transfer identity remain unverified. | **Deferred** — An authorized sample and supported transfer path still need qualification. |
-| [RomsXISOs][romsxisos] | GitHub Pages index returned 200. Covers Atari, arcade, Nintendo, Sega, and other cartridge, disc and computer systems. Availability depends on the linked host. | Comparator parses per-system JavaScript listings and follows third-party or direct HTTPS links. File sharing permissions and quotas can vary by host, including Google Drive. Listed items are ROMs or disc images. ZIP is a comparator fallback name and the actual wrapper depends on the link. | **Deferred** — Linked hosts, packaging, and an authorized download still need qualification. |
+| [RomsXISOs][romsxisos] | Lists platform catalogs with files served by linked hosts. The public VMU listing points to Google Drive. | The tested VMS Tetris file matched the author's release and the MAME DAT via the built-in Custom HTTPS adapter. [Catalog and transfer evidence][qualified-romsxisos] | Use **Custom HTTPS manifests** for a reviewed public file. Direct catalog search remains deferred. |
 | [NoPayStation][nopaystation] | Provider FAQ returned 200. It documents Vita, PlayStation Mobile, PSP, PSX, and PS3. The site also advertises PS2 package links. | Public TSV indexes point to PlayStation-hosted PKG packages. The [assessment](#console-package-assessment) records package identity and platform access requirements. | **Unsupported** — An authorized PKG transfer with exact DAT verification has yet to qualify. |
 | [hShop][hshop] | Provider documentation returned 200. Covers 3DS-family software, including games, updates, DLC, and other categories. | Catalog pages offer direct CIA links, QR codes, and a 3hs installation route. The [assessment](#console-package-assessment) records whole-package and content verification boundaries. | **Unsupported** — An authorized CIA transfer with exact DAT verification has yet to qualify. |
 | [Vimm's Lair][vimm] | The Vault returned 200. The tested Genesis and Game Boy family searches found neither 240p Test Suite nor Tobu Tobu Girl in their respective systems. | System and title search with media selection. Exact packaging and transfer requirements vary with the media offered. | **Deferred** — Selectable media and an authorized transfer still need qualification. |
 | [LoLROMs][lolroms] | The home page and public Dreamcast Aftermarket catalog both returned 403 from the test host. The indexed catalog shows computers, arcade, consoles and handhelds. | The comparator reports directory listings and HTTPS delivery. Package format and transfer access remain unverified. | **Unavailable in our check** — Access to the catalog was blocked. |
 | [RetroGameSets][retrogamesets] | The Vircon32 catalog links to a public Internet Archive item. Other catalog packs use 1fichier or other hosts. | The app verified a member from the linked Vircon32 item through the built-in Archive adapter. Exact ZIP identity came from the Archive listing. [Catalog and transfer evidence][qualified-rgs] | Open the linked Archive item with **Review URL** or add it in Sources. Direct RetroGameSets catalog search remains deferred. |
-| [StartGame][startgame] | Direct request returned 503. The indexed upstream catalog describes No-Intro and Redump sets for multiple systems. | Comparator follows system pages to 1fichier and skips listings that redirect to sign-in. ZIP is an inferred comparator package name. Current catalog access, hosted transfer, and actual packaging are unverified. | **Unavailable in our check** — The catalog returned a service error. Hosted transfer also needs qualification. |
+| [StartGame][startgame] | An earlier request returned HTTP 503. The latest Windows lookup failed to resolve the catalog hostname. The indexed catalog describes No-Intro and Redump sets. | The comparator follows system pages to 1fichier. Exact package and transfer identity still need qualification. | **Unavailable in our check** — The live catalog could not be reached. |
 | [EdgeEmu][edgeemu] | The site and system lists returned 200. Public search returned distinct Game Boy and Game Boy Color ZIPs for the two Tobu Tobu Girl variants. | Ranked discovery checks at most 32 new titles within 30 seconds. A result needs a separate ZIP metadata check to bind its exact size and ETag. Transfers require the reviewed validator and exact HTTPS file. Other systems and provider-wide limits still need qualification. | **Available** — Enable EdgeEmu in Sources. Review its candidates in the desktop or use `plan-edgeemu` in the CLI. |
 
 ### EdgeEmu transfer evidence
@@ -137,6 +137,12 @@ peer metadata. The transfer and retry received zero pieces. An owned nested
 optical fixture separately passed CUE and multi-track verification.
 [Optical transfer and fixture evidence][redump-optical-review]
 
+Both original European Warzone 2100 PC discs were independently matched to
+Redump and rebuilt as byte-identical MiNERVA ZIPs. Disc 2 matched 35 of its 36
+official torrent pieces. The final piece includes bytes from a German reissue
+whose permission still needs to be established.
+[Independent archive and piece evidence][redump-europe-pieces]
+
 A supported gateway would still need a qualified upstream locator and package, a documented provider access path, expiring URLs kept outside the plan, and byte verification. An optional debrid account adds provider credentials and an external service dependency even if the app owns the transfer. The initial HTTPS routes have no gateway or debrid dependency.
 
 ## Hosted download qualification
@@ -145,7 +151,7 @@ The [December 3 Windows recheck][hosted-recheck] separated catalog reachability,
 
 | Route | Evidence | Qualification |
 | --- | --- | --- |
-| [RomsXISOs][romsxisos] | The index returned HTTP 200. The comparator reports per-system listings and links served by external hosts. | Deferred until an authorized listed file can be matched to an exact host and DAT digest. |
+| [RomsXISOs][romsxisos] | A VMU listing linked to a public Google Drive file. The packaged Windows CLI verified the exact file and rejected an unapproved redirect and a missing share. [Catalog and transfer evidence][qualified-romsxisos] | Verified through Custom HTTPS. Other linked hosts and direct catalog search need separate qualification. |
 | [RetroGameSets][retrogamesets] | A Vircon32 pack link led to an Internet Archive item. The packaged CLI verified the licensed Bricks demo and rejected a changed DAT hash. [Catalog and transfer evidence][qualified-rgs] | Verified through the public Archive adapter. Other linked hosts and direct RetroGameSets search remain deferred. |
 | [StartGame][startgame] | The prior check returned HTTP 503. The latest Windows check failed DNS resolution. | Unavailable in our checks. |
 | [1fichier][fichier-api] | The public RPI2DMD guide share resolved from `1fichier.com` to `o-1.1fichier.com`. The packaged app verified the file, reused it, and rejected an unapproved redirect host. [Packaged proof][qualified-fichier] | Direct public share via Custom HTTPS, with both exact hosts approved. Browser-gated shares and the account download-token API still need qualification. |
@@ -161,6 +167,15 @@ resolved resource and strong ETag. When the share resolved to a new resource,
 the app restarted from byte zero and checked the same manifest and DAT digest.
 The portable plan kept the stable manifest asset identity. The share and
 temporary URLs stayed local. [Transfer and recovery evidence][qualified-fichier]
+
+### RomsXISOs catalog link
+
+The tested VMU entry points to a public Drive file. The packaged Windows CLI
+verified Marcus Comstedt's VMS Tetris 1.3 against the publisher's release and
+the MAME DAT. The local manifest approved the exact share and redirect hosts.
+The portable plan retained the reviewed asset identity. The tested range
+response had no strong ETag, so this route requires a fresh transfer after an
+interruption. [Catalog and transfer evidence][qualified-romsxisos]
 
 ### RetroGameSets catalog link
 
@@ -268,6 +283,7 @@ printf '%s  %s\n' "$expected_sha256" "$sample_dir/dmg-acid2.gb" | sha256sum --ch
 [romhustler]: https://romhustler.org/
 [coolrom]: https://coolrom.com/roms/
 [romsxisos]: https://romsxisos.github.io/
+[qualified-romsxisos]: https://github.com/zevarix/retro-fetcher/issues/32#issuecomment-7405243026
 [nopaystation]: https://nopaystation.com/faq
 [pkg-header]: https://github.com/hrydgard/ppsspp/blob/44ba2a1c939da566894f8b80a09a425e58280720/docs/pkg_notes.md#header
 [sony-store]: https://manuals.playstation.net/document/en/ps3/current/store/store.html
@@ -298,6 +314,7 @@ printf '%s  %s\n' "$expected_sha256" "$sample_dir/dmg-acid2.gb" | sha256sum --ch
 [qualified-fichier]: https://github.com/zevarix/retro-fetcher/issues/32#issuecomment-7404604751
 [qualified-seeding]: https://github.com/zevarix/retro-fetcher/issues/38#issuecomment-7404186944
 [redump-optical-review]: https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7404757856
+[redump-europe-pieces]: https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7404850065
 [alldebrid]: https://docs.alldebrid.com/
 [realdebrid]: https://api.real-debrid.com/
 [github-releases]: https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name
