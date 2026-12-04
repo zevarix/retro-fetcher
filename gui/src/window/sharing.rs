@@ -79,7 +79,7 @@ pub(super) fn render_sharing_review(
     download_only: bool,
     disabled: bool,
     cx: &mut Context<FetcherWindow>,
-) -> impl IntoElement {
+) -> Div {
     let muted = cx.theme().muted_foreground;
     v_flex().when(!torrents.is_empty(), |view| {
         view.gap_1()
@@ -149,7 +149,7 @@ pub(super) fn render_give_back(
     torrents: &[SharingTorrent],
     dismissed: bool,
     cx: &mut Context<FetcherWindow>,
-) -> impl IntoElement {
+) -> Div {
     v_flex().when(!torrents.is_empty(), |view| {
         let muted = cx.theme().muted_foreground;
         view.gap_2()
@@ -222,7 +222,7 @@ pub(super) fn render_give_back(
     })
 }
 
-fn render_torrent(torrent: &SharingTorrent, cx: &mut Context<FetcherWindow>) -> impl IntoElement {
+fn render_torrent(torrent: &SharingTorrent, cx: &mut Context<FetcherWindow>) -> Stateful<Div> {
     let muted = cx.theme().muted_foreground;
     let heading = torrent
         .payload
