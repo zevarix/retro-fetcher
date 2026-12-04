@@ -1,7 +1,7 @@
 //! Portable metadata for reviewing the same set of ROMs on another installation.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
@@ -26,8 +26,10 @@ const ARCHIVE_PLAN_VERSION: u32 = 3;
 const TORRENT_PLAN_VERSION: u32 = 4;
 const EDGE_EMU_PLAN_VERSION: u32 = 5;
 const HTTPS_MANIFEST_PLAN_VERSION: u32 = 6;
+const TORRENT_PIECE_PLAN_VERSION: u32 = 7;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TORRENT_REVIEW_MEMBERS: usize = 8_192;
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +39,18 @@ pub(crate) struct Plan {
     kind: PlanKind,
     catalog: Catalog,
     sets: Vec<GameSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    torrent_piece_review: Option<TorrentPieceReview>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TorrentPieceReview {
+    /// Active DAT member identities subject to strict piece coverage.
+    targets: Vec<TorrentFile>,
+    /// Additional reviewed members that can supply boundary bytes only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    companions: Vec<TorrentFile>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +190,7 @@ impl Plan {
                 header: parsed.header,
             },
             sets: parsed.sets,
+            torrent_piece_review: None,
         };
         plan.validate()?;
         Ok(plan)
@@ -237,6 +252,7 @@ impl Plan {
                 },
             },
             sets: vec![set],
+            torrent_piece_review: None,
         };
         plan.validate()?;
         Ok(plan)
@@ -332,6 +348,10 @@ impl Plan {
 
     pub(crate) fn upgrade(&mut self) {
         if self.kind == PlanKind::Dat {
+            if self.torrent_piece_review.is_some() {
+                self.schema_version = TORRENT_PIECE_PLAN_VERSION;
+                return;
+            }
             self.schema_version = self
                 .sets
                 .iter()
@@ -348,6 +368,19 @@ impl Plan {
     }
 
     fn validate(&self) -> io::Result<()> {
+        self.validate_structure()?;
+        // Loading or writing an approved plan must remain disabled until the
+        // queue enforces these identities against the current piece window.
+        if self.torrent_piece_review.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Reviewed torrent piece approvals are not supported by this build",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_structure(&self) -> io::Result<()> {
         if !matches!(
             (self.kind, self.schema_version),
             (
@@ -356,6 +389,7 @@ impl Plan {
                     | TORRENT_PLAN_VERSION
                     | EDGE_EMU_PLAN_VERSION
                     | HTTPS_MANIFEST_PLAN_VERSION
+                    | TORRENT_PIECE_PLAN_VERSION
             ) | (PlanKind::ArchiveFiles, ARCHIVE_PLAN_VERSION)
         ) {
             return Err(invalid_data(format!(
@@ -401,7 +435,7 @@ impl Plan {
                         "EdgeEmu locators require a version 5 DAT plan",
                     ));
                 }
-                if self.schema_version != HTTPS_MANIFEST_PLAN_VERSION
+                if self.schema_version < HTTPS_MANIFEST_PLAN_VERSION
                     && matches!(rom.source, Some(ProviderLocator::HttpsManifest(_)))
                 {
                     return Err(invalid_data(
@@ -439,8 +473,102 @@ impl Plan {
         if self.kind == PlanKind::ArchiveFiles {
             validate_selected_paths(&self.sets[0].roms)?;
         }
+        self.validate_torrent_piece_review()
+    }
+
+    fn validate_torrent_piece_review(&self) -> io::Result<()> {
+        let Some(review) = &self.torrent_piece_review else {
+            return if self.schema_version == TORRENT_PIECE_PLAN_VERSION {
+                Err(invalid_data(
+                    "A version 7 plan needs an explicit torrent piece review",
+                ))
+            } else {
+                Ok(())
+            };
+        };
+        if self.kind != PlanKind::Dat || self.schema_version != TORRENT_PIECE_PLAN_VERSION {
+            return Err(invalid_data(
+                "Torrent piece review requires a version 7 DAT plan",
+            ));
+        }
+        if review.targets.is_empty() {
+            return Err(invalid_data("Torrent piece review needs a selected target"));
+        }
+        if review.targets.len().saturating_add(review.companions.len()) > MAX_TORRENT_REVIEW_MEMBERS
+        {
+            return Err(invalid_data(format!(
+                "A plan may review up to {MAX_TORRENT_REVIEW_MEMBERS} torrent members"
+            )));
+        }
+        let hashes: HashSet<_> = review
+            .targets
+            .iter()
+            .map(|file| file.info_hash.as_str())
+            .collect();
+        let mut indices = HashMap::new();
+        let mut paths = HashMap::new();
+        for (file, role) in review
+            .targets
+            .iter()
+            .map(|file| (file, ReviewRole::Target))
+            .chain(
+                review
+                    .companions
+                    .iter()
+                    .map(|file| (file, ReviewRole::Companion)),
+            )
+        {
+            file.validate()?;
+            let hash = file.info_hash.as_str();
+            if !hashes.contains(hash) {
+                return Err(invalid_data(
+                    "Each torrent companion must belong to a torrent with a reviewed target",
+                ));
+            }
+            if indices.insert((hash, file.index), role).is_some()
+                || paths.insert((hash, file.path.as_str()), role).is_some()
+            {
+                return Err(invalid_data(
+                    "Reviewed torrent member indices and paths must be unique within the torrent",
+                ));
+            }
+        }
+        let mut missing: HashSet<_> = review.targets.iter().collect();
+        for rom in self.sets.iter().flat_map(|set| &set.roms) {
+            let Some(ProviderLocator::BitTorrent(file)) = &rom.source else {
+                continue;
+            };
+            let hash = file.info_hash.as_str();
+            if matches!(
+                indices.get(&(hash, file.index)),
+                Some(ReviewRole::Companion)
+            ) || matches!(
+                paths.get(&(hash, file.path.as_str())),
+                Some(ReviewRole::Companion)
+            ) {
+                return Err(invalid_data(
+                    "A torrent companion overlaps an independently selected DAT member",
+                ));
+            }
+            if rom.review_reason().is_none()
+                && crate::download::portable_relative_path(&rom.name).is_some()
+            {
+                missing.remove(file);
+            }
+        }
+        if !missing.is_empty() {
+            return Err(invalid_data(
+                "A reviewed torrent target is no longer an exact selected DAT member",
+            ));
+        }
         Ok(())
     }
+}
+
+#[derive(Clone, Copy)]
+enum ReviewRole {
+    Target,
+    Companion,
 }
 
 fn validate_selected_paths(files: &[Rom]) -> io::Result<()> {
@@ -493,6 +621,20 @@ impl<W: Write> Write for MetadataWriter<W> {
 struct PlanRecordCheck {
     #[serde(rename = "sets", deserialize_with = "count_sets")]
     _records: usize,
+    #[serde(
+        default,
+        rename = "torrent_piece_review",
+        deserialize_with = "count_piece_review"
+    )]
+    _reviewed_members: usize,
+}
+
+#[derive(Deserialize)]
+struct PieceReviewRecordCount {
+    #[serde(deserialize_with = "count_torrent_members")]
+    targets: usize,
+    #[serde(default, deserialize_with = "count_torrent_members")]
+    companions: usize,
 }
 
 #[derive(Deserialize)]
@@ -513,6 +655,24 @@ fn count_sets<'de, D: Deserializer<'de>>(input: D) -> Result<usize, D::Error> {
 fn count_rows<'de, D: Deserializer<'de>>(input: D) -> Result<usize, D::Error> {
     input.deserialize_seq(RecordCounter {
         limit: MAX_PLAN_RECORDS,
+        count: |_: IgnoredAny| 1,
+    })
+}
+
+fn count_piece_review<'de, D: Deserializer<'de>>(input: D) -> Result<usize, D::Error> {
+    let counts = PieceReviewRecordCount::deserialize(input)?;
+    let total = counts.targets + counts.companions;
+    if total > MAX_TORRENT_REVIEW_MEMBERS {
+        return Err(D::Error::custom(format!(
+            "Plan record limit of {MAX_TORRENT_REVIEW_MEMBERS} exceeded"
+        )));
+    }
+    Ok(total)
+}
+
+fn count_torrent_members<'de, D: Deserializer<'de>>(input: D) -> Result<usize, D::Error> {
+    input.deserialize_seq(RecordCounter {
+        limit: MAX_TORRENT_REVIEW_MEMBERS,
         count: |_: IgnoredAny| 1,
     })
 }
@@ -1014,6 +1174,258 @@ mod tests {
         file.path = "collection/other.bin".into();
         plan.sets[0].roms[0].source = Some(ProviderLocator::BitTorrent(file));
         assert!(plan.validate().is_err());
+        Ok(())
+    }
+
+    const LEGACY_TORRENT_PLAN: &[u8] = br#"{
+  "schema_version": 4,
+  "catalog": {
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "header": {
+      "name": null,
+      "description": null,
+      "version": null,
+      "author": null
+    }
+  },
+  "sets": [
+    {
+      "name": "Fixture",
+      "description": null,
+      "clone_of": null,
+      "rom_of": null,
+      "sample_of": null,
+      "roms": [
+        {
+          "name": "target.bin",
+          "size": 23,
+          "hashes": {
+            "sha1": "0123456789abcdef0123456789abcdef01234567"
+          },
+          "merge": null,
+          "status": null,
+          "source": {
+            "bit_torrent": {
+              "info_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "index": 7,
+              "path": "collection/target.bin",
+              "size": 23
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
+"#;
+
+    fn companion_plan() -> io::Result<Plan> {
+        let mut plan = Plan::from_json(LEGACY_TORRENT_PLAN)?;
+        let Some(ProviderLocator::BitTorrent(target)) = &plan.sets[0].roms[0].source else {
+            panic!("expected the legacy fixture's exact torrent locator");
+        };
+        plan.torrent_piece_review = Some(TorrentPieceReview {
+            targets: vec![target.clone()],
+            companions: vec![TorrentFile {
+                info_hash: "a".repeat(40),
+                index: 8,
+                path: "collection/neighbor.bin".into(),
+                size: 12,
+            }],
+        });
+        plan.upgrade();
+        Ok(plan)
+    }
+
+    #[test]
+    fn missing_piece_review_preserves_existing_torrent_plan_bytes() -> io::Result<()> {
+        let (mut plan, fingerprint) = Plan::read_with_fingerprint(LEGACY_TORRENT_PLAN)?;
+        plan.upgrade();
+        let mut saved = Vec::new();
+        plan.write_json(&mut saved)?;
+        assert_eq!(saved, LEGACY_TORRENT_PLAN);
+        assert_eq!(Plan::read_fingerprint(saved.as_slice())?, fingerprint);
+        Ok(())
+    }
+
+    #[test]
+    fn companion_approval_bytes_are_exact_but_current_workflows_reject_them() -> io::Result<()> {
+        let mut plan = companion_plan()?;
+        assert_eq!(plan.schema_version, TORRENT_PIECE_PLAN_VERSION);
+        plan.validate_structure()?;
+        let serialized = serde_json::to_vec(&plan).map_err(io::Error::other)?;
+        let decoded: Plan = serde_json::from_slice(&serialized).map_err(io::Error::other)?;
+        assert_eq!(decoded, plan);
+        assert_eq!(decoded.sets[0].roms.len(), 1);
+        assert_eq!(decoded.torrent_piece_review.unwrap().companions[0].index, 8);
+
+        let fingerprint = Plan::read_fingerprint(serialized.as_slice())?;
+        plan.torrent_piece_review.as_mut().unwrap().companions[0].size += 1;
+        let changed = serde_json::to_vec(&plan).map_err(io::Error::other)?;
+        assert_ne!(Plan::read_fingerprint(changed.as_slice())?, fingerprint);
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("companion-plan.json");
+        let error = plan.save(&path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(!path.exists());
+        std::fs::write(&path, &serialized)?;
+        assert_eq!(
+            Plan::open(&path).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            Plan::read_with_fingerprint(serialized.as_slice())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn companion_approval_requires_distinct_exact_members_of_a_selected_torrent() -> io::Result<()>
+    {
+        let invalid_cases = [
+            (7, "collection/other.bin", "a".repeat(40), "unique"),
+            (8, "collection/target.bin", "a".repeat(40), "unique"),
+            (8, "../neighbor.bin", "a".repeat(40), "path or index"),
+            (
+                8,
+                "collection/neighbor.bin",
+                "b".repeat(40),
+                "reviewed target",
+            ),
+            (
+                100_000,
+                "collection/neighbor.bin",
+                "a".repeat(40),
+                "path or index",
+            ),
+        ];
+        for (index, path, info_hash, reason) in invalid_cases {
+            let mut plan = companion_plan()?;
+            let member = &mut plan.torrent_piece_review.as_mut().unwrap().companions[0];
+            member.index = index;
+            member.path = path.into();
+            member.info_hash = info_hash;
+            let error = plan.validate_structure().unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+
+        let mut plan = companion_plan()?;
+        let companions = &mut plan.torrent_piece_review.as_mut().unwrap().companions;
+        let mut second = companions[0].clone();
+        second.index += 1;
+        companions.push(second);
+        assert!(
+            plan.validate_structure()
+                .unwrap_err()
+                .to_string()
+                .contains("unique")
+        );
+
+        plan.torrent_piece_review.as_mut().unwrap().companions.pop();
+        plan.schema_version = TORRENT_PLAN_VERSION;
+        assert!(
+            plan.validate_structure()
+                .unwrap_err()
+                .to_string()
+                .contains("version 7")
+        );
+        plan.upgrade();
+        plan.sets[0].roms[0].source = None;
+        assert!(
+            plan.validate_structure()
+                .unwrap_err()
+                .to_string()
+                .contains("selected DAT member")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn strict_selection_without_companions_rejects_a_skipped_reviewed_neighbor() -> io::Result<()> {
+        let mut plan = companion_plan()?;
+        let neighbor = plan.torrent_piece_review.as_ref().unwrap().companions[0].clone();
+        let mut row = plan.sets[0].roms[0].clone();
+        row.name = "neighbor.bin".into();
+        row.size = Some(neighbor.size);
+        row.source = Some(ProviderLocator::BitTorrent(neighbor));
+        plan.sets[0].roms.push(row);
+        assert!(
+            plan.validate_structure()
+                .unwrap_err()
+                .to_string()
+                .contains("overlaps an independently selected DAT member")
+        );
+        let review = plan.torrent_piece_review.as_mut().unwrap();
+        review.targets.push(review.companions.pop().unwrap());
+
+        plan.validate_structure()?;
+        let json = serde_json::to_value(&plan).map_err(io::Error::other)?;
+        assert_eq!(json["schema_version"], TORRENT_PIECE_PLAN_VERSION);
+        assert_eq!(
+            json["torrent_piece_review"]["targets"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(json["torrent_piece_review"].get("companions").is_none());
+        let bytes = serde_json::to_vec(&json).map_err(io::Error::other)?;
+        assert_eq!(
+            Plan::from_json(&bytes).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+
+        let skipped = &mut plan.sets[0].roms[1];
+        skipped.source = None;
+        skipped.skipped = true;
+        assert!(
+            plan.validate_structure()
+                .unwrap_err()
+                .to_string()
+                .contains("no longer an exact selected DAT member")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn torrent_piece_review_can_coexist_with_https_manifest_rows() -> io::Result<()> {
+        let mut plan = companion_plan()?;
+        let mut row = plan.sets[0].roms[0].clone();
+        row.name = "manifest-file.bin".into();
+        row.source = Some(ProviderLocator::HttpsManifest(HttpsManifestAsset {
+            manifest_id: "fixture".into(),
+            asset_id: "file".into(),
+            name: row.name.clone(),
+            size: row.size.unwrap(),
+            sha256: "d".repeat(64),
+        }));
+        plan.sets[0].roms.push(row);
+        plan.upgrade();
+        assert_eq!(plan.schema_version, TORRENT_PIECE_PLAN_VERSION);
+        plan.validate_structure()?;
+        Ok(())
+    }
+
+    #[test]
+    fn torrent_review_count_is_bounded_before_decoding_the_members() -> io::Result<()> {
+        let mut document: serde_json::Value =
+            serde_json::from_slice(LEGACY_TORRENT_PLAN).map_err(io::Error::other)?;
+        document["schema_version"] = TORRENT_PIECE_PLAN_VERSION.into();
+        // The count prepass reports the limit before the typed reader reaches
+        // these intentionally invalid member records.
+        document["torrent_piece_review"] = serde_json::json!({
+            "targets": vec![serde_json::Value::Null; MAX_TORRENT_REVIEW_MEMBERS],
+            "companions": [null],
+        });
+        let bytes = serde_json::to_vec(&document).map_err(io::Error::other)?;
+        let error = Plan::from_json(&bytes).unwrap_err();
+        assert!(error.to_string().contains(&format!(
+            "Plan record limit of {MAX_TORRENT_REVIEW_MEMBERS} exceeded"
+        )));
         Ok(())
     }
 

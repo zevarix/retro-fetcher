@@ -22,6 +22,8 @@ use crate::directory::DirectoryAnchor;
 use crate::download::portable_relative_path;
 
 pub(crate) mod catalog_batch;
+mod piece_coverage;
+mod piece_review;
 pub(crate) mod seed;
 pub(crate) mod seed_jobs;
 mod seed_storage;

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use librqbit::ListOnlyResponse;
 
+use super::piece_review::{PieceReview, is_regular_member};
 use super::{
     MAX_FILE_BYTES, TorrentFile, check_stopped, portable_relative_path, resolve_with_timeout,
     runtime, start_session,
@@ -75,11 +76,10 @@ fn check_members(listing: &ListOnlyResponse, members: &[CatalogMember]) -> Membe
         .iter()
         .map(|member| (member.path.as_str(), None))
         .collect();
-    let piece_size = u64::from(listing.info.info().piece_length);
-    let torrent_bytes = listing.info.lengths().total_length();
+    let review = PieceReview::new(listing);
     let hash = listing.info_hash.as_string();
     let mut path = String::new();
-    for (index, file) in listing.info.iter_file_details_ext().enumerate() {
+    for (index, file) in review.files().iter().enumerate() {
         if write_path(&mut path, file.details.filename.iter_components_bytes()).is_none() {
             continue;
         }
@@ -92,30 +92,26 @@ fn check_members(listing: &ListOnlyResponse, members: &[CatalogMember]) -> Membe
             ));
             continue;
         }
-        let attrs = file.details.attrs();
-        *result = Some(
-            if attrs.symlink
-                || attrs.padding
-                || file.details.len == 0
-                || file.details.len > MAX_FILE_BYTES
-                || portable_relative_path(&path).is_none()
-            {
-                Err("The catalog member is not a supported regular torrent file.")
-            } else if !owns_its_pieces(file.offset, file.details.len, piece_size, torrent_bytes) {
-                // Selection can change after checking metadata. Do not assume the
-                // user will also approve any adjacent member sharing these pieces.
-                Err(
-                    "Torrent boundary pieces include neighboring files. Keep this member for individual review.",
-                )
-            } else {
-                Ok(TorrentFile {
-                    info_hash: hash.clone(),
-                    index,
-                    path: path.clone(),
-                    size: file.details.len,
-                })
-            },
-        );
+        if !is_regular_member(&file.details)
+            || file.details.len == 0
+            || file.details.len > MAX_FILE_BYTES
+            || portable_relative_path(&path).is_none()
+        {
+            *result = Some(Err(
+                "The catalog member is not a supported regular torrent file.",
+            ));
+            continue;
+        }
+        let locator = TorrentFile {
+            info_hash: hash.clone(),
+            index,
+            path: path.clone(),
+            size: file.details.len,
+        };
+        // Preselection receives no automatic approval for neighboring files.
+        *result = Some(review.verify(&locator, &[]).map(|_| locator).map_err(|_| {
+            "Torrent boundary pieces include neighboring files. Keep this member for individual review."
+        }));
     }
     members
         .iter()
@@ -142,14 +138,6 @@ fn check_members(listing: &ListOnlyResponse, members: &[CatalogMember]) -> Membe
         .collect()
 }
 
-fn owns_its_pieces(start: u64, len: u64, piece_size: u64, total: u64) -> bool {
-    piece_size != 0
-        && start.is_multiple_of(piece_size)
-        && start
-            .checked_add(len)
-            .is_some_and(|end| end <= total && (end == total || end.is_multiple_of(piece_size)))
-}
-
 fn write_path<'a>(path: &mut String, components: impl Iterator<Item = &'a [u8]>) -> Option<()> {
     path.clear();
     for component in components {
@@ -163,19 +151,4 @@ fn write_path<'a>(path: &mut String, components: impl Iterator<Item = &'a [u8]>)
         path.push_str(component);
     }
     Some(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn batch_only_preselects_members_owning_their_boundary_pieces() {
-        assert!(owns_its_pieces(16, 16, 16, 57));
-        assert!(owns_its_pieces(48, 9, 16, 57));
-        assert!(!owns_its_pieces(15, 17, 16, 57));
-        assert!(!owns_its_pieces(16, 15, 16, 57));
-        assert!(!owns_its_pieces(48, 10, 16, 57));
-        assert!(!owns_its_pieces(0, 16, 0, 57));
-    }
 }
