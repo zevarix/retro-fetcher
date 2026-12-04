@@ -1,0 +1,197 @@
+use gpui_base::StyledExt;
+use gpui_kit::component::button::ButtonCustomVariant;
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::*;
+use retro_fetcher::application::{Session, SourcePreferences};
+
+use super::batch::estimated_bytes;
+use crate::review::{ReviewCoverage, display_text};
+
+pub(super) struct PlanOverview {
+    name: Option<SharedString>,
+    version: Option<SharedString>,
+    coverage: ReviewCoverage,
+    size: u128,
+    unknown_sizes: usize,
+    sha256_count: usize,
+}
+
+impl PlanOverview {
+    pub(super) fn from_session(session: &Session, preferences: &SourcePreferences) -> Self {
+        let (name, version) = session.catalog_header();
+        let mut overview = Self {
+            name: name.map(display_text),
+            version: version.map(display_text),
+            coverage: ReviewCoverage::default(),
+            size: 0,
+            unknown_sizes: 0,
+            sha256_count: 0,
+        };
+        for row in session.review_rows_with_preferences(Some(preferences)) {
+            overview.coverage.record(&row);
+            if row.index.is_some() {
+                overview.sha256_count += usize::from(row.sha256.is_some());
+                if let Some(size) = row.size {
+                    overview.size += u128::from(size);
+                } else {
+                    overview.unknown_sizes += 1;
+                }
+            }
+        }
+        overview
+    }
+
+    pub(super) fn render(&self, cx: &App) -> impl IntoElement {
+        let count = self.coverage.total();
+        let rom_count = format!("{count} {}", if count == 1 { "ROM" } else { "ROMs" });
+        let dark = cx.theme().is_dark();
+        let announcement = format!(
+            "{}. {rom_count}. Selected sources {}. Needs review {}. Unresolved {}. Skipped {}. Set notes {}.",
+            self.name.as_deref().unwrap_or("Plan coverage"),
+            self.coverage.selected,
+            self.coverage.needs_review,
+            self.coverage.unresolved,
+            self.coverage.skipped,
+            self.coverage.warnings
+        );
+        let segments = [
+            (
+                "Source selected",
+                self.coverage.selected,
+                rgb(if dark { 0x67c48a } else { 0x247844 }),
+            ),
+            (
+                "Needs review",
+                self.coverage.needs_review,
+                rgb(if dark { 0xe3ac55 } else { 0x9d6608 }),
+            ),
+            (
+                "Unresolved",
+                self.coverage.unresolved,
+                rgb(if dark { 0x9d9992 } else { 0x827d73 }),
+            ),
+            (
+                "Skipped",
+                self.coverage.skipped,
+                rgb(if dark { 0x77717c } else { 0xb8aeb9 }),
+            ),
+        ];
+        let track = h_flex()
+            .w_full()
+            .h(px(6.))
+            .rounded_full()
+            .overflow_hidden()
+            .bg(cx.theme().muted)
+            .children(segments.iter().filter(|(_, count, _)| *count != 0).map(
+                |(_, segment_count, color)| {
+                    div()
+                        .h_full()
+                        .flex_shrink_0()
+                        .w(relative(*segment_count as f32 / count as f32))
+                        .bg(*color)
+                },
+            ));
+        v_flex()
+            .id("plan-coverage")
+            .role(Role::Group)
+            .aria_label(announcement)
+            .min_w_0()
+            .flex_shrink_0()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .bg(plan_card(cx))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .font_semibold()
+                            .child(self.name.clone().unwrap_or_else(|| "Row coverage".into())),
+                    )
+                    .children(self.version.iter().map(|version| {
+                        div()
+                            .min_w_0()
+                            .max_w(px(220.))
+                            .truncate()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(version.clone())
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{rom_count} · {} · {}/{count} with SHA-256",
+                                estimated_bytes(self.size, self.unknown_sizes),
+                                self.sha256_count
+                            )),
+                    ),
+            )
+            .child(track)
+            .child(
+                h_flex()
+                    .gap_4()
+                    .children(segments.into_iter().map(|(label, count, color)| {
+                        h_flex()
+                            .gap_1()
+                            .text_xs()
+                            .child(div().size(px(7.)).rounded_full().bg(color))
+                            .child(div().font_semibold().child(count.to_string()))
+                            .child(div().text_color(cx.theme().muted_foreground).child(label))
+                    }))
+                    .children((self.coverage.warnings > 0).then(|| {
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("Set notes {}", self.coverage.warnings))
+                    })),
+            )
+    }
+}
+
+pub(super) fn plan_background(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        cx.theme().background
+    } else {
+        rgb(0xf4f3ef).into()
+    }
+}
+
+pub(super) fn plan_card(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        cx.theme().secondary
+    } else {
+        rgb(0xfdfdfb).into()
+    }
+}
+
+pub(super) fn plan_accent(cx: &App) -> Hsla {
+    rgb(if cx.theme().is_dark() {
+        0xff9185
+    } else {
+        0xb92422
+    })
+    .into()
+}
+
+pub(super) fn plan_action(cx: &App) -> ButtonCustomVariant {
+    let accent = plan_accent(cx);
+    ButtonCustomVariant::new(cx)
+        .color(accent)
+        .foreground(if cx.theme().is_dark() {
+            cx.theme().foreground
+        } else {
+            rgb(0x861614).into()
+        })
+        .hover(accent.opacity(0.26))
+        .active(accent.opacity(0.32))
+}

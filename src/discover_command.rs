@@ -26,6 +26,7 @@ pub struct ItemAmbiguity {
 pub(crate) enum SearchNote {
     Candidate(&'static str),
     Review(&'static str),
+    Unresolved(&'static str),
     SavedSourceCheck(Result<(), SourceReview>),
     Ambiguous(Box<ItemAmbiguity>),
     Minerva(Box<MinervaListing>),
@@ -741,7 +742,7 @@ fn review_candidates(
                     } else {
                         "No compatible source in the current listings. Choose another source scope."
                     };
-                    record(SearchNote::Review(reason));
+                    record(SearchNote::Unresolved(reason));
                     writeln!(output, "    Source unresolved. {reason}")?;
                 }
             }
@@ -1437,7 +1438,7 @@ mod tests {
                 ["test-128.bin", "another-folder/test-128.bin"]
             );
             assert!(
-                matches!(notes[count - 1], SearchNote::Review(reason) if reason.contains("Retry unavailable scopes"))
+                matches!(notes[count - 1], SearchNote::Unresolved(reason) if reason.contains("Retry unavailable scopes"))
             );
             let roms = &plan.sets()[0].roms;
             assert_eq!(

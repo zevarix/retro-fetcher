@@ -7,6 +7,86 @@ use retro_fetcher::application::{ReviewRow, RowOutcome, SourceReview};
 pub(crate) const PAGE_SIZE: usize = 200;
 
 #[derive(Default)]
+pub(crate) struct ReviewCoverage {
+    pub(crate) selected: usize,
+    pub(crate) needs_review: usize,
+    pub(crate) unresolved: usize,
+    pub(crate) skipped: usize,
+    pub(crate) warnings: usize,
+}
+
+impl ReviewCoverage {
+    pub(crate) fn record(&mut self, row: &ReviewRow<'_>) {
+        if row.index.is_none() {
+            self.warnings += 1;
+            return;
+        }
+        match RowStatus::from_row(row) {
+            RowStatus::Selected => self.selected += 1,
+            RowStatus::Ambiguous
+            | RowStatus::Minerva
+            | RowStatus::EdgeEmu
+            | RowStatus::NeedsReview => {
+                self.needs_review += 1;
+            }
+            RowStatus::Unresolved => self.unresolved += 1,
+            RowStatus::Skipped => self.skipped += 1,
+        }
+    }
+
+    pub(crate) fn total(&self) -> usize {
+        self.selected + self.needs_review + self.unresolved + self.skipped
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RowStatus {
+    Selected,
+    Ambiguous,
+    Minerva,
+    EdgeEmu,
+    NeedsReview,
+    Unresolved,
+    Skipped,
+}
+
+impl RowStatus {
+    fn from_row(row: &ReviewRow<'_>) -> Self {
+        if row.skipped {
+            Self::Skipped
+        } else if row.ambiguity.is_some() {
+            Self::Ambiguous
+        } else if row.has_minerva_candidates {
+            Self::Minerva
+        } else if row.has_edge_emu_candidates {
+            Self::EdgeEmu
+        } else if row.warning
+            || row.source_review.is_some()
+            || row.discovery_needs_review
+            || (row.provider.is_some() && row.review_reason.is_some())
+        {
+            Self::NeedsReview
+        } else if row.provider.is_none() {
+            Self::Unresolved
+        } else {
+            Self::Selected
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Selected => "Candidate",
+            Self::Ambiguous => "Ambiguous",
+            Self::Minerva => "Review MiNERVA",
+            Self::EdgeEmu => "Review EdgeEmu",
+            Self::NeedsReview => "Needs review",
+            Self::Unresolved => "Unresolved",
+            Self::Skipped => "Skipped",
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct ReviewTable {
     pub(crate) rows: Vec<ReviewEntry>,
     pub(crate) archive_download: bool,
@@ -31,12 +111,10 @@ pub(crate) struct ReviewEntry {
     pub(crate) evidence: Option<SharedString>,
     pub(crate) reason: Option<SharedString>,
     pub(crate) ambiguity: Option<AmbiguityDetails>,
-    pub(crate) has_minerva_candidates: bool,
-    pub(crate) has_edge_emu_candidates: bool,
     pub(crate) source_review: Option<SourceReview>,
     pub(crate) skipped: bool,
     pub(crate) last_outcome: Option<RowOutcome>,
-    warning: bool,
+    status: RowStatus,
 }
 
 #[derive(Clone)]
@@ -71,12 +149,10 @@ impl From<ReviewRow<'_>> for ReviewEntry {
                 total: ambiguity.total,
                 examples: ambiguity.examples.iter().cloned().map(Into::into).collect(),
             }),
-            has_minerva_candidates: row.has_minerva_candidates,
-            has_edge_emu_candidates: row.has_edge_emu_candidates,
             source_review: row.source_review,
             skipped: row.skipped,
             last_outcome: None,
-            warning: row.warning,
+            status: RowStatus::from_row(&row),
         }
     }
 }
@@ -111,29 +187,10 @@ impl ReviewEntry {
         match column {
             0 => self.set.clone(),
             1 => self.rom.clone(),
-            2 => self.provider.clone().unwrap_or_default(),
-            3 => self.item_id.clone().unwrap_or_default(),
-            4 => self.file_path.clone().unwrap_or_default(),
-            _ => {
-                if self.skipped {
-                    "Skipped".into()
-                } else if self.ambiguity.is_some() {
-                    "Ambiguous".into()
-                } else if self.has_minerva_candidates {
-                    "Review MiNERVA".into()
-                } else if self.has_edge_emu_candidates {
-                    "Review EdgeEmu".into()
-                } else if self.warning
-                    || self.source_review.is_some()
-                    || (self.item_id.is_some() && self.reason.is_some())
-                {
-                    "Needs review".into()
-                } else if self.item_id.is_none() {
-                    "Unresolved".into()
-                } else {
-                    "Candidate".into()
-                }
-            }
+            2 => self.status.label().into(),
+            3 => self.provider.clone().unwrap_or_default(),
+            4 => self.item_id.clone().unwrap_or_default(),
+            _ => self.file_path.clone().unwrap_or_default(),
         }
     }
 }
@@ -192,12 +249,12 @@ impl ReviewTable {
             ]
         } else {
             &[
-                ("set", "Set", 150.),
-                ("rom", "ROM", 150.),
-                ("provider", "Provider", 126.),
-                ("item", "Source scope", 146.),
-                ("file", "Source file", 156.),
-                ("status", "Status", 108.),
+                ("set", "Set", 176.),
+                ("rom", "ROM", 248.),
+                ("status", "Status", 140.),
+                ("provider", "Provider", 120.),
+                ("item", "Source scope", 144.),
+                ("file", "Source file", 176.),
             ]
         }
     }

@@ -166,17 +166,12 @@ impl FetcherWindow {
             .when_some(self.estimate.as_ref(), |summary, estimate| {
                 let workspace_bytes = estimate.transfer_bytes + estimate.output_bytes;
                 summary
-                    .child(div().child(if archive_download {
-                        format!(
+                    .when(archive_download, |summary| {
+                        summary.child(div().child(format!(
                             "{} included · {} excluded",
                             estimate.selected, estimate.skipped
-                        )
-                    } else {
-                        format!(
-                            "{} selected · {} skipped · {} unresolved",
-                            estimate.selected, estimate.skipped, estimate.unresolved,
-                        )
-                    }))
+                        )))
+                    })
                     .child(div().child(format!(
                         "Transfer estimate · {} unique files · {}",
                         estimate.transfer_files,
@@ -423,10 +418,22 @@ impl FetcherWindow {
     }
 }
 
-fn estimated_bytes(known: u128, unknown: usize) -> String {
+pub(super) fn estimated_bytes(known: u128, unknown: usize) -> String {
+    let value = [
+        (1_u128 << 40, "TiB"),
+        (1 << 30, "GiB"),
+        (1 << 20, "MiB"),
+        (1 << 10, "KiB"),
+    ]
+    .into_iter()
+    .find(|(unit, _)| known >= *unit)
+    .map_or_else(
+        || format!("{known} bytes"),
+        |(unit, label)| format!("{:.1} {label}", known as f64 / unit as f64),
+    );
     if unknown == 0 {
-        format!("{known} bytes")
+        value
     } else {
-        format!("{known} known bytes + {unknown} unknown sizes")
+        format!("{value} known + {unknown} unknown sizes")
     }
 }

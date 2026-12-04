@@ -29,11 +29,13 @@ mod batch;
 mod catalog;
 mod download_activity;
 mod handoff;
+mod plan_overview;
 mod recovery;
 mod sharing;
 
 use batch::ReviewExport;
 use handoff::HandoffReview;
+use plan_overview::{PlanOverview, plan_accent, plan_action, plan_background, plan_card};
 use recovery::{DownloadAction, WorkspaceReview};
 use sharing::{SharingControl, SharingMember, SharingPayload, SharingState, SharingTorrent};
 
@@ -170,6 +172,7 @@ pub(crate) struct FetcherWindow {
     selected_row: Option<usize>,
     comparison_open: bool,
     estimate: Option<BatchEstimate>,
+    plan_overview: Option<PlanOverview>,
     page: usize,
     row_count: usize,
     preferences: SourcePreferences,
@@ -293,6 +296,7 @@ impl FetcherWindow {
             selected_row: None,
             comparison_open: false,
             estimate: None,
+            plan_overview: None,
             page: 0,
             row_count: 0,
             preferences: SourcePreferences::default(),
@@ -480,6 +484,7 @@ impl FetcherWindow {
                         this.section = Section::Plan;
                         this.page = 0;
                         this.row_count = row_count;
+                        this.update_plan_overview();
                         this.refresh_page(cx);
                         if this.is_archive_review(cx) && row_count == 1 {
                             this.table
@@ -950,11 +955,12 @@ impl FetcherWindow {
             .session
             .as_ref()
             .map_or(0, |session| session.review_rows().count());
+        self.update_plan_overview();
         self.refresh_page(cx);
     }
 
     fn refresh_page(&mut self, cx: &mut Context<Self>) {
-        self.update_review_rows(cx);
+        self.update_visible_review_rows(cx);
         self.selected_row = None;
         self.comparison_open = false;
         self.restart_review = None;
@@ -969,6 +975,18 @@ impl FetcherWindow {
     }
 
     fn update_review_rows(&mut self, cx: &mut Context<Self>) {
+        self.update_plan_overview();
+        self.update_visible_review_rows(cx);
+    }
+
+    fn update_plan_overview(&mut self) {
+        if let Some(session) = &self.session {
+            self.plan_overview = (!session.is_archive_download())
+                .then(|| PlanOverview::from_session(session, &self.preferences));
+        }
+    }
+
+    fn update_visible_review_rows(&mut self, cx: &mut Context<Self>) {
         // Background work temporarily owns the session. Keep its displayed rows
         // until the session returns and can be rendered from current preferences.
         let Some(session) = &self.session else {
@@ -1011,8 +1029,11 @@ impl FetcherWindow {
             .w_48()
             .header(
                 div()
-                    .px_2()
+                    .px_3()
                     .py_3()
+                    .rounded(cx.theme().radius)
+                    .bg(rgb(0x232327))
+                    .text_color(rgb(0xfdfdfb))
                     .text_lg()
                     .font_bold()
                     .child("Retro Fetcher"),
@@ -1083,21 +1104,7 @@ impl FetcherWindow {
             .and_then(|session| session.saved_source_review(&self.preferences));
         let page_start = self.page * PAGE_SIZE;
         let page_end = (page_start + PAGE_SIZE).min(self.row_count);
-        let row_summary = if self.row_count == 0 {
-            if has_plan {
-                "No review rows in this file".into()
-            } else {
-                "Open a DAT, FixDAT, saved plan, or Internet Archive URL.".into()
-            }
-        } else {
-            let records = if archive_download { "files" } else { "rows" };
-            format!(
-                "{}–{} of {} {records}",
-                page_start + 1,
-                page_end,
-                self.row_count
-            )
-        };
+        let typed_document = input_path(&self.document, cx);
         let workspace = input_path(&self.workspace, cx);
         let workspace_checked = self.current_workspace_review(cx).is_some();
         let resume = self
@@ -1109,11 +1116,17 @@ impl FetcherWindow {
             .min_h_0()
             .gap_3()
             .p_4()
-            .child(div().text_xl().font_bold().child(if archive_download {
-                "Internet Archive download"
-            } else {
-                "Plan"
-            }))
+            .bg(plan_background(cx))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(div().w(px(4.)).h(px(26.)).bg(plan_accent(cx)).rounded_full())
+                    .child(div().text_size(px(28.)).font_bold().child(if archive_download {
+                        "Internet Archive download"
+                    } else {
+                        "Plan"
+                    })),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -1146,14 +1159,25 @@ impl FetcherWindow {
                     ),
             )
             .child(self.render_archive_url_input(cx))
-            .when_some(self.document_path.as_ref(), |view, path| {
-                view.child(
-                    div()
-                        .text_sm()
-                        .truncate()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(path.display().to_string()),
-                )
+            .when_some(
+                self.document_path
+                    .as_ref()
+                    .filter(|path| Some(*path) != typed_document.as_ref()),
+                |view, path| {
+                    view.child(
+                        div()
+                            .text_sm()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(Text::new(
+                                "loaded-document".into(),
+                                format!("Loaded · {}", path.display()).into(),
+                            )),
+                    )
+                },
+            )
+            .when_some(self.plan_overview.as_ref(), |view, overview| {
+                view.child(overview.render(cx))
             })
             .child(
                 h_flex()
@@ -1170,6 +1194,7 @@ impl FetcherWindow {
                         .child(
                             Button::new("find-candidates")
                                 .label("Find candidates")
+                                .custom(plan_action(cx))
                                 .disabled(busy || !has_plan || !self.preferences_ready())
                                 .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
                         )
@@ -1191,12 +1216,20 @@ impl FetcherWindow {
                         )
                     })
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(row_summary),
-                    )
+                    .when(self.row_count > 0, |row| {
+                        let records = if archive_download { "files" } else { "rows" };
+                        row.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "{}–{} of {} {records}",
+                                    page_start + 1,
+                                    page_end,
+                                    self.row_count
+                                )),
+                        )
+                    })
                     .when(self.row_count > PAGE_SIZE, |row| {
                         row.child(
                             Button::new("previous-rows")
@@ -1221,17 +1254,51 @@ impl FetcherWindow {
                     }),
             )
             .child(
-                div().flex_1().min_h_0().min_w_0().child(
-                    DataTable::new(&self.table)
-                        .accessibility_label(if archive_download {
-                            "Internet Archive file review"
-                        } else {
-                            "Plan ROM candidates"
-                        })
-                        .stripe(true),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(plan_card(cx))
+                    .overflow_hidden()
+                    .when(self.row_count > 0, |area| {
+                        area.child(
+                            DataTable::new(&self.table)
+                                .accessibility_label(if archive_download {
+                                    "Internet Archive file review"
+                                } else {
+                                    "Plan ROM candidates"
+                                })
+                                .stripe(true),
+                        )
+                    })
+                    .when(self.row_count == 0, |area| {
+                        area.child(
+                            v_flex()
+                                .size_full()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .px_4()
+                                .child(div().text_lg().font_semibold().child(if has_plan {
+                                    "No review rows in this file"
+                                } else {
+                                    "Open a catalog or plan"
+                                }))
+                                .when(!has_plan, |empty| {
+                                    empty.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("Browse for a DAT, FixDAT, or saved plan."),
+                                    )
+                                }),
+                        )
+                    }),
             )
-            .child(self.render_details(cx))
+            .when(self.row_count > 0, |view| view.child(self.render_details(cx)))
             .when(self.preferences.is_enabled(SourceId::BitTorrentMagnet), |view| {
                 view.child(sharing::render_sharing_review(
                     &self.reviewed_sharing, !self.sharing_enabled(),
@@ -1295,7 +1362,7 @@ impl FetcherWindow {
                             } else {
                                 "Start download"
                             })
-                            .primary()
+                            .custom(plan_action(cx))
                             .disabled(
                                 busy || !can_download
                                     || !self.preferences_ready()
@@ -1362,6 +1429,7 @@ impl FetcherWindow {
             .p_3()
             .border_1()
             .border_color(cx.theme().border)
+            .bg(plan_card(cx))
             .rounded(cx.theme().radius)
             .max_h(px(264.))
             .overflow_y_scroll()
