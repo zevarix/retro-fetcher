@@ -824,12 +824,16 @@ impl FetcherWindow {
     }
 
     fn copy_exact_source_path(&mut self, cx: &mut Context<Self>) {
-        let Some((session, row)) = self.session.as_ref().zip(self.selected_row) else {
+        let selected = self
+            .selected_row
+            .and_then(|row| self.table.read(cx).delegate().rows.get(row))
+            .and_then(|row| row.index);
+        let Some((session, selected)) = self.session.as_ref().zip(selected) else {
             return;
         };
         let Some(path) = session
             .review_rows()
-            .nth(self.page * PAGE_SIZE + row)
+            .find(|row| row.index == Some(selected))
             .and_then(|row| row.file_path)
         else {
             return;
@@ -2065,7 +2069,7 @@ impl FetcherWindow {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(status),
+                            .child(Text::new("workflow-status".into(), status.into())),
                     )
                     .when_some(
                         active

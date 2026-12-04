@@ -183,10 +183,18 @@ impl FetcherWindow {
                             .min_w_0()
                             .child(div().font_bold().child("Verified folder"))
                             .child(div().truncate().child(result.folder.display().to_string()))
-                            .child(div().text_color(cx.theme().muted_foreground).child(format!(
-                                "{} verified · {} remaining at last check",
-                                result.verified_rows, result.remaining_rows,
-                            ))),
+                            .child(
+                                div()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(Text::new(
+                                        "handoff-verification-summary".into(),
+                                        format!(
+                                            "{} verified · {} remaining at last check",
+                                            result.verified_rows, result.remaining_rows
+                                        )
+                                        .into(),
+                                    )),
+                            ),
                     )
                     .child(
                         Button::new("copy-verified-folder")

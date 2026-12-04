@@ -33,7 +33,11 @@ pub(super) fn render(
         .border_1()
         .border_color(cx.theme().border)
         .rounded(cx.theme().radius)
-        .child(div().font_semibold().child(log.title))
+        .child(
+            div()
+                .font_semibold()
+                .child(Text::new("activity-results-title".into(), log.title.into())),
+        )
         .child(
             h_flex()
                 .gap_2()
@@ -50,8 +54,12 @@ pub(super) fn render(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "Showing {count} of {total} rows. The filters show the full counts."
+                    .child(Text::new(
+                        "activity-results-count".into(),
+                        format!(
+                            "Showing {count} of {total} rows. The filters show the full counts."
+                        )
+                        .into(),
                     )),
             )
         })
@@ -60,6 +68,9 @@ pub(super) fn render(
             let name = display_text(&entry.name);
             let source = entry.source.as_deref().map(display_text);
             v_flex()
+                .id(("activity-result", entry.row))
+                .role(Role::Group)
+                .aria_label(format!("Row {} · {name} · {outcome}", entry.row))
                 .gap_1()
                 .border_t_1()
                 .border_color(cx.theme().border)

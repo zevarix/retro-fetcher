@@ -50,7 +50,7 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
                         .rounded(theme.radius)
                         .bg(theme.muted)
                         .font_semibold()
-                        .child(progress),
+                        .child(Text::new("download-phase".into(), progress.into())),
                 ),
         )
         .when_some(activity.current.as_ref(), |panel, row| {
