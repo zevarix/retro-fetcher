@@ -3,6 +3,3 @@ contact_links:
   - name: Get help with Retro Fetcher
     url: https://github.com/zevarix/retro-fetcher/discussions/categories/q-a
     about: Ask about setup, sources, plans, downloads, or verification.
-  - name: Report a security vulnerability privately
-    url: https://github.com/zevarix/retro-fetcher/security/advisories/new
-    about: Send potential vulnerabilities through the private reporting form.
