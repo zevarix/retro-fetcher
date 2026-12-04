@@ -105,13 +105,21 @@ enum StartReason {
     Resume,
 }
 
-type CheckedRegistration = Option<(Box<PendingRegistration>, TorrentShareReview)>;
+struct CheckedRegistration {
+    registration: Box<PendingRegistration>,
+    review: TorrentShareReview,
+    existing_indices: Option<BTreeSet<usize>>,
+}
 
 struct JobHandle {
-    commands: mpsc::Sender<TorrentShareAction>,
-    additions: watch::Sender<()>,
+    transport: Option<JobTransport>,
     member_indices: Option<BTreeSet<usize>>,
     original: SavedSeedApproval,
+}
+
+struct JobTransport {
+    commands: mpsc::Sender<TorrentShareAction>,
+    additions: watch::Sender<()>,
     worker: JoinHandle<()>,
 }
 
@@ -314,14 +322,16 @@ async fn run(
             }
         }
     }
-    let mut checking: Option<JoinHandle<io::Result<CheckedRegistration>>> = None;
+    let mut checking: Option<JoinHandle<io::Result<Option<CheckedRegistration>>>> = None;
+    let mut closing = false;
+    let mut workers = Vec::new();
     loop {
         tokio::select! {
             biased;
-            command = commands.recv() => match command {
+            command = commands.recv(), if !closing => match command {
                 Some(Command::Control(hash, action)) => {
-                    if let Some(job) = jobs.get(&hash) {
-                        if job.commands.try_send(action).is_err() {
+                    if let Some(transport) = jobs.get(&hash).and_then(|job| job.transport.as_ref()) {
+                        if transport.commands.try_send(action).is_err() {
                             set_service_error(view, "The torrent sharing job cannot accept another command");
                         }
                     } else if action == TorrentShareAction::Stop {
@@ -331,13 +341,22 @@ async fn run(
                         }
                     }
                 }
-                Some(Command::Shutdown) | None => break,
+                Some(Command::Shutdown) | None => {
+                    // Stop admission and uploads, then persist all approvals
+                    // already accepted from the verification queue.
+                    registrations.close();
+                    configurations.borrow().generation.cancel();
+                    workers = take_workers(&mut jobs);
+                    closing = true;
+                }
             },
             result = async { checking.as_mut().expect("registration check is pending").await }, if checking.is_some() => {
                 checking = None;
                 match result {
-                    Ok(Ok(Some((registration, review)))) if configurations.borrow().settings.enabled => {
-                        if let Err(error) = save_approval(*registration, review, &mut jobs, &configurations, &store, view) {
+                    Ok(Ok(Some(checked))) if configurations.borrow().settings.enabled => {
+                        if let Err(error) = save_approval(
+                            checked, &mut jobs, &configurations, closing, &store, view,
+                        ) {
                             set_service_error(view, error);
                         }
                     }
@@ -349,52 +368,78 @@ async fn run(
             registration = registrations.recv(), if checking.is_none() => {
                 let Some(registration) = registration else { break };
                 if configurations.borrow().settings.enabled {
+                    let original = jobs.get(&registration.approval.info_hash)
+                        .filter(|job| job.member_indices.is_none())
+                        .map(|job| job.original.clone());
+                    let store = store.clone();
                     checking = Some(tokio::task::spawn_blocking(move || {
                         let session = Session::open_plan(&registration.approval.plan_path)?;
-                        let review = session.verified_sharing_completion(&registration.approval, registration.recent_row)?;
-                        Ok(review.map(|review| (registration, review)))
+                        let Some(review) = session.verified_sharing_completion(
+                            &registration.approval, registration.recent_row,
+                        )? else { return Ok(None) };
+                        let existing_indices = original
+                            .map(|approval| saved_member_indices(approval, &store))
+                            .transpose()?;
+                        Ok(Some(CheckedRegistration { registration, review, existing_indices }))
                     }));
                 }
             }
         }
     }
     registrations.close();
-    let tasks = jobs
-        .into_values()
-        .map(|job| {
-            drop(job.commands);
-            job.worker
-        })
-        .collect::<Vec<_>>();
-    for worker in tasks {
+    workers.extend(take_workers(&mut jobs));
+    for worker in workers {
         worker.await?;
     }
     Ok(())
 }
 
+fn take_workers(jobs: &mut BTreeMap<String, JobHandle>) -> Vec<JoinHandle<()>> {
+    jobs.values_mut()
+        .filter_map(|job| job.transport.take())
+        .map(|transport| {
+            drop(transport.commands);
+            drop(transport.additions);
+            transport.worker
+        })
+        .collect()
+}
+
+fn saved_member_indices(
+    original: SavedSeedApproval,
+    store: &SeedJobStore,
+) -> io::Result<BTreeSet<usize>> {
+    let mut indices = BTreeSet::new();
+    for saved in grouped_approvals(original, store)? {
+        let session = Session::open_plan(&saved.plan_path)?;
+        let review = session.saved_seed_addition(&saved)?;
+        indices.extend(review.members.into_iter().map(|member| member.index));
+    }
+    Ok(indices)
+}
+
 fn save_approval(
-    registration: PendingRegistration,
-    mut review: TorrentShareReview,
+    checked: CheckedRegistration,
     jobs: &mut BTreeMap<String, JobHandle>,
     configurations: &watch::Receiver<Configuration>,
+    closing: bool,
     store: &Arc<SeedJobStore>,
     view: &Arc<Mutex<DesktopSharingView>>,
 ) -> anyhow::Result<()> {
+    let CheckedRegistration {
+        registration,
+        mut review,
+        existing_indices,
+    } = checked;
     let mut approval = registration.approval;
     if let Some(job) = jobs.get_mut(&approval.info_hash) {
         if job.member_indices.is_none() {
-            let mut indices = BTreeSet::new();
-            for saved in grouped_approvals(job.original.clone(), store)? {
-                let session = Session::open_plan(&saved.plan_path)?;
-                let review = session.saved_seed_addition(&saved)?;
-                indices.extend(review.members.into_iter().map(|member| member.index));
-            }
-            job.member_indices = Some(indices);
+            job.member_indices = existing_indices;
         }
         let known = job
             .member_indices
             .as_mut()
-            .expect("saved approvals have been loaded");
+            .ok_or_else(|| io::Error::other("The existing torrent approval could not be loaded"))?;
         review
             .members
             .retain(|member| !known.contains(&member.index));
@@ -414,7 +459,9 @@ fn save_approval(
         known.extend(new_members);
         // Persisted approval fragments are the queue. This notification only
         // asks the worker to load the latest union between upload sessions.
-        job.additions.send_replace(());
+        if let Some(transport) = &job.transport {
+            transport.additions.send_replace(());
+        }
         return Ok(());
     }
     let known: BTreeSet<_> = review.members.iter().map(|member| member.index).collect();
@@ -434,16 +481,23 @@ fn save_approval(
         metainfo: registration.metainfo.to_vec(),
     };
     store.register(&job)?;
-    jobs.insert(
-        job.info_hash.clone(),
+    let hash = job.info_hash.clone();
+    let handle = if closing {
+        JobHandle {
+            transport: None,
+            member_indices: Some(known),
+            original: original_approval(&job),
+        }
+    } else {
         spawn_job(
             job,
             Some(known),
             configurations.clone(),
             store.clone(),
             view.clone(),
-        ),
-    );
+        )
+    };
+    jobs.insert(hash, handle);
     Ok(())
 }
 
@@ -469,11 +523,13 @@ fn spawn_job(
     let original = original_approval(&job);
     let worker = tokio::spawn(run_job(job, configurations, store, view, receive, changed));
     JobHandle {
-        commands,
-        additions,
+        transport: Some(JobTransport {
+            commands,
+            additions,
+            worker,
+        }),
         member_indices,
         original,
-        worker,
     }
 }
 

@@ -705,6 +705,10 @@ fn desktop_sharing_grows_a_verified_job_across_workspaces() -> anyhow::Result<()
             download_sharing_fixture(&second_plan, &second_workspace, peer, &sharing).await?;
         result?;
         assert_eq!(status.rows[0].outcome, RowOutcome::Verified);
+        // Closing immediately after the queue delivers a second approval must
+        // preserve it even if the manager has not processed it yet.
+        stop_sharing_manager(&sharing).await?;
+        let sharing = open_share()?;
         let added = wait_for_sharing_status(&sharing, TorrentShareState::Paused, |status| {
             status
                 .review
