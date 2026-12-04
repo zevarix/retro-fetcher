@@ -208,9 +208,19 @@ Use `--restart-row 4` after a row reports that its partial needs a restart. A pa
 
 To export the latest recorded outcome for every row after retries, add `--export-csv workspace-results.csv` to `workspace-status`. Open the CSV in a spreadsheet or try the [offline results viewer](tools/results-viewer/README.md) to group rows by provider and outcome.
 
-## Windows desktop
+## Desktop
 
-Build with stable Rust on the Windows MSVC toolchain and the Visual Studio desktop C++ workload.
+Build from source with stable Rust and the native dependencies for your platform.
+
+- **Windows** uses the MSVC Rust toolchain and the Visual Studio desktop C++ workload.
+- **macOS** uses the macOS SDK from Xcode or the Xcode Command Line Tools.
+- **Linux** needs a C toolchain, Fontconfig, XCB, Wayland, and XKB development
+  libraries, plus a Vulkan driver. On Ubuntu 26.04, the development packages
+  are `build-essential`, `pkg-config`, `libfontconfig-dev`, `libwayland-dev`,
+  `libxcb1-dev`, `libxcb-shape0-dev`, `libxcb-xfixes0-dev`, `libxcb-xinput-dev`,
+  `libxcb-xkb-dev`, `libxkbcommon-dev`, and `libxkbcommon-x11-dev`.
+
+Run from a graphical session.
 
 ```sh
 cargo run --locked -p retro-fetcher-desktop
