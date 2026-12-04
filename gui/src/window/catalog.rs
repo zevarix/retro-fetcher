@@ -65,12 +65,7 @@ impl FetcherWindow {
             cx.notify();
             return;
         }
-        let preferences = self.preferences.clone();
-        self.last_discovery_scope = Some(DiscoveryScope::InternetArchiveItems(items.clone()));
-        self.section = Section::Plan;
-        self.run_session(Work::Search, cx, move |session, output| {
-            session.search_internet_archive(&preferences, &items, output)
-        });
+        self.run_discovery(DiscoveryScope::InternetArchiveItems(items), cx);
     }
 
     pub(super) fn render_catalog(&self, cx: &mut Context<Self>) -> impl IntoElement {

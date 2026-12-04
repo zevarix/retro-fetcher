@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use retro_fetcher::application::{DownloadProgress, RowOutcome, TransferRate};
+use retro_fetcher::application::{DiscoveryProgress, DownloadProgress, RowOutcome, TransferRate};
 
 const MAX_LINES: usize = 120;
 const MAX_LINE_BYTES: usize = 1200;
@@ -17,6 +17,14 @@ struct ActivityBuffer {
     pending: Vec<u8>,
     revision: u64,
     download: Option<DownloadActivity>,
+    discovery: Option<DiscoveryProgress>,
+}
+
+pub(crate) struct ActivitySnapshot {
+    pub(crate) revision: u64,
+    pub(crate) lines: Vec<String>,
+    pub(crate) download: Option<DownloadActivity>,
+    pub(crate) discovery: Option<DiscoveryProgress>,
 }
 
 impl ActivityWriter {
@@ -27,10 +35,16 @@ impl ActivityWriter {
         }
     }
 
-    pub(crate) fn snapshot(
-        &self,
-        last_revision: u64,
-    ) -> Option<(u64, Vec<String>, Option<DownloadActivity>)> {
+    pub(crate) fn report_discovery(&self, progress: DiscoveryProgress) {
+        if let Ok(mut buffer) = self.0.lock()
+            && buffer.discovery != Some(progress)
+        {
+            buffer.discovery = Some(progress);
+            buffer.revision = buffer.revision.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn snapshot(&self, last_revision: u64) -> Option<ActivitySnapshot> {
         let buffer = self.0.try_lock().ok()?;
         if buffer.revision == last_revision {
             return None;
@@ -39,7 +53,12 @@ impl ActivityWriter {
         if !buffer.pending.is_empty() {
             lines.push(String::from_utf8_lossy(&buffer.pending).into_owned());
         }
-        Some((buffer.revision, lines, buffer.download.clone()))
+        Some(ActivitySnapshot {
+            revision: buffer.revision,
+            lines,
+            download: buffer.download.clone(),
+            discovery: buffer.discovery,
+        })
     }
 }
 

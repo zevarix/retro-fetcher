@@ -1,10 +1,9 @@
 use std::fs;
 use std::io;
 
-use gpui_base::StyledExt;
+use gpui_base::{LogicalStyledExt as _, StyledExt, Switch, SwitchThumb, SwitchTrack};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -57,6 +56,14 @@ impl FetcherWindow {
 
     fn preferences_busy(&self) -> bool {
         !self.preferences_ready() || self.saving_preferences
+    }
+
+    fn set_source_enabled(&mut self, id: SourceId, enabled: bool, cx: &mut Context<Self>) {
+        if !self.preferences_busy() && self.preferences.set_enabled(id, enabled) {
+            self.preferences_dirty = true;
+            self.update_review_rows(cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn load_preferences(&mut self, cx: &mut Context<Self>) {
@@ -370,25 +377,7 @@ impl FetcherWindow {
                             },
                         ))
                     })
-                    .child(
-                        Switch::new(SharedString::from(format!(
-                            "{}-{}",
-                            "enable-source", source.name
-                        )))
-                        .label(source.name)
-                        .checked(enabled)
-                        .disabled(busy)
-                        .on_click(cx.listener(
-                            move |this, enabled, _, cx| {
-                                if !this.preferences_busy()
-                                    && this.preferences.set_enabled(id, *enabled)
-                                {
-                                    this.preferences_dirty = true;
-                                    this.update_review_rows(cx);
-                                }
-                            },
-                        )),
-                    )
+                    .child(self.render_source_switch(source, enabled, cx))
                     .child(div().flex_1().min_w_0())
                     .child(div().text_sm().child(source.availability.label()))
                     .when(can_reorder, |row| {
@@ -436,6 +425,72 @@ impl FetcherWindow {
             .when(id == SourceId::MinervaCustom, |row| {
                 row.child(self.render_minerva_scope(cx))
             })
+    }
+
+    fn render_source_switch(
+        &self,
+        source: &SourceDefinition,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = source.id;
+        let key: ElementId = format!("enable-source-{}", source.name).into();
+        let busy = self.preferences_busy();
+        let view = cx.entity().downgrade();
+        let a11y_view = view.clone();
+        let theme = cx.theme();
+        let track = if enabled {
+            theme.tokens.primary
+        } else {
+            theme.tokens.switch
+        };
+        let focus = theme.ring;
+        Switch::new(key.clone())
+            .accessibility_label(source.name)
+            .checked(enabled)
+            .disabled(busy)
+            .on_change(move |value, _, _, cx| {
+                let _ = view.update(cx, |this, cx| this.set_source_enabled(id, value, cx));
+            })
+            .when(!busy, |toggle| {
+                // GPUI's default accessibility click uses the switch's screen
+                // coordinates, which can be clipped by the scrolling source list.
+                toggle.on_a11y_action(accesskit::Action::Click, move |_, _, cx| {
+                    let _ = a11y_view.update(cx, |this, cx| {
+                        this.set_source_enabled(id, !enabled, cx);
+                    });
+                })
+            })
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .border_1()
+            .border_color(theme.transparent)
+            .rounded(theme.radius)
+            .focus(move |style| style.border_color(focus))
+            .when(busy, |toggle| toggle.text_color(theme.muted_foreground))
+            .child(
+                SwitchTrack::new((key, "track"))
+                    .checked(enabled)
+                    .disabled(busy)
+                    .w(px(32.))
+                    .h(px(18.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .p(px(2.))
+                    .flex()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .when(enabled, |track| track.justify_end())
+                    .bg(track.opacity(if busy { 0.5 } else { 1.0 }))
+                    .child(
+                        SwitchThumb::new(enabled)
+                            .size(px(14.))
+                            .rounded_full()
+                            .bg(theme.tokens.switch_thumb),
+                    ),
+            )
+            .child(div().text_sm().child(source.name))
     }
 
     fn render_minerva_scope(&self, cx: &mut Context<Self>) -> impl IntoElement {
