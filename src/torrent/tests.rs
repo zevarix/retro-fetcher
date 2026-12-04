@@ -29,7 +29,7 @@ pub(super) fn fetch_from_loopback_fixture(
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
-) -> Option<io::Result<File>> {
+) -> Option<io::Result<VerifiedTorrentMember>> {
     FIXTURE.with_borrow(|fixture| {
         let fixture = fixture.as_ref()?;
         Some(runtime().and_then(|runtime| {
@@ -160,6 +160,8 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
         assert_eq!(file.path, "nested/member.bin");
         assert_eq!(file.size, expected.len() as u64);
         assert!(selected_file(&listing, 99).is_err());
+        let member_offset: u64 = listing.info.iter_file_lengths().take(index).sum();
+        let torrent_size: u64 = listing.info.iter_file_lengths().sum();
         assert!(fs::read_dir(cache.path())?.next().is_none());
         session.stop().await;
         drop(session);
@@ -178,6 +180,21 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
             .join(format!("torrent-{hash}-{index}"));
         assert!(fs::metadata(job.join("member.partial"))?.len() > 0);
         run_worker("resume", &plan_path, &workspace, Some(peer))?;
+        let report = last_result(&workspace)?;
+        let member = &report["torrent_member"];
+        let piece_length = 16_384;
+        let first = member_offset.div_ceil(piece_length);
+        let file_end = member_offset + file.size;
+        let end = if file_end == torrent_size {
+            file_end.div_ceil(piece_length)
+        } else {
+            file_end / piece_length
+        };
+        assert_eq!(member["member_offset"], member_offset);
+        assert_eq!(member["piece_length"], piece_length);
+        assert_eq!(member["torrent_size"], torrent_size);
+        assert_eq!(member["first_complete_piece"], first);
+        assert_eq!(member["complete_piece_count"], end - first);
         let names: Vec<_> = fs::read_dir(&job)?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<Result<_, _>>()?;
@@ -194,6 +211,7 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
         assert_eq!(handoff.verified_row_indices, vec![1]);
         assert_eq!(published.len(), 1);
         assert_eq!(fs::read(handoff.folder.join(&published[0]))?, expected);
+        run_worker("already-verified", &plan_path, &workspace, None)?;
 
         run_worker(
             "unavailable",
@@ -212,6 +230,19 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
         seed.stop().await;
         Ok(())
     })
+}
+
+fn last_result(workspace: &Path) -> anyhow::Result<serde_json::Value> {
+    let mut reports = fs::read_dir(workspace)?
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            (path.extension()?.to_str()? == "jsonl").then_some(path)
+        })
+        .collect::<Vec<_>>();
+    reports.sort();
+    Ok(serde_json::from_str(
+        fs::read_to_string(reports.last().unwrap())?.trim(),
+    )?)
 }
 
 fn save_plan(path: &Path, file: &TorrentFile, sha256: &str) -> io::Result<()> {
@@ -294,7 +325,10 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
         assert!(address.ip().is_loopback());
         Some(address)
     };
-    assert_eq!(peer.is_none(), mode == "unavailable");
+    assert_eq!(
+        peer.is_none(),
+        matches!(mode.as_str(), "unavailable" | "already-verified")
+    );
     FIXTURE.with_borrow_mut(|fixture| {
         *fixture = Some(LoopbackFixture {
             peer,
@@ -314,6 +348,8 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
     );
     let status = download::workspace_status(&plan, &fingerprint, workspace)?;
     let row = &status.rows[0];
+    let report = last_result(workspace)?;
+    assert_eq!(report.get("torrent_member").is_some(), mode == "resume");
     let size = plan.sets()[0].roms[0].size.unwrap();
     match mode.as_str() {
         "stop" => {
@@ -327,6 +363,15 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
                 FIXTURE.with_borrow(|fixture| fixture.as_ref().unwrap().first_progress.get());
             assert!((1..size).contains(&first.unwrap()));
             assert_eq!(row.outcome, RowOutcome::Verified);
+        }
+        "already-verified" => {
+            result?;
+            assert_eq!(row.outcome, RowOutcome::AlreadyVerified);
+            assert!(
+                FIXTURE
+                    .with_borrow(|fixture| fixture.as_ref().unwrap().first_progress.get())
+                    .is_none()
+            );
         }
         "unavailable" | "mismatch" => {
             assert!(result.is_err());

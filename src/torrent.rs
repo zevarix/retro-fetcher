@@ -77,12 +77,28 @@ pub(crate) fn inspect(
     })
 }
 
+pub(crate) struct VerifiedTorrentMember {
+    pub(crate) file: File,
+    pub(crate) verification: TorrentMemberVerification,
+}
+
+/// Records the geometry of a verified torrent payload. Sharing still requires
+/// local approval and rechecking every piece against current torrent metadata.
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct TorrentMemberVerification {
+    member_offset: u64,
+    piece_length: u64,
+    torrent_size: u64,
+    first_complete_piece: u64,
+    complete_piece_count: u64,
+}
+
 pub(crate) fn fetch(
     file: &TorrentFile,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
-) -> io::Result<File> {
+) -> io::Result<VerifiedTorrentMember> {
     file.validate()?;
     check_stopped(stopped)?;
     #[cfg(test)]
@@ -99,7 +115,7 @@ async fn fetch_member(
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
     dht: bool,
     peers: &[SocketAddr],
-) -> io::Result<File> {
+) -> io::Result<VerifiedTorrentMember> {
     cache.verify_current()?;
     let session = start_session(cache.path(), dht).await?;
     let result = transfer_member(&session, file, cache, stopped, progress, peers).await;
@@ -108,7 +124,7 @@ async fn fetch_member(
     staging.sync()?;
     result?;
     check_stopped(stopped)?;
-    staging.finished_file(file.size)
+    staging.verified_member(file.size)
 }
 
 async fn transfer_member(
