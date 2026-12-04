@@ -1,7 +1,8 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
+use gpui_base::StyledExt;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 use retro_fetcher::application::RatioLimit;
 use retro_fetcher::sources::SharingSettings;
@@ -51,7 +52,7 @@ impl SharingInputs {
 }
 
 impl FetcherWindow {
-    pub(super) fn render_sharing_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sharing_settings(&self, cx: &App) -> impl IntoElement {
         let busy = self.preferences_busy();
         v_flex()
             .gap_2()
@@ -162,7 +163,12 @@ fn parse_ratio(ratio: &str) -> Option<RatioLimit> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    use retro_fetcher::application::RatioLimit;
+    use retro_fetcher::sources::SharingSettings;
+
+    use super::{displayed_limits, parse_settings};
 
     #[test]
     fn empty_sharing_fields_turn_off_both_limits() {
