@@ -12,7 +12,7 @@ use crate::directory::DirectoryAnchor;
 use crate::directory::is_link;
 use crate::plan::MAX_PLAN_RECORDS;
 
-use super::{MAX_METADATA_BYTES, invalid};
+use super::{MAX_METADATA_BYTES, MAX_SEED_MEMBERS, invalid};
 
 const JOB_SUFFIX: &str = ".seed-job";
 const STOP_SUFFIX: &str = ".seed-stop";
@@ -28,8 +28,7 @@ const MAX_PATH_BYTES: usize = 64 * 1024;
 const ADDITION_HEADER_BYTES: usize = 8 + HASH_BYTES + FINGERPRINT_BYTES + 3 * 4;
 const MAX_ADDITION_FILE_BYTES: usize =
     ADDITION_HEADER_BYTES + 2 * MAX_PATH_BYTES + 4 * MAX_PLAN_RECORDS;
-// Bound both the number of saved fragment opens and the total data restored for a job.
-const MAX_SEED_ADDITIONS: usize = 128;
+// The member limit bounds the fragment count. Also bound the bytes restored for a job.
 const MAX_SEED_ADDITION_BYTES: u64 = 16 * 1024 * 1024;
 
 // Each platform encodes its native path representation. Reject files copied
@@ -262,6 +261,14 @@ impl SeedJobStore {
     /// Add an immutable approval to an existing registration. An exact retry
     /// succeeds without consuming another slot, including when the job is full.
     pub(crate) fn register_addition(&self, approval: &SavedSeedApproval) -> anyhow::Result<bool> {
+        self.register_addition_with_limit(approval, MAX_SEED_MEMBERS)
+    }
+
+    fn register_addition_with_limit(
+        &self,
+        approval: &SavedSeedApproval,
+        fragment_limit: usize,
+    ) -> anyhow::Result<bool> {
         let _job = self.open_private(&job_name(&approval.info_hash)?)?;
         let contents = encode_addition(approval)?;
         let name = addition_name(&approval.info_hash, &contents);
@@ -276,8 +283,8 @@ impl SeedJobStore {
             Err(error) => return Err(error.into()),
         }
 
-        let names = self.addition_names(&approval.info_hash)?;
-        if names.len() == MAX_SEED_ADDITIONS {
+        let names = self.addition_names(&approval.info_hash, fragment_limit)?;
+        if names.len() == fragment_limit {
             return Err(invalid("Too many saved approvals for this seed job").into());
         }
         let mut total = u64::try_from(contents.len())?;
@@ -304,7 +311,7 @@ impl SeedJobStore {
     /// Return approvals in content-key order, independent of filesystem times.
     pub(crate) fn load_additions(&self, info_hash: &str) -> anyhow::Result<Vec<SavedSeedApproval>> {
         let _job = self.open_private(&job_name(info_hash)?)?;
-        let names = self.addition_names(info_hash)?;
+        let names = self.addition_names(info_hash, MAX_SEED_MEMBERS)?;
         let mut approvals = Vec::with_capacity(names.len());
         let mut total = 0;
         for name in names {
@@ -320,7 +327,7 @@ impl SeedJobStore {
         Ok(approvals)
     }
 
-    fn addition_names(&self, info_hash: &str) -> io::Result<Vec<String>> {
+    fn addition_names(&self, info_hash: &str, fragment_limit: usize) -> io::Result<Vec<String>> {
         self.verify_root()?;
         let prefix = format!("{info_hash}-");
         let mut names = Vec::new();
@@ -331,7 +338,7 @@ impl SeedJobStore {
                 Some((name, key))
             }) {
                 validate_hex(key, FINGERPRINT_BYTES)?;
-                if names.len() == MAX_SEED_ADDITIONS {
+                if names.len() == fragment_limit {
                     return Err(invalid("Too many saved approvals for this seed job"));
                 }
                 names.push(name.to_owned());
@@ -939,14 +946,43 @@ mod tests {
     }
 
     #[test]
+    fn one_torrent_can_restore_more_than_128_approvals() -> anyhow::Result<()> {
+        let base = tempfile::tempdir()?;
+        let root = base.path().join("seeds");
+        let original = job(base.path(), "1");
+        let store = SeedJobStore::open(&root)?;
+        store.register(&original)?;
+        for row in 1..=129 {
+            assert!(store.register_addition(&approval(&original, vec![row]))?);
+        }
+        drop(store);
+
+        let store = SeedJobStore::open(&root)?;
+        let mut rows: Vec<_> = store
+            .load_additions(&original.info_hash)?
+            .into_iter()
+            .flat_map(|approval| approval.rows)
+            .collect();
+        rows.sort_unstable();
+        assert!(rows.into_iter().eq(1..=129));
+        Ok(())
+    }
+
+    #[test]
     fn concurrent_approvals_share_the_fragment_limit() -> anyhow::Result<()> {
+        const FRAGMENT_LIMIT: usize = 4;
         let base = tempfile::tempdir()?;
         let root = base.path().join("seeds");
         let store = SeedJobStore::open(&root)?;
         let original = job(base.path(), "1");
         store.register(&original)?;
-        for row in 1..MAX_SEED_ADDITIONS {
-            assert!(store.register_addition(&approval(&original, vec![row]))?);
+        for row in 1..FRAGMENT_LIMIT {
+            assert!(
+                store.register_addition_with_limit(
+                    &approval(&original, vec![row]),
+                    FRAGMENT_LIMIT
+                )?
+            );
         }
 
         let start = std::sync::Barrier::new(2);
@@ -954,10 +990,10 @@ mod tests {
             let register = |row| {
                 start.wait();
                 let store = SeedJobStore::open(&root)?;
-                store.register_addition(&approval(&original, vec![row]))
+                store.register_addition_with_limit(&approval(&original, vec![row]), FRAGMENT_LIMIT)
             };
-            let first = scope.spawn(move || register(MAX_SEED_ADDITIONS));
-            let second = scope.spawn(move || register(MAX_SEED_ADDITIONS + 1));
+            let first = scope.spawn(move || register(FRAGMENT_LIMIT));
+            let second = scope.spawn(move || register(FRAGMENT_LIMIT + 1));
             [first.join().unwrap(), second.join().unwrap()]
         });
         assert_eq!(attempts.iter().filter(|r| matches!(r, Ok(true))).count(), 1);
@@ -968,9 +1004,11 @@ mod tests {
         );
         assert_eq!(
             store.load_additions(&original.info_hash)?.len(),
-            MAX_SEED_ADDITIONS
+            FRAGMENT_LIMIT
         );
-        assert!(!store.register_addition(&approval(&original, vec![1]))?);
+        assert!(
+            !store.register_addition_with_limit(&approval(&original, vec![1]), FRAGMENT_LIMIT)?
+        );
         assert!(account_addition_bytes(MAX_SEED_ADDITION_BYTES, 1).is_err());
         assert!(account_addition_bytes(u64::MAX, 1).is_err());
         Ok(())
