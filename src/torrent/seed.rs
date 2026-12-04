@@ -273,6 +273,10 @@ pub(super) fn saved_snapshot(directory: &Path, info_hash: &str) -> io::Result<Se
     SeedLedger::saved_snapshot(directory, info_hash)
 }
 
+pub(super) fn pause_saved(directory: &Path, info_hash: &str) -> io::Result<SeedSnapshot> {
+    SeedLedger::pause_saved(directory, info_hash)
+}
+
 pub(crate) async fn start_with_options(
     metainfo: tokio_util::bytes::Bytes,
     approved: &[ApprovedSeedMember<'_>],

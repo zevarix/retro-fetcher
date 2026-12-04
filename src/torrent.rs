@@ -30,6 +30,7 @@ mod storage;
 const MAX_MAGNET_BYTES: usize = 16 * 1024;
 const MAX_METADATA_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TORRENT_FILES: usize = 100_000;
+const MAX_SEED_MEMBERS: usize = 8_192;
 const MAX_PIECE_BYTES: u32 = 32 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);

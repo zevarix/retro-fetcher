@@ -20,7 +20,7 @@ const LEGACY_SCHEMA_VERSION: u8 = 2;
 const SCHEMA_VERSION: u8 = 3;
 const RATIO_SCALE: u128 = 1_000;
 const MAX_BLOCK_BYTES: u32 = 16 * 1_024;
-const MAX_APPROVED_MEMBERS: usize = 8_192;
+const MAX_APPROVED_MEMBERS: usize = crate::torrent::MAX_SEED_MEMBERS;
 // The legacy bound covers all contributor words and fixed fields. Each saved
 // index adds at most 20 decimal digits and a separator, plus the field itself.
 const MAX_LEGACY_RECORD_BYTES: u64 = 4_096;
