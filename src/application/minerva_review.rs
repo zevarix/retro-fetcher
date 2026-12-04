@@ -91,7 +91,6 @@ impl MinervaReview {
         if skipped {
             if self.excluded.len() < MAX_TORRENT_REVIEW_MEMBERS
                 && let Some(file) = torrent_source(rom)
-                    .or_else(|| self.checked.get(&row).map(|member| &member.file))
             {
                 self.excluded.insert(row, file.clone());
             }
@@ -131,7 +130,9 @@ impl MinervaReview {
                 skipped_names.insert(&rom.name, set);
             }
             if let Some(candidate) = self.checked.get(&row)
-                && (rom.skipped
+                && ((rom.skipped
+                    && !(old_targets.contains(&candidate.file)
+                        && selected.contains(&candidate.file)))
                     || (rom.source.is_some()
                         && (torrent_source(rom) != Some(&candidate.file)
                             || !old_targets.contains(&candidate.file))))
