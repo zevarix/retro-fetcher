@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
+use tokio_util::bytes::Bytes;
 
 pub use handoff::VerifiedHandoff;
 pub(crate) use handoff::inspect as verified_handoff;
@@ -46,7 +47,10 @@ pub(crate) fn run(
         RunSelection::All,
         manifest_scopes,
         stopped,
-        output,
+        RunReporter {
+            output,
+            on_torrent_completed: None,
+        },
     )
 }
 
@@ -74,6 +78,27 @@ pub(crate) fn workspace_torrent_receipts(
         receipts.insert(row, TorrentReceipt { member, fresh });
     })?;
     Ok(receipts)
+}
+
+/// Select all approved rows, retry one row, or apply an inspected partial restart.
+pub enum DownloadSelection {
+    All,
+    RetryRow(usize),
+    RestartPartial(PartialRestartReview),
+}
+
+/// Fresh verification of a reviewed BitTorrent payload in the download workspace.
+pub struct CompletedTorrent {
+    /// One-based row in the exact saved plan.
+    pub row: usize,
+    pub info_hash: String,
+    /// The resolved metainfo used for this transfer.
+    pub metainfo: Bytes,
+}
+
+pub(crate) struct RunReporter<'a, W> {
+    pub(crate) output: &'a mut W,
+    pub(crate) on_torrent_completed: Option<&'a mut dyn FnMut(CompletedTorrent)>,
 }
 
 pub(crate) enum RunSelection {
@@ -127,8 +152,12 @@ pub(crate) fn run_selection(
     selection: RunSelection,
     manifest_scopes: &[HttpsManifestScope],
     stopped: &AtomicBool,
-    output: &mut impl Write,
+    reporter: RunReporter<'_, impl Write>,
 ) -> io::Result<()> {
+    let RunReporter {
+        output,
+        mut on_torrent_completed,
+    } = reporter;
     // A trailing slash or dot can hide a directory link from symlink_metadata.
     let workspace_path: PathBuf = folder.components().collect();
     let folder = workspace_path.as_path();
@@ -217,6 +246,7 @@ pub(crate) fn run_selection(
         manifest_rate_limits: HashMap::new(),
         progress: TransferProgress::default(),
         restart,
+        capture_torrent_metainfo: on_torrent_completed.is_some(),
     };
     let mut row_index = 0;
 
@@ -362,6 +392,20 @@ pub(crate) fn run_selection(
                 Outcome::Verified | Outcome::Failed | Outcome::Stopped
             ) {
                 outcomes.flush()?;
+            }
+            if outcome == Outcome::Verified
+                && let Some(on_completed) = on_torrent_completed.as_deref_mut()
+                && let Some(metainfo) = active.progress.metainfo.take()
+                && let Some(ProviderLocator::BitTorrent(source)) = &rom.source
+            {
+                // The desktop can now open the receipt and recheck the held payload.
+                outcomes.get_ref().sync_all()?;
+                workspace.verify_root()?;
+                on_completed(CompletedTorrent {
+                    row: row_index,
+                    info_hash: source.info_hash.clone(),
+                    metainfo,
+                });
             }
             // A spreadsheet export failure must not interrupt the queue or
             // discard the authoritative JSON Lines result.
@@ -609,10 +653,14 @@ fn stage_rom<'a>(
             Ok(())
         };
         let file = match source {
-            ProviderLocator::BitTorrent(file) => {
-                torrent::fetch(file, &workspace.cache, stopped, &mut progress)
-                    .map(|member| (member.file, Some(member.verification)))
-            }
+            ProviderLocator::BitTorrent(file) => torrent::fetch(
+                file,
+                &workspace.cache,
+                stopped,
+                &mut progress,
+                active.capture_torrent_metainfo,
+            )
+            .map(|member| (member.file, Some(member.verification), member.metainfo)),
             _ => transfer::fetch(
                 source,
                 &workspace.cache,
@@ -635,7 +683,7 @@ fn stage_rom<'a>(
                 },
                 &mut progress,
             )
-            .map(|file| (file, None)),
+            .map(|file| (file, None, None)),
         };
         if let Err(error) = &file
             && error.kind() == io::ErrorKind::WouldBlock
@@ -659,14 +707,17 @@ fn stage_rom<'a>(
             }
         }
         let mut torrent_member = None;
-        let package = file.and_then(|(file, verification)| {
+        let mut metainfo = None;
+        let package = file.and_then(|(file, verification, resolved_metainfo)| {
             torrent_member = verification;
+            metainfo = resolved_metainfo;
             PreparedDownload::from_file(file, format, stopped)
         });
         *slot = Some(ActiveTransfer {
             source,
             package,
             torrent_member,
+            metainfo,
         });
     }
     let transfer = slot
@@ -709,6 +760,7 @@ fn stage_rom<'a>(
         .map_err(|error| error.error)?;
     // An existing verified ROM alone cannot attest to fetching the raw member.
     active.progress.torrent_member = transfer.torrent_member;
+    active.progress.metainfo.clone_from(&transfer.metainfo);
     Ok(Outcome::Verified)
 }
 
@@ -724,6 +776,7 @@ struct ActiveTransfers<'a> {
     manifest_rate_limits: HashMap<&'a str, String>,
     progress: TransferProgress,
     restart: Option<transfer::CheckpointReview>,
+    capture_torrent_metainfo: bool,
 }
 
 #[derive(Default)]
@@ -731,6 +784,7 @@ struct TransferProgress {
     downloaded: Option<u64>,
     total: Option<u64>,
     torrent_member: Option<TorrentMemberVerification>,
+    metainfo: Option<Bytes>,
     failure: Option<RecoveryFailure>,
 }
 #[derive(Default)]
@@ -783,6 +837,7 @@ struct ActiveTransfer<'a> {
     source: &'a ProviderLocator,
     package: io::Result<PreparedDownload>,
     torrent_member: Option<TorrentMemberVerification>,
+    metainfo: Option<Bytes>,
 }
 
 #[derive(Default)]
@@ -1214,7 +1269,10 @@ mod tests {
                 },
                 &[],
                 &stopped,
-                &mut io::sink(),
+                RunReporter {
+                    output: &mut io::sink(),
+                    on_torrent_completed: None,
+                },
             )?;
         }
         let status = workspace_status(&plan, &fingerprint, &folder)?;

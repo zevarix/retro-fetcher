@@ -11,6 +11,7 @@ use librqbit::storage::filesystem::OurFileExt;
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{ListOnlyResponse, ManagedTorrentShared, TorrentMetadata};
 use same_file::Handle;
+use tokio_util::bytes::Bytes;
 
 use crate::directory::{DirectoryAnchor, is_link};
 
@@ -65,7 +66,11 @@ impl Staging {
         self.files.boundary.sync_all()
     }
 
-    pub(super) fn verified_member(&self, size: u64) -> io::Result<VerifiedTorrentMember> {
+    pub(super) fn verified_member(
+        &self,
+        size: u64,
+        metainfo: Option<Bytes>,
+    ) -> io::Result<VerifiedTorrentMember> {
         self.directory.verify_current()?;
         let mut file = self.files.member.try_clone()?;
         if file.metadata()?.len() != size {
@@ -77,6 +82,7 @@ impl Staging {
         Ok(VerifiedTorrentMember {
             file,
             verification: self.layout.member_verification(),
+            metainfo,
         })
     }
 }

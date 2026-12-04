@@ -11,7 +11,9 @@ use librqbit::{CreateTorrentOptions, ListenerOptions, create_torrent};
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::application::{self, RatioLimit, SeedIntent, SeedOptions};
+use crate::application::{
+    self, DownloadSelection, RatioLimit, SeedIntent, SeedOptions, SourcePreferences,
+};
 use crate::download::{self, RecoveryFailure, RowOutcome};
 use crate::plan::{Plan, ProviderLocator};
 
@@ -30,6 +32,7 @@ pub(super) fn fetch_from_loopback_fixture(
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
     progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
+    capture_metainfo: bool,
 ) -> Option<io::Result<VerifiedTorrentMember>> {
     FIXTURE.with_borrow(|fixture| {
         let fixture = fixture.as_ref()?;
@@ -50,6 +53,7 @@ pub(super) fn fetch_from_loopback_fixture(
                 },
                 false,
                 fixture.peer.as_slice(),
+                capture_metainfo,
             ))
         }))
     })
@@ -169,6 +173,7 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
 
         let plan_path = temporary.path().join("reviewed.json");
         save_plan(&plan_path, &file, &hex::encode(Sha256::digest(&expected)))?;
+        fs::write(plan_path.with_extension("torrent"), &listing.torrent_bytes)?;
         let workspace = temporary.path().join("resume");
         run_worker("stop", &plan_path, &workspace, Some(peer))?;
         assert!(
@@ -690,15 +695,64 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
     });
 
     let stopped = AtomicBool::new(false);
-    let result = download::run(
-        &plan,
-        &fingerprint,
-        workspace,
-        &[],
-        &stopped,
-        &mut io::sink(),
-    );
-    let status = download::workspace_status(&plan, &fingerprint, workspace)?;
+    let mut completions = 0;
+    let result = if mode == "verify-all" {
+        // Keep the existing download-only entry point in the loopback fixture.
+        download::run(
+            &plan,
+            &fingerprint,
+            workspace,
+            &[],
+            &stopped,
+            &mut io::sink(),
+        )
+    } else {
+        let selection = if mode == "resume" {
+            DownloadSelection::RetryRow(1)
+        } else {
+            DownloadSelection::All
+        };
+        let app = application::Session::open_plan(Path::new(&input))?;
+        let mut preferences = SourcePreferences::default();
+        assert!(preferences.set_enabled(crate::sources::SourceId::BitTorrentMagnet, true));
+        app.download_with_torrent_completions(
+            workspace,
+            &preferences,
+            selection,
+            &stopped,
+            &mut io::sink(),
+            &mut |completion| {
+                assert_eq!(mode, "resume", "Unexpected torrent completion");
+                assert_eq!(completion.row, 1);
+                let Some(ProviderLocator::BitTorrent(source)) = &plan.sets()[0].roms[0].source
+                else {
+                    panic!("Expected the reviewed torrent source");
+                };
+                assert_eq!(completion.info_hash, source.info_hash);
+                let expected = fs::read(Path::new(&input).with_extension("torrent")).unwrap();
+                assert_eq!(completion.metainfo.as_ref(), expected);
+                let receipts = download::workspace_torrent_receipts(
+                    &plan,
+                    &fingerprint,
+                    workspace,
+                    &[completion.row],
+                )
+                .unwrap();
+                assert!(
+                    receipts
+                        .get(&completion.row)
+                        .is_some_and(|receipt| receipt.fresh)
+                );
+                completions += 1;
+            },
+        )
+    };
+    assert_eq!(completions, usize::from(mode == "resume"));
+    let status = download::workspace_status(&plan, &fingerprint, workspace).map_err(|error| {
+        anyhow::anyhow!(
+            "Could not inspect the {mode} workspace after queue result {result:?}. {error}"
+        )
+    })?;
     if mode == "verify-all" {
         result?;
         assert_eq!(status.rows.len(), 3);

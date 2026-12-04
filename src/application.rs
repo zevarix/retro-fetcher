@@ -25,8 +25,8 @@ use crate::discover_command::{
 };
 use crate::download;
 pub use crate::download::{
-    PartialRestartReview, RecoveryFailure, RowOutcome, VerifiedHandoff, WorkspaceRow,
-    WorkspaceStatus,
+    CompletedTorrent, DownloadSelection, PartialRestartReview, RecoveryFailure, RowOutcome,
+    VerifiedHandoff, WorkspaceRow, WorkspaceStatus,
 };
 use crate::edgeemu::{self, EdgeEmu, EdgeEmuAsset, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
@@ -444,18 +444,61 @@ impl Session {
         stopped: &AtomicBool,
         output: &mut impl Write,
     ) -> io::Result<()> {
-        let fingerprint = self.reviewed_fingerprint()?;
-        if let Some(review) = self.saved_source_review(preferences) {
-            return Err(io::Error::other(review.reason()));
-        }
         download::run(
             &self.plan,
-            fingerprint,
+            self.download_fingerprint(preferences)?,
             workspace,
             preferences.https_manifests(),
             stopped,
             output,
         )
+    }
+
+    /// Run a desktop download and report fresh torrent verification after its
+    /// result receipt is written. The callback runs synchronously on the queue.
+    pub fn download_with_torrent_completions(
+        &self,
+        workspace: &Path,
+        preferences: &SourcePreferences,
+        selection: DownloadSelection,
+        stopped: &AtomicBool,
+        output: &mut impl Write,
+        on_torrent_completed: &mut dyn FnMut(CompletedTorrent),
+    ) -> io::Result<()> {
+        let reporter = download::RunReporter {
+            output,
+            on_torrent_completed: Some(on_torrent_completed),
+        };
+        match selection {
+            DownloadSelection::All => download::run_selection(
+                &self.plan,
+                self.download_fingerprint(preferences)?,
+                workspace,
+                download::RunSelection::All,
+                preferences.https_manifests(),
+                stopped,
+                reporter,
+            ),
+            DownloadSelection::RetryRow(row) => {
+                self.submit_row(workspace, preferences, row, None, stopped, reporter)
+            }
+            DownloadSelection::RestartPartial(review) => self.submit_row(
+                workspace,
+                preferences,
+                review.row,
+                Some(review),
+                stopped,
+                reporter,
+            ),
+        }
+    }
+
+    fn download_fingerprint(&self, preferences: &SourcePreferences) -> io::Result<&str> {
+        let fingerprint = self.reviewed_fingerprint()?;
+        if let Some(review) = self.saved_source_review(preferences) {
+            return Err(io::Error::other(review.reason()));
+        }
+        Ok(fingerprint)
     }
 
     /// Recover the most recent recorded outcome for each row of this reviewed plan.
@@ -496,7 +539,17 @@ impl Session {
         } else {
             None
         };
-        self.submit_row(workspace, preferences, row, restart, stopped, output)
+        self.submit_row(
+            workspace,
+            preferences,
+            row,
+            restart,
+            stopped,
+            download::RunReporter {
+                output,
+                on_torrent_completed: None,
+            },
+        )
     }
 
     pub fn review_partial_restart(
@@ -526,7 +579,10 @@ impl Session {
             review.row,
             Some(review),
             stopped,
-            output,
+            download::RunReporter {
+                output,
+                on_torrent_completed: None,
+            },
         )
     }
 
@@ -560,7 +616,7 @@ impl Session {
         row: usize,
         restart: Option<PartialRestartReview>,
         stopped: &AtomicBool,
-        output: &mut impl Write,
+        reporter: download::RunReporter<'_, impl Write>,
     ) -> io::Result<()> {
         let fingerprint = self.reviewed_fingerprint()?;
         let source = self.reviewed_source(row)?;
@@ -577,7 +633,7 @@ impl Session {
             },
             preferences.https_manifests(),
             stopped,
-            output,
+            reporter,
         )
     }
 
