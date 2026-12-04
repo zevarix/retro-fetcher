@@ -7,6 +7,7 @@ pub use crate::torrent::sharing_service::{
     DesktopSharing, DesktopSharingSettings, DesktopSharingView, TorrentShareAction,
     TorrentShareState, TorrentShareStatus,
 };
+pub(crate) use sharing::VerifiedSeedRows;
 pub use sharing::{TorrentShareMember, TorrentShareReview};
 mod source_checks;
 

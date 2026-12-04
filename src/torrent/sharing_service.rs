@@ -1,6 +1,6 @@
 //! Owns desktop-only sharing jobs and their independently controlled sessions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
@@ -18,8 +18,8 @@ use super::seed::{
     DesktopSeedOptions, Pacing, RatioLimit, SeedIntent, SeedOptions, SeedSnapshot, SeedStart,
     VerifiedSeed,
 };
-use super::seed_jobs::{SavedSeedJob, SeedJobStore};
-use crate::application::{CompletedTorrent, Session, TorrentShareReview};
+use super::seed_jobs::{SavedSeedApproval, SavedSeedJob, SeedJobStore};
+use crate::application::{CompletedTorrent, Session, TorrentShareReview, VerifiedSeedRows};
 
 const COMMAND_CAPACITY: usize = 64;
 
@@ -76,9 +76,15 @@ pub struct DesktopSharing {
 }
 
 enum Command {
-    Register(Box<SavedSeedJob>, usize),
+    Register(Box<PendingRegistration>),
     Control(String, TorrentShareAction),
     Shutdown,
+}
+
+struct PendingRegistration {
+    approval: SavedSeedApproval,
+    metainfo: Bytes,
+    recent_row: usize,
 }
 
 #[derive(Clone)]
@@ -96,8 +102,18 @@ enum StartReason {
     Resume,
 }
 
+struct AdditionalApproval {
+    approval: SavedSeedApproval,
+    review: TorrentShareReview,
+}
+
+enum JobCommand {
+    Control(TorrentShareAction),
+    Add(Box<AdditionalApproval>),
+}
+
 struct JobHandle {
-    commands: mpsc::Sender<TorrentShareAction>,
+    commands: mpsc::Sender<JobCommand>,
     worker: JoinHandle<()>,
 }
 
@@ -192,15 +208,18 @@ impl DesktopSharing {
                 "Torrent completion differs from its sharing approval",
             ));
         }
-        let job = SavedSeedJob {
+        let approval = SavedSeedApproval {
             info_hash: completion.info_hash,
             plan_path: std::path::absolute(plan)?,
             plan_fingerprint: fingerprint.to_owned(),
             workspace: std::path::absolute(workspace)?,
             rows: review.members.iter().map(|member| member.row).collect(),
-            metainfo: completion.metainfo.to_vec(),
         };
-        self.send(Command::Register(Box::new(job), completion.row))
+        self.send(Command::Register(Box::new(PendingRegistration {
+            approval,
+            metainfo: completion.metainfo,
+            recent_row: completion.row,
+        })))
     }
 
     pub fn shutdown(&self) -> io::Result<()> {
@@ -269,32 +288,63 @@ async fn run(
     }
     while let Some(command) = commands.recv().await {
         match command {
-            Command::Register(job, row) => {
-                if jobs.contains_key(&job.info_hash) || !configurations.borrow().settings.enabled {
+            Command::Register(registration) => {
+                if !configurations.borrow().settings.enabled {
                     continue;
                 }
-                let ready = Session::open_plan(&job.plan_path)
-                    .and_then(|session| session.sharing_group_ready(&job, row));
-                match ready {
-                    Ok(true) => {
-                        if let Err(error) = store.register(&job) {
-                            set_service_error(view, error);
-                            continue;
-                        }
-                        let hash = job.info_hash.clone();
-                        jobs.insert(
-                            hash,
-                            spawn_job(*job, configurations.clone(), store.clone(), view.clone()),
-                        );
+                let PendingRegistration {
+                    mut approval,
+                    metainfo,
+                    recent_row,
+                } = *registration;
+                let review = Session::open_plan(&approval.plan_path)
+                    .and_then(|session| session.verified_sharing_completion(&approval, recent_row));
+                let review = match review {
+                    Ok(Some(review)) => review,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        set_service_error(view, error);
+                        continue;
                     }
-                    // The next verified result for this torrent can complete its group.
-                    Ok(false) => {}
-                    Err(error) => set_service_error(view, error),
+                };
+                approval.rows = review.members.iter().map(|member| member.row).collect();
+                if let Some(registered) = jobs.get(&approval.info_hash) {
+                    let addition = AdditionalApproval { approval, review };
+                    if registered
+                        .commands
+                        .send(JobCommand::Add(Box::new(addition)))
+                        .await
+                        .is_err()
+                    {
+                        set_service_error(view, "The sharing job closed");
+                    }
+                    continue;
                 }
+                let job = SavedSeedJob {
+                    info_hash: approval.info_hash,
+                    plan_path: approval.plan_path,
+                    plan_fingerprint: approval.plan_fingerprint,
+                    workspace: approval.workspace,
+                    rows: approval.rows,
+                    metainfo: metainfo.to_vec(),
+                };
+                if let Err(error) = store.register(&job) {
+                    set_service_error(view, error);
+                    continue;
+                }
+                jobs.insert(
+                    job.info_hash.clone(),
+                    spawn_job(job, configurations.clone(), store.clone(), view.clone()),
+                );
             }
             Command::Control(hash, action) => {
                 if let Some(job) = jobs.get(&hash) {
-                    if job.commands.send(action).await.is_err() {
+                    if job
+                        .commands
+                        .send(JobCommand::Control(action))
+                        .await
+                        .is_err()
+                    {
                         set_service_error(view, "The sharing job closed");
                     }
                 } else if action == TorrentShareAction::Stop {
@@ -336,7 +386,7 @@ async fn run_job(
     mut configurations: watch::Receiver<Configuration>,
     store: Arc<SeedJobStore>,
     view: Arc<Mutex<DesktopSharingView>>,
-    mut commands: mpsc::Receiver<TorrentShareAction>,
+    mut commands: mpsc::Receiver<JobCommand>,
 ) {
     let mut config = configurations.borrow_and_update().clone();
     let mut state = TorrentShareStatus::checking(job.info_hash.clone());
@@ -371,7 +421,30 @@ async fn run_job(
             },
             command = commands.recv() => match command {
                 None => break,
-                Some(TorrentShareAction::Pause) => {
+                Some(JobCommand::Add(addition)) => {
+                    match append_approval(*addition, &store, &mut state) {
+                        Ok(true) if state.state != TorrentShareState::Stopped => {
+                            config = configurations.borrow_and_update().clone();
+                            match close_seed(&mut live).await {
+                                Err(error) => {
+                                    state.failed(TorrentShareState::NeedsReview, error);
+                                    publish(&view, &state);
+                                }
+                                Ok(snapshot) => {
+                                    state.snapshot = snapshot.or(state.snapshot);
+                                    start_job(&job, &store, &config, StartReason::Restore, &mut state, &mut live, &view).await;
+                                }
+                            }
+                        }
+                        Ok(true) => publish(&view, &state),
+                        Ok(false) => {}
+                        Err(error) => {
+                            state.error = Some(safe_message(error));
+                            publish(&view, &state);
+                        }
+                    }
+                }
+                Some(JobCommand::Control(TorrentShareAction::Pause)) => {
                     if let Some(seed) = live.take() {
                         let result = seed.pause().await;
                         let closed = seed.close().await;
@@ -382,7 +455,7 @@ async fn run_job(
                         publish(&view, &state);
                     }
                 }
-                Some(TorrentShareAction::Stop) => {
+                Some(JobCommand::Control(TorrentShareAction::Stop)) => {
                     let result = if let Some(seed) = live.take() {
                         let result = seed.stop().await;
                         let closed = seed.close().await;
@@ -403,7 +476,7 @@ async fn run_job(
                     }
                     publish(&view, &state);
                 }
-                Some(TorrentShareAction::Resume) => {
+                Some(JobCommand::Control(TorrentShareAction::Resume)) => {
                     if live.is_none() || state.state == TorrentShareState::RatioStopped {
                         if let Err(error) = close_seed(&mut live).await {
                             state.failed(TorrentShareState::NeedsReview, error);
@@ -437,11 +510,54 @@ async fn run_job(
     }
 }
 
-async fn close_seed(live: &mut Option<VerifiedSeed>) -> io::Result<()> {
-    if let Some(seed) = live.take() {
-        seed.close().await?;
+fn append_approval(
+    mut addition: AdditionalApproval,
+    store: &SeedJobStore,
+    state: &mut TorrentShareStatus,
+) -> anyhow::Result<bool> {
+    if let Some(existing) = &state.review {
+        let existing: BTreeSet<_> = existing.members.iter().map(|member| member.index).collect();
+        addition
+            .review
+            .members
+            .retain(|member| !existing.contains(&member.index));
     }
-    Ok(())
+    if addition.review.members.is_empty() {
+        return Ok(false);
+    }
+    addition.approval.rows = addition
+        .review
+        .members
+        .iter()
+        .map(|member| member.row)
+        .collect();
+    if !store.register_addition(&addition.approval)? {
+        return Ok(false);
+    }
+    if let Some(review) = &mut state.review {
+        merge_reviews(review, addition.review);
+    } else {
+        state.review = Some(addition.review);
+    }
+    Ok(true)
+}
+
+fn merge_reviews(review: &mut TorrentShareReview, addition: TorrentShareReview) {
+    let mut seen: BTreeSet<_> = review.members.iter().map(|member| member.index).collect();
+    review.members.extend(
+        addition
+            .members
+            .into_iter()
+            .filter(|member| seen.insert(member.index)),
+    );
+    review.members.sort_unstable_by_key(|member| member.index);
+}
+
+async fn close_seed(live: &mut Option<VerifiedSeed>) -> io::Result<Option<SeedSnapshot>> {
+    match live.take() {
+        Some(seed) => seed.close().await.map(Some),
+        None => Ok(None),
+    }
 }
 
 async fn start_job(
@@ -478,11 +594,15 @@ async fn start_job(
             return;
         }
     }
-    if !config.settings.enabled && !store.root().join(&job.info_hash).exists() {
-        state.failed(
-            TorrentShareState::Unavailable,
-            "Enable BitTorrent in Settings to share.",
-        );
+    if !config.settings.enabled {
+        if let Some(snapshot) = state.snapshot {
+            state.update(snapshot, false);
+        } else {
+            state.failed(
+                TorrentShareState::Unavailable,
+                "Enable BitTorrent in Settings to share.",
+            );
+        }
         publish(view, state);
         return;
     }
@@ -515,33 +635,81 @@ async fn start(
     reason: StartReason,
     state: &mut TorrentShareStatus,
 ) -> io::Result<SeedStart> {
-    let plan = job.plan_path.clone();
-    let session = tokio::task::spawn_blocking(move || Session::open_plan(&plan))
+    let original = SavedSeedApproval {
+        info_hash: job.info_hash.clone(),
+        plan_path: job.plan_path.clone(),
+        plan_fingerprint: job.plan_fingerprint.clone(),
+        workspace: job.workspace.clone(),
+        rows: job.rows.clone(),
+    };
+    let approved_store = store.clone();
+    let prepared = tokio::task::spawn_blocking(move || prepare_job(original, &approved_store))
         .await
         .map_err(io::Error::other)??;
-    state.review = Some(session.saved_seed_review(job)?);
-    session
-        .seed_reviewed_rows(
-            &job.workspace,
-            Bytes::copy_from_slice(&job.metainfo),
-            &job.rows,
-            SeedOptions {
-                state_root: store.root().to_owned(),
-                bind: config.bind,
-                ratio_limit: config.settings.ratio_limit,
-                bytes_per_second: None,
-                resume_paused: matches!(reason, StartReason::Resume),
-            },
-            Some(DesktopSeedOptions {
-                discover: config.discover,
-                enabled: config.settings.enabled,
-                initialize: !store.is_ready(&job.info_hash).map_err(io::Error::other)?,
-                pacing: config.pacing.clone(),
-                generation: config.generation.clone(),
-                store: store.clone(),
-            }),
-        )
-        .await
+    state.review = Some(prepared.review);
+    let mut seen = BTreeSet::new();
+    let approved = prepared
+        .rows
+        .iter()
+        .flat_map(VerifiedSeedRows::members)
+        .filter(|member| seen.insert(member.source.index))
+        .collect::<Vec<_>>();
+    super::seed::start_with_options(
+        Bytes::copy_from_slice(&job.metainfo),
+        &approved,
+        SeedOptions {
+            state_root: store.root().to_owned(),
+            bind: config.bind,
+            ratio_limit: config.settings.ratio_limit,
+            bytes_per_second: None,
+            resume_paused: matches!(reason, StartReason::Resume),
+        },
+        Some(DesktopSeedOptions {
+            discover: config.discover,
+            enabled: config.settings.enabled,
+            initialize: !store.is_ready(&job.info_hash).map_err(io::Error::other)?,
+            pacing: config.pacing.clone(),
+            generation: config.generation.clone(),
+            store: store.clone(),
+            original_member_indices: prepared.original_member_indices,
+        }),
+    )
+    .await
+}
+
+struct PreparedJob {
+    review: TorrentShareReview,
+    rows: Vec<VerifiedSeedRows>,
+    original_member_indices: Vec<u64>,
+}
+
+fn prepare_job(original: SavedSeedApproval, store: &SeedJobStore) -> io::Result<PreparedJob> {
+    let original_session = Session::open_plan(&original.plan_path)?;
+    let mut review = original_session.saved_seed_addition(&original)?;
+    let original_member_indices = review
+        .members
+        .iter()
+        .map(|member| u64::try_from(member.index))
+        .collect::<Result<BTreeSet<_>, _>>()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .collect();
+    let mut rows =
+        vec![original_session.prepare_verified_seed_rows(&original.workspace, &original.rows)?];
+    for approval in store
+        .load_additions(&original.info_hash)
+        .map_err(io::Error::other)?
+    {
+        let session = Session::open_plan(&approval.plan_path)?;
+        let additional_review = session.saved_seed_addition(&approval)?;
+        rows.push(session.prepare_verified_seed_rows(&approval.workspace, &approval.rows)?);
+        merge_reviews(&mut review, additional_review);
+    }
+    Ok(PreparedJob {
+        review,
+        rows,
+        original_member_indices,
+    })
 }
 
 impl TorrentShareStatus {
@@ -574,6 +742,10 @@ impl TorrentShareStatus {
 
     fn update(&mut self, snapshot: SeedSnapshot, enabled: bool) {
         self.snapshot = Some(snapshot);
+        #[cfg(test)]
+        if !enabled || snapshot.intent != SeedIntent::Active {
+            self.listen_addr = None;
+        }
         self.pending = false;
         self.error = None;
         self.resume_available = enabled && snapshot.can_resume;

@@ -116,7 +116,6 @@ impl FetcherWindow {
                 session
                     .torrent_sharing_review(row)
                     .into_iter()
-                    .filter(|payload| !self.torrent_is_registered(&payload.info_hash))
                     .map(|payload| (payload.info_hash.clone(), payload))
                     .collect::<std::collections::HashMap<_, _>>()
             })

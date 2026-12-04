@@ -658,13 +658,6 @@ impl FetcherWindow {
             .unwrap_or_default();
     }
 
-    fn torrent_is_registered(&self, hash: &str) -> bool {
-        self.sharing_view
-            .torrents
-            .binary_search_by(|torrent| torrent.info_hash.as_str().cmp(hash))
-            .is_ok()
-    }
-
     fn sharing_enabled(&self) -> bool {
         !self.download_only
             && self.preferences.is_enabled(SourceId::BitTorrentMagnet)
@@ -1052,13 +1045,6 @@ impl FetcherWindow {
 
     fn render_plan(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy();
-        let sharing_review = self
-            .reviewed_sharing
-            .iter()
-            .filter(|torrent| !self.torrent_is_registered(&torrent.info_hash))
-            .cloned()
-            .collect::<Vec<_>>();
-        let has_registered_torrents = sharing_review.len() != self.reviewed_sharing.len();
         let has_plan = self.session.is_some();
         let archive_download = self.is_archive_review(cx);
         let selection_empty = self.archive_selection_empty(cx);
@@ -1224,14 +1210,10 @@ impl FetcherWindow {
             .child(self.render_details(cx))
             .when(self.preferences.is_enabled(SourceId::BitTorrentMagnet), |view| {
                 view.child(sharing::render_sharing_review(
-                    &sharing_review, !self.sharing_enabled(),
+                    &self.reviewed_sharing, !self.sharing_enabled(),
                     busy || self.sharing_runtime.as_ref().is_none_or(DesktopSharing::is_closed), cx,
                 ))
             })
-            .when(has_registered_torrents, |view| view.child(
-                div().text_sm().text_color(cx.theme().muted_foreground)
-                    .child("Existing torrent sharing jobs keep their approved files.")
-            ))
             .when(!self.sharing_view.torrents.is_empty(), |view| view.child(
                 Button::new("show-sharing")
                     .label("Torrent sharing")
@@ -1282,7 +1264,7 @@ impl FetcherWindow {
                     )
                     .child(
                         Button::new("start-download")
-                            .label(if self.sharing_enabled() && !sharing_review.is_empty() {
+                            .label(if self.sharing_enabled() && !self.reviewed_sharing.is_empty() {
                                 "Download and share"
                             } else if workspace_checked || resume.is_some() {
                                 "Resume download"

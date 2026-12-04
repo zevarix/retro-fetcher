@@ -1,14 +1,15 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tokio_util::bytes::Bytes;
 
 use super::Session;
-use crate::download;
-use crate::plan::ProviderLocator;
+use crate::download::{self, TorrentReceipt, portable_relative_path};
+use crate::plan::{ProviderLocator, Rom};
+use crate::torrent::TorrentFile;
 use crate::torrent::seed::{self, ApprovedSeedMember, DesktopSeedOptions, SeedOptions, SeedStart};
-use crate::torrent::seed_jobs::SavedSeedJob;
+use crate::torrent::seed_jobs::SavedSeedApproval;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TorrentShareMember {
@@ -24,6 +25,24 @@ pub struct TorrentShareReview {
     pub members: Vec<TorrentShareMember>,
 }
 
+pub(crate) struct VerifiedSeedRows {
+    workspace: PathBuf,
+    members: Vec<(TorrentFile, Rom, TorrentReceipt)>,
+}
+
+impl VerifiedSeedRows {
+    pub(crate) fn members(&self) -> impl Iterator<Item = ApprovedSeedMember<'_>> {
+        self.members
+            .iter()
+            .map(|(source, rom, receipt)| ApprovedSeedMember {
+                workspace: &self.workspace,
+                source,
+                rom,
+                receipt,
+            })
+    }
+}
+
 impl Session {
     /// List the raw torrent payloads that the current saved plan approves.
     pub fn torrent_sharing_review(&self, only_row: Option<usize>) -> Vec<TorrentShareReview> {
@@ -31,30 +50,33 @@ impl Session {
             return Vec::new();
         }
         let mut groups = BTreeMap::<&str, Vec<_>>::new();
-        for (index, rom) in self
-            .plan
-            .sets()
-            .iter()
-            .flat_map(|set| &set.roms)
-            .enumerate()
-        {
-            let row = index + 1;
-            if only_row.is_some_and(|selected| selected != row)
-                || rom.skipped
-                || self.plan.kind().review_reason(rom).is_some()
-            {
-                continue;
-            }
-            if let Some(ProviderLocator::BitTorrent(source)) = &rom.source {
-                groups
-                    .entry(source.info_hash.as_str())
-                    .or_default()
-                    .push(TorrentShareMember {
-                        row,
-                        index: source.index,
-                        path: source.path.clone(),
-                        bytes: source.size,
-                    });
+        let kind = self.plan.kind();
+        let mut row = 0;
+        for set in self.plan.sets() {
+            let mut filenames = HashSet::new();
+            for rom in &set.roms {
+                row += 1;
+                // Apply the queue's output-name check even for a one-row retry.
+                if kind.review_reason(rom).is_some()
+                    || portable_relative_path(&rom.name).is_none()
+                    || rom.source.is_none()
+                    || !filenames.insert(rom.name.to_lowercase())
+                    || rom.skipped
+                    || only_row.is_some_and(|selected| selected != row)
+                {
+                    continue;
+                }
+                if let Some(ProviderLocator::BitTorrent(source)) = &rom.source {
+                    groups
+                        .entry(source.info_hash.as_str())
+                        .or_default()
+                        .push(TorrentShareMember {
+                            row,
+                            index: source.index,
+                            path: source.path.clone(),
+                            bytes: source.size,
+                        });
+                }
             }
         }
         groups
@@ -70,20 +92,25 @@ impl Session {
         self.plan_fingerprint()
     }
 
-    pub(crate) fn saved_seed_review(&self, job: &SavedSeedJob) -> io::Result<TorrentShareReview> {
-        if self.reviewed_fingerprint()? != job.plan_fingerprint {
+    fn check_saved_torrent_rows(
+        &self,
+        fingerprint: &str,
+        info_hash: &str,
+        rows: &[usize],
+    ) -> io::Result<TorrentShareReview> {
+        if self.reviewed_fingerprint()? != fingerprint {
             return Err(io::Error::other(
                 "The saved plan changed since sharing was approved",
             ));
         }
-        let wanted: HashSet<_> = job.rows.iter().copied().collect();
+        let wanted: HashSet<_> = rows.iter().copied().collect();
         let mut review = self
             .torrent_sharing_review(None)
             .into_iter()
-            .find(|review| review.info_hash == job.info_hash)
+            .find(|review| review.info_hash == info_hash)
             .ok_or_else(|| io::Error::other("The saved plan has no matching torrent approval"))?;
         review.members.retain(|member| wanted.contains(&member.row));
-        if review.members.len() != wanted.len() || wanted.len() != job.rows.len() {
+        if review.members.len() != wanted.len() || wanted.len() != rows.len() {
             return Err(io::Error::other(
                 "The saved plan differs from the approved sharing rows",
             ));
@@ -91,40 +118,54 @@ impl Session {
         Ok(review)
     }
 
-    pub(crate) fn sharing_group_ready(
+    pub(crate) fn saved_seed_addition(
         &self,
-        job: &SavedSeedJob,
+        approval: &SavedSeedApproval,
+    ) -> io::Result<TorrentShareReview> {
+        self.check_saved_torrent_rows(
+            &approval.plan_fingerprint,
+            &approval.info_hash,
+            &approval.rows,
+        )
+    }
+
+    pub(crate) fn verified_sharing_completion(
+        &self,
+        approval: &SavedSeedApproval,
         recent_row: usize,
-    ) -> io::Result<bool> {
-        self.saved_seed_review(job)?;
+    ) -> io::Result<Option<TorrentShareReview>> {
+        let mut review = self.saved_seed_addition(approval)?;
         let receipts = download::workspace_torrent_receipts(
             &self.plan,
             self.reviewed_fingerprint()?,
-            &job.workspace,
-            &job.rows,
+            &approval.workspace,
+            &approval.rows,
         )?;
-        Ok(receipts.len() == job.rows.len()
-            && receipts
-                .get(&recent_row)
-                .is_some_and(|receipt| receipt.fresh))
+        if !receipts
+            .get(&recent_row)
+            .is_some_and(|receipt| receipt.fresh)
+        {
+            return Ok(None);
+        }
+        review
+            .members
+            .retain(|member| receipts.contains_key(&member.row));
+        Ok(Some(review))
     }
 
-    pub(crate) async fn seed_reviewed_rows(
+    pub(crate) fn prepare_verified_seed_rows(
         &self,
         workspace: &Path,
-        metainfo: Bytes,
         rows: &[usize],
-        settings: SeedOptions,
-        desktop: Option<DesktopSeedOptions>,
-    ) -> io::Result<SeedStart> {
+    ) -> io::Result<VerifiedSeedRows> {
         let receipts = download::workspace_torrent_receipts(
             &self.plan,
             self.reviewed_fingerprint()?,
             workspace,
             rows,
         )?;
+        let mut members = Vec::with_capacity(rows.len());
         let mut selected = HashSet::new();
-        let mut approved = Vec::with_capacity(rows.len());
         for &row in rows {
             let rom = self.reviewed_rom(row)?;
             let Some(ProviderLocator::BitTorrent(source)) = &rom.source else {
@@ -136,13 +177,32 @@ impl Session {
                 io::Error::other("A selected sharing row has no verified torrent receipt")
             })?;
             if selected.insert((source.info_hash.as_str(), source.index)) {
-                approved.push(ApprovedSeedMember {
-                    source,
-                    receipt,
-                    rom,
-                });
+                members.push((
+                    source.clone(),
+                    rom.clone(),
+                    TorrentReceipt {
+                        member: receipt.member,
+                        fresh: receipt.fresh,
+                    },
+                ));
             }
         }
-        seed::start_with_options(workspace, metainfo, &approved, settings, desktop).await
+        Ok(VerifiedSeedRows {
+            workspace: workspace.to_owned(),
+            members,
+        })
+    }
+
+    pub(crate) async fn seed_reviewed_rows(
+        &self,
+        workspace: &Path,
+        metainfo: Bytes,
+        rows: &[usize],
+        settings: SeedOptions,
+        desktop: Option<DesktopSeedOptions>,
+    ) -> io::Result<SeedStart> {
+        let prepared = self.prepare_verified_seed_rows(workspace, rows)?;
+        let approved = prepared.members().collect::<Vec<_>>();
+        seed::start_with_options(metainfo, &approved, settings, desktop).await
     }
 }
