@@ -22,11 +22,12 @@ use retro_fetcher::sources::SourceId;
 
 mod sources;
 
-use crate::activity::ActivityWriter;
+use crate::activity::{ActivityWriter, DownloadActivity, DownloadPhase};
 use crate::review::{PAGE_SIZE, ReviewEntry, ReviewTable};
 
 mod batch;
 mod catalog;
+mod download_activity;
 mod handoff;
 mod recovery;
 mod sharing;
@@ -196,6 +197,8 @@ pub(crate) struct FetcherWindow {
     handoff: Option<HandoffReview>,
     activity: Vec<String>,
     activity_revision: u64,
+    download_activity: Option<DownloadActivity>,
+    show_activity_log: bool,
     build_label: SharedString,
     status: String,
     error: Option<String>,
@@ -317,6 +320,8 @@ impl FetcherWindow {
             handoff: None,
             activity: Vec::new(),
             activity_revision: 0,
+            download_activity: None,
+            show_activity_log: false,
             build_label: build_label.into(),
             status: "Ready".into(),
             error: None,
@@ -733,6 +738,11 @@ impl FetcherWindow {
             self.activity.clear();
             self.activity_revision = 0;
         }
+        if matches!(work, Work::Download { .. }) {
+            self.download_activity = Some(DownloadActivity::default());
+            self.show_activity_log = false;
+            self.section = Section::Activity;
+        }
         self.error = None;
         self.restart_review = None;
         self.work = Some(work);
@@ -800,6 +810,17 @@ impl FetcherWindow {
                 this.session = Some(session);
                 this.update_sharing_review();
                 let work = this.finish(&output);
+                if matches!(work, Some(Work::Download { .. }))
+                    && let Some(activity) = &mut this.download_activity
+                {
+                    activity.phase = match &result {
+                        Ok(()) => DownloadPhase::Finished,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                            DownloadPhase::Stopped
+                        }
+                        Err(_) => DownloadPhase::Failed,
+                    };
+                }
                 let resets_review = matches!(work, Some(Work::Search));
                 let checking_workspace = matches!(work, Some(Work::CheckWorkspace(_)));
                 match (work, result) {
@@ -912,11 +933,14 @@ impl FetcherWindow {
     }
 
     fn update_activity(&mut self, output: &ActivityWriter) -> bool {
-        let Some((revision, lines)) = output.snapshot(self.activity_revision) else {
+        let Some((revision, lines, download)) = output.snapshot(self.activity_revision) else {
             return false;
         };
         self.activity_revision = revision;
         self.activity = lines;
+        if download.is_some() {
+            self.download_activity = download;
+        }
         true
     }
 
@@ -1546,36 +1570,59 @@ impl FetcherWindow {
             .when_some(self.sharing_view.error.as_ref(), |body, error| {
                 body.child(div().text_sm().child(error.clone()))
             })
-            .when_some(self.last_download_workspace.as_ref(), |view, folder| {
-                view.child(
-                    v_flex()
-                        .gap_1()
-                        .text_sm()
-                        .child(div().font_bold().child("Last download workspace"))
-                        .child(div().child(folder.display().to_string()))
-                        .child(div().text_color(cx.theme().muted_foreground).child(
-                            "Open the results-*.jsonl files in this folder for full row outcomes.",
-                        )),
-                )
-            })
             .child(
                 v_flex()
                     .id("activity-lines")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .gap_1()
+                    .gap_3()
                     .text_sm()
+                    .when_some(self.download_activity.as_ref(), |body, download| {
+                        body.child(download_activity::render(
+                            download,
+                            self.last_download_workspace.as_deref(),
+                            cx,
+                        ))
+                    })
                     .child(sharing::render_give_back(
                         &torrents,
                         self.give_back_dismissed,
                         cx,
                     ))
-                    .when(self.activity.is_empty(), |body| {
-                        body.text_color(cx.theme().muted_foreground)
-                            .child("Listing, search, and download progress appear here.")
-                    })
-                    .children(self.activity.iter().cloned().map(|line| div().child(line))),
+                    .when(
+                        self.download_activity.is_some() && !self.activity.is_empty(),
+                        |body| {
+                            body.child(
+                                Button::new("toggle-activity-log")
+                                    .label(if self.show_activity_log {
+                                        "Hide log"
+                                    } else {
+                                        "Show log"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_activity_log = !this.show_activity_log;
+                                        cx.notify();
+                                    })),
+                            )
+                        },
+                    )
+                    .when(
+                        self.activity.is_empty() && self.download_activity.is_none(),
+                        |body| {
+                            body.text_color(cx.theme().muted_foreground).child(
+                                "Start a download from a reviewed plan to see its progress here.",
+                            )
+                        },
+                    )
+                    .when(
+                        self.download_activity.is_none() || self.show_activity_log,
+                        |body| {
+                            body.children(
+                                self.activity.iter().cloned().map(|line| div().child(line)),
+                            )
+                        },
+                    ),
             )
     }
 
@@ -1623,17 +1670,22 @@ impl FetcherWindow {
                         },
                     ),
             )
-            .when(active.is_some_and(Work::reports_activity), |footer| {
-                footer.when_some(self.activity.last().cloned(), |footer, line| {
-                    footer.child(
-                        div()
-                            .text_sm()
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(line),
-                    )
-                })
-            })
+            .when(
+                active.is_some_and(|work| {
+                    work.reports_activity() && !matches!(work, Work::Download { .. })
+                }),
+                |footer| {
+                    footer.when_some(self.activity.last().cloned(), |footer, line| {
+                        footer.child(
+                            div()
+                                .text_sm()
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(line),
+                        )
+                    })
+                },
+            )
     }
 }
 

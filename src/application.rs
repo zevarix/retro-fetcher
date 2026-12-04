@@ -26,8 +26,8 @@ use crate::discover_command::{
 };
 use crate::download;
 pub use crate::download::{
-    CompletedTorrent, DownloadSelection, PartialRestartReview, RecoveryFailure, RowOutcome,
-    VerifiedHandoff, WorkspaceRow, WorkspaceStatus,
+    CompletedTorrent, DownloadProgress, DownloadReporter, DownloadSelection, PartialRestartReview,
+    RecoveryFailure, RowOutcome, VerifiedHandoff, WorkspaceRow, WorkspaceStatus,
 };
 use crate::edgeemu::{self, EdgeEmu, EdgeEmuAsset, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
@@ -466,10 +466,28 @@ impl Session {
         output: &mut impl Write,
         on_torrent_completed: &mut dyn FnMut(CompletedTorrent),
     ) -> io::Result<()> {
-        let reporter = download::RunReporter {
-            output,
-            on_torrent_completed: Some(on_torrent_completed),
-        };
+        self.download_observed(
+            workspace,
+            preferences,
+            selection,
+            stopped,
+            DownloadReporter {
+                output,
+                on_torrent_completed: Some(on_torrent_completed),
+                on_progress: None,
+            },
+        )
+    }
+
+    /// Run the reviewed selection with live progress and optional torrent completion events.
+    pub fn download_observed(
+        &self,
+        workspace: &Path,
+        preferences: &SourcePreferences,
+        selection: DownloadSelection,
+        stopped: &AtomicBool,
+        reporter: DownloadReporter<'_, impl Write>,
+    ) -> io::Result<()> {
         match selection {
             DownloadSelection::All => download::run_selection(
                 &self.plan,
@@ -549,9 +567,10 @@ impl Session {
             row,
             restart,
             stopped,
-            download::RunReporter {
+            DownloadReporter {
                 output,
                 on_torrent_completed: None,
+                on_progress: None,
             },
         )
     }
@@ -583,9 +602,10 @@ impl Session {
             review.row,
             Some(review),
             stopped,
-            download::RunReporter {
+            DownloadReporter {
                 output,
                 on_torrent_completed: None,
+                on_progress: None,
             },
         )
     }
@@ -620,7 +640,7 @@ impl Session {
         row: usize,
         restart: Option<PartialRestartReview>,
         stopped: &AtomicBool,
-        reporter: download::RunReporter<'_, impl Write>,
+        reporter: DownloadReporter<'_, impl Write>,
     ) -> io::Result<()> {
         let fingerprint = self.reviewed_fingerprint()?;
         let source = self.reviewed_source(row)?;
