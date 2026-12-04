@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Retro Fetcher
+Comment=Find, download, and verify missing retro game files
+TryExec=retro-fetcher-desktop
+Exec=retro-fetcher-desktop
+Icon=com.retrodistro.retrofetcher
+Terminal=false
+Categories=Utility;FileTools;
+StartupWMClass=com.retrodistro.retrofetcher

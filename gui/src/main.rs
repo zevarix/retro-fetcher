@@ -22,6 +22,10 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(800.)), cx)),
                 window_min_size: Some(size(px(1000.), px(680.))),
+                #[cfg(target_os = "linux")]
+                app_id: Some("com.retrodistro.retrofetcher".into()),
+                #[cfg(target_os = "linux")]
+                icon: desktop_icon(),
                 ..Default::default()
             };
             if let Err(error) = gpui_kit::open_window(options, cx, |window, cx| {
@@ -31,4 +35,16 @@ fn main() {
                 cx.quit();
             }
         });
+}
+
+#[cfg(target_os = "linux")]
+fn desktop_icon() -> Option<std::sync::Arc<::image::RgbaImage>> {
+    let png = include_bytes!("../assets/retro-fetcher-256.png");
+    match ::image::load_from_memory_with_format(png, ::image::ImageFormat::Png) {
+        Ok(image) => Some(std::sync::Arc::new(image.into_rgba8())),
+        Err(error) => {
+            eprintln!("Could not load the Retro Fetcher window icon. {error}");
+            None
+        }
+    }
 }
