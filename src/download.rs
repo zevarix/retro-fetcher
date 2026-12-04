@@ -21,6 +21,7 @@ use crate::https_manifest::HttpsManifestScope;
 use crate::package::ArchiveFormat;
 use crate::plan::{Hashes, Plan, PlanKind, ProviderLocator, Rom};
 use crate::sources::SourceReview;
+use crate::torrent::TorrentMemberVerification;
 use crate::verification::{self, PreparedDownload, SevenZipBudget};
 use crate::{safe_diagnostic, torrent, transfer};
 
@@ -332,6 +333,7 @@ pub(crate) fn run_selection(
                     detail: detail.as_deref(),
                     bytes_downloaded: active.progress.downloaded,
                     total_bytes: active.progress.total,
+                    torrent_member: active.progress.torrent_member,
                     failure_kind: failure,
                 },
             )
@@ -591,6 +593,7 @@ fn stage_rom<'a>(
         let file = match source {
             ProviderLocator::BitTorrent(file) => {
                 torrent::fetch(file, &workspace.cache, stopped, &mut progress)
+                    .map(|member| (member.file, Some(member.verification)))
             }
             _ => transfer::fetch(
                 source,
@@ -613,7 +616,8 @@ fn stage_rom<'a>(
                     })
                 },
                 &mut progress,
-            ),
+            )
+            .map(|file| (file, None)),
         };
         if let Err(error) = &file
             && error.kind() == io::ErrorKind::WouldBlock
@@ -636,18 +640,24 @@ fn stage_rom<'a>(
                 ProviderLocator::BitTorrent(_) => {}
             }
         }
-        let package = file.and_then(|file| PreparedDownload::from_file(file, format, stopped));
-        *slot = Some(ActiveTransfer { source, package });
+        let mut torrent_member = None;
+        let package = file.and_then(|(file, verification)| {
+            torrent_member = verification;
+            PreparedDownload::from_file(file, format, stopped)
+        });
+        *slot = Some(ActiveTransfer {
+            source,
+            package,
+            torrent_member,
+        });
     }
-    let package = slot
+    let transfer = slot
         .as_mut()
-        .ok_or_else(|| io::Error::other("No prepared download"))?
-        .package
-        .as_mut()
-        .map_err(|error| {
-            active.progress.failure = Some(recovery_failure(error));
-            io::Error::new(error.kind(), error.to_string())
-        })?;
+        .ok_or_else(|| io::Error::other("No prepared download"))?;
+    let package = transfer.package.as_mut().map_err(|error| {
+        active.progress.failure = Some(recovery_failure(error));
+        io::Error::new(error.kind(), error.to_string())
+    })?;
     if active.progress.downloaded.is_none() {
         active.progress.downloaded = active.progress.total;
     }
@@ -679,6 +689,8 @@ fn stage_rom<'a>(
     temporary
         .persist_noclobber(&destination)
         .map_err(|error| error.error)?;
+    // An existing verified ROM alone cannot attest to fetching the raw member.
+    active.progress.torrent_member = transfer.torrent_member;
     Ok(Outcome::Verified)
 }
 
@@ -700,6 +712,7 @@ struct ActiveTransfers<'a> {
 struct TransferProgress {
     downloaded: Option<u64>,
     total: Option<u64>,
+    torrent_member: Option<TorrentMemberVerification>,
     failure: Option<RecoveryFailure>,
 }
 #[derive(Default)]
@@ -751,6 +764,7 @@ impl<'a> GithubTransfers<'a> {
 struct ActiveTransfer<'a> {
     source: &'a ProviderLocator,
     package: io::Result<PreparedDownload>,
+    torrent_member: Option<TorrentMemberVerification>,
 }
 
 #[derive(Default)]
@@ -774,6 +788,8 @@ struct RowResult<'a> {
     detail: Option<&'a str>,
     bytes_downloaded: Option<u64>,
     total_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    torrent_member: Option<TorrentMemberVerification>,
     failure_kind: Option<RecoveryFailure>,
 }
 

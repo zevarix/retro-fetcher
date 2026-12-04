@@ -14,10 +14,11 @@ use same_file::Handle;
 
 use crate::directory::{DirectoryAnchor, is_link};
 
-use super::{TorrentFile, invalid};
+use super::{TorrentFile, TorrentMemberVerification, VerifiedTorrentMember, invalid};
 
 pub(super) struct Staging {
     directory: DirectoryAnchor,
+    layout: Arc<Layout>,
     files: Arc<StagingFiles>,
 }
 
@@ -37,11 +38,18 @@ impl Staging {
         cache.verify_current()?;
         directory.verify_current()?;
         let factory = Factory {
-            layout,
+            layout: layout.clone(),
             files: files.clone(),
         }
         .boxed();
-        Ok((Self { directory, files }, factory))
+        Ok((
+            Self {
+                directory,
+                layout,
+                files,
+            },
+            factory,
+        ))
     }
 
     pub(super) fn sync(&self) -> io::Result<()> {
@@ -57,7 +65,7 @@ impl Staging {
         self.files.boundary.sync_all()
     }
 
-    pub(super) fn finished_file(&self, size: u64) -> io::Result<File> {
+    pub(super) fn verified_member(&self, size: u64) -> io::Result<VerifiedTorrentMember> {
         self.directory.verify_current()?;
         let mut file = self.files.member.try_clone()?;
         if file.metadata()?.len() != size {
@@ -66,7 +74,10 @@ impl Staging {
             ));
         }
         file.rewind()?;
-        Ok(file)
+        Ok(VerifiedTorrentMember {
+            file,
+            verification: self.layout.member_verification(),
+        })
     }
 }
 
@@ -222,6 +233,8 @@ struct Layout {
     files: Vec<Range<u64>>,
     selected: usize,
     pieces: Range<u64>,
+    piece_length: u64,
+    torrent_size: u64,
     info_hash: String,
 }
 
@@ -253,8 +266,28 @@ impl Layout {
             selected: file.index,
             files,
             pieces: first_piece..last_piece_end,
+            piece_length: piece_size,
+            torrent_size: total,
             info_hash: file.info_hash.clone(),
         })
+    }
+
+    fn member_verification(&self) -> TorrentMemberVerification {
+        let member = &self.files[self.selected];
+        let first = member.start.div_ceil(self.piece_length);
+        // Only the actual last piece can be shorter than the nominal length.
+        let end = if member.end == self.torrent_size {
+            member.end.div_ceil(self.piece_length)
+        } else {
+            member.end / self.piece_length
+        };
+        TorrentMemberVerification {
+            member_offset: member.start,
+            piece_length: self.piece_length,
+            torrent_size: self.torrent_size,
+            first_complete_piece: first,
+            complete_piece_count: end.saturating_sub(first),
+        }
     }
 
     fn boundary_size(&self) -> u64 {
@@ -421,6 +454,32 @@ impl TorrentStorage for MemberStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sharing_geometry_excludes_neighbors_and_keeps_a_short_final_piece() {
+        let mut layout = Layout {
+            selected: 0,
+            files: vec![0..36_864, 36_864..49_152, 49_152..66_533],
+            pieces: 0..49_152,
+            piece_length: 16_384,
+            torrent_size: 66_533,
+            info_hash: String::new(),
+        };
+        let first = layout.member_verification();
+        assert_eq!(
+            (first.first_complete_piece, first.complete_piece_count),
+            (0, 2)
+        );
+        layout.selected = 1;
+        let middle = layout.member_verification();
+        assert_eq!(middle.complete_piece_count, 0);
+        layout.selected = 2;
+        let last = layout.member_verification();
+        assert_eq!(
+            (last.first_complete_piece, last.complete_piece_count),
+            (3, 2)
+        );
+    }
 
     #[test]
     fn refusing_a_checkpoint_hardlink_preserves_the_other_file() -> io::Result<()> {
