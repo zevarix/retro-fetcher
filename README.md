@@ -18,6 +18,51 @@ cargo run --locked -- preview plan.json
 
 A plan records the input catalog fingerprint, expected files, and their metadata. Preview shows unresolved sources and entries that need review. Save each plan to a new filename. DAT and plan files can be up to 64 MiB and contain up to 500,000 set and component records in total.
 
+## Try a verified download
+
+Use a fresh workspace for this walkthrough. The [MIT-licensed dmg-acid2 release](https://github.com/mattcurrie/dmg-acid2/releases/tag/v1.0) provides the 32 KiB Game Boy test program. Save this metadata as `dmg-acid2.dat`.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<datafile>
+  <header><name>dmg-acid2 test fixture</name></header>
+  <game name="DMG Acid2 (World)">
+    <rom name="dmg-acid2.gb" size="32768"
+         sha256="464e14b7d42e7feea0b7ede42be7071dc88913f75b9ffa444299424b63d1dff1"/>
+  </game>
+</datafile>
+```
+
+In the desktop app, enable **GitHub Releases** in **Sources**, add `mattcurrie/dmg-acid2@v1.0`, and save preferences. In **Plan**, open the DAT and choose **Find candidates**. Review that the candidate is `dmg-acid2.gb` from that release. Use **Approve & save plan…** to save `dmg-acid2-plan.json`, choose an unused download workspace, and start the download. Reopen the same plan and workspace to check it or resume an interrupted run.
+
+To run the same walkthrough from an extracted CLI, save these preferences as `sources.json` next to the DAT.
+
+```json
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "id": "github_releases",
+      "enabled": true,
+      "scope": {
+        "github_releases": [{"repository": "mattcurrie/dmg-acid2", "tag": "v1.0"}]
+      }
+    }
+  ]
+}
+```
+
+Use `export RETRO_FETCHER_SOURCE_PREFERENCES="$PWD/sources.json"` in a POSIX shell or `$env:RETRO_FETCHER_SOURCE_PREFERENCES = Join-Path $PWD "sources.json"` in PowerShell. Use the path to the extracted executable in place of `retro-fetcher` when running it directly from the extracted folder. Substitute the plan SHA-256 printed by `preview` for `PLAN_SHA256`.
+
+```text
+retro-fetcher discover --dat dmg-acid2.dat --sources sources.json --save dmg-acid2-plan.json
+retro-fetcher preview dmg-acid2-plan.json
+retro-fetcher download dmg-acid2-plan.json --workspace dmg-acid2-workspace --approve PLAN_SHA256
+retro-fetcher handoff dmg-acid2-plan.json --workspace dmg-acid2-workspace
+```
+
+An accepted download reports one verified file and the handoff reports **1 verified, 0 remaining**. The workspace's `verified/` folder is ready for [reviewed import into Retro Distro](docs/retro-distro-handoff.md) when it corresponds to the collection that produced your FixDAT.
+
 ## Find candidates
 
 Start with a full DAT or FixDAT. Preview Internet Archive item suggestions from the DAT's catalog and system terms, then choose the items whose identity and listing evidence you want to use.
@@ -178,6 +223,8 @@ cargo run --locked -- download torrent-plan.json --workspace collection-download
 Use `--allow-peers` for the CLI run or enable **BitTorrent magnet links** in Sources before running the saved plan from the desktop. Downloads recheck the selected file in torrent metadata and verify it against the DAT before handoff. Use the same workspace to resume after Stop. The embedded engine uses DHT to find peers, with payload upload disabled. Tracker-only and v2-only torrents require a different transport.
 
 ### Search MiNERVA
+
+MiNERVA Redump lists optical media. SBI transfers have been verified. Optical-disc transfers are still being qualified. See the [evidence by scope](docs/source-catalog.md#minerva-myrient-and-hosted-transfer-gateways).
 
 On the desktop, enable the MiNERVA catalogs you want in **Sources** and arrange them relative to your other providers. Open a DAT or FixDAT and click **Find candidates**. A MiNERVA match from the highest-priority matching scope appears as **Review MiNERVA**. Select the row and click **Review MiNERVA candidates** to see its listings. You can also select an unresolved row and click **Find in MiNERVA** for a fresh row search.
 
