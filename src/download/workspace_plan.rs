@@ -34,9 +34,9 @@ pub(crate) fn approve_workspace_plan(
 ) -> io::Result<Option<WorkspacePlan>> {
     // Strip a trailing slash or dot before checking the workspace directory.
     let folder: PathBuf = folder.components().collect();
-    let created = match fs::create_dir(&folder) {
-        Ok(()) => true,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+    match fs::create_dir(&folder) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => {
             return Err(io::Error::new(
                 error.kind(),
@@ -45,10 +45,16 @@ pub(crate) fn approve_workspace_plan(
                 ),
             ));
         }
-    };
+    }
     let root = DirectoryAnchor::open(&folder)?;
-    if created {
-        save_snapshot(&root, current)?;
+    if fs::read_dir(root.path())?.next().transpose()?.is_none() {
+        match save_snapshot(&root, current) {
+            Ok(()) => {}
+            // A concurrent start may have bound this folder first. Read its
+            // approval below and require an exact match before continuing.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
     }
     let snapshot = read_snapshot(&root);
     if let Ok(Some(saved)) = &snapshot
@@ -66,10 +72,10 @@ pub(crate) fn approve_workspace_plan(
     }
     match snapshot {
         Ok(Some(_)) => Err(io::Error::other(
-            "This workspace belongs to a different reviewed plan. Use Open workspace to reopen that plan, or choose a new folder for this run.",
+            "This workspace belongs to a different reviewed plan. Use Open workspace to reopen it, or choose an empty folder for this run.",
         )),
         Ok(None) => Err(io::Error::other(
-            "This folder already exists. For a new run, enter a different folder name and Retro Fetcher will create it. To resume an older run, open its original saved plan.",
+            "This folder contains files from outside this plan. Choose an empty folder for a new run. To resume an older run, open its original saved plan.",
         )),
         Err(error) => Err(error),
     }
