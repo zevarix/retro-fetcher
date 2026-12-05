@@ -121,6 +121,7 @@ pub enum DownloadProgress<'a> {
         total: u64,
         rate: Option<TransferRate>,
     },
+    Torrent(torrent::TorrentDownloadStatus),
     Verifying,
     RowFinished {
         outcome: RowOutcome,
@@ -697,7 +698,13 @@ fn stage_rom<'a>(
         let mut last_update: Option<Instant> = None;
         let mut rate_meter = RateMeter::default();
         let mut last_rate = None;
-        let mut progress = |written, total| {
+        let mut progress = |update| {
+            let torrent::TransferUpdate::Bytes(written, total) = update else {
+                if let torrent::TransferUpdate::Torrent(status) = update {
+                    reporter.progress(DownloadProgress::Torrent(status));
+                }
+                return Ok(());
+            };
             let now = Instant::now();
             let restarted = active
                 .progress
@@ -777,7 +784,7 @@ fn stage_rom<'a>(
                         Err(io::Error::new(io::ErrorKind::WouldBlock, message.clone()))
                     })
                 },
-                &mut progress,
+                &mut |written, total| progress(torrent::TransferUpdate::Bytes(written, total)),
             )
             .map(|file| (file, None, None)),
         };

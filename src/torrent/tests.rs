@@ -33,7 +33,7 @@ pub(super) fn fetch_from_loopback_fixture(
     member: DownloadMember<'_>,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
-    progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
+    progress: &mut impl FnMut(TransferUpdate) -> io::Result<()>,
     capture_metainfo: bool,
 ) -> Option<io::Result<VerifiedTorrentMember>> {
     FIXTURE.with_borrow(|fixture| {
@@ -43,11 +43,14 @@ pub(super) fn fetch_from_loopback_fixture(
                 member,
                 cache,
                 stopped,
-                &mut |bytes, total| {
+                &mut |update| {
+                    let TransferUpdate::Bytes(bytes, total) = update else {
+                        return progress(update);
+                    };
                     if fixture.first_progress.get().is_none() {
                         fixture.first_progress.set(Some(bytes));
                     }
-                    progress(bytes, total)?;
+                    progress(TransferUpdate::Bytes(bytes, total))?;
                     if fixture.stop_after_piece && (1..total).contains(&bytes) {
                         stopped.store(true, Ordering::Relaxed);
                     }
@@ -1217,6 +1220,7 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
 
     let stopped = AtomicBool::new(false);
     let mut completions = 0;
+    let mut torrent_events = Vec::new();
     let result = if mode == "verify-all" {
         // Keep the existing download-only entry point in the loopback fixture.
         download::run(
@@ -1236,39 +1240,60 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
         let app = application::Session::open_plan(Path::new(&input))?;
         let mut preferences = SourcePreferences::default();
         assert!(preferences.set_enabled(crate::sources::SourceId::BitTorrentMagnet, true));
-        app.download_with_torrent_completions(
+        app.download_observed(
             workspace,
             &preferences,
             selection,
             &stopped,
-            &mut io::sink(),
-            &mut |completion| {
-                assert_eq!(mode, "resume", "Unexpected torrent completion");
-                assert_eq!(completion.row, 1);
-                let Some(ProviderLocator::BitTorrent(source)) = &plan.sets()[0].roms[0].source
-                else {
-                    panic!("Expected the reviewed torrent source");
-                };
-                assert_eq!(completion.info_hash, source.info_hash);
-                let expected = fs::read(Path::new(&input).with_extension("torrent")).unwrap();
-                assert_eq!(completion.metainfo.as_ref(), expected);
-                let receipts = download::workspace_torrent_receipts(
-                    &plan,
-                    &fingerprint,
-                    workspace,
-                    &[completion.row],
-                )
-                .unwrap();
-                assert!(
-                    receipts
-                        .get(&completion.row)
-                        .is_some_and(|receipt| receipt.fresh)
-                );
-                completions += 1;
+            application::DownloadReporter {
+                output: &mut io::sink(),
+                on_progress: Some(&mut |event| {
+                    if let application::DownloadProgress::Torrent(status) = event {
+                        torrent_events.push(status);
+                    }
+                }),
+                on_torrent_completed: Some(&mut |completion| {
+                    assert_eq!(mode, "resume", "Unexpected torrent completion");
+                    assert_eq!(completion.row, 1);
+                    let Some(ProviderLocator::BitTorrent(source)) = &plan.sets()[0].roms[0].source
+                    else {
+                        panic!("Expected the reviewed torrent source");
+                    };
+                    assert_eq!(completion.info_hash, source.info_hash);
+                    let expected = fs::read(Path::new(&input).with_extension("torrent")).unwrap();
+                    assert_eq!(completion.metainfo.as_ref(), expected);
+                    let receipts = download::workspace_torrent_receipts(
+                        &plan,
+                        &fingerprint,
+                        workspace,
+                        &[completion.row],
+                    )
+                    .unwrap();
+                    assert!(
+                        receipts
+                            .get(&completion.row)
+                            .is_some_and(|receipt| receipt.fresh)
+                    );
+                    completions += 1;
+                }),
             },
         )
     };
     assert_eq!(completions, usize::from(mode == "resume"));
+    if mode == "resume" {
+        assert_eq!(
+            &torrent_events[..2],
+            &[
+                TorrentDownloadStatus::FindingMetadata,
+                TorrentDownloadStatus::CheckingFiles,
+            ]
+        );
+        assert!(torrent_events.iter().any(|status| matches!(
+            status,
+            TorrentDownloadStatus::Receiving { connected, seeders, .. }
+                if *connected > 0 && *seeders > 0
+        )));
+    }
     let status = download::workspace_status(&plan, &fingerprint, workspace).map_err(|error| {
         anyhow::anyhow!(
             "Could not inspect the {mode} workspace after queue result {result:?}. {error}"

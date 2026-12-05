@@ -154,11 +154,29 @@ pub(crate) struct DownloadMember<'a> {
     pub(crate) reviewed_members: Option<&'a [&'a TorrentFile]>,
 }
 
+/// State reported by the BitTorrent adapter for the current approved member.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TorrentDownloadStatus {
+    FindingMetadata,
+    CheckingFiles,
+    Receiving {
+        connected: u32,
+        seeders: u32,
+        connecting: u32,
+        waiting_for_pieces: bool,
+    },
+}
+
+pub(crate) enum TransferUpdate {
+    Bytes(u64, u64),
+    Torrent(TorrentDownloadStatus),
+}
+
 pub(crate) fn fetch(
     member: DownloadMember<'_>,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
-    progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
+    progress: &mut impl FnMut(TransferUpdate) -> io::Result<()>,
     capture_metainfo: bool,
 ) -> io::Result<VerifiedTorrentMember> {
     member.file.validate()?;
@@ -184,12 +202,15 @@ async fn fetch_member(
     member: DownloadMember<'_>,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
-    progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
+    progress: &mut impl FnMut(TransferUpdate) -> io::Result<()>,
     dht: bool,
     peers: &[SocketAddr],
     capture_metainfo: bool,
 ) -> io::Result<VerifiedTorrentMember> {
     cache.verify_current()?;
+    progress(TransferUpdate::Torrent(
+        TorrentDownloadStatus::FindingMetadata,
+    ))?;
     let session = start_session(cache.path(), dht.then(ephemeral_dht_config)).await?;
     let size = member.file.size;
     let result = transfer_member(
@@ -215,12 +236,15 @@ async fn transfer_member(
     member: DownloadMember<'_>,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
-    progress: &mut impl FnMut(u64, u64) -> io::Result<()>,
+    progress: &mut impl FnMut(TransferUpdate) -> io::Result<()>,
     peers: &[SocketAddr],
     capture_metainfo: bool,
 ) -> io::Result<(storage::Staging, io::Result<()>, Option<Bytes>)> {
     let file = member.file;
     let listing = resolve(session, &file.info_hash, peers, stopped).await?;
+    progress(TransferUpdate::Torrent(
+        TorrentDownloadStatus::CheckingFiles,
+    ))?;
     if let Some(reviewed) = member.reviewed_members {
         let other_members: Vec<_> = reviewed
             .iter()
@@ -252,24 +276,32 @@ async fn transfer_member(
             .await
     });
     let job = wait_task(&mut add, METADATA_TIMEOUT, stopped)
-        .await?
+        .await
+        .map_err(|error| timeout_context(error, "Timed out preparing the torrent transfer."))?
         .map_err(|error| io::Error::other(format!("Could not prepare the torrent. {error:#}")))?
         .into_handle()
         .ok_or_else(|| invalid("The BitTorrent engine did not prepare a transfer"))?;
 
     let result = async {
         wait_until(job.wait_until_initialized(), TRANSFER_IDLE_TIMEOUT, stopped)
-            .await?
+            .await
+            .map_err(|error| {
+                timeout_context(error, "Timed out checking the existing torrent data.")
+            })?
             .map_err(|error| {
                 io::Error::other(format!("Could not check torrent staging. {error:#}"))
             })?;
         let resumed = job.stats();
-        progress(resumed.progress_bytes.min(file.size), file.size)?;
+        progress(TransferUpdate::Bytes(
+            resumed.progress_bytes.min(file.size),
+            file.size,
+        ))?;
         check_stopped(stopped)?;
         if !resumed.finished {
             session.unpause(&job).await.map_err(io::Error::other)?;
             let mut last_progress = resumed.progress_bytes;
             let mut last_piece = Instant::now();
+            let mut previous_status = None;
             loop {
                 check_stopped(stopped)?;
                 let stats = job.stats();
@@ -279,13 +311,29 @@ async fn transfer_member(
                     )));
                 }
                 if stats.finished {
-                    progress(file.size, file.size)?;
+                    progress(TransferUpdate::Bytes(file.size, file.size))?;
                     break;
                 }
                 if stats.progress_bytes > last_progress {
                     last_progress = stats.progress_bytes;
                     last_piece = Instant::now();
-                    progress(last_progress.min(file.size), file.size)?;
+                    progress(TransferUpdate::Bytes(
+                        last_progress.min(file.size),
+                        file.size,
+                    ))?;
+                }
+                if let Some(live) = stats.live {
+                    let peers = live.snapshot.peer_stats;
+                    let status = TorrentDownloadStatus::Receiving {
+                        connected: peers.live,
+                        seeders: peers.live_seeders,
+                        connecting: peers.connecting,
+                        waiting_for_pieces: last_piece.elapsed() >= Duration::from_secs(3),
+                    };
+                    if previous_status != Some(status) {
+                        progress(TransferUpdate::Torrent(status))?;
+                        previous_status = Some(status);
+                    }
                 }
                 if last_piece.elapsed() >= TRANSFER_IDLE_TIMEOUT {
                     return Err(timed_out(
@@ -399,7 +447,11 @@ async fn resolve_with_timeout(
             .add_torrent(AddTorrent::from_url(magnet), Some(options))
             .await
     });
-    match wait_task(&mut task, timeout, stopped).await? {
+    match wait_task(&mut task, timeout, stopped)
+        .await
+        .map_err(|error| {
+            timeout_context(error, "Timed out waiting for torrent metadata from peers.")
+        })? {
         Ok(AddTorrentResponse::ListOnly(listing)) if listing.info_hash.as_string() == hash => {
             if listing.torrent_bytes.len() > MAX_METADATA_BYTES
                 || listing.info.info().piece_length > MAX_PIECE_BYTES
@@ -415,6 +467,14 @@ async fn resolve_with_timeout(
         Err(error) => Err(timed_out(format!(
             "Could not resolve torrent metadata from peers. {error:#}"
         ))),
+    }
+}
+
+fn timeout_context(error: io::Error, message: &'static str) -> io::Error {
+    if error.kind() == io::ErrorKind::TimedOut {
+        timed_out(message)
+    } else {
+        error
     }
 }
 
