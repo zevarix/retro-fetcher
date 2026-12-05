@@ -27,10 +27,8 @@ impl BatchStaging {
         cache: &DirectoryAnchor,
         listing: &ListOnlyResponse,
     ) -> io::Result<Self> {
-        let held = DirectoryAnchor::open(cache.path())?;
-        cache.verify_path(held.path())?;
         Ok(Self {
-            cache: held,
+            cache: cache.reopen()?,
             geometry: Geometry::new(listing)?,
             hash: listing.info_hash.as_string(),
             members: BTreeMap::new(),

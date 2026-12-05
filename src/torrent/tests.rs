@@ -256,6 +256,7 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
     BATCH_PEERS.with_borrow_mut(|peers| *peers = Some(vec![peer, other_peer]));
     let mut finished = Vec::new();
     let mut current = 0;
+    let mut diagnostics = Vec::new();
     let transfer = download::run_selection(
         &plan,
         &fingerprint,
@@ -264,7 +265,7 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
         &[],
         &AtomicBool::new(false),
         download::DownloadReporter {
-            output: &mut io::sink(),
+            output: &mut diagnostics,
             on_torrent_completed: None,
             on_progress: Some(&mut |event| match event {
                 download::DownloadProgress::RowStarted { row, .. } => current = row,
@@ -276,7 +277,12 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
         },
     );
     assert!(transfer.is_err());
-    assert_eq!(finished.last(), Some(&(1, RowOutcome::Failed)));
+    assert_eq!(
+        finished.last(),
+        Some(&(1, RowOutcome::Failed)),
+        "{}",
+        String::from_utf8_lossy(&diagnostics),
+    );
     finished.sort_unstable_by_key(|(row, _)| *row);
     assert_eq!(
         finished,
@@ -284,7 +290,9 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
             (1, RowOutcome::Failed),
             (2, RowOutcome::Verified),
             (3, RowOutcome::Verified)
-        ]
+        ],
+        "{}",
+        String::from_utf8_lossy(&diagnostics)
     );
     let status = download::workspace_status(&plan, &fingerprint, &workspace)?;
     assert_eq!(status.rows[0].outcome, RowOutcome::Failed);

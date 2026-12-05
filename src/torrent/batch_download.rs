@@ -188,8 +188,10 @@ fn run_worker(
                 cancel,
                 capture_metainfo,
                 peers: fixture.unwrap_or_default(),
+                // The fixture's idle deadline must exceed rqbit's peer
+                // retry interval, including when the full suite is busy.
                 idle_limit: if fixture.is_some() {
-                    Duration::from_secs(3)
+                    Duration::from_secs(15)
                 } else {
                     TRANSFER_IDLE_TIMEOUT
                 },
