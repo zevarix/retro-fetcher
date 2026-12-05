@@ -72,12 +72,11 @@ fn regions_in_name(mut name: &str) -> impl Iterator<Item = Region> {
         let remaining = name.trim_end();
         let (prefix, tag) = if let Some(suffix) = remaining.strip_suffix(')') {
             suffix.rsplit_once(" (")?
-        } else if let Some(suffix) = remaining.strip_suffix(']') {
+        } else {
+            let suffix = remaining.strip_suffix(']')?;
             let (prefix, _) = suffix.rsplit_once(" [")?;
             name = prefix;
             return Some("");
-        } else {
-            return None;
         };
         if tag.contains(['(', ')']) {
             return None;
