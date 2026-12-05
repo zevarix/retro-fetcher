@@ -307,8 +307,9 @@ fn name_cell(id: impl Into<ElementId>, name: &SharedString) -> Stateful<Div> {
         .id(id)
         .whitespace_normal()
         // Keep trailing region and revision details when the fixed row fills.
-        .text_ellipsis_middle()
+        .text_ellipsis_start()
         .line_clamp(2)
+        .max_h(px(22.))
         .line_height(px(11.))
         .tooltip(move |window, cx| {
             Tooltip::new(tooltip.clone())
