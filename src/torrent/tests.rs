@@ -146,6 +146,108 @@ fn reuses_parent_metadata_for_later_reviewed_members() -> anyhow::Result<()> {
 }
 
 #[test]
+fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let input = temporary.path().join("torrent");
+    let staging = temporary.path().join("inspection");
+    fs::create_dir(&input)?;
+    fs::create_dir(&staging)?;
+    let missing = vec![19; 65_536];
+    let healthy = vec![241; 65_536 + 31];
+    fs::write(input.join("missing.bin"), &missing)?;
+    fs::write(input.join("healthy.bin"), &healthy)?;
+    let seed_runtime = runtime()?;
+    let (seed, peer, missing_file, healthy_file) = seed_runtime.block_on(async {
+        let torrent = create_torrent(
+            &input,
+            CreateTorrentOptions {
+                piece_length: Some(16 * 1024),
+                ..Default::default()
+            },
+            &BlockingSpawner::new(1),
+        )
+        .await?;
+        let hash = torrent.info_hash().as_string();
+        let (full_seed, full_peer) = start_fixture_seeder(&input, torrent.as_bytes()?).await?;
+        let discovery = start_session(&staging, None).await?;
+        let listing = resolve(&discovery, &hash, &[full_peer], &AtomicBool::new(false)).await?;
+        let missing_file = selected_file_by_path(&listing, "missing.bin")?;
+        let healthy_file = selected_file_by_path(&listing, "healthy.bin")?;
+        discovery.stop().await;
+        full_seed.stop().await;
+        drop(full_seed);
+
+        // Corrupt an interior piece. The boundary bytes remain available for
+        // the healthy member regardless of the filesystem's listing order.
+        let mut bad = missing.clone();
+        bad[16_384..49_152].fill(0);
+        fs::write(input.join("missing.bin"), bad)?;
+        let (seed, peer) = start_fixture_seeder_selected(
+            &input,
+            torrent.as_bytes()?,
+            Some(vec![healthy_file.index]),
+        )
+        .await?;
+        Ok::<_, anyhow::Error>((seed, peer, missing_file, healthy_file))
+    })?;
+
+    let plan_path = temporary.path().join("reviewed.json");
+    let missing_hash = hex::encode(Sha256::digest(&missing));
+    let healthy_hash = hex::encode(Sha256::digest(&healthy));
+    save_plan_members(
+        &plan_path,
+        &[
+            ("missing.bin", &missing_file, &missing_hash),
+            ("healthy.bin", &healthy_file, &healthy_hash),
+        ],
+    )?;
+    let mut plan = Plan::open(&plan_path)?;
+    plan.set_torrent_piece_review(vec![missing_file, healthy_file], vec![])?;
+    plan.save(&plan_path)?;
+    let (plan, fingerprint) = Plan::open_with_fingerprint(&plan_path)?;
+    let workspace = temporary.path().join("workspace");
+    FIXTURE.with_borrow_mut(|fixture| {
+        *fixture = Some(LoopbackFixture {
+            peer: Some(peer),
+            stop_after_piece: false,
+            first_progress: Cell::new(None),
+        });
+    });
+    let mut finished = Vec::new();
+    let mut current = 0;
+    let transfer = download::run_selection(
+        &plan,
+        &fingerprint,
+        &workspace,
+        download::RunSelection::All,
+        &[],
+        &AtomicBool::new(false),
+        download::DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |event| match event {
+                download::DownloadProgress::RowStarted { row, .. } => current = row,
+                download::DownloadProgress::RowFinished { outcome, .. } => {
+                    finished.push((current, outcome));
+                }
+                _ => {}
+            }),
+        },
+    );
+    FIXTURE.take();
+    seed_runtime.block_on(seed.stop());
+    assert!(transfer.is_err());
+    assert_eq!(
+        finished,
+        [(2, RowOutcome::Verified), (1, RowOutcome::Failed)]
+    );
+    let status = download::workspace_status(&plan, &fingerprint, &workspace)?;
+    assert_eq!(status.rows[0].outcome, RowOutcome::Failed);
+    assert_eq!(status.rows[1].outcome, RowOutcome::Verified);
+    Ok(())
+}
+
+#[test]
 fn starts_torrent_dht_from_a_small_desktop_worker_stack() -> io::Result<()> {
     // macOS dispatch workers have a smaller stack than Rust worker threads.
     std::thread::Builder::new()
@@ -1006,6 +1108,14 @@ async fn start_fixture_seeder(
     input: &Path,
     metainfo: Bytes,
 ) -> anyhow::Result<(Arc<Session>, SocketAddr)> {
+    start_fixture_seeder_selected(input, metainfo, None).await
+}
+
+async fn start_fixture_seeder_selected(
+    input: &Path,
+    metainfo: Bytes,
+    only_files: Option<Vec<usize>>,
+) -> anyhow::Result<(Arc<Session>, SocketAddr)> {
     let seed = Session::new_with_opts(
         input.to_owned(),
         SessionOptions {
@@ -1032,6 +1142,7 @@ async fn start_fixture_seeder(
         .add_torrent(
             AddTorrent::from_bytes(metainfo),
             Some(AddTorrentOptions {
+                only_files,
                 output_folder: Some(input.to_str().unwrap().to_owned()),
                 overwrite: true,
                 disable_trackers: true,
