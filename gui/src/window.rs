@@ -25,6 +25,7 @@ use retro_fetcher::sources::SourceId;
 mod sources;
 
 use crate::activity::{ActivityWriter, DownloadActivity, DownloadPhase, RunLog};
+use crate::picker::{self, OpenKind};
 use crate::review::{CoverageFilter, PAGE_SIZE, ReviewEntry, ReviewTable, display_text};
 
 mod activity_log;
@@ -326,6 +327,9 @@ impl FetcherWindow {
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |this, cx| {
+                if cfg!(target_os = "macos") && this.picker_open {
+                    this.cancel_picker(cx);
+                }
                 if this.work.as_ref().and_then(Work::stop_flag).is_some() {
                     this.request_stop(cx);
                     false
@@ -434,41 +438,41 @@ impl FetcherWindow {
                 .is_some_and(|estimate| estimate.selected == 0)
     }
 
+    fn cancel_picker(&mut self, cx: &mut Context<Self>) {
+        drop(self._picker_task.take());
+        self.picker_open = false;
+        cx.notify();
+    }
+
     fn browse_document(&mut self, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
         self.picker_open = true;
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Open DAT, DAT ZIP, or plan".into()),
-        });
+        let document = self.document_input_path(cx);
+        let receiver = picker::open(
+            cx,
+            OpenKind::Document,
+            document.as_deref().and_then(Path::parent),
+        );
         let window = self.window;
         self._picker_task = Some(cx.spawn(async move |this, cx| {
             let selection = receiver.await;
             let _ = this.update(cx, |this, cx| {
                 this.picker_open = false;
                 match selection {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            this.recent_dat_choice = None;
-                            let _ = window.update(cx, |_, window, cx| {
-                                this.document.update(cx, |input, cx| {
-                                    input.set_value(
-                                        path.to_string_lossy().into_owned(),
-                                        window,
-                                        cx,
-                                    );
-                                });
+                    Ok(Some(path)) => {
+                        this.recent_dat_choice = None;
+                        let _ = window.update(cx, |_, window, cx| {
+                            this.document.update(cx, |input, cx| {
+                                input.set_value(path.to_string_lossy().into_owned(), window, cx);
                             });
-                            let kind = InputKind::from_path(&path);
-                            this.open_input(OpenInput::File(path, kind), cx);
-                        }
+                        });
+                        let kind = InputKind::from_path(&path);
+                        this.open_input(OpenInput::File(path, kind), cx);
                     }
-                    Ok(Err(error)) => this.error = Some(error.to_string()),
-                    _ => {}
+                    Err(error) => this.error = Some(error.to_string()),
+                    Ok(None) => {}
                 }
                 cx.notify();
             });
@@ -2359,7 +2363,13 @@ impl FetcherWindow {
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.work.as_ref();
         let status = active.map_or_else(
-            || self.error.clone().unwrap_or_else(|| self.status.clone()),
+            || {
+                if cfg!(target_os = "macos") && self.picker_open {
+                    "Waiting for macOS file picker…".into()
+                } else {
+                    self.error.clone().unwrap_or_else(|| self.status.clone())
+                }
+            },
             |work| {
                 format!(
                     "{} · {}s",
@@ -2386,6 +2396,18 @@ impl FetcherWindow {
                             .truncate()
                             .child(Text::new("workflow-status".into(), status.into())),
                     )
+                    .when(cfg!(target_os = "macos") && self.picker_open, |row| {
+                        row.child(
+                            Button::new("cancel-file-picker")
+                                .small()
+                                .label("Cancel picker")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    drop(this._picker_task.take());
+                                    this.picker_open = false;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .when(
                         self.section == Section::Plan
                             && active.is_none()

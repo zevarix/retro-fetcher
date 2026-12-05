@@ -67,36 +67,31 @@ impl FetcherWindow {
             return;
         }
         self.picker_open = true;
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Choose a workspace folder".into()),
-        });
+        let folder = input_path(&self.workspace, cx);
+        let receiver =
+            crate::picker::open(cx, crate::picker::OpenKind::Workspace, folder.as_deref());
         let window = self.window;
         self._picker_task = Some(cx.spawn(async move |this, cx| {
             let selection = receiver.await;
             let _ = this.update(cx, |this, cx| {
                 this.picker_open = false;
                 match selection {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(folder) = paths.into_iter().next() {
-                            if let Some(path) = folder.to_str() {
-                                let _ = window.update(cx, |_, window, cx| {
-                                    this.workspace.update(cx, |input, cx| {
-                                        input.set_value(path.to_owned(), window, cx);
-                                    });
+                    Ok(Some(folder)) => {
+                        if let Some(path) = folder.to_str() {
+                            let _ = window.update(cx, |_, window, cx| {
+                                this.workspace.update(cx, |input, cx| {
+                                    input.set_value(path.to_owned(), window, cx);
                                 });
-                            } else {
-                                this.set_workspace_error(
-                                    "Choose a location with a path the app can display.".into(),
-                                    cx,
-                                );
-                            }
+                            });
+                        } else {
+                            this.set_workspace_error(
+                                "Choose a location with a path the app can display.".into(),
+                                cx,
+                            );
                         }
                     }
-                    Ok(Err(error)) => this.set_workspace_error(error.to_string(), cx),
-                    _ => {}
+                    Err(error) => this.set_workspace_error(error.to_string(), cx),
+                    Ok(None) => {}
                 }
                 cx.notify();
             });
