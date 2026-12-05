@@ -37,7 +37,14 @@ pub(crate) fn approve_workspace_plan(
     let created = match fs::create_dir(&folder) {
         Ok(()) => true,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
-        Err(error) => return Err(error),
+        Err(error) => {
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "Could not create the workspace folder. Its parent folder must exist and be writable. {error}"
+                ),
+            ));
+        }
     };
     let root = DirectoryAnchor::open(&folder)?;
     if created {
@@ -59,10 +66,10 @@ pub(crate) fn approve_workspace_plan(
     }
     match snapshot {
         Ok(Some(_)) => Err(io::Error::other(
-            "This workspace belongs to a different reviewed plan",
+            "This workspace belongs to a different reviewed plan. Use Open workspace to reopen that plan, or choose a new folder for this run.",
         )),
         Ok(None) => Err(io::Error::other(
-            "Choose a new workspace or open the originally saved plan",
+            "This folder already exists. For a new run, enter a different folder name and Retro Fetcher will create it. To resume an older run, open its original saved plan.",
         )),
         Err(error) => Err(error),
     }

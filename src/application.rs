@@ -1260,6 +1260,43 @@ mod tests {
     }
 
     #[test]
+    fn workspace_approval_can_retry_after_a_folder_error() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut session = download_ready_dat(directory.path())?;
+        let preferences = SourcePreferences::default();
+        let existing = directory.path().join("already created");
+        std::fs::create_dir(&existing)?;
+        let missing_parent = directory.path().join("missing parent");
+        for (folder, reason) in [
+            (existing.clone(), "This folder already exists"),
+            (
+                missing_parent.join("workspace"),
+                "Its parent folder must exist",
+            ),
+        ] {
+            let error = session
+                .approve_workspace(&folder, &preferences)
+                .expect_err("the workspace path should be rejected");
+            assert!(error.to_string().contains(reason), "{error}");
+            assert!(session.can_start_download());
+            assert_eq!(session.saved_plan_sha256(), None);
+        }
+        assert_eq!(std::fs::read_dir(existing)?.count(), 0);
+        assert!(!missing_parent.exists());
+
+        let fresh = directory.path().join("new workspace");
+        let approved = session
+            .approve_workspace(&fresh, &preferences)?
+            .expect("a fresh workspace has a plan snapshot");
+        assert_eq!(approved.parent(), Some(fresh.as_path()));
+        assert!(approved.is_file());
+        let (reopened, reopened_path) = Session::open_workspace(&fresh)?;
+        assert_eq!(reopened_path, approved);
+        assert_eq!(reopened.saved_plan_sha256(), session.saved_plan_sha256());
+        Ok(())
+    }
+
+    #[test]
     fn approval_preserves_existing_legacy_and_unrelated_workspaces() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let mut session = download_ready_dat(directory.path())?;

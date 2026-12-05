@@ -114,6 +114,10 @@ impl RunLog {
 }
 
 impl ActivityWriter {
+    pub(crate) fn download_started(&self) -> bool {
+        self.0.lock().is_ok_and(|buffer| buffer.download.is_some())
+    }
+
     pub(crate) fn report_download(&self, progress: DownloadProgress<'_>) {
         if let Ok(mut buffer) = self.0.lock() {
             buffer.download.get_or_insert_default().report(progress);
