@@ -292,7 +292,12 @@ impl ReviewEntry {
         if self.sha256.is_none() {
             labels.push("no SHA-256");
         }
-        labels.join(" · ").into()
+        let (first, second) = labels.split_at(labels.len().min(2));
+        if second.is_empty() {
+            first.join(" · ").into()
+        } else {
+            format!("{}\n{}", first.join(" · "), second.join(" · ")).into()
+        }
     }
 }
 
@@ -382,10 +387,26 @@ impl TableDelegate for ReviewTable {
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_color(cx.theme().muted_foreground),
                 ),
+            2 => cell.child(
+                div()
+                    .whitespace_normal()
+                    .text_ellipsis_middle()
+                    .line_clamp(2)
+                    .line_height(px(13.))
+                    .child(entry.cell(column, false)),
+            ),
+            3 => cell.child(
+                div()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_size(px(11.))
+                    .line_height(px(13.))
+                    .child(entry.dat_digest_label()),
+            ),
             4 => cell.child(entry.status.badge(cx.theme().is_dark())),
             _ => cell.child(
                 div()
-                    .whitespace_normal()
+                    .truncate()
                     .font_family(cx.theme().mono_font_family.clone())
                     .child(self.cell(row, column).unwrap_or_default()),
             ),
