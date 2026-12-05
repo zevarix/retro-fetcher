@@ -312,7 +312,7 @@ pub(crate) async fn start_with_options(
     let workspace: PathBuf = first.workspace.components().collect();
     let first_workspace = SeedWorkspace::open(&workspace)?;
     let cache_path = first_workspace.cache_path().to_owned();
-    let meta_session = super::start_session(&cache_path, false).await?;
+    let meta_session = super::start_session(&cache_path, None).await?;
     let reader = meta_session.clone();
     let mut inspect = tokio::spawn(async move {
         reader

@@ -101,7 +101,7 @@ fn inspect_listing(
     check_stopped(stopped)?;
     let directory = tempfile::tempdir()?;
     runtime()?.block_on(async {
-        let session = start_session(directory.path(), true).await?;
+        let session = start_session(directory.path(), Some(ephemeral_dht_config())).await?;
         let result = resolve(&session, hash, &[], stopped)
             .await
             .and_then(|listing| select(&listing));
@@ -190,7 +190,7 @@ async fn fetch_member(
     capture_metainfo: bool,
 ) -> io::Result<VerifiedTorrentMember> {
     cache.verify_current()?;
-    let session = start_session(cache.path(), dht).await?;
+    let session = start_session(cache.path(), dht.then(ephemeral_dht_config)).await?;
     let size = member.file.size;
     let result = transfer_member(
         &session,
@@ -480,24 +480,35 @@ fn runtime() -> io::Result<tokio::runtime::Runtime> {
         .build()
 }
 
-async fn start_session(path: &Path, dht: bool) -> io::Result<Arc<Session>> {
-    Session::new_with_opts(
-        path.to_owned(),
-        SessionOptions {
-            dht: dht.then(|| DhtSessionConfig {
-                persistence: None,
-                ..DhtSessionConfig::default()
-            }),
-            disable_local_service_discovery: true,
-            disable_trackers: true,
-            disable_upload: true,
-            listen: None,
-            peer_limit: Some(PEER_LIMIT),
-            ..SessionOptions::default()
-        },
-    )
+fn ephemeral_dht_config() -> DhtSessionConfig {
+    DhtSessionConfig {
+        persistence: None,
+        ..DhtSessionConfig::default()
+    }
+}
+
+async fn start_session(path: &Path, dht: Option<DhtSessionConfig>) -> io::Result<Arc<Session>> {
+    let path = path.to_owned();
+    // Construct and poll librqbit's large startup future on a Tokio worker.
+    // Calling it directly can exhaust a macOS dispatch worker's stack.
+    tokio::spawn(async move {
+        Session::new_with_opts(
+            path,
+            SessionOptions {
+                dht,
+                disable_local_service_discovery: true,
+                disable_trackers: true,
+                disable_upload: true,
+                listen: None,
+                peer_limit: Some(PEER_LIMIT),
+                ..SessionOptions::default()
+            },
+        )
+        .await
+        .map_err(io::Error::other)
+    })
     .await
-    .map_err(io::Error::other)
+    .map_err(io::Error::other)?
 }
 
 async fn wait_task<T>(

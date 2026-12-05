@@ -62,6 +62,28 @@ pub(super) fn fetch_from_loopback_fixture(
 }
 
 #[test]
+fn starts_torrent_dht_from_a_small_desktop_worker_stack() -> io::Result<()> {
+    // macOS dispatch workers have a smaller stack than Rust worker threads.
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let directory = tempfile::tempdir()?;
+            runtime()?.block_on(async {
+                let dht = DhtSessionConfig {
+                    bootstrap_addrs: Some(Vec::new()),
+                    ..ephemeral_dht_config()
+                };
+                let session = start_session(directory.path(), Some(dht)).await?;
+                assert!(session.get_dht().is_some());
+                session.stop().await;
+                Ok(())
+            })
+        })?
+        .join()
+        .expect("desktop torrent worker panicked")
+}
+
+#[test]
 fn only_accepts_a_single_agreed_magnet_index() {
     let prefix = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
     assert_eq!(
@@ -120,7 +142,7 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
         let (seed, peer) = start_fixture_seeder(&input, torrent.as_bytes()?).await?;
 
         let stopped = AtomicBool::new(false);
-        let session = start_session(cache.path(), false).await?;
+        let session = start_session(cache.path(), None).await?;
         let hash = torrent.info_hash().as_string();
         let listing = resolve(&session, &hash, &[peer], &stopped).await?;
         let index = listing
@@ -672,7 +694,7 @@ fn desktop_sharing_grows_a_verified_job_across_workspaces() -> anyhow::Result<()
         let (seed, peer) = start_fixture_seeder(&input, torrent.as_bytes()?).await?;
         let hash = torrent.info_hash().as_string();
         let info_hash: [u8; 20] = hex::decode(&hash)?.try_into().unwrap();
-        let discovery = start_session(temporary.path(), false).await?;
+        let discovery = start_session(temporary.path(), None).await?;
         let listing = resolve(&discovery, &hash, &[peer], &AtomicBool::new(false)).await?;
         let first = selected_file(&listing, 0)?;
         let second = selected_file(&listing, 1)?;

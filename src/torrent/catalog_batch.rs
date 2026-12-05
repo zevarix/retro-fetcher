@@ -63,7 +63,7 @@ pub(crate) fn inspect(
     }
     let directory = tempfile::tempdir()?;
     runtime()?.block_on(async {
-        let session = start_session(directory.path(), true).await?;
+        let session = start_session(directory.path(), Some(super::ephemeral_dht_config())).await?;
         let result = async {
             let deadline = Instant::now() + BATCH_TIMEOUT;
             let mut budget = CoverageBudget::default();
