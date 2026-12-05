@@ -1290,7 +1290,8 @@ mod tests {
             .expect("a fresh workspace has a plan snapshot");
         assert_eq!(approved.parent(), Some(fresh.as_path()));
         assert!(approved.is_file());
-        let reopened = Session::open_workspace(&fresh)?;
+        let (reopened, reopened_path) = Session::open_workspace(&fresh)?;
+        assert_eq!(reopened_path, approved);
         assert_eq!(reopened.saved_plan_sha256(), session.saved_plan_sha256());
         Ok(())
     }
