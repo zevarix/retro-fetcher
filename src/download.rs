@@ -286,6 +286,7 @@ pub(crate) fn run_selection(
         manifest_rate_limits: HashMap::new(),
         progress: TransferProgress::default(),
         restart,
+        torrent_session: torrent::DownloadSession::default(),
         torrent_piece_reviews: TorrentPieceReviews::from_plan(plan),
         capture_torrent_metainfo: reporter.on_torrent_completed.is_some(),
     };
@@ -753,17 +754,19 @@ fn stage_rom<'a>(
             Ok(())
         };
         let file = match source {
-            ProviderLocator::BitTorrent(file) => torrent::fetch(
-                torrent::DownloadMember {
-                    file,
-                    reviewed_members: active.torrent_piece_reviews.members_for(file),
-                },
-                &workspace.cache,
-                stopped,
-                &mut progress,
-                active.capture_torrent_metainfo,
-            )
-            .map(|member| (member.file, Some(member.verification), member.metainfo)),
+            ProviderLocator::BitTorrent(file) => active
+                .torrent_session
+                .fetch(
+                    torrent::DownloadMember {
+                        file,
+                        reviewed_members: active.torrent_piece_reviews.members_for(file),
+                    },
+                    &workspace.cache,
+                    stopped,
+                    &mut progress,
+                    active.capture_torrent_metainfo,
+                )
+                .map(|member| (member.file, Some(member.verification), member.metainfo)),
             _ => transfer::fetch(
                 source,
                 &workspace.cache,
@@ -882,6 +885,7 @@ struct ActiveTransfers<'a> {
     manifest_rate_limits: HashMap<&'a str, String>,
     progress: TransferProgress,
     restart: Option<transfer::CheckpointReview>,
+    torrent_session: torrent::DownloadSession,
     torrent_piece_reviews: TorrentPieceReviews<'a>,
     capture_torrent_metainfo: bool,
 }

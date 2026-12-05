@@ -30,6 +30,7 @@ thread_local! {
 }
 
 pub(super) fn fetch_from_loopback_fixture(
+    session: &mut DownloadSession,
     member: DownloadMember<'_>,
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
@@ -38,30 +39,110 @@ pub(super) fn fetch_from_loopback_fixture(
 ) -> Option<io::Result<VerifiedTorrentMember>> {
     FIXTURE.with_borrow(|fixture| {
         let fixture = fixture.as_ref()?;
-        Some(runtime().and_then(|runtime| {
-            runtime.block_on(fetch_member(
-                member,
-                cache,
-                stopped,
-                &mut |update| {
-                    let TransferUpdate::Bytes(bytes, total) = update else {
-                        return progress(update);
-                    };
-                    if fixture.first_progress.get().is_none() {
-                        fixture.first_progress.set(Some(bytes));
-                    }
-                    progress(TransferUpdate::Bytes(bytes, total))?;
-                    if fixture.stop_after_piece && (1..total).contains(&bytes) {
-                        stopped.store(true, Ordering::Relaxed);
-                    }
-                    Ok(())
-                },
-                false,
-                fixture.peer.as_slice(),
-                capture_metainfo,
-            ))
-        }))
+        Some(session.fetch_with_discovery(
+            member,
+            cache,
+            stopped,
+            &mut |update| {
+                let TransferUpdate::Bytes(bytes, total) = update else {
+                    return progress(update);
+                };
+                if fixture.first_progress.get().is_none() {
+                    fixture.first_progress.set(Some(bytes));
+                }
+                progress(TransferUpdate::Bytes(bytes, total))?;
+                if fixture.stop_after_piece && (1..total).contains(&bytes) {
+                    stopped.store(true, Ordering::Relaxed);
+                }
+                Ok(())
+            },
+            capture_metainfo,
+            Some(fixture.peer.as_slice()),
+        ))
     })
+}
+
+#[test]
+fn reuses_parent_metadata_for_later_reviewed_members() -> anyhow::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let input = temporary.path().join("input");
+    let output = temporary.path().join("output");
+    fs::create_dir(&input)?;
+    fs::create_dir(&output)?;
+    let cache = DirectoryAnchor::open(&output)?;
+    let names = ["first.bin", "second.bin", "excluded.bin"];
+    let expected = [vec![41; 32_768], vec![73; 32_768], vec![7; 32_769]];
+    for (name, bytes) in names.into_iter().zip(&expected) {
+        fs::write(input.join(name), bytes)?;
+    }
+
+    let seed_runtime = runtime()?;
+    let (seed, peer, listing) = seed_runtime.block_on(async {
+        let torrent = create_torrent(
+            &input,
+            CreateTorrentOptions {
+                piece_length: Some(16 * 1024),
+                ..Default::default()
+            },
+            &BlockingSpawner::new(1),
+        )
+        .await?;
+        let (seed, peer) = start_fixture_seeder(&input, torrent.as_bytes()?).await?;
+        let discovery = start_session(cache.path(), None).await?;
+        let listing = resolve(
+            &discovery,
+            &torrent.info_hash().as_string(),
+            &[peer],
+            &AtomicBool::new(false),
+        )
+        .await?;
+        discovery.stop().await;
+        Ok::<_, anyhow::Error>((seed, peer, listing))
+    })?;
+
+    let stopped = AtomicBool::new(false);
+    let first = selected_file_by_path(&listing, names[0])?;
+    let second = selected_file_by_path(&listing, names[1])?;
+    let excluded = selected_file_by_path(&listing, names[2])?;
+    let reviewed = [&first, &second, &excluded];
+    let mut session = DownloadSession::default();
+    let mut searches = 0;
+    let mut progress = |update| {
+        if matches!(
+            update,
+            TransferUpdate::Torrent(TorrentDownloadStatus::FindingMetadata)
+        ) {
+            searches += 1;
+        }
+        Ok(())
+    };
+
+    for (file, expected) in [&first, &second].into_iter().zip(&expected) {
+        let mut member = session.fetch_with_discovery(
+            DownloadMember {
+                file,
+                reviewed_members: Some(&reviewed),
+            },
+            &cache,
+            &stopped,
+            &mut progress,
+            true,
+            Some(&[peer]),
+        )?;
+        let mut received = Vec::new();
+        member.file.read_to_end(&mut received)?;
+        assert_eq!(&received, expected);
+        assert_eq!(member.metainfo.as_ref(), Some(&listing.torrent_bytes));
+    }
+    assert_eq!(searches, 1);
+    assert!(
+        !output
+            .join(format!("torrent-{}-{}", excluded.info_hash, excluded.index))
+            .exists()
+    );
+    drop(session);
+    seed_runtime.block_on(seed.stop());
+    Ok(())
 }
 
 #[test]
