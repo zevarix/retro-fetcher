@@ -57,7 +57,7 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
             h_flex()
                 .justify_between()
                 .gap_3()
-                .child(div().text_lg().font_bold().child("Download queue"))
+                .child(div().text_lg().font_bold().child(Text::new("download-queue-title".into(), "Download queue".into())))
                 .child(
                     div()
                         .px_2()
@@ -77,9 +77,9 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
                             .justify_between()
                             .child(div().font_semibold().child("Run progress"))
                             .child(
-                                div().text_color(theme.muted_foreground).child(format!(
-                                    "{processed} of {} files processed",
-                                    activity.rows
+                                div().text_color(theme.muted_foreground).child(Text::new(
+                                    "download-run-summary".into(),
+                                    format!("{processed} of {} files processed", activity.rows).into(),
                                 )),
                             ),
                     )
@@ -260,7 +260,10 @@ fn render_history(activity: &DownloadActivity, done: bool, cx: &App) -> Div {
                 .child(
                     div()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} received", format_bytes(history.bytes_received))),
+                        .child(Text::new(
+                            "download-run-bytes".into(),
+                            format!("{} received", format_bytes(history.bytes_received)).into(),
+                        )),
                 )
                 .when_some(eta, |line, eta| {
                     line.child(
@@ -300,7 +303,10 @@ fn render_history(activity: &DownloadActivity, done: bool, cx: &App) -> Div {
                             .text_color(cx.theme().muted_foreground)
                             .justify_between()
                             .child(format!("{} elapsed", clock(first)))
-                            .child(format!("{unit} · {} elapsed", clock(last))),
+                            .child(Text::new(
+                                "download-chart-scale".into(),
+                                format!("{unit} · {} elapsed", clock(last)).into(),
+                            )),
                     )
             },
             |panel| {
@@ -325,8 +331,11 @@ pub(super) fn download_outcome_label(outcome: RowOutcome) -> &'static str {
     }
 }
 
-fn metric(label: &'static str, value: usize, cx: &App) -> Div {
+fn metric(label: &'static str, value: usize, cx: &App) -> Stateful<Div> {
     v_flex()
+        .id(SharedString::from(format!("download-count-{label}")))
+        .role(Role::Group)
+        .aria_label(format!("{label} {value}"))
         .flex_1()
         .min_w_0()
         .rounded(cx.theme().radius)
