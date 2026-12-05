@@ -129,27 +129,36 @@ impl FetcherWindow {
             ))
             .when_some(suggestions, |view, suggestions| {
                 view.when(!suggestions.catalog_terms.is_empty(), |view| {
-                    view.child(div().text_sm().child(format!(
-                        "DAT catalog/system terms: {}",
-                        suggestions.catalog_terms.join(", ")
+                    view.child(div().text_sm().child(Text::new(
+                        "archive-catalog-system-terms".into(),
+                        format!("DAT catalog/system terms: {}", suggestions.catalog_terms.join(", ")).into(),
                     )))
                 })
-                .when(!suggestions.items.is_empty(), |view| {
-                    let total = suggestions.searchable_rows;
-                    let checked = suggestions.sampled_rows;
-                    view.child(v_flex().gap_1()
-                        .child(div().text_sm().child(format!(
-                            "Listings checked for {checked} of {total} eligible rows. Files still need verification."
+                .child({
+                    let eligible = suggestions.searchable_rows;
+                    let checked = suggestions.checked_rows();
+                    let verification_note = if checked > 0 {
+                        " Files still need verification."
+                    } else {
+                        ""
+                    };
+                    v_flex().gap_1()
+                        .child(div().text_sm().child(Text::new(
+                            "archive-suggestion-coverage-text".into(),
+                            format!("Checked {checked} of {eligible} eligible DAT rows against item listings in this search.{verification_note}").into(),
                         )))
-                        .when(total > 0, |coverage| coverage.child(
+                        .when(eligible > 0, |coverage| coverage.child(
                             Progress::new("archive-suggestion-coverage")
                                 .with_size(px(6.))
                                 .accessibility_label("Internet Archive listing coverage")
-                                .value((checked as f64 / total as f64 * 100.) as f32)
-                        )))
+                                .value((checked as f64 / eligible as f64 * 100.) as f32)
+                        ))
                 })
                 .when(visible_items.is_empty(), |view| {
-                    view.child("No suggestions to show. Try a known Internet Archive item ID or link.")
+                    view.child(Text::new(
+                        "archive-suggestions-empty".into(),
+                        "No suggestions to show. Try a known Internet Archive item ID or link.".into(),
+                    ))
                 })
                 .child(
                     v_flex()
@@ -170,7 +179,10 @@ impl FetcherWindow {
                             .disabled(!ready || self.catalog_selection.is_empty())
                             .on_click(cx.listener(|this, _, _, cx| this.search_reviewed_items(cx))),
                     ).when(self.catalog_selection.is_empty(), |line| line.child(
-                        div().text_sm().child("Select at least one item to search.")
+                        div().text_sm().child(Text::new(
+                            "archive-search-selection-hint".into(),
+                            "Select at least one item to search.".into(),
+                        ))
                     )))
                 })
             })
@@ -185,6 +197,7 @@ impl FetcherWindow {
         let selected = self.catalog_selection.contains(&item.item_id);
         let item_id = item.item_id.clone();
         let dismiss_id = item.item_id.clone();
+        let text_id = |field| format!("archive-{field}-{}", item.item_id).into();
         let weak_match = item.system_collection.is_none()
             && !item.matching_terms.is_empty()
             && matches!(&item.availability, ItemAvailability::Listed { coverage: Ok(counts), .. }
@@ -196,8 +209,11 @@ impl FetcherWindow {
             } => {
                 let coverage = match coverage {
                     Ok(counts) => format!(
-                        "{} digest matches · {} name-based candidates · {} ambiguous",
-                        counts.digest_matches, counts.name_matches, counts.ambiguous,
+                        "{} digest matches · {} name-based candidates · {} ambiguous · {} unresolved in this listing",
+                        counts.digest_matches,
+                        counts.name_matches,
+                        counts.ambiguous,
+                        counts.unresolved,
                     ),
                     Err(error) => format!("Coverage unavailable. {error}"),
                 };
@@ -231,30 +247,54 @@ impl FetcherWindow {
                         cx.notify();
                     })),
             )
-            .child(div().child(format!("archive.org/details/{}", item.item_id)))
+            .child(div().child(Text::new(
+                text_id("item-url"),
+                format!("archive.org/details/{}", item.item_id).into(),
+            )))
             .when(weak_match, |card| {
-                card.child(div().font_semibold().child("Weak match"))
+                card.child(
+                    div()
+                        .font_semibold()
+                        .child(Text::new(text_id("weak-match"), "Weak match".into())),
+                )
             })
             .when(!item.collections.is_empty(), |view| {
-                view.child(div().child(format!("Collections: {}", item.collections.join(", "))))
-            })
-            .when(!item.matching_terms.is_empty(), |view| {
-                view.child(div().child(format!(
-                    "DAT terms in item metadata: {}",
-                    item.matching_terms.join(", ")
+                view.child(div().child(Text::new(
+                    text_id("collections"),
+                    format!("Collections: {}", item.collections.join(", ")).into(),
                 )))
             })
+            .when(!item.matching_terms.is_empty(), |view| {
+                view.child(
+                    div().child(Text::new(
+                        text_id("matching-terms"),
+                        format!(
+                            "DAT terms in item metadata: {}",
+                            item.matching_terms.join(", ")
+                        )
+                        .into(),
+                    )),
+                )
+            })
             .when_some(item.system_collection, |view, collection| {
-                view.child(div().child(format!(
-                    "DAT system collection in current listing: {collection}"
+                view.child(div().child(Text::new(
+                    text_id("system-collection"),
+                    format!("DAT system collection in current listing: {collection}").into(),
                 )))
             })
             .when(
                 item.matching_terms.is_empty() && item.system_collection.is_none(),
-                |view| view.child(div().child("No DAT system evidence in item metadata.")),
+                |view| {
+                    view.child(div().child(Text::new(
+                        text_id("no-system-evidence"),
+                        "No DAT system evidence in item metadata.".into(),
+                    )))
+                },
             )
-            .child(div().child(availability))
-            .when_some(coverage, |view, coverage| view.child(div().child(coverage)))
+            .child(div().child(Text::new(text_id("availability"), availability.into())))
+            .when_some(coverage, |view, coverage| {
+                view.child(div().child(Text::new(text_id("file-coverage"), coverage.into())))
+            })
             .child(
                 h_flex().child(
                     Button::new(SharedString::from(format!("dismiss-{}", item.item_id)))

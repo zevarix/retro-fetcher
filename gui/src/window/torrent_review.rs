@@ -54,7 +54,7 @@ pub(super) fn render_summary(
     let counts = format!(
         "MiNERVA · {targets} DAT {target_label} ready · {companions} companion-only {companion_label}"
     );
-    let transfer = estimate_label("Transfer estimate", review.transfer_bytes);
+    let transfer = estimate_label("Transfer staging estimate", review.transfer_bytes);
     let output = estimate_label("Verified output estimate", review.output_bytes);
     v_flex()
         .id("minerva-batch-review")
@@ -103,7 +103,7 @@ pub(super) fn render_summary(
                 .child(Text::new("minerva-output-estimate".into(), output.into())),
         )
         .when_some(review.transfer_bytes.zip(review.output_bytes), |card, (transfer, output)| {
-            card.child(workspace_breakdown(transfer, output, cx))
+            card.child(workspace_breakdown((transfer, 0), (output, 0), cx))
         })
         .when(!review.companions.is_empty(), |card| {
             card.child(
@@ -112,7 +112,7 @@ pub(super) fn render_summary(
                     .text_color(cx.theme().muted_foreground)
                     .child(Text::new(
                         "minerva-companion-use".into(),
-                        "Companion bytes stay in transfer staging. Handoff includes only verified DAT files."
+                        "Companion files contribute boundary bytes to transfer staging. Only verified DAT files enter the handoff."
                             .into(),
                     )),
             )
@@ -248,7 +248,7 @@ pub(super) fn render_files(
                         .pr_4()
                         .text_sm()
                         .child(
-                            file_columns("File", "Kind", "Size", "Torrent", "Index")
+                            file_columns("File", "Kind", "File size", "Torrent", "Index")
                                 .text_xs()
                                 .font_semibold()
                                 .bg(cx.theme().muted),

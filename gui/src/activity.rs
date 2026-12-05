@@ -3,11 +3,12 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use gpui_kit::SharedString;
 use retro_fetcher::application::{
     DiscoveryProgress, DownloadProgress, RowOutcome, Session, SourcePreferences, TransferRate,
 };
 
-use crate::review::CoverageFilter;
+use crate::review::{CoverageFilter, display_text};
 
 const MAX_LINES: usize = 120;
 const MAX_LINE_BYTES: usize = 1200;
@@ -53,6 +54,7 @@ pub(crate) struct RunEntry {
     pub(crate) row: usize,
     pub(crate) name: Arc<str>,
     pub(crate) source: Option<Arc<str>>,
+    pub(crate) detail: Option<SharedString>,
 }
 
 impl RunLog {
@@ -68,7 +70,12 @@ impl RunLog {
                     elapsed,
                     row: index + 1,
                     name: row.rom.into(),
-                    source: row.provider.or(row.review_reason).map(Arc::from),
+                    source: row.provider.map(Arc::from),
+                    detail: row
+                        .source_review
+                        .map(|review| review.reason())
+                        .or(row.review_reason)
+                        .map(display_text),
                 });
             }
         }
@@ -262,7 +269,7 @@ impl DownloadActivity {
                 }
             }
             DownloadProgress::Verifying => self.phase = DownloadPhase::Verifying,
-            DownloadProgress::RowFinished(outcome) => {
+            DownloadProgress::RowFinished { outcome, detail } => {
                 if let Some(row) = &mut self.current {
                     row.outcome = Some(outcome);
                     let log = self
@@ -273,6 +280,7 @@ impl DownloadActivity {
                         row: row.index,
                         name: row.name.clone(),
                         source: row.source.clone(),
+                        detail: detail.map(display_text),
                     });
                 }
                 match outcome {
