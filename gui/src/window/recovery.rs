@@ -71,7 +71,7 @@ impl FetcherWindow {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose where to create the workspace folder".into()),
+            prompt: Some("Choose a workspace folder".into()),
         });
         let window = self.window;
         self._picker_task = Some(cx.spawn(async move |this, cx| {
@@ -80,8 +80,7 @@ impl FetcherWindow {
                 this.picker_open = false;
                 match selection {
                     Ok(Ok(Some(paths))) => {
-                        if let Some(parent) = paths.into_iter().next() {
-                            let folder = parent.join("Retro Fetcher Workspace");
+                        if let Some(folder) = paths.into_iter().next() {
                             if let Some(path) = folder.to_str() {
                                 let _ = window.update(cx, |_, window, cx| {
                                     this.workspace.update(cx, |input, cx| {

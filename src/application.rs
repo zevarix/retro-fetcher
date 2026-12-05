@@ -1193,13 +1193,16 @@ mod tests {
                 })
             },
         )?;
-        for (name, mut session) in [
-            ("dat", download_ready_dat(directory.path())?),
-            ("archive", archive),
+        for (name, mut session, already_created) in [
+            ("dat", download_ready_dat(directory.path())?, true),
+            ("archive", archive, false),
         ] {
             assert!(session.can_start_download());
             assert!(!session.can_download());
             let workspace = directory.path().join(name);
+            if already_created {
+                std::fs::create_dir(&workspace)?;
+            }
             let plan = session
                 .approve_workspace(&workspace, &preferences)?
                 .unwrap();
@@ -1264,11 +1267,13 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let mut session = download_ready_dat(directory.path())?;
         let preferences = SourcePreferences::default();
-        let existing = directory.path().join("already created");
-        std::fs::create_dir(&existing)?;
+        let occupied = directory.path().join("occupied");
+        std::fs::create_dir(&occupied)?;
+        let existing_file = occupied.join("notes.txt");
+        std::fs::write(&existing_file, b"keep this")?;
         let missing_parent = directory.path().join("missing parent");
         for (folder, reason) in [
-            (existing.clone(), "This folder already exists"),
+            (occupied.clone(), "This folder contains files"),
             (
                 missing_parent.join("workspace"),
                 "Its parent folder must exist",
@@ -1281,7 +1286,8 @@ mod tests {
             assert!(session.can_start_download());
             assert_eq!(session.saved_plan_sha256(), None);
         }
-        assert_eq!(std::fs::read_dir(existing)?.count(), 0);
+        assert_eq!(std::fs::read_dir(occupied)?.count(), 1);
+        assert_eq!(std::fs::read(existing_file)?, b"keep this");
         assert!(!missing_parent.exists());
 
         let fresh = directory.path().join("new workspace");

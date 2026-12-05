@@ -1770,7 +1770,7 @@ impl FetcherWindow {
                     .child(
                         Button::new("browse-workspace")
                             .label("Browse…")
-                            .accessibility_label("Browse for a new workspace location")
+                            .accessibility_label("Browse for a workspace folder")
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.browse_workspace(cx))),
                     ),
@@ -1782,9 +1782,9 @@ impl FetcherWindow {
                     .map(|note| match &self.workspace_error {
                         Some((_, error)) => note.text_color(plan_accent(cx)).child(error.clone()),
                         None => note.text_color(cx.theme().muted_foreground).child(concat!(
-                            "For a new run, enter a path for a folder that doesn’t exist yet, ",
-                            "or use Browse. Retro Fetcher creates the folder when you start. ",
-                            "To resume a previous run, enter its path and select Open workspace.",
+                            "For a new run, choose an empty folder or type a new folder path. ",
+                            "Retro Fetcher creates the new folder when you start. ",
+                            "To resume, choose the previous folder and select Open workspace.",
                         )),
                     }),
             )

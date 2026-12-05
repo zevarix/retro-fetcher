@@ -35,7 +35,7 @@ Use a fresh workspace for this walkthrough. The [MIT-licensed dmg-acid2 release]
 </datafile>
 ```
 
-In the desktop app, enable **GitHub Releases** in **Sources**, add `mattcurrie/dmg-acid2@v1.0`, and save preferences. In **Plan**, open the DAT and choose **Find candidates**. Review that the candidate is `dmg-acid2.gb` from that release. Enter an unused download workspace and select **Start download**. Retro Fetcher records the approved plan inside the workspace. Enter that path and select **Open workspace** to review or resume the run later. Use **Export plan…** to save a portable copy.
+In the desktop app, enable **GitHub Releases** in **Sources**, add `mattcurrie/dmg-acid2@v1.0`, and save preferences. In **Plan**, open the DAT and choose **Find candidates**. Review that the candidate is `dmg-acid2.gb` from that release. Choose an empty folder or enter a new folder path, then select **Start download**. Retro Fetcher creates the folder if needed and records the approved plan inside it. Select that folder and choose **Open workspace** to review or resume the run later. Use **Export plan…** to save a portable copy.
 
 To run the same walkthrough from an extracted CLI, save these preferences as `sources.json` next to the DAT.
 
