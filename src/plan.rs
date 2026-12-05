@@ -35,7 +35,7 @@ const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DAT_ZIP_ENTRIES: usize = 256;
 pub(crate) const MAX_TORRENT_REVIEW_MEMBERS: usize = 8_192;
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Plan {
     schema_version: u32,
@@ -47,7 +47,7 @@ pub(crate) struct Plan {
     torrent_piece_review: Option<TorrentPieceReview>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TorrentPieceReview {
     /// Active DAT member identities subject to strict piece coverage.
@@ -89,14 +89,14 @@ impl PlanKind {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Catalog {
     pub sha256: String,
     pub header: CatalogHeader,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CatalogHeader {
     pub name: Option<String>,
@@ -105,7 +105,7 @@ pub(crate) struct CatalogHeader {
     pub author: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GameSet {
     pub name: String,
@@ -418,6 +418,11 @@ impl Plan {
             return Err(error);
         }
         Ok(())
+    }
+
+    pub(crate) fn clear_torrent_piece_review(&mut self) {
+        self.torrent_piece_review = None;
+        self.upgrade();
     }
 
     fn validate(&self) -> io::Result<()> {

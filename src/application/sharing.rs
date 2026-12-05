@@ -55,9 +55,10 @@ impl Session {
     /// Preview the payloads that would be shared if the selection were approved.
     pub fn proposed_torrent_sharing(&self, only_row: Option<usize>) -> Vec<TorrentShareReview> {
         let mut groups = BTreeMap::<&str, Vec<_>>::new();
-        let kind = self.plan.kind();
+        let plan = self.effective_plan();
+        let kind = plan.kind();
         let mut row = 0;
-        for set in self.plan.sets() {
+        for set in plan.sets() {
             let mut filenames = HashSet::new();
             for rom in &set.roms {
                 row += 1;
@@ -141,7 +142,7 @@ impl Session {
     ) -> io::Result<Option<TorrentShareReview>> {
         let mut review = self.saved_seed_addition(approval)?;
         let receipts = download::workspace_torrent_receipts(
-            &self.plan,
+            self.effective_plan(),
             self.reviewed_fingerprint()?,
             &approval.workspace,
             &approval.rows,
@@ -164,7 +165,7 @@ impl Session {
         rows: &[usize],
     ) -> io::Result<VerifiedSeedRows> {
         let receipts = download::workspace_torrent_receipts(
-            &self.plan,
+            self.effective_plan(),
             self.reviewed_fingerprint()?,
             workspace,
             rows,

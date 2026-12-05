@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
     BatchEstimate, DesktopSharing, DesktopSharingSettings, DesktopSharingView, DiscoveryControl,
-    DiscoveryProgress, Session, SourcePreferences, SourceReview, TorrentShareAction,
+    DiscoveryProgress, Region, Session, SourcePreferences, SourceReview, TorrentShareAction,
     TorrentShareReview, TorrentShareState,
 };
 use retro_fetcher::sources::SourceId;
@@ -108,6 +108,7 @@ enum Work {
     Choose,
     CheckTorrent(Arc<AtomicBool>),
     Skip(bool),
+    SetRegion,
     CheckSources,
     ExportPlan,
     ExportCsv,
@@ -145,6 +146,7 @@ impl Work {
             Self::Skip(false) if archive_review => "Including file",
             Self::Skip(true) => "Skipping row",
             Self::Skip(false) => "Restoring row",
+            Self::SetRegion => "Updating plan region",
             Self::CheckSources => "Checking saved sources",
             Self::ExportPlan => "Exporting plan",
             Self::ExportCsv => "Exporting review CSV",
@@ -902,6 +904,18 @@ impl FetcherWindow {
         }
     }
 
+    fn choose_region(&mut self, region: Option<Region>, cx: &mut Context<Self>) {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.region() != region)
+        {
+            self.run_session(Work::SetRegion, cx, move |session, _| {
+                session.set_region(region)
+            });
+        }
+    }
+
     fn begin(&mut self, work: Work, cx: &mut Context<Self>) -> ActivityWriter {
         if matches!(
             work,
@@ -911,6 +925,7 @@ impl FetcherWindow {
                 | Work::SearchAndCheckTorrents(_)
                 | Work::Choose
                 | Work::Skip(_)
+                | Work::SetRegion
                 | Work::ExportCsv
                 | Work::OpenWorkspace
                 | Work::VerifyHandoff
@@ -966,7 +981,11 @@ impl FetcherWindow {
         };
         let changes_selection = matches!(
             work,
-            Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::Choose | Work::Skip(_)
+            Work::Search(_)
+                | Work::SearchAndCheckTorrents(_)
+                | Work::Choose
+                | Work::Skip(_)
+                | Work::SetRegion
         );
         let checks_torrent = matches!(work, Work::CheckTorrent(_));
         let discovery_preferences =
@@ -1025,7 +1044,7 @@ impl FetcherWindow {
                 }
                 let resets_review = matches!(
                     work,
-                    Some(Work::Search(_) | Work::SearchAndCheckTorrents(_))
+                    Some(Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::SetRegion)
                 );
                 let checking_workspace = matches!(work, Some(Work::CheckWorkspace(_)));
                 match (work, result) {
@@ -1086,6 +1105,11 @@ impl FetcherWindow {
                             }
                         }
                         .into();
+                    }
+                    (Some(Work::SetRegion), Ok(())) => {
+                        this.plan_filter = None;
+                        this.torrent_review_page = None;
+                        this.status = "Plan region updated".into();
                     }
                     (Some(Work::CheckSources), Ok(())) => {
                         this.status = "Saved source check finished".into()
@@ -1635,7 +1659,8 @@ impl FetcherWindow {
                 )
             })
             .when_some(self.plan_overview.as_ref(), |view, overview| {
-                view.child(overview.render(self.plan_filter, self.show_size_distribution, busy || !self.preferences_ready(), cx))
+                view.when_some(overview.render_region(busy, cx), |view, region| view.child(region))
+                    .child(overview.render(self.plan_filter, self.show_size_distribution, busy || !self.preferences_ready(), cx))
             })
             .when_some(discovery_stopping, |view, stopping| {
                 view.child(plan_overview::render_discovery(

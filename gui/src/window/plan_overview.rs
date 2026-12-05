@@ -1,6 +1,7 @@
 use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonCustomVariant};
 use gpui_kit::component::chart::BarChart;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
@@ -8,7 +9,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
-    DiscoveryDiagnostic, DiscoveryProgress, Session, SourcePreferences,
+    DiscoveryDiagnostic, DiscoveryProgress, Region, Session, SourcePreferences,
 };
 
 use super::FetcherWindow;
@@ -18,6 +19,8 @@ use crate::review::{CoverageFilter, ReviewCoverage, display_text};
 pub(super) struct PlanOverview {
     name: Option<SharedString>,
     version: Option<SharedString>,
+    regions: Vec<Region>,
+    region: Option<Region>,
     coverage: ReviewCoverage,
     diagnostics: Vec<DiscoveryDiagnostic>,
     size: u128,
@@ -34,6 +37,10 @@ const SIZE_RANGES: [(&str, u64); 6] = [
     (">1–4 MiB", 4 << 20),
     (">4 MiB", u64::MAX),
 ];
+
+fn region_label(region: Option<Region>) -> &'static str {
+    region.map_or("All regions", Region::label)
+}
 
 pub(super) fn render_discovery(
     progress: DiscoveryProgress,
@@ -98,6 +105,8 @@ impl PlanOverview {
         let mut overview = Self {
             name: name.map(display_text),
             version: version.map(display_text),
+            regions: session.regions().to_vec(),
+            region: session.region(),
             coverage: ReviewCoverage::default(),
             diagnostics: session.discovery_diagnostics().to_vec(),
             size: 0,
@@ -124,6 +133,44 @@ impl PlanOverview {
 
     pub(super) fn count(&self, filter: CoverageFilter) -> usize {
         self.coverage.count(filter)
+    }
+
+    pub(super) fn render_region(
+        &self,
+        busy: bool,
+        cx: &mut Context<FetcherWindow>,
+    ) -> Option<impl IntoElement> {
+        if self.regions.is_empty() {
+            return None;
+        }
+        let owner = cx.weak_entity();
+        let regions = self.regions.clone();
+        Some(
+            h_flex()
+                .gap_2()
+                .child(div().text_sm().child("Region"))
+                .child(
+                    Button::new("plan-region")
+                        .label(region_label(self.region))
+                        .accessibility_label(format!("Region: {}", region_label(self.region)))
+                        .small()
+                        .disabled(busy)
+                        .dropdown_menu(move |menu, _, _| {
+                            std::iter::once(None)
+                                .chain(regions.iter().copied().map(Some))
+                                .fold(menu, |menu, region| {
+                                    let owner = owner.clone();
+                                    menu.item(PopupMenuItem::new(region_label(region)).on_click(
+                                        move |_, _, cx| {
+                                            let _ = owner.update(cx, |view, cx| {
+                                                view.choose_region(region, cx);
+                                            });
+                                        },
+                                    ))
+                                })
+                        }),
+                ),
+        )
     }
 
     pub(super) fn render(

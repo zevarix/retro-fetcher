@@ -99,7 +99,7 @@ impl MinervaReview {
         }
     }
 
-    fn prepare(&self, plan: &Plan) -> PreparedReview {
+    fn prepare(&self, plan: &Plan, reviewed_only: bool) -> PreparedReview {
         let selected: HashSet<_> = plan
             .sets()
             .iter()
@@ -195,6 +195,9 @@ impl MinervaReview {
             let Some(candidate) = self.checked.get(&row) else {
                 continue;
             };
+            if reviewed_only && !old_targets.contains(&candidate.file) {
+                continue;
+            }
             if rom.skipped || (rom.source.is_some() && batch_source != Some(&candidate.file)) {
                 continue;
             }
@@ -240,6 +243,38 @@ impl MinervaReview {
             changes,
             transfer_bytes: (!has_frozen_targets).then_some(transfer_bytes),
         }
+    }
+
+    /// Project existing torrent approvals onto a narrower DAT selection.
+    pub(super) fn narrow_piece_review(&self, plan: &mut Plan) -> Option<u128> {
+        if plan.torrent_piece_targets().is_empty() {
+            return None;
+        }
+        let prepared = self.prepare(plan, true);
+        let old_targets: HashSet<_> = plan.torrent_piece_targets().iter().cloned().collect();
+        let targets: HashSet<_> = prepared.targets.iter().collect();
+        let retain = |plan: &mut Plan, include: &dyn Fn(&TorrentFile) -> bool| {
+            for rom in plan.sets_mut().iter_mut().flat_map(|set| &mut set.roms) {
+                if torrent_source(rom)
+                    .is_some_and(|file| old_targets.contains(file) && !include(file))
+                {
+                    rom.source = None;
+                    rom.evidence = None;
+                }
+            }
+        };
+        retain(plan, &|file| targets.contains(file));
+        if plan
+            .set_torrent_piece_review(prepared.targets, prepared.companions)
+            .is_err()
+        {
+            // A strict target whose coverage cannot be verified must never
+            // fall back to a legacy single-file torrent approval.
+            retain(plan, &|_| false);
+            plan.clear_torrent_piece_review();
+            return None;
+        }
+        prepared.transfer_bytes
     }
 }
 
@@ -296,7 +331,7 @@ fn member_path(file: &TorrentFile) -> (&str, &str) {
     (&file.info_hash, &file.path)
 }
 
-fn output_bytes(plan: &Plan) -> Option<u128> {
+pub(super) fn output_bytes(plan: &Plan) -> Option<u128> {
     let targets: HashSet<_> = plan.torrent_piece_targets().iter().collect();
     if targets.is_empty() {
         return None;
@@ -320,12 +355,18 @@ struct PreparedReview {
 
 impl Session {
     pub fn torrent_batch_review(&self) -> Option<TorrentBatchReview<'_>> {
-        let targets = self.plan.torrent_piece_targets();
+        let scoped = self.regional_plan();
+        let plan = scoped.map_or(&self.plan, |scope| &scope.plan);
+        let targets = plan.torrent_piece_targets();
         (!targets.is_empty()).then(|| TorrentBatchReview {
             targets,
-            companions: self.plan.torrent_piece_companions(),
-            transfer_bytes: self.minerva_review.transfer_bytes,
-            output_bytes: self.minerva_review.output_bytes,
+            companions: plan.torrent_piece_companions(),
+            transfer_bytes: scoped.map_or(self.minerva_review.transfer_bytes, |scope| {
+                scope.torrent_bytes
+            }),
+            output_bytes: scoped.map_or(self.minerva_review.output_bytes, |scope| {
+                scope.torrent_output_bytes
+            }),
         })
     }
 
@@ -337,10 +378,11 @@ impl Session {
     }
 
     pub(super) fn refresh_minerva_review(&mut self) -> io::Result<()> {
+        self.invalidate_regional_plan();
         if self.minerva_review.checked.is_empty() && self.plan.torrent_piece_targets().is_empty() {
             return Ok(());
         }
-        let prepared = self.minerva_review.prepare(&self.plan);
+        let prepared = self.minerva_review.prepare(&self.plan, false);
         let mut changes: BTreeMap<_, _> = prepared.changes.into_iter().collect();
         let previous_targets: HashSet<_> =
             self.plan.torrent_piece_targets().iter().cloned().collect();

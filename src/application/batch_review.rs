@@ -16,7 +16,11 @@ use crate::torrent::TorrentFile;
 
 impl Session {
     pub fn estimate(&self) -> BatchEstimate {
-        batch::estimate_with(&self.plan, |row| self.checked_piece_bytes(row))
+        batch::estimate_with(
+            self.effective_plan(),
+            |set| self.region_includes(set),
+            |row| self.checked_piece_bytes(row),
+        )
     }
 
     pub fn export_csv(&self, path: &Path) -> io::Result<()> {
@@ -26,7 +30,7 @@ impl Session {
     /// Save the latest recorded workspace outcome for each row of this plan.
     pub fn export_workspace_csv(&self, workspace: &Path, path: &Path) -> io::Result<()> {
         let status = self.workspace_status(workspace)?;
-        batch::export_workspace_csv(&self.plan, status, path)
+        batch::export_workspace_csv(self.effective_plan(), status, path)
     }
 
     pub fn export_csv_with_preferences(
