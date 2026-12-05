@@ -561,6 +561,13 @@ fn timeout_context(error: io::Error, message: &'static str) -> io::Error {
     }
 }
 
+pub(crate) fn reopen_cache_member(
+    cache: &DirectoryAnchor,
+    source: &TorrentFile,
+) -> io::Result<File> {
+    storage::open_seed_member(cache, source)
+}
+
 fn selected_file(listing: &ListOnlyResponse, index: usize) -> io::Result<TorrentFile> {
     let details = listing
         .info

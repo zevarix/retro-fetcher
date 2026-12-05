@@ -21,8 +21,8 @@ use crate::package::ArchiveFormat;
 use crate::verification::{PreparedDownload, SevenZipBudget};
 
 use super::{
-    MAX_METADATA_BYTES, MAX_PIECE_BYTES, MAX_TORRENT_FILES, TorrentMemberVerification, invalid,
-    seed::ApprovedSeedMember, selected_file,
+    MAX_METADATA_BYTES, MAX_PIECE_BYTES, MAX_TORRENT_FILES, TorrentFile, TorrentMemberVerification,
+    invalid, seed::ApprovedSeedMember, selected_file,
 };
 
 pub(super) struct SeedWorkspace {
@@ -68,7 +68,21 @@ struct SeedPayload {
 
 struct SeedFile {
     range: Range<u64>,
-    file: Option<File>,
+    member: Option<SeedMember>,
+}
+
+struct SeedMember {
+    workspace: Arc<SeedWorkspace>,
+    source: TorrentFile,
+}
+
+impl SeedMember {
+    fn open(&self) -> io::Result<File> {
+        self.workspace.root.verify_current()?;
+        let file = super::storage::open_seed_member(&self.workspace.cache, &self.source)?;
+        self.workspace.root.verify_current()?;
+        Ok(file)
+    }
 }
 
 impl SeedStorageFactory {
@@ -76,7 +90,7 @@ impl SeedStorageFactory {
         listing: &ListOnlyResponse,
         approved: &[ApprovedSeedMember<'_>],
         first_workspace: SeedWorkspace,
-    ) -> io::Result<(Self, Vec<SeedWorkspace>)> {
+    ) -> io::Result<(Self, Vec<Arc<SeedWorkspace>>)> {
         let info = listing.info.info();
         let piece_length = u64::from(info.piece_length);
         if piece_length == 0
@@ -96,19 +110,19 @@ impl SeedStorageFactory {
                 .ok_or_else(|| invalid("Torrent file lengths overflow"))?;
             files.push(SeedFile {
                 range: total..end,
-                file: None,
+                member: None,
             });
             total = end;
         }
         let first_path = first_workspace.root.path().to_owned();
-        let mut workspaces = HashMap::from([(first_path.as_path(), first_workspace)]);
+        let mut workspaces = HashMap::from([(first_path.as_path(), Arc::new(first_workspace))]);
         let stopped = AtomicBool::new(false);
         let mut seven_zip_budget = SevenZipBudget::default();
         for approved_member in approved {
             let source = approved_member.source;
             let rom = approved_member.rom;
             if selected_file(listing, source.index)? != *source
-                || files[source.index].file.is_some()
+                || files[source.index].member.is_some()
             {
                 return Err(invalid(
                     "Torrent seed member differs from the approved locator",
@@ -125,14 +139,19 @@ impl SeedStorageFactory {
             let workspace = match workspaces.entry(approved_member.workspace) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
-                    entry.insert(SeedWorkspace::open(approved_member.workspace)?)
+                    entry.insert(Arc::new(SeedWorkspace::open(approved_member.workspace)?))
                 }
             };
-            let file = super::storage::open_seed_member(&workspace.cache, source)?;
+            // Keep the approved locator and shared directory anchors. Each
+            // operation opens a single member and releases it after use.
+            let member = SeedMember {
+                workspace: workspace.clone(),
+                source: source.clone(),
+            };
             let format = ArchiveFormat::for_member(&source.path, &rom.name);
-            let mut package = PreparedDownload::from_file(file.try_clone()?, format, &stopped)?;
+            let mut package = PreparedDownload::from_file(member.open()?, format, &stopped)?;
             package.write_verified(rom, &mut io::sink(), &stopped, &mut seven_zip_budget)?;
-            files[source.index].file = Some(file);
+            files[source.index].member = Some(member);
         }
 
         let piece_count =
@@ -143,7 +162,7 @@ impl SeedStorageFactory {
         }
         let mut bitmap = vec![0; piece_count.div_ceil(8)];
         let mut spans: Vec<Range<u64>> = Vec::new();
-        for file in files.iter().filter(|entry| entry.file.is_some()) {
+        for file in files.iter().filter(|entry| entry.member.is_some()) {
             if let Some(last) = spans.last_mut()
                 && last.end == file.range.start
             {
@@ -254,9 +273,10 @@ impl SeedPayload {
                 continue;
             }
             let file = entry
-                .file
+                .member
                 .as_ref()
-                .ok_or_else(|| invalid("Torrent piece crosses unapproved data"))?;
+                .ok_or_else(|| invalid("Torrent piece crosses unapproved data"))?
+                .open()?;
             let from = usize::try_from(start - range.start).map_err(io::Error::other)?;
             let to = usize::try_from(end - range.start).map_err(io::Error::other)?;
             file.pread_exact(start - entry.range.start, &mut bytes[from..to])
@@ -276,8 +296,8 @@ impl SeedPayload {
             .files
             .get(file_id)
             .ok_or_else(|| invalid("Torrent requested an unapproved seed member"))?;
-        let handle = file
-            .file
+        let member = file
+            .member
             .as_ref()
             .ok_or_else(|| invalid("Torrent requested an unapproved seed member"))?;
         let mut cursor = file
@@ -293,7 +313,10 @@ impl SeedPayload {
             // The engine checks full pieces while paused. A failed read marks
             // an entire member unreadable, so let it read an approved slice
             // of a boundary piece and reject its unapproved neighbor.
-            return handle.pread_exact(offset, out).map_err(io::Error::other);
+            return member
+                .open()?
+                .pread_exact(offset, out)
+                .map_err(io::Error::other);
         }
         let mut cached = self
             .piece
@@ -407,3 +430,6 @@ impl TorrentStorage for SeedStorage {
         }))
     }
 }
+
+#[cfg(test)]
+mod tests;
