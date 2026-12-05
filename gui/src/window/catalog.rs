@@ -134,19 +134,24 @@ impl FetcherWindow {
                         suggestions.catalog_terms.join(", ")
                     )))
                 })
-                .when(!suggestions.items.is_empty(), |view| {
-                    let total = suggestions.searchable_rows;
-                    let checked = suggestions.sampled_rows;
-                    view.child(v_flex().gap_1()
+                .child({
+                    let eligible = suggestions.searchable_rows;
+                    let checked = suggestions.checked_rows();
+                    let verification_note = if checked > 0 {
+                        " Files still need verification."
+                    } else {
+                        ""
+                    };
+                    v_flex().gap_1()
                         .child(div().text_sm().child(format!(
-                            "Listings checked for {checked} of {total} eligible rows. Files still need verification."
+                            "Checked {checked} of {eligible} eligible DAT rows against item listings in this search.{verification_note}"
                         )))
-                        .when(total > 0, |coverage| coverage.child(
+                        .when(eligible > 0, |coverage| coverage.child(
                             Progress::new("archive-suggestion-coverage")
                                 .with_size(px(6.))
                                 .accessibility_label("Internet Archive listing coverage")
-                                .value((checked as f64 / total as f64 * 100.) as f32)
-                        )))
+                                .value((checked as f64 / eligible as f64 * 100.) as f32)
+                        ))
                 })
                 .when(visible_items.is_empty(), |view| {
                     view.child("No suggestions to show. Try a known Internet Archive item ID or link.")
@@ -196,8 +201,11 @@ impl FetcherWindow {
             } => {
                 let coverage = match coverage {
                     Ok(counts) => format!(
-                        "{} digest matches · {} name-based candidates · {} ambiguous",
-                        counts.digest_matches, counts.name_matches, counts.ambiguous,
+                        "{} digest matches · {} name-based candidates · {} ambiguous · {} unresolved in this listing",
+                        counts.digest_matches,
+                        counts.name_matches,
+                        counts.ambiguous,
+                        counts.unresolved,
                     ),
                     Err(error) => format!("Coverage unavailable. {error}"),
                 };

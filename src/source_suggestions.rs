@@ -63,6 +63,25 @@ pub struct ItemSuggestions {
     pub items: Vec<ItemSuggestion>,
 }
 
+impl ItemSuggestions {
+    /// All successful listings evaluate the same sample of eligible DAT rows.
+    pub fn checked_rows(&self) -> usize {
+        if self.items.iter().any(|item| {
+            matches!(
+                item.availability,
+                ItemAvailability::Listed {
+                    coverage: Ok(_),
+                    ..
+                }
+            )
+        }) {
+            self.sampled_rows
+        } else {
+            0
+        }
+    }
+}
+
 pub(crate) enum AlreadySelected<'a> {
     PlanSources,
     SavedRows(&'a [bool]),
@@ -462,7 +481,8 @@ pub(crate) fn report(suggestions: &ItemSuggestions, output: &mut impl Write) -> 
     writeln!(
         output,
         "Coverage checked for {} of {} searchable rows.",
-        suggestions.sampled_rows, suggestions.searchable_rows
+        suggestions.checked_rows(),
+        suggestions.searchable_rows
     )?;
     if suggestions.items.is_empty() {
         return writeln!(
@@ -689,7 +709,52 @@ mod tests {
         report(&suggestions, &mut output)?;
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains("Checking item 2/2"));
+        assert!(output.contains("128 of 130 searchable rows"));
         assert!(output.contains("Listing unavailable. restricted"));
+        Ok(())
+    }
+
+    #[test]
+    fn reports_no_checked_rows_without_a_successfully_checked_listing() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("catalog.dat");
+        std::fs::write(
+            &path,
+            r#"<datafile>
+                <header><name>Test System</name></header>
+                <game name="Example">
+                    <rom name="example.bin" size="4" md5="0123456789abcdef0123456789abcdef"/>
+                </game>
+            </datafile>"#,
+        )?;
+        let plan = Plan::open_dat(&path)?;
+
+        for (case, item_id) in [
+            ("no items returned", None),
+            ("listing unavailable", Some("unavailable-homebrew")),
+        ] {
+            let suggestions = suggest_with(
+                &plan,
+                None,
+                AlreadySelected::PlanSources,
+                &mut Vec::new(),
+                |_| Ok(item_id.into_iter().map(test_identity).collect()),
+                |_| {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "restricted",
+                    ))
+                },
+            )?;
+
+            let mut output = Vec::new();
+            report(&suggestions, &mut output)?;
+            let output = String::from_utf8(output).unwrap();
+            assert!(
+                output.contains("0 of 1 searchable rows"),
+                "{case}: {output}"
+            );
+        }
         Ok(())
     }
 
