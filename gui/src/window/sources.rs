@@ -23,77 +23,68 @@ mod sharing;
 pub(super) use sharing::SharingInputs;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ReorderList {
-    Sources,
-    Minerva,
-    ArchiveItems,
-}
-
-#[derive(Clone, Copy)]
-struct ReorderPosition {
-    list: ReorderList,
-    index: usize,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum InsertionEdge {
     Before,
     After,
 }
 
-impl ReorderPosition {
-    fn insertion_edge(self, from: Self) -> Option<InsertionEdge> {
-        use std::cmp::Ordering;
-        if self.list != from.list {
-            return None;
-        }
-        match from.index.cmp(&self.index) {
-            Ordering::Less => Some(InsertionEdge::After),
-            Ordering::Greater => Some(InsertionEdge::Before),
-            Ordering::Equal => None,
-        }
+fn insertion_edge(from: usize, target: usize) -> Option<InsertionEdge> {
+    use std::cmp::Ordering;
+    match from.cmp(&target) {
+        Ordering::Less => Some(InsertionEdge::After),
+        Ordering::Greater => Some(InsertionEdge::Before),
+        Ordering::Equal => None,
     }
 }
+
+// GPUI consumes a matching drag type even when its drop predicate rejects it.
+// Separate payload types let a drop on a MiNERVA child reach the group.
+#[derive(Clone, Copy)]
+struct MinervaCatalog(SourceId);
 
 #[derive(Clone)]
-enum SourceDrag {
-    Catalog(SourceId, ReorderPosition),
-    Minerva(SourceId, ReorderPosition),
-    InternetArchiveItem(String, ReorderPosition),
+struct ReorderDrag<T> {
+    item: T,
+    index: usize,
+    label: SharedString,
 }
 
-impl SourceDrag {
-    fn position(&self) -> ReorderPosition {
-        match self {
-            Self::Catalog(_, position)
-            | Self::Minerva(_, position)
-            | Self::InternetArchiveItem(_, position) => *position,
-        }
-    }
+fn draggable<T: Clone + 'static>(
+    row: Stateful<Div>,
+    item: T,
+    index: usize,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let drag = ReorderDrag {
+        item,
+        index,
+        label: label.into(),
+    };
+    row.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
 }
 
-fn reorder_target(row: Stateful<Div>, target: ReorderPosition) -> Stateful<Div> {
+fn reorder_target<T: 'static>(
+    row: Stateful<Div>,
+    index: usize,
+    on_drop: impl Fn(&ReorderDrag<T>, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     row.can_drop(move |value, _, _| {
         value
-            .downcast_ref::<SourceDrag>()
-            .is_some_and(|drag| target.insertion_edge(drag.position()).is_some())
+            .downcast_ref::<ReorderDrag<T>>()
+            .is_some_and(|drag| insertion_edge(drag.index, index).is_some())
     })
-    .drag_over(move |style, drag: &SourceDrag, _, cx| {
-        match target.insertion_edge(drag.position()) {
+    .drag_over(
+        move |style, drag: &ReorderDrag<T>, _, cx| match insertion_edge(drag.index, index) {
             Some(InsertionEdge::Before) => style.border_t_2().border_color(cx.theme().primary),
             Some(InsertionEdge::After) => style.border_b_2().border_color(cx.theme().primary),
             None => style,
-        }
-    })
+        },
+    )
+    .on_drop(on_drop)
 }
 
-impl Render for SourceDrag {
+impl<T: 'static> Render for ReorderDrag<T> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = match self {
-            Self::Catalog(id, _) => id.definition().name.to_owned(),
-            Self::Minerva(..) => "MiNERVA".to_owned(),
-            Self::InternetArchiveItem(item, _) => item.clone(),
-        };
         div()
             .px_3()
             .py_2()
@@ -102,7 +93,7 @@ impl Render for SourceDrag {
             .border_color(cx.theme().border)
             .bg(cx.theme().popover)
             .text_color(cx.theme().popover_foreground)
-            .child(label)
+            .child(self.label.clone())
     }
 }
 
@@ -463,17 +454,11 @@ impl FetcherWindow {
         let busy = self.preferences_busy();
         let index = range.start;
         let id = editable[index].0.id;
-        let position = ReorderPosition {
-            list: ReorderList::Sources,
-            index,
-        };
         let previous = index.checked_sub(1).map(|target| editable[target].0.id);
         let next = editable.get(range.end).map(|(target, _)| target.id);
         v_flex()
             .id("minerva-source-group")
-            .when(!busy, |group| {
-                catalog_reorder_target(group, id, position, cx)
-            })
+            .when(!busy, |group| catalog_reorder_target(group, id, index, cx))
             .child(
                 h_flex()
                     .id("minerva-source-group-header")
@@ -482,11 +467,7 @@ impl FetcherWindow {
                     .gap_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .when(!busy, |header| {
-                        header.on_drag(SourceDrag::Minerva(id, position), |drag, _, _, cx| {
-                            cx.new(|_| drag.clone())
-                        })
-                    })
+                    .when(!busy, |header| draggable(header, id, index, "MiNERVA"))
                     .child(div().flex_1().text_sm().font_semibold().child("MiNERVA"))
                     .child(self.render_catalog_arrows(id, "MiNERVA", previous, next, cx)),
             )
@@ -534,14 +515,6 @@ impl FetcherWindow {
         let id = source.id;
         let busy = self.preferences_busy();
         let minerva = source.provider == ProviderId::Minerva;
-        let position = ReorderPosition {
-            list: if minerva {
-                ReorderList::Minerva
-            } else {
-                ReorderList::Sources
-            },
-            index,
-        };
         let neighbor = |target: usize| {
             editable
                 .get(target)
@@ -569,9 +542,11 @@ impl FetcherWindow {
                     .id(SharedString::from(format!("source-{}", source.name)))
                     .gap_2()
                     .when(!busy && (previous.is_some() || next.is_some()), |row| {
-                        row.on_drag(SourceDrag::Catalog(id, position), |drag, _, _, cx| {
-                            cx.new(|_| drag.clone())
-                        })
+                        if minerva {
+                            draggable(row, MinervaCatalog(id), index, name)
+                        } else {
+                            draggable(row, id, index, name)
+                        }
                     })
                     .child(
                         v_flex()
@@ -600,7 +575,19 @@ impl FetcherWindow {
             });
         div()
             .id(SharedString::from(format!("drop-source-{}", source.name)))
-            .when(!busy, |row| catalog_reorder_target(row, id, position, cx))
+            .when(!busy, |row| {
+                if minerva {
+                    reorder_target(
+                        row,
+                        index,
+                        cx.listener(move |this, drag: &ReorderDrag<MinervaCatalog>, _, cx| {
+                            this.move_catalog_source(drag.item.0, id, cx);
+                        }),
+                    )
+                } else {
+                    catalog_reorder_target(row, id, index, cx)
+                }
+            })
             .child(contents)
     }
 
@@ -807,26 +794,20 @@ impl FetcherWindow {
             let up = item.clone();
             let down = item.clone();
             let remove = item.clone();
-            let position = ReorderPosition {
-                list: ReorderList::ArchiveItems,
-                index,
-            };
             h_flex()
                 .id(SharedString::from(format!("internet-archive-item-{label}")))
                 .px_3()
                 .py_1()
                 .gap_2()
                 .when(!busy && items.len() > 1, |row| {
-                    reorder_target(row, position)
-                        .on_drag(
-                            SourceDrag::InternetArchiveItem(drag, position),
-                            |drag, _, _, cx| cx.new(|_| drag.clone()),
-                        )
-                        .on_drop(cx.listener(move |this, drag: &SourceDrag, _, cx| {
-                            if let SourceDrag::InternetArchiveItem(from, _) = drag {
-                                this.move_item(from, index, cx);
-                            }
-                        }))
+                    let row = draggable(row, drag, index, label.clone());
+                    reorder_target(
+                        row,
+                        index,
+                        cx.listener(move |this, drag: &ReorderDrag<String>, _, cx| {
+                            this.move_item(&drag.item, index, cx);
+                        }),
+                    )
                 })
                 .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                 .child(
@@ -895,14 +876,16 @@ impl FetcherWindow {
 fn catalog_reorder_target(
     row: Stateful<Div>,
     id: SourceId,
-    position: ReorderPosition,
+    index: usize,
     cx: &Context<FetcherWindow>,
 ) -> Stateful<Div> {
-    reorder_target(row, position).on_drop(cx.listener(move |this, drag: &SourceDrag, _, cx| {
-        if let SourceDrag::Catalog(from, _) | SourceDrag::Minerva(from, _) = drag {
-            this.move_catalog_source(*from, id, cx);
-        }
-    }))
+    reorder_target(
+        row,
+        index,
+        cx.listener(move |this, drag: &ReorderDrag<SourceId>, _, cx| {
+            this.move_catalog_source(drag.item, id, cx);
+        }),
+    )
 }
 
 fn reorder_button(id: &'static str, icon: IconName, name: &str, direction: &str) -> Button {
@@ -971,23 +954,27 @@ fn render_reference_sources(reference: &[(&SourceDefinition, bool)], cx: &App) -
 
 #[cfg(test)]
 mod reorder_tests {
-    use super::{InsertionEdge, ReorderList, ReorderPosition};
+    use std::any::Any;
+
+    use super::{InsertionEdge, MinervaCatalog, ReorderDrag, SourceId, insertion_edge};
 
     #[test]
-    fn insertion_line_tracks_the_move_and_ignores_other_lists() {
-        let target = ReorderPosition {
-            list: ReorderList::Sources,
-            index: 4,
+    fn insertion_line_tracks_the_move() {
+        assert_eq!(insertion_edge(2, 4), Some(InsertionEdge::After));
+        assert_eq!(insertion_edge(6, 4), Some(InsertionEdge::Before));
+        assert_eq!(insertion_edge(4, 4), None);
+    }
+
+    #[test]
+    fn provider_drag_can_reach_the_group_through_nested_rows() {
+        let drag = ReorderDrag {
+            item: SourceId::BitTorrentMagnet,
+            index: 0,
+            label: "BitTorrent".into(),
         };
-        let at = |index| ReorderPosition { index, ..target };
-        assert_eq!(target.insertion_edge(at(2)), Some(InsertionEdge::After));
-        assert_eq!(target.insertion_edge(at(6)), Some(InsertionEdge::Before));
-        assert_eq!(target.insertion_edge(target), None);
-        for list in [ReorderList::Minerva, ReorderList::ArchiveItems] {
-            assert_eq!(
-                target.insertion_edge(ReorderPosition { list, index: 2 }),
-                None
-            );
-        }
+        let payload = &drag as &dyn Any;
+        assert!(payload.is::<ReorderDrag<SourceId>>());
+        assert!(!payload.is::<ReorderDrag<MinervaCatalog>>());
+        assert!(!payload.is::<ReorderDrag<String>>());
     }
 }
