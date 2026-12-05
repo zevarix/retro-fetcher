@@ -25,7 +25,7 @@ fn usa_scope_controls_review_export_and_workspace_approval() -> io::Result<()> {
     }
     let mut session = Session::new(plan, None);
     session.set_skipped(4, true)?;
-    let preferences = SourcePreferences::default();
+    let preferences = SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
     let all_workspace = root.path().join("all");
     session.approve_workspace(&all_workspace, &preferences)?;
     let all_fingerprint = session.saved_plan_sha256().unwrap().to_owned();

@@ -375,42 +375,25 @@ impl FetcherWindow {
                     .child("Editable sources"),
             );
 
-        // Keep each catalog's global priority even when its saved neighbors
-        // belong to other providers and the layout groups its controls here.
-        let mut minerva_shown = false;
+        let mut previous_provider = None;
         for (index, (source, _)) in editable.iter().enumerate() {
-            if source.provider == ProviderId::Minerva {
-                if minerva_shown {
-                    continue;
-                }
-                minerva_shown = true;
+            // Only group adjacent MiNERVA entries so rows always follow the
+            // saved order, including when providers are interleaved.
+            if source.provider == ProviderId::Minerva && previous_provider != Some(source.provider)
+            {
                 card = card.child(
-                    v_flex()
+                    div()
                         .border_t_1()
                         .border_color(theme.border)
-                        .child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .text_sm()
-                                .font_semibold()
-                                .child("MiNERVA"),
-                        )
-                        .child(
-                            v_flex().pl_4().children(
-                                editable
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, (entry, _))| entry.provider == ProviderId::Minerva)
-                                    .map(|(index, _)| {
-                                        self.render_available_source(editable, index, cx)
-                                    }),
-                            ),
-                        ),
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .font_semibold()
+                        .child("MiNERVA"),
                 );
-            } else {
-                card = card.child(self.render_available_source(editable, index, cx));
             }
+            card = card.child(self.render_available_source(editable, index, cx));
+            previous_provider = Some(source.provider);
         }
         card
     }
@@ -435,6 +418,7 @@ impl FetcherWindow {
         };
         v_flex()
             .px_3()
+            .when(source.provider == ProviderId::Minerva, |row| row.pl_7())
             .py_1()
             .gap_1()
             .border_t_1()
@@ -468,13 +452,6 @@ impl FetcherWindow {
                                     .text_color(cx.theme().muted_foreground)
                                     .child(source.coverage),
                             ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("Priority {}", index + 1)),
                     )
                     .child(
                         reorder_button("catalog-up", IconName::ArrowUp, source.name, "up")

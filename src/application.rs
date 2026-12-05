@@ -1215,7 +1215,8 @@ mod tests {
         use crate::internet_archive::ListedFile;
 
         let directory = tempfile::tempdir()?;
-        let preferences = SourcePreferences::default();
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
         let archive = Session::open_archive_url_with(
             "https://archive.org/download/sample/sample.bin",
             &preferences,
@@ -1306,7 +1307,8 @@ mod tests {
     fn workspace_approval_can_retry_after_a_folder_error() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let mut session = download_ready_dat(directory.path())?;
-        let preferences = SourcePreferences::default();
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
         let occupied = directory.path().join("occupied");
         std::fs::create_dir(&occupied)?;
         let existing_file = occupied.join("notes.txt");
@@ -1346,7 +1348,8 @@ mod tests {
     fn approval_preserves_existing_legacy_and_unrelated_workspaces() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let mut session = download_ready_dat(directory.path())?;
-        let preferences = SourcePreferences::default();
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
         let unrelated = directory.path().join("unrelated");
         std::fs::create_dir(&unrelated)?;
         let note = unrelated.join("notes.txt");
@@ -1388,7 +1391,10 @@ mod tests {
         assert!(Session::open_workspace(&workspace).is_err());
         assert!(
             session
-                .approve_workspace(&workspace, &SourcePreferences::default())?
+                .approve_workspace(
+                    &workspace,
+                    &SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems])
+                )?
                 .is_none()
         );
         assert!(session.approved_workspace_plan_path(&workspace)?.is_none());
@@ -1531,8 +1537,7 @@ mod tests {
         let preview = session.proposed_torrent_sharing(None);
         assert_eq!(Some(preview[0].members[0].index), candidate.file_index);
         assert!(session.torrent_sharing_review(None).is_empty());
-        let mut preferences = SourcePreferences::default();
-        assert!(preferences.set_enabled(SourceId::BitTorrentMagnet, true));
+        let preferences = SourcePreferences::with_enabled_sources(&[SourceId::BitTorrentMagnet]);
         let workspace = directory.path().join("torrent-workspace");
         let workspace_plan = session
             .approve_workspace(&workspace, &preferences)?
@@ -1574,7 +1579,8 @@ mod tests {
                 }],
             })
         };
-        let preferences = SourcePreferences::default();
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
         let item = Session::open_archive_url_with(
             "https://archive.org/details/sample",
             &preferences,
@@ -1628,7 +1634,8 @@ mod tests {
         plan.save(&path)?;
         let mut session = Session::open_plan(&path)?;
         let fingerprint = session.fingerprint.clone();
-        let mut preferences = SourcePreferences::default();
+        let mut preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
         assert!(preferences.set_enabled(SourceId::InternetArchiveItems, false));
         assert_eq!(
             session.saved_source_review(&preferences),
@@ -1683,7 +1690,8 @@ mod tests {
         let path = directory.path().join("reviewed.json");
         plan.save(&path)?;
         let mut session = Session::open_plan(&path)?;
-        let mut preferences = SourcePreferences::default();
+        let mut preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
         session.checked_sources = session.checked_sources.check_with(
             &session.plan,
             &session.saved_sources,

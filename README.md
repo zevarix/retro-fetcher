@@ -67,7 +67,9 @@ An accepted download reports one verified file and the handoff reports **1 verif
 
 ## Find candidates
 
-Start with a full DAT or FixDAT. Preview Internet Archive item suggestions from the DAT's catalog and system terms, then choose the items whose identity and listing evidence you want to use.
+Fresh installs enable BitTorrent magnet links and the MiNERVA No-Intro, Redump, and TOSEC catalogs. Settings shows sources in search order from top to bottom.
+
+For the Internet Archive examples below, enable **Internet Archive user-supplied items** in Settings and save preferences, or point `RETRO_FETCHER_SOURCE_PREFERENCES` at an enabled source settings file as shown below. Start with a full DAT or FixDAT and review the item listings before selecting a match.
 
 ```sh
 cargo run --locked -- suggest --dat collection.dat

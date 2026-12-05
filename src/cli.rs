@@ -506,9 +506,7 @@ fn comparison_release(release: &OsString) -> io::Result<SourcePreferences> {
     if !SourcePreferences::open_local()?.is_enabled(SourceId::GithubReleases) {
         return Err(io::Error::other(SourceReview::Disabled.reason()));
     }
-    let mut preferences = SourcePreferences::default();
-    preferences.set_enabled(SourceId::InternetArchiveItems, false);
-    preferences.set_enabled(SourceId::GithubReleases, true);
+    let mut preferences = SourcePreferences::with_enabled_sources(&[SourceId::GithubReleases]);
     preferences.add_github_release(GithubReleaseScope::parse(
         release.to_str().ok_or_else(invalid_usage)?,
     )?)?;

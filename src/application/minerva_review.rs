@@ -541,8 +541,9 @@ mod tests {
         session.set_skipped(1, false)?;
         assert_eq!(session.torrent_batch_review().unwrap().targets.len(), 2);
         let workspace = root.path().join("workspace");
-        let mut preferences = super::super::SourcePreferences::default();
-        preferences.set_enabled(super::super::SourceId::BitTorrentMagnet, true);
+        let preferences = super::super::SourcePreferences::with_enabled_sources(&[
+            super::super::SourceId::BitTorrentMagnet,
+        ]);
         session.approve_workspace(&workspace, &preferences)?;
         let (mut reopened, _) = Session::open_workspace(&workspace)?;
         let review = reopened.torrent_batch_review().unwrap();

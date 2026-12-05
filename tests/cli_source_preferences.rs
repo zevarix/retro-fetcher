@@ -52,7 +52,16 @@ fn cli_download_respects_local_source_settings_and_plan_approval() -> io::Result
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("differs from the approval"));
     assert!(!workspace.exists());
 
-    let allowed = download(&approval, &absent)?;
+    let fresh = download(&approval, &absent)?;
+    assert!(!fresh.status.success());
+    assert!(String::from_utf8_lossy(&fresh.stderr).contains("disabled in Sources"));
+    assert!(!workspace.exists());
+
+    fs::write(
+        &preferences,
+        br#"{"schema_version":1,"sources":[{"id":"internet_archive_items","enabled":true}]}"#,
+    )?;
+    let allowed = download(&approval, &preferences)?;
     assert!(
         allowed.status.success(),
         "{}",
