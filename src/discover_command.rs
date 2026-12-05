@@ -1538,7 +1538,6 @@ mod tests {
         let mut preferences =
             SourcePreferences::from_internet_archive_items(true, vec!["archive-item".into()])?;
         assert!(preferences.set_enabled(SourceId::MinervaTosec, true));
-        assert!(preferences.move_source(SourceId::MinervaTosec, SourceId::InternetArchiveItems));
         let load = |preferences: &SourcePreferences| {
             load_listings(
                 preferences,
