@@ -373,7 +373,7 @@ pub(crate) async fn start_with_options(
     .map_err(io::Error::other)??;
     workspaces
         .iter()
-        .try_for_each(SeedWorkspace::verify_current)?;
+        .try_for_each(|workspace| workspace.verify_current())?;
     let members = approved
         .iter()
         .map(|member| {
@@ -450,7 +450,7 @@ pub(crate) async fn start_with_options(
 
     workspaces
         .iter()
-        .try_for_each(SeedWorkspace::verify_current)?;
+        .try_for_each(|workspace| workspace.verify_current())?;
     abort_if_superseded()?;
     let session = Session::new_with_opts(
         cache_path,
@@ -504,7 +504,7 @@ pub(crate) async fn start_with_options(
         }
         workspaces
             .iter()
-            .try_for_each(SeedWorkspace::verify_current)?;
+            .try_for_each(|workspace| workspace.verify_current())?;
         abort_if_superseded()?;
         if resume {
             let mut ledger = control
