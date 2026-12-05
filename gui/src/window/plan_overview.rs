@@ -2,7 +2,9 @@ use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonCustomVariant};
 use gpui_kit::component::chart::BarChart;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
@@ -240,6 +242,7 @@ impl PlanOverview {
                         Button::new(status.label())
                             .small()
                             .label(format!("{} {count}", status.label()))
+                            .selected(filter == Some(status))
                             .toggled(filter == Some(status))
                             .disabled(count == 0 || retry_disabled)
                             .on_click(cx.listener(move |this, _, _, cx| {

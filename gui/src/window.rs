@@ -208,6 +208,7 @@ pub(crate) struct FetcherWindow {
     show_size_distribution: bool,
     plan_scroll: ScrollHandle,
     row_details_scroll: ScrollHandle,
+    torrent_review_anchor: ScrollAnchor,
     torrent_review_page: Option<TorrentReviewPage>,
     torrent_files_scroll: ScrollHandle,
     page: usize,
@@ -333,6 +334,7 @@ impl FetcherWindow {
             .unwrap_or(true)
         });
 
+        let plan_scroll = ScrollHandle::new();
         let mut view = Self {
             section: Section::Plan,
             window: window.window_handle(),
@@ -359,7 +361,8 @@ impl FetcherWindow {
             plan_overview: None,
             plan_filter: None,
             show_size_distribution: false,
-            plan_scroll: ScrollHandle::new(),
+            torrent_review_anchor: ScrollAnchor::for_handle(plan_scroll.clone()),
+            plan_scroll,
             row_details_scroll: ScrollHandle::new(),
             torrent_review_page: None,
             torrent_files_scroll: ScrollHandle::new(),
@@ -1551,6 +1554,8 @@ impl FetcherWindow {
             .session
             .as_ref()
             .and_then(|session| session.saved_source_review(&self.preferences));
+        let ready_to_choose_workspace =
+            !busy && can_start && self.preferences_ready() && source_review.is_none();
         let torrent_review = self
             .session
             .as_ref()
@@ -1642,6 +1647,7 @@ impl FetcherWindow {
             .child(
                 h_flex()
                     .gap_2()
+                    .flex_wrap()
                     .when(!archive_download, |view| {
                         view.child(
                             Button::new("suggest-catalog-items")
@@ -1680,6 +1686,14 @@ impl FetcherWindow {
                         )
                     })
                     .child(div().flex_1())
+                    .when_some(self.plan_filter, |row, filter| {
+                        row.child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .child(format!("Filter · {}", filter.label())),
+                        )
+                    })
                     .when(displayed_rows > 0, |row| {
                         let records = if archive_download { "Files" } else { "Rows" };
                         row.child(
@@ -1769,11 +1783,16 @@ impl FetcherWindow {
             )
             .when(displayed_rows > 0, |view| view.child(self.render_details(cx)))
             .when_some(torrent_review.as_ref(), |view, review| {
-                view.child(torrent_review::render_summary(
-                    review,
-                    self.torrent_review_page,
-                    cx,
-                ))
+                view.child(
+                    div()
+                        .id("torrent-review-anchor")
+                        .anchor_scroll(Some(self.torrent_review_anchor.clone()))
+                        .child(torrent_review::render_summary(
+                            review,
+                            self.torrent_review_page,
+                            cx,
+                        )),
+                )
             })
             .when_some(torrent_files, |view, (review, page)| {
                 view.child(torrent_review::render_files(
@@ -1877,15 +1896,18 @@ impl FetcherWindow {
                                 "Start download"
                             })
                             .custom(plan_action(cx))
-                            .disabled(
-                                busy || !can_start
-                                    || workspace.is_none()
-                                    || !self.preferences_ready()
-                                    || source_review.is_some(),
-                            )
+                            .disabled(!ready_to_choose_workspace || workspace.is_none())
                             .on_click(cx.listener(|this, _, _, cx| this.start_download(cx))),
                     ),
             )
+            .when(ready_to_choose_workspace && workspace.is_none(), |view| {
+                view.child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .child("Choose a workspace folder to continue"),
+                )
+            })
             .when(workspace_checked, |view| {
                 view.child(
                     div()
@@ -2338,6 +2360,29 @@ impl FetcherWindow {
                             .min_w_0()
                             .truncate()
                             .child(Text::new("workflow-status".into(), status.into())),
+                    )
+                    .when(
+                        self.section == Section::Plan
+                            && active.is_none()
+                            && self
+                                .session
+                                .as_ref()
+                                .and_then(Session::torrent_batch_review)
+                                .is_some(),
+                        |row| {
+                            row.child(
+                                Button::new("show-torrent-review-from-status")
+                                    .small()
+                                    .label(if self.torrent_review_page.is_some() {
+                                        "Go to torrent files"
+                                    } else {
+                                        "Review torrent files"
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        torrent_review::reveal_files(this, window, cx);
+                                    })),
+                            )
+                        },
                     )
                     .when_some(
                         active
