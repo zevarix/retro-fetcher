@@ -26,7 +26,18 @@ struct LoopbackFixture {
 }
 
 thread_local! {
+    static BATCH_PEERS: RefCell<Option<Vec<SocketAddr>>> = const { RefCell::new(None) };
     static FIXTURE: RefCell<Option<LoopbackFixture>> = const { RefCell::new(None) };
+}
+
+pub(super) fn batch_fixture_peers() -> Option<Vec<SocketAddr>> {
+    BATCH_PEERS.with_borrow(Clone::clone).or_else(|| {
+        FIXTURE.with_borrow(|fixture| {
+            fixture
+                .as_ref()
+                .map(|fixture| fixture.peer.as_slice().to_vec())
+        })
+    })
 }
 
 pub(super) fn fetch_from_loopback_fixture(
@@ -142,6 +153,222 @@ fn reuses_parent_metadata_for_later_reviewed_members() -> anyhow::Result<()> {
     );
     drop(session);
     seed_runtime.block_on(seed.stop());
+    Ok(())
+}
+
+#[test]
+fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let input = temporary.path().join("torrent");
+    let other_input = temporary.path().join("another-torrent");
+    fs::create_dir(&other_input)?;
+    let staging = temporary.path().join("inspection");
+    fs::create_dir(&input)?;
+    fs::create_dir(&staging)?;
+    let missing = vec![19; 65_536];
+    let healthy = vec![241; 65_536 + 31];
+    fs::write(input.join("missing.bin"), &missing)?;
+    fs::write(input.join("healthy.bin"), &healthy)?;
+    let independent = vec![51; 65_536 + 93];
+    fs::write(other_input.join("independent.bin"), &independent)?;
+    let seed_runtime = runtime()?;
+    let (seed, peer, missing_file, healthy_file, other_seed, other_peer, other_file, metainfo) =
+        seed_runtime.block_on(async {
+            let torrent = create_torrent(
+                &input,
+                CreateTorrentOptions {
+                    piece_length: Some(16 * 1024),
+                    ..Default::default()
+                },
+                &BlockingSpawner::new(1),
+            )
+            .await?;
+            let hash = torrent.info_hash().as_string();
+            let (full_seed, full_peer) = start_fixture_seeder(&input, torrent.as_bytes()?).await?;
+            let discovery = start_session(&staging, None).await?;
+            let listing = resolve(&discovery, &hash, &[full_peer], &AtomicBool::new(false)).await?;
+            let missing_file = selected_file_by_path(&listing, "missing.bin")?;
+            let healthy_file = selected_file_by_path(&listing, "healthy.bin")?;
+            let other = create_torrent(
+                &other_input,
+                CreateTorrentOptions {
+                    piece_length: Some(16 * 1024),
+                    ..Default::default()
+                },
+                &BlockingSpawner::new(1),
+            )
+            .await?;
+            let (other_seed, other_peer) =
+                start_fixture_seeder(&other_input, other.as_bytes()?).await?;
+            let other_listing = resolve(
+                &discovery,
+                &other.info_hash().as_string(),
+                &[other_peer],
+                &AtomicBool::new(false),
+            )
+            .await?;
+            let other_file = selected_file_by_path(&other_listing, "independent.bin")?;
+            discovery.stop().await;
+            full_seed.stop().await;
+            drop(full_seed);
+
+            // Corrupt an interior piece. The boundary bytes remain available for
+            // the healthy member regardless of the filesystem's listing order.
+            let mut bad = missing.clone();
+            bad[16_384..49_152].fill(0);
+            fs::write(input.join("missing.bin"), bad)?;
+            let (seed, peer) = start_fixture_seeder_selected(
+                &input,
+                torrent.as_bytes()?,
+                Some(vec![healthy_file.index]),
+            )
+            .await?;
+            Ok::<_, anyhow::Error>((
+                seed,
+                peer,
+                missing_file,
+                healthy_file,
+                other_seed,
+                other_peer,
+                other_file,
+                torrent.as_bytes()?,
+            ))
+        })?;
+
+    let initial = temporary.path().join("initial.json");
+    let missing_hash = hex::encode(Sha256::digest(&missing));
+    let healthy_hash = hex::encode(Sha256::digest(&healthy));
+    let other_hash = hex::encode(Sha256::digest(&independent));
+    save_plan_members(
+        &initial,
+        &[
+            ("missing.bin", &missing_file, &missing_hash),
+            ("healthy.bin", &healthy_file, &healthy_hash),
+            ("independent.bin", &other_file, &other_hash),
+        ],
+    )?;
+    let plan_path = temporary.path().join("reviewed.json");
+    let mut plan = Plan::open(&initial)?;
+    plan.set_torrent_piece_review(vec![missing_file.clone(), healthy_file, other_file], vec![])?;
+    plan.save(&plan_path)?;
+    let (plan, fingerprint) = Plan::open_with_fingerprint(&plan_path)?;
+    let workspace = temporary.path().join("workspace");
+    BATCH_PEERS.with_borrow_mut(|peers| *peers = Some(vec![peer, other_peer]));
+    let mut finished = Vec::new();
+    let mut current = 0;
+    let mut diagnostics = Vec::new();
+    let transfer = download::run_selection(
+        &plan,
+        &fingerprint,
+        &workspace,
+        download::RunSelection::All,
+        &[],
+        &AtomicBool::new(false),
+        download::DownloadReporter {
+            output: &mut diagnostics,
+            on_torrent_completed: None,
+            on_progress: Some(&mut |event| match event {
+                download::DownloadProgress::RowStarted { row, .. } => current = row,
+                download::DownloadProgress::RowFinished { outcome, .. } => {
+                    finished.push((current, outcome));
+                }
+                _ => {}
+            }),
+        },
+    );
+    assert!(transfer.is_err());
+    assert_eq!(
+        finished.last(),
+        Some(&(1, RowOutcome::Failed)),
+        "{}",
+        String::from_utf8_lossy(&diagnostics),
+    );
+    finished.sort_unstable_by_key(|(row, _)| *row);
+    assert_eq!(
+        finished,
+        [
+            (1, RowOutcome::Failed),
+            (2, RowOutcome::Verified),
+            (3, RowOutcome::Verified)
+        ],
+        "{}",
+        String::from_utf8_lossy(&diagnostics)
+    );
+    let status = download::workspace_status(&plan, &fingerprint, &workspace)?;
+    assert_eq!(status.rows[0].outcome, RowOutcome::Failed);
+    assert_eq!(status.rows[1].outcome, RowOutcome::Verified);
+    assert_eq!(status.rows[2].outcome, RowOutcome::Verified);
+    let member_cache = workspace
+        .join("downloads")
+        .join(format!(
+            "torrent-{}-{}",
+            missing_file.info_hash, missing_file.index
+        ))
+        .join("member.partial");
+    assert!(fs::metadata(&member_cache)?.len() > 0);
+
+    // Stop a second run while both jobs are active. Finish publication and
+    // recovery in a third run using the same workspace and full local peers.
+    let stopped = AtomicBool::new(false);
+    let stop_workspace = temporary.path().join("stop-workspace");
+    let interrupted = download::run_selection(
+        &plan,
+        &fingerprint,
+        &stop_workspace,
+        download::RunSelection::All,
+        &[],
+        &stopped,
+        download::DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |event| {
+                use crate::application::TorrentBatchProgress;
+                if matches!(event, download::DownloadProgress::TorrentBatch(
+                    TorrentBatchProgress::Member { group: 0, index, received }
+                ) if index == missing_file.index && received > 0)
+                {
+                    stopped.store(true, Ordering::Relaxed);
+                }
+            }),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(interrupted.kind(), io::ErrorKind::Interrupted);
+    assert!(stopped.load(Ordering::Relaxed));
+    let kept = stop_workspace.join(member_cache.strip_prefix(&workspace)?);
+    assert!(fs::metadata(kept)?.len() > 0);
+
+    let (repair_seed, repair_peer) = seed_runtime.block_on(async {
+        seed.stop().await;
+        drop(seed);
+        fs::write(input.join("missing.bin"), &missing)?;
+        start_fixture_seeder(&input, metainfo).await
+    })?;
+    BATCH_PEERS.with_borrow_mut(|peers| *peers = Some(vec![repair_peer, other_peer]));
+    let resumed = download::run_selection(
+        &plan,
+        &fingerprint,
+        &stop_workspace,
+        download::RunSelection::All,
+        &[],
+        &AtomicBool::new(false),
+        download::DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: None,
+        },
+    );
+    BATCH_PEERS.take();
+    seed_runtime.block_on(async {
+        repair_seed.stop().await;
+        other_seed.stop().await;
+    });
+    resumed?;
+    let status = download::workspace_status(&plan, &fingerprint, &stop_workspace)?;
+    assert!(status.rows.iter().all(|row| matches!(
+        row.outcome,
+        RowOutcome::Verified | RowOutcome::AlreadyVerified
+    )));
     Ok(())
 }
 
@@ -1006,6 +1233,14 @@ async fn start_fixture_seeder(
     input: &Path,
     metainfo: Bytes,
 ) -> anyhow::Result<(Arc<Session>, SocketAddr)> {
+    start_fixture_seeder_selected(input, metainfo, None).await
+}
+
+async fn start_fixture_seeder_selected(
+    input: &Path,
+    metainfo: Bytes,
+    only_files: Option<Vec<usize>>,
+) -> anyhow::Result<(Arc<Session>, SocketAddr)> {
     let seed = Session::new_with_opts(
         input.to_owned(),
         SessionOptions {
@@ -1032,6 +1267,7 @@ async fn start_fixture_seeder(
         .add_torrent(
             AddTorrent::from_bytes(metainfo),
             Some(AddTorrentOptions {
+                only_files,
                 output_folder: Some(input.to_str().unwrap().to_owned()),
                 overwrite: true,
                 disable_trackers: true,

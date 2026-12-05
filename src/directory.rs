@@ -19,6 +19,14 @@ impl DirectoryAnchor {
         })
     }
 
+    pub(crate) fn reopen(&self) -> io::Result<Self> {
+        let reopened = Self::open(&self.path)?;
+        if reopened.held != self.held {
+            return Err(self.changed());
+        }
+        Ok(reopened)
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
@@ -37,11 +45,16 @@ impl DirectoryAnchor {
 
     pub(crate) fn verify_path(&self, path: &Path) -> io::Result<()> {
         if open_directory(path)? != self.held {
-            return Err(io::Error::other(format!(
-                "The workspace directory {path:?} changed during the operation"
-            )));
+            return Err(self.changed());
         }
         Ok(())
+    }
+
+    fn changed(&self) -> io::Error {
+        io::Error::other(format!(
+            "The workspace directory {:?} changed during the operation",
+            self.path
+        ))
     }
 }
 

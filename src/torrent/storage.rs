@@ -15,6 +15,8 @@ use tokio_util::bytes::Bytes;
 
 use crate::directory::{DirectoryAnchor, is_link};
 
+pub(super) mod batch;
+
 use super::{TorrentFile, TorrentMemberVerification, VerifiedTorrentMember, invalid};
 
 pub(super) struct Staging {
@@ -30,6 +32,20 @@ impl Staging {
         listing: &ListOnlyResponse,
     ) -> io::Result<(Self, BoxStorageFactory)> {
         let layout = Arc::new(Layout::new(file, listing)?);
+        let staging = Self::open_with_layout(cache, file, layout)?;
+        let factory = Factory {
+            layout: staging.layout.clone(),
+            files: staging.files.clone(),
+        }
+        .boxed();
+        Ok((staging, factory))
+    }
+
+    fn open_with_layout(
+        cache: &DirectoryAnchor,
+        file: &TorrentFile,
+        layout: Arc<Layout>,
+    ) -> io::Result<Self> {
         let directory = open_owned_directory(cache, file)?;
         let files = Arc::new(StagingFiles {
             member: open_partial(&directory, "member.partial", file.size)?,
@@ -38,19 +54,11 @@ impl Staging {
         });
         cache.verify_current()?;
         directory.verify_current()?;
-        let factory = Factory {
-            layout: layout.clone(),
-            files: files.clone(),
-        }
-        .boxed();
-        Ok((
-            Self {
-                directory,
-                layout,
-                files,
-            },
-            factory,
-        ))
+        Ok(Self {
+            directory,
+            layout,
+            files,
+        })
     }
 
     pub(super) fn sync(&self) -> io::Result<()> {
@@ -61,6 +69,10 @@ impl Staging {
             .running
             .write()
             .map_err(|_| io::Error::other("Torrent storage lock poisoned"))? = false;
+        self.flush()
+    }
+
+    fn flush(&self) -> io::Result<()> {
         self.directory.verify_current()?;
         self.files.member.sync_all()?;
         self.files.boundary.sync_all()
@@ -257,17 +269,14 @@ fn link_count(file: &File, _metadata: &fs::Metadata) -> io::Result<u64> {
     Ok(u64::from(unsafe { info.assume_init() }.nNumberOfLinks))
 }
 
-struct Layout {
-    files: Vec<Range<u64>>,
-    selected: usize,
-    pieces: Range<u64>,
-    piece_length: u64,
-    torrent_size: u64,
-    info_hash: String,
+struct Geometry {
+    files: Arc<[Range<u64>]>,
+    piece_size: u64,
+    total: u64,
 }
 
-impl Layout {
-    fn new(file: &TorrentFile, listing: &ListOnlyResponse) -> io::Result<Self> {
+impl Geometry {
+    fn new(listing: &ListOnlyResponse) -> io::Result<Self> {
         let piece_size = u64::from(listing.info.info().piece_length);
         if piece_size == 0 {
             return Err(invalid("Torrent piece length is zero"));
@@ -281,6 +290,36 @@ impl Layout {
             files.push(total..end);
             total = end;
         }
+        Ok(Self {
+            files: files.into(),
+            piece_size,
+            total,
+        })
+    }
+}
+
+struct Layout {
+    files: Arc<[Range<u64>]>,
+    selected: usize,
+    pieces: Range<u64>,
+    piece_length: u64,
+    torrent_size: u64,
+    info_hash: String,
+}
+
+impl Layout {
+    fn new(file: &TorrentFile, listing: &ListOnlyResponse) -> io::Result<Self> {
+        let geometry = Geometry::new(listing)?;
+        Self::from_geometry(file, &geometry)
+    }
+
+    fn from_geometry(file: &TorrentFile, geometry: &Geometry) -> io::Result<Self> {
+        let Geometry {
+            files,
+            piece_size,
+            total,
+        } = geometry;
+        let (piece_size, total) = (*piece_size, *total);
         let selected = files
             .get(file.index)
             .ok_or_else(|| invalid("Reviewed torrent index is out of bounds"))?;
@@ -292,7 +331,7 @@ impl Layout {
             .min(total);
         Ok(Self {
             selected: file.index,
-            files,
+            files: files.clone(),
             pieces: first_piece..last_piece_end,
             piece_length: piece_size,
             torrent_size: total,
@@ -477,7 +516,7 @@ mod tests {
     fn sharing_geometry_excludes_neighbors_and_keeps_a_short_final_piece() {
         let mut layout = Layout {
             selected: 0,
-            files: vec![0..36_864, 36_864..49_152, 49_152..66_533],
+            files: [0..36_864, 36_864..49_152, 49_152..66_533].into(),
             pieces: 0..49_152,
             piece_length: 16_384,
             torrent_size: 66_533,

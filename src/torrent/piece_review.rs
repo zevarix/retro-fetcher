@@ -106,6 +106,28 @@ impl<'a> PieceReview<'a> {
             })
     }
 
+    pub(super) fn exact(&self, file: &TorrentFile) -> io::Result<ReviewedMember> {
+        self.exact_member(
+            file,
+            self.files
+                .get(file.index)
+                .ok_or_else(|| invalid("Reviewed torrent index is out of bounds"))?,
+        )
+    }
+
+    pub(super) fn approved(&self, files: &[&TorrentFile]) -> Vec<ReviewedMember> {
+        let mut members: Vec<_> = files
+            .iter()
+            .filter_map(|file| self.exact(file).ok())
+            .collect();
+        members.sort_unstable_by_key(|member| member.index);
+        members
+    }
+
+    pub(super) fn cover<'b>(&self, members: &'b [ReviewedMember]) -> Option<ReviewedPieces<'b>> {
+        ReviewedPieces::new(members, self.piece_size, self.total)
+    }
+
     fn exact_member(
         &self,
         locator: &TorrentFile,
