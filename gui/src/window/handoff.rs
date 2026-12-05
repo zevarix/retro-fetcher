@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -268,15 +269,15 @@ impl FetcherWindow {
             )
             .child(
                 v_flex()
-                    .id(("handoff-result-rows", review.page))
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .children(rows.filter_map(|row| {
                         let number = row.index?.checked_add(1)?;
                         let qualified = result.verified_row_indices.binary_search(&number).is_ok();
                         Some(render_handoff_row(row, number, qualified, cx))
-                    })),
+                    }))
+                    .overflow_y_scrollbar()
+                    .id(("handoff-result-rows", review.page)),
             )
     }
 }

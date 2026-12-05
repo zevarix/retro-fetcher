@@ -6,18 +6,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::sidebar::{
-    Sidebar, SidebarCollapsible, SidebarFooter, SidebarMenu, SidebarMenuItem,
-};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
     BatchEstimate, DesktopSharing, DesktopSharingSettings, DesktopSharingView, DiscoveryControl,
-    DiscoveryProgress, Session, SourcePreferences, SourceReview, TorrentShareAction,
+    DiscoveryProgress, Region, Session, SourcePreferences, SourceReview, TorrentShareAction,
     TorrentShareReview, TorrentShareState,
 };
 use retro_fetcher::sources::SourceId;
@@ -108,6 +108,7 @@ enum Work {
     Choose,
     CheckTorrent(Arc<AtomicBool>),
     Skip(bool),
+    SetRegion,
     CheckSources,
     ExportPlan,
     ExportCsv,
@@ -145,6 +146,7 @@ impl Work {
             Self::Skip(false) if archive_review => "Including file",
             Self::Skip(true) => "Skipping row",
             Self::Skip(false) => "Restoring row",
+            Self::SetRegion => "Updating plan region",
             Self::CheckSources => "Checking saved sources",
             Self::ExportPlan => "Exporting plan",
             Self::ExportCsv => "Exporting review CSV",
@@ -208,6 +210,7 @@ pub(crate) struct FetcherWindow {
     show_size_distribution: bool,
     plan_scroll: ScrollHandle,
     row_details_scroll: ScrollHandle,
+    torrent_review_anchor: ScrollAnchor,
     torrent_review_page: Option<TorrentReviewPage>,
     torrent_files_scroll: ScrollHandle,
     page: usize,
@@ -333,6 +336,7 @@ impl FetcherWindow {
             .unwrap_or(true)
         });
 
+        let plan_scroll = ScrollHandle::new();
         let mut view = Self {
             section: Section::Plan,
             window: window.window_handle(),
@@ -359,7 +363,8 @@ impl FetcherWindow {
             plan_overview: None,
             plan_filter: None,
             show_size_distribution: false,
-            plan_scroll: ScrollHandle::new(),
+            torrent_review_anchor: ScrollAnchor::for_handle(plan_scroll.clone()),
+            plan_scroll,
             row_details_scroll: ScrollHandle::new(),
             torrent_review_page: None,
             torrent_files_scroll: ScrollHandle::new(),
@@ -899,6 +904,18 @@ impl FetcherWindow {
         }
     }
 
+    fn choose_region(&mut self, region: Option<Region>, cx: &mut Context<Self>) {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.region() != region)
+        {
+            self.run_session(Work::SetRegion, cx, move |session, _| {
+                session.set_region(region)
+            });
+        }
+    }
+
     fn begin(&mut self, work: Work, cx: &mut Context<Self>) -> ActivityWriter {
         if matches!(
             work,
@@ -908,6 +925,7 @@ impl FetcherWindow {
                 | Work::SearchAndCheckTorrents(_)
                 | Work::Choose
                 | Work::Skip(_)
+                | Work::SetRegion
                 | Work::ExportCsv
                 | Work::OpenWorkspace
                 | Work::VerifyHandoff
@@ -963,7 +981,11 @@ impl FetcherWindow {
         };
         let changes_selection = matches!(
             work,
-            Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::Choose | Work::Skip(_)
+            Work::Search(_)
+                | Work::SearchAndCheckTorrents(_)
+                | Work::Choose
+                | Work::Skip(_)
+                | Work::SetRegion
         );
         let checks_torrent = matches!(work, Work::CheckTorrent(_));
         let discovery_preferences =
@@ -1022,7 +1044,7 @@ impl FetcherWindow {
                 }
                 let resets_review = matches!(
                     work,
-                    Some(Work::Search(_) | Work::SearchAndCheckTorrents(_))
+                    Some(Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::SetRegion)
                 );
                 let checking_workspace = matches!(work, Some(Work::CheckWorkspace(_)));
                 match (work, result) {
@@ -1083,6 +1105,11 @@ impl FetcherWindow {
                             }
                         }
                         .into();
+                    }
+                    (Some(Work::SetRegion), Ok(())) => {
+                        this.plan_filter = None;
+                        this.torrent_review_page = None;
+                        this.status = "Plan region updated".into();
                     }
                     (Some(Work::CheckSources), Ok(())) => {
                         this.status = "Saved source check finished".into()
@@ -1318,31 +1345,69 @@ impl FetcherWindow {
             }
             _ => None,
         };
-        Sidebar::new("navigation")
-            .collapsible(SidebarCollapsible::None)
-            .w_48()
-            .header(
-                div()
-                    .px_3()
-                    .py_3()
-                    .rounded(cx.theme().radius)
-                    .bg(rgb(0x232327))
-                    .text_color(rgb(0xfdfdfb))
-                    .text_lg()
-                    .font_bold()
-                    .child("Retro Fetcher"),
+        let charcoal = rgb(0x232327);
+        let selected_surface = rgb(0x33333a);
+        let secondary_text = rgb(0xb3b3ab);
+        let light_text = rgb(0xfdfdfb);
+        v_flex()
+            .w(px(208.))
+            .flex_shrink_0()
+            .gap_2()
+            .p_3()
+            .bg(charcoal)
+            .text_color(light_text)
+            .child(
+                v_flex()
+                    .gap_1()
+                    .px_2()
+                    .py_2()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .text_lg()
+                            .font_bold()
+                            .italic()
+                            .child("Retro")
+                            .child(div().text_color(rgb(0xff9185)).child("Fetcher")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(secondary_text)
+                            .child("Find · verify · hand off"),
+                    ),
             )
             .child(
-                SidebarMenu::new().children(
+                v_flex().gap_1().children(
                     [
-                        (Section::Plan, "Plan"),
-                        (Section::Catalog, "Internet Archive"),
-                        (Section::Sources, "Settings"),
-                        (Section::Handoff, "Retro Distro handoff"),
-                        (Section::Activity, "Activity"),
+                        (Section::Plan, "nav-plan", "Plan", IconName::FileText),
+                        (
+                            Section::Catalog,
+                            "nav-archive",
+                            "Internet Archive",
+                            IconName::Globe,
+                        ),
+                        (
+                            Section::Sources,
+                            "nav-settings",
+                            "Settings",
+                            IconName::Settings,
+                        ),
+                        (
+                            Section::Handoff,
+                            "nav-handoff",
+                            "Retro Distro handoff",
+                            IconName::FolderOpen,
+                        ),
+                        (
+                            Section::Activity,
+                            "nav-activity",
+                            "Activity",
+                            IconName::ChartPie,
+                        ),
                     ]
                     .into_iter()
-                    .map(|(section, label)| {
+                    .map(|(section, id, label, icon)| {
                         let badge = match section {
                             Section::Plan if plan_ready > 0 => Some((
                                 plan_ready.to_string(),
@@ -1356,19 +1421,44 @@ impl FetcherWindow {
                             }),
                             _ => None,
                         };
-                        SidebarMenuItem::new(label)
-                            .active(self.section == section)
-                            .when_some(badge, |item, (count, accessible_name)| {
-                                item.accessibility_label(accessible_name)
-                                    .suffix(move |_, cx| {
-                                        div()
-                                            .px_1()
-                                            .rounded(cx.theme().radius)
-                                            .bg(cx.theme().muted)
-                                            .text_xs()
-                                            .child(count.clone())
-                                    })
-                            })
+                        let active = self.section == section;
+                        let style = ButtonCustomVariant::new(cx)
+                            .foreground(if active { light_text } else { secondary_text }.into())
+                            .hover(selected_surface.into())
+                            .active(rgb(0x404048).into());
+                        let accessible_name = badge
+                            .as_ref()
+                            .map_or_else(|| label.to_owned(), |(_, name)| name.clone());
+                        Button::new(id)
+                            .w_full()
+                            .h(px(36.))
+                            .custom(style)
+                            .when(active, |button| button.bg(selected_surface))
+                            .toggled(active)
+                            .accessibility_label(accessible_name)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .justify_between()
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .child(Icon::new(icon).with_size(px(14.)))
+                                            .child(label),
+                                    )
+                                    .when_some(badge, |row, (count, _)| {
+                                        row.child(
+                                            div()
+                                                .px_1()
+                                                .rounded(cx.theme().radius)
+                                                .bg(rgb(0x404048))
+                                                .text_color(light_text)
+                                                .text_xs()
+                                                .child(count),
+                                        )
+                                    }),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.section = section;
                                 this.restart_review = None;
@@ -1377,28 +1467,28 @@ impl FetcherWindow {
                     }),
                 ),
             )
-            .footer(
-                SidebarFooter::new().child(
-                    v_flex()
-                        .min_w_0()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(self.build_label.clone())
-                        .when_some(self.document_title.as_ref(), |footer, title| {
-                            footer.child(
-                                div()
-                                    .id("sidebar-document-title")
-                                    .truncate()
-                                    .font_semibold()
-                                    .tooltip(full_text_tooltip(title.clone()))
-                                    .child(Text::new(
-                                        "active-document-title".into(),
-                                        title.clone(),
-                                    )),
-                            )
-                        }),
-                ),
+            .child(
+                v_flex()
+                    .mt_auto()
+                    .min_w_0()
+                    .gap_1()
+                    .px_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(0x404048))
+                    .text_xs()
+                    .text_color(secondary_text)
+                    .child(self.build_label.clone())
+                    .when_some(self.document_title.as_ref(), |footer, title| {
+                        footer.child(
+                            div()
+                                .id("sidebar-document-title")
+                                .truncate()
+                                .font_semibold()
+                                .tooltip(full_text_tooltip(title.clone()))
+                                .child(Text::new("active-document-title".into(), title.clone())),
+                        )
+                    }),
             )
     }
 
@@ -1488,6 +1578,8 @@ impl FetcherWindow {
             .session
             .as_ref()
             .and_then(|session| session.saved_source_review(&self.preferences));
+        let ready_to_choose_workspace =
+            !busy && can_start && self.preferences_ready() && source_review.is_none();
         let torrent_review = self
             .session
             .as_ref()
@@ -1567,7 +1659,8 @@ impl FetcherWindow {
                 )
             })
             .when_some(self.plan_overview.as_ref(), |view, overview| {
-                view.child(overview.render(self.plan_filter, self.show_size_distribution, busy || !self.preferences_ready(), cx))
+                view.when_some(overview.render_region(busy, cx), |view, region| view.child(region))
+                    .child(overview.render(self.plan_filter, self.show_size_distribution, busy || !self.preferences_ready(), cx))
             })
             .when_some(discovery_stopping, |view, stopping| {
                 view.child(plan_overview::render_discovery(
@@ -1579,6 +1672,7 @@ impl FetcherWindow {
             .child(
                 h_flex()
                     .gap_2()
+                    .flex_wrap()
                     .when(!archive_download, |view| {
                         view.child(
                             Button::new("suggest-catalog-items")
@@ -1617,6 +1711,14 @@ impl FetcherWindow {
                         )
                     })
                     .child(div().flex_1())
+                    .when_some(self.plan_filter, |row, filter| {
+                        row.child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .child(format!("Filter · {}", filter.label())),
+                        )
+                    })
                     .when(displayed_rows > 0, |row| {
                         let records = if archive_download { "Files" } else { "Rows" };
                         row.child(
@@ -1673,7 +1775,8 @@ impl FetcherWindow {
                                     "Plan ROM candidates"
                                 })
                                 .stripe(true)
-                                .with_size(px(if archive_download { 32. } else { 48. }))
+                                .when(!archive_download, |table| table.header_row_height(px(30.)))
+                                .with_size(px(if archive_download { 32. } else { 46. }))
                                 .scrollbar_mode(ScrollbarMode::Always),
                         )
                     })
@@ -1705,11 +1808,16 @@ impl FetcherWindow {
             )
             .when(displayed_rows > 0, |view| view.child(self.render_details(cx)))
             .when_some(torrent_review.as_ref(), |view, review| {
-                view.child(torrent_review::render_summary(
-                    review,
-                    self.torrent_review_page,
-                    cx,
-                ))
+                view.child(
+                    div()
+                        .id("torrent-review-anchor")
+                        .anchor_scroll(Some(self.torrent_review_anchor.clone()))
+                        .child(torrent_review::render_summary(
+                            review,
+                            self.torrent_review_page,
+                            cx,
+                        )),
+                )
             })
             .when_some(torrent_files, |view, (review, page)| {
                 view.child(torrent_review::render_files(
@@ -1813,15 +1921,18 @@ impl FetcherWindow {
                                 "Start download"
                             })
                             .custom(plan_action(cx))
-                            .disabled(
-                                busy || !can_start
-                                    || workspace.is_none()
-                                    || !self.preferences_ready()
-                                    || source_review.is_some(),
-                            )
+                            .disabled(!ready_to_choose_workspace || workspace.is_none())
                             .on_click(cx.listener(|this, _, _, cx| this.start_download(cx))),
                     ),
             )
+            .when(ready_to_choose_workspace && workspace.is_none(), |view| {
+                view.child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .child("Choose a workspace folder to continue"),
+                )
+            })
             .when(workspace_checked, |view| {
                 view.child(
                     div()
@@ -2172,10 +2283,8 @@ impl FetcherWindow {
             })
             .child(
                 v_flex()
-                    .id("activity-lines")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .gap_3()
                     .text_sm()
                     .when_some(self.download_activity.as_ref(), |body, download| {
@@ -2241,7 +2350,9 @@ impl FetcherWindow {
                     )
                     .when(self.show_activity_log, |body| {
                         body.children(self.activity.iter().cloned().map(|line| div().child(line)))
-                    }),
+                    })
+                    .overflow_y_scrollbar()
+                    .id("activity-lines"),
             )
     }
 
@@ -2258,8 +2369,8 @@ impl FetcherWindow {
             },
         );
         v_flex()
-            .px_4()
-            .py_2()
+            .px_5()
+            .py_3()
             .gap_1()
             .border_t_1()
             .border_color(cx.theme().border)
@@ -2274,6 +2385,29 @@ impl FetcherWindow {
                             .min_w_0()
                             .truncate()
                             .child(Text::new("workflow-status".into(), status.into())),
+                    )
+                    .when(
+                        self.section == Section::Plan
+                            && active.is_none()
+                            && self
+                                .session
+                                .as_ref()
+                                .and_then(Session::torrent_batch_review)
+                                .is_some(),
+                        |row| {
+                            row.child(
+                                Button::new("show-torrent-review-from-status")
+                                    .small()
+                                    .label(if self.torrent_review_page.is_some() {
+                                        "Go to torrent files"
+                                    } else {
+                                        "Review torrent files"
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        torrent_review::reveal_files(this, window, cx);
+                                    })),
+                            )
+                        },
                     )
                     .when_some(
                         active
@@ -2340,7 +2474,7 @@ impl Render for FetcherWindow {
         h_flex()
             .size_full()
             .items_stretch()
-            .bg(cx.theme().background)
+            .bg(plan_background(cx))
             .text_color(cx.theme().foreground)
             .child(self.render_sidebar(cx))
             .child(

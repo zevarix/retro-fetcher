@@ -2,14 +2,17 @@ use std::fs;
 use std::io;
 
 use gpui_base::{LogicalStyledExt as _, StyledExt, Switch, SwitchThumb, SwitchTrack};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::internet_archive_item_id;
 use retro_fetcher::sources::{
-    GithubReleaseScope, SharingSettings, SourceDefinition, SourceId, SourcePreferences,
+    GithubReleaseScope, ProviderId, SharingSettings, SourceDefinition, SourceId, SourcePreferences,
 };
 
 use super::FetcherWindow;
@@ -252,58 +255,34 @@ impl FetcherWindow {
         }
     }
 
-    pub(super) fn render_sources(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let preferences_busy = self.preferences_busy();
+    pub(super) fn render_sources(&self, cx: &Context<Self>) -> impl IntoElement {
+        let busy = self.preferences_busy();
         let has_changes =
             self.preferences_dirty || self.sharing.changed(self.saved_sharing_settings(), cx);
-        let (available, unavailable): (Vec<_>, Vec<_>) = self
+        let show_unsaved = !busy && has_changes;
+        let theme = cx.theme();
+        let save_status = if self.preferences_read_failed {
+            "Reload preferences before saving."
+        } else if self.saving_preferences {
+            "Saving your changes."
+        } else if self.loading_preferences {
+            "Loading preferences."
+        } else if has_changes {
+            "Unsaved changes"
+        } else {
+            "No changes to save."
+        };
+        let (editable, reference): (Vec<_>, Vec<_>) = self
             .preferences
             .ordered_sources()
             .partition(|(source, _)| source.availability.is_available());
-        let available_rows = available
-            .iter()
-            .enumerate()
-            .map(|(index, (source, enabled))| {
-                let previous = index.checked_sub(1).map(|target| available[target].0.id);
-                let next = available.get(index + 1).map(|(target, _)| target.id);
-                self.render_available_source(source, *enabled, previous, next, cx)
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>();
-        let unavailable_rows = unavailable.iter().map(|(source, _)| {
-            v_flex()
-                .px_3()
-                .py_2()
-                .gap_1()
-                .bg(cx.theme().muted)
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .gap_3()
-                        .child(div().font_bold().child(source.name))
-                        .child(div().text_sm().child(source.availability.label())),
-                )
-                .child(div().text_sm().child(source.coverage))
-                .when_some(source.availability.reason(), |row, reason| {
-                    row.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(reason),
-                    )
-                })
-        });
+
         v_flex()
             .size_full()
             .min_h_0()
             .p_4()
             .gap_3()
             .child(div().text_xl().font_bold().child("Settings"))
-            .when(self.loading_preferences, |view| {
-                view.child(div().text_sm().child("Loading preferences"))
-            })
             .when(self.preferences_read_failed, |view| {
                 view.child(
                     h_flex()
@@ -320,35 +299,43 @@ impl FetcherWindow {
             })
             .child(
                 v_flex()
-                    .id("source-catalog")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .gap_4()
+                    .pr_3()
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_lg().font_semibold().child("Sources"))
+                            .child(
+                                div().text_sm().text_color(theme.muted_foreground).child(
+                                    "Searches check enabled, compatible sources in priority order. Drag a row or use its arrows to move it.",
+                                ),
+                            ),
+                    )
+                    .child(self.render_editable_sources(&editable, cx))
                     .child(self.render_sharing_settings(cx))
-                    .child(div().pb_2().font_bold().child("Sources"))
-                    .child(div().pb_1().text_sm().child("Search priority"))
-                    .children(available_rows)
-                    .child(
-                        div()
-                            .pt_4()
-                            .pb_1()
-                            .font_bold()
-                            .child("Other sources · reference only"),
-                    )
-                    .child(
-                        div()
-                            .pb_2()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("These sources can’t be enabled."),
-                    )
-                    .children(unavailable_rows),
+                    .child(render_reference_sources(&reference, cx))
+                    .overflow_y_scrollbar()
+                    .id("source-catalog"),
             )
             .child(
                 h_flex()
                     .gap_3()
-                    .flex_wrap()
                     .items_center()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .pt_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .when(show_unsaved, |status| {
+                                status.font_semibold().text_color(theme.primary)
+                            })
+                            .child(save_status),
+                    )
                     .child(
                         Button::new("save-sources")
                             .label(if self.saving_preferences {
@@ -356,54 +343,107 @@ impl FetcherWindow {
                             } else {
                                 "Save preferences"
                             })
-                            .disabled(preferences_busy || !has_changes)
+                            .primary()
+                            .disabled(busy || !has_changes)
                             .on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.save_preferences(window, cx)
                                 }),
                             ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if self.preferences_read_failed {
-                                "Reload preferences before saving."
-                            } else if self.saving_preferences {
-                                "Saving your changes…"
-                            } else if self.loading_preferences {
-                                "Loading preferences…"
-                            } else if has_changes {
-                                "Unsaved changes"
-                            } else {
-                                "No changes to save."
-                            }),
                     ),
             )
     }
 
+    fn render_editable_sources(
+        &self,
+        editable: &[(&SourceDefinition, bool)],
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut card = v_flex()
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_sm()
+                    .font_semibold()
+                    .child("Editable sources"),
+            );
+
+        // Keep each catalog's global priority even when its saved neighbors
+        // belong to other providers and the layout groups its controls here.
+        let mut minerva_shown = false;
+        for (index, (source, _)) in editable.iter().enumerate() {
+            if source.provider == ProviderId::Minerva {
+                if minerva_shown {
+                    continue;
+                }
+                minerva_shown = true;
+                card = card.child(
+                    v_flex()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .text_sm()
+                                .font_semibold()
+                                .child("MiNERVA"),
+                        )
+                        .child(
+                            v_flex().pl_4().children(
+                                editable
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, (entry, _))| entry.provider == ProviderId::Minerva)
+                                    .map(|(index, _)| {
+                                        self.render_available_source(editable, index, cx)
+                                    }),
+                            ),
+                        ),
+                );
+            } else {
+                card = card.child(self.render_available_source(editable, index, cx));
+            }
+        }
+        card
+    }
+
     fn render_available_source(
         &self,
-        source: &SourceDefinition,
-        enabled: bool,
-        previous: Option<SourceId>,
-        next: Option<SourceId>,
-        cx: &mut Context<Self>,
+        editable: &[(&SourceDefinition, bool)],
+        index: usize,
+        cx: &Context<Self>,
     ) -> impl IntoElement {
+        let (source, enabled) = editable[index];
         let id = source.id;
         let busy = self.preferences_busy();
-        let can_reorder = previous.is_some() || next.is_some();
+        let previous = index.checked_sub(1).map(|target| editable[target].0.id);
+        let next = editable.get(index + 1).map(|(target, _)| target.id);
+        let name = match id {
+            SourceId::MinervaNoIntro => "No-Intro",
+            SourceId::MinervaRedump => "Redump",
+            SourceId::MinervaTosec => "TOSEC",
+            SourceId::MinervaCustom => "Custom directory",
+            _ => source.name,
+        };
         v_flex()
             .px_3()
-            .py_2()
-            .gap_2()
-            .border_b_1()
+            .py_1()
+            .gap_1()
+            .border_t_1()
             .border_color(cx.theme().border)
             .child(
                 h_flex()
-                    .id(SharedString::from(format!("{}-{}", "source", source.name)))
+                    .id(SharedString::from(format!("source-{}", source.name)))
                     .gap_2()
-                    .when(can_reorder && !busy, |row| {
+                    .when(!busy && editable.len() > 1, |row| {
                         row.on_drag(SourceDrag::Catalog(id), |drag, _, _, cx| {
                             cx.new(|_| drag.clone())
                         })
@@ -415,45 +455,46 @@ impl FetcherWindow {
                             },
                         ))
                     })
-                    .child(self.render_source_switch(source, enabled, cx))
-                    .child(div().flex_1().min_w_0())
-                    .child(div().text_sm().child(source.availability.label()))
-                    .when(can_reorder, |row| {
-                        row.child(
-                            Button::new(SharedString::from(format!(
-                                "{}-{}",
-                                "catalog-up", source.name
-                            )))
-                            .label("Move up")
-                            .small()
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .items_start()
+                            .child(self.render_source_switch(source, name, enabled, cx))
+                            .child(
+                                div()
+                                    .pl_10()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(source.coverage),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("Priority {}", index + 1)),
+                    )
+                    .child(
+                        reorder_button("catalog-up", IconName::ArrowUp, source.name, "up")
                             .disabled(busy || previous.is_none())
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some(target) = previous {
-                                        this.move_catalog_source(id, target, cx);
-                                    }
-                                },
-                            )),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!(
-                                "{}-{}",
-                                "catalog-down", source.name
-                            )))
-                            .label("Move down")
-                            .small()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(target) = previous {
+                                    this.move_catalog_source(id, target, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        reorder_button("catalog-down", IconName::ArrowDown, source.name, "down")
                             .disabled(busy || next.is_none())
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some(target) = next {
-                                        this.move_catalog_source(id, target, cx);
-                                    }
-                                },
-                            )),
-                        )
-                    }),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(target) = next {
+                                    this.move_catalog_source(id, target, cx);
+                                }
+                            })),
+                    ),
             )
-            .child(div().text_sm().child(source.coverage))
             .when(id == SourceId::InternetArchiveItems, |row| {
                 row.child(self.render_internet_archive_items(cx))
             })
@@ -468,8 +509,9 @@ impl FetcherWindow {
     fn render_source_switch(
         &self,
         source: &SourceDefinition,
+        name: &'static str,
         enabled: bool,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> impl IntoElement {
         let id = source.id;
         let key: ElementId = format!("enable-source-{}", source.name).into();
@@ -528,10 +570,10 @@ impl FetcherWindow {
                             .bg(theme.tokens.switch_thumb),
                     ),
             )
-            .child(div().text_sm().child(source.name))
+            .child(div().text_sm().font_semibold().child(name))
     }
 
-    fn render_minerva_scope(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_minerva_scope(&self, cx: &Context<Self>) -> impl IntoElement {
         let busy = self.preferences_busy();
         v_flex()
             .gap_2()
@@ -587,7 +629,7 @@ impl FetcherWindow {
             })
     }
 
-    fn render_github_releases(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_github_releases(&self, cx: &Context<Self>) -> impl IntoElement {
         let busy = self.preferences_busy();
         let releases = self.preferences.github_releases();
         let rows = releases.iter().enumerate().map(|(index, scope)| {
@@ -603,20 +645,14 @@ impl FetcherWindow {
                 .child(div().flex_1().min_w_0().line_clamp(2).child(label.clone()))
                 .when(releases.len() > 1, |row| {
                     row.child(
-                        Button::new("github-release-up")
-                            .label("Move up")
-                            .accessibility_label(format!("Move {label} up"))
-                            .small()
+                        reorder_button("github-release-up", IconName::ArrowUp, &label, "up")
                             .disabled(busy || index == 0)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.move_github_release(&up, index.saturating_sub(1), cx);
                             })),
                     )
                     .child(
-                        Button::new("github-release-down")
-                            .label("Move down")
-                            .accessibility_label(format!("Move {label} down"))
-                            .small()
+                        reorder_button("github-release-down", IconName::ArrowDown, &label, "down")
                             .disabled(busy || index + 1 == releases.len())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.move_github_release(&down, index + 1, cx);
@@ -664,7 +700,7 @@ impl FetcherWindow {
             .children(rows)
     }
 
-    fn render_internet_archive_items(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_internet_archive_items(&self, cx: &Context<Self>) -> impl IntoElement {
         let busy = self.preferences_busy();
         let items = self.preferences.internet_archive_items();
         let rows = items.iter().enumerate().map(|(index, item)| {
@@ -695,18 +731,14 @@ impl FetcherWindow {
                 })
                 .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                 .child(
-                    Button::new(SharedString::from(format!("{}-{label}", "item-up")))
-                        .label("Move up")
-                        .small()
+                    reorder_button("item-up", IconName::ArrowUp, &label, "up")
                         .disabled(index == 0 || busy)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.move_item(&up, index.saturating_sub(1), cx)
                         })),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("{}-{label}", "item-down")))
-                        .label("Move down")
-                        .small()
+                    reorder_button("item-down", IconName::ArrowDown, &label, "down")
                         .disabled(index + 1 == items.len() || busy)
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.move_item(&down, index + 1, cx)),
@@ -715,6 +747,7 @@ impl FetcherWindow {
                 .child(
                     Button::new(SharedString::from(format!("{}-{label}", "remove-item")))
                         .label("Remove")
+                        .accessibility_label(format!("Remove {label}"))
                         .small()
                         .disabled(busy)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -753,11 +786,73 @@ impl FetcherWindow {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(
-                            "Drag items or use Move up and Move down to set their search order.",
-                        ),
+                        .child("Drag items or use their arrows to change their search order."),
                 )
             })
             .children(rows)
     }
+}
+
+fn reorder_button(id: &'static str, icon: IconName, name: &str, direction: &str) -> Button {
+    let label = format!("Move {name} {direction}");
+    Button::new(id)
+        .icon(icon)
+        .small()
+        .accessibility_label(label.clone())
+        .tooltip(label)
+}
+
+fn render_reference_sources(reference: &[(&SourceDefinition, bool)], cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    v_flex()
+        .bg(theme.muted)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius)
+        .child(
+            v_flex()
+                .px_3()
+                .py_2()
+                .gap_1()
+                .child(div().font_semibold().child("Reference sources"))
+                .child(div().text_sm().text_color(theme.muted_foreground).child(
+                    "These entries document adapter status outside the editable priority list.",
+                )),
+        )
+        .children(reference.iter().map(|(source, _)| {
+            v_flex()
+                .px_3()
+                .py_2()
+                .gap_1()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .gap_3()
+                        .child(div().text_sm().font_semibold().child(source.name))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.background)
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(source.availability.label()),
+                        ),
+                )
+                .child(div().text_sm().child(source.coverage))
+                .when_some(source.availability.reason(), |row, reason| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(reason),
+                    )
+                })
+        }))
 }

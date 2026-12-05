@@ -9,8 +9,13 @@ a Windows SDK. Linux uses the GNU Rust target, a C compiler/linker, and GNU
 glibc symbol requirements for `VERSION.json`. Install the
 [Linux desktop development dependencies](../README.md#desktop) before building.
 macOS uses the macOS SDK supplied by Xcode or the Xcode Command Line Tools.
-The packager builds the app icon with macOS's `sips` and `iconutil`. Use the
-same builder OS, native tools, Rust, and Python when checking reproducibility.
+The desktop binary uses the approved artwork in the Dock, including when run
+directly with Cargo. For private previews and distribution, use the packaged
+`Retro Fetcher.app` so Finder can read its icon from the bundle. The packager
+generates `Contents/Resources/RetroFetcher.icns` with macOS's `sips` and
+`iconutil` and references it in `Contents/Info.plist`. Verify both before
+signing and launching the preview. Use the same builder OS, native tools,
+Rust, and Python when checking reproducibility.
 
 On x64 Windows, with the reviewed commit checked out, run this in the repository
 root. Use the exact Rust toolchain used in the candidate review.

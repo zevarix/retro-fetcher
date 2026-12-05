@@ -42,6 +42,27 @@ pub(super) struct TorrentReviewPage {
     index: usize,
 }
 
+impl TorrentReviewPage {
+    fn first() -> Self {
+        Self {
+            group: FileGroup::Targets,
+            index: 0,
+        }
+    }
+}
+
+pub(super) fn reveal_files(
+    view: &mut FetcherWindow,
+    window: &mut Window,
+    cx: &mut Context<FetcherWindow>,
+) {
+    if view.torrent_review_page.is_none() {
+        set_page(view, Some(TorrentReviewPage::first()), cx);
+    }
+    view.torrent_review_anchor.scroll_to(window, cx);
+    cx.on_next_frame(window, |_, _, cx| cx.notify());
+}
+
 pub(super) fn render_summary(
     review: &TorrentBatchReview<'_>,
     page: Option<TorrentReviewPage>,
@@ -86,9 +107,7 @@ pub(super) fn render_summary(
                         })
                         .aria_expanded(page.is_some())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let page = this.torrent_review_page.is_none().then_some(
-                                TorrentReviewPage { group: FileGroup::Targets, index: 0 },
-                            );
+                            let page = this.torrent_review_page.is_none().then(TorrentReviewPage::first);
                             set_page(this, page, cx);
                         })),
                 ),
@@ -148,7 +167,12 @@ pub(super) fn render_files(
     let range = if files.is_empty() {
         format!("No {}", group.label().to_lowercase())
     } else {
-        format!("Files {}–{end} of {}", start + 1, files.len())
+        format!(
+            "{} · Files {}–{end} of {}",
+            group.label(),
+            start + 1,
+            files.len()
+        )
     };
     v_flex()
         .h(px(310.))

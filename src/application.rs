@@ -3,6 +3,9 @@
 mod batch_review;
 mod minerva_batch;
 mod minerva_review;
+#[cfg(test)]
+mod region_tests;
+mod regions;
 mod sharing;
 
 pub use crate::torrent::sharing_service::{
@@ -10,6 +13,8 @@ pub use crate::torrent::sharing_service::{
     TorrentShareState, TorrentShareStatus,
 };
 pub use minerva_review::TorrentBatchReview;
+pub use regions::Region;
+use regions::RegionSelection;
 pub(crate) use sharing::VerifiedSeedRows;
 pub use sharing::{TorrentShareMember, TorrentShareReview};
 mod source_checks;
@@ -18,6 +23,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 
 use source_checks::{CheckedSources, local_locator_review, local_review};
@@ -57,6 +63,8 @@ pub use crate::sources::{SourcePreferences, SourceReview};
 /// A plan and the fingerprint of the exact saved version available for review.
 pub struct Session {
     plan: Plan,
+    regions: OnceLock<Vec<Region>>,
+    region_selection: Option<RegionSelection>,
     fingerprint: Option<String>,
     saved_sources: Vec<bool>,
     saved_source_ids: HashSet<SourceId>,
@@ -311,6 +319,8 @@ impl Session {
         let (saved_sources, saved_source_ids) = source_rows(&plan);
         let minerva_review = minerva_review::MinervaReview::opened(&plan);
         Self {
+            regions: OnceLock::new(),
+            region_selection: None,
             plan,
             fingerprint,
             saved_sources,
@@ -327,19 +337,31 @@ impl Session {
 
     /// Save to a new path and bind the reviewed plan to the bytes read back.
     pub fn save(&mut self, path: &Path) -> io::Result<()> {
-        self.plan.save(path)?;
+        self.export_plan(path)?;
         let (saved, fingerprint) = Plan::open_with_fingerprint(path)?;
-        if saved != self.plan {
+        if saved != *self.effective_plan() {
             return Err(io::Error::other("The plan changed after it was saved"));
         }
-        (self.saved_sources, self.saved_source_ids) = source_rows(&saved);
-        self.fingerprint = Some(fingerprint);
+        self.bind_reviewed_plan(&saved, fingerprint);
         Ok(())
     }
 
     /// Export a portable copy without changing the active workspace approval.
     pub fn export_plan(&self, path: &Path) -> io::Result<()> {
-        self.plan.save(path)
+        self.effective_plan().save(path)
+    }
+
+    fn bind_reviewed_plan(&mut self, saved: &Plan, fingerprint: String) {
+        let (rows, ids) = source_rows(saved);
+        if self.region_selection.is_some() {
+            for (original, approved) in self.saved_sources.iter_mut().zip(rows) {
+                *original |= approved;
+            }
+            self.saved_source_ids.extend(ids);
+        } else {
+            (self.saved_sources, self.saved_source_ids) = (rows, ids);
+        }
+        self.fingerprint = Some(fingerprint);
     }
 
     /// Bind the current selection to a workspace before a desktop run. Legacy
@@ -355,7 +377,7 @@ impl Session {
             ));
         }
         if let Some(review) = self
-            .plan
+            .effective_plan()
             .sets()
             .iter()
             .flat_map(|set| &set.roms)
@@ -371,11 +393,13 @@ impl Session {
         {
             return Err(io::Error::other(review.reason()));
         }
-        let saved =
-            download::approve_workspace_plan(workspace, &self.plan, self.fingerprint.as_deref())?;
+        let saved = download::approve_workspace_plan(
+            workspace,
+            self.effective_plan(),
+            self.fingerprint.as_deref(),
+        )?;
         Ok(saved.map(|saved| {
-            (self.saved_sources, self.saved_source_ids) = source_rows(&saved.plan);
-            self.fingerprint = Some(saved.fingerprint);
+            self.bind_reviewed_plan(&saved.plan, saved.fingerprint);
             saved.path
         }))
     }
@@ -569,14 +593,16 @@ impl Session {
     }
 
     pub fn saved_source_review(&self, preferences: &SourcePreferences) -> Option<SourceReview> {
-        self.saved_source_ids
-            .iter()
+        let ids = self
+            .regional_plan()
+            .map_or(&self.saved_source_ids, |scope| &scope.source_ids);
+        ids.iter()
             .find_map(|id| local_review(*id, preferences))
             .or_else(|| {
-                if !self.saved_source_ids.contains(&SourceId::CustomHttps) {
+                if !ids.contains(&SourceId::CustomHttps) {
                     return None;
                 }
-                self.plan
+                self.effective_plan()
                     .sets()
                     .iter()
                     .flat_map(|set| &set.roms)
@@ -607,7 +633,7 @@ impl Session {
         output: &mut impl Write,
     ) -> io::Result<()> {
         download::run(
-            &self.plan,
+            self.effective_plan(),
             self.download_fingerprint(preferences)?,
             workspace,
             preferences.https_manifests(),
@@ -651,7 +677,7 @@ impl Session {
     ) -> io::Result<()> {
         match selection {
             DownloadSelection::All => download::run_selection(
-                &self.plan,
+                self.effective_plan(),
                 self.download_fingerprint(preferences)?,
                 workspace,
                 download::RunSelection::All,
@@ -683,7 +709,11 @@ impl Session {
 
     /// Recover the most recent recorded outcome for each row of this reviewed plan.
     pub fn workspace_status(&self, workspace: &Path) -> io::Result<WorkspaceStatus> {
-        download::workspace_status(&self.plan, self.reviewed_fingerprint()?, workspace)
+        download::workspace_status(
+            self.effective_plan(),
+            self.reviewed_fingerprint()?,
+            workspace,
+        )
     }
 
     /// Start upload-only sharing for selected torrent rows in this saved plan.
@@ -779,16 +809,17 @@ impl Session {
     }
 
     fn reviewed_rom(&self, row: usize) -> io::Result<&Rom> {
+        let plan = self.effective_plan();
         let rom = row
             .checked_sub(1)
-            .and_then(|index| self.plan.sets().iter().flat_map(|set| &set.roms).nth(index))
+            .and_then(|index| plan.sets().iter().flat_map(|set| &set.roms).nth(index))
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Choose a row in the reviewed plan",
                 )
             })?;
-        if let Some(reason) = self.plan.kind().review_reason(rom) {
+        if let Some(reason) = plan.kind().review_reason(rom) {
             return Err(io::Error::other(reason));
         }
         Ok(rom)
@@ -809,7 +840,7 @@ impl Session {
             return Err(io::Error::other(review.reason()));
         }
         download::run_selection(
-            &self.plan,
+            self.effective_plan(),
             fingerprint,
             workspace,
             download::RunSelection::Row {
@@ -838,7 +869,7 @@ impl Session {
         let fingerprint = self.fingerprint.as_deref().ok_or_else(|| {
             io::Error::other("Open the saved plan that was used for this workspace")
         })?;
-        download::verified_handoff(&self.plan, fingerprint, workspace, |_| Ok(()))
+        download::verified_handoff(self.effective_plan(), fingerprint, workspace, |_| Ok(()))
     }
 
     pub fn can_download(&self) -> bool {
@@ -852,17 +883,14 @@ impl Session {
 
     /// Whether the displayed selection has a source a fresh run can use.
     pub fn can_start_download(&self) -> bool {
-        let kind = self.plan.kind();
-        self.plan
-            .sets()
-            .iter()
-            .flat_map(|set| &set.roms)
-            .any(|rom| {
-                !rom.skipped
-                    && rom.source.is_some()
-                    && kind.review_reason(rom).is_none()
-                    && download::portable_relative_path(&rom.name).is_some()
-            })
+        let plan = self.effective_plan();
+        let kind = plan.kind();
+        plan.sets().iter().flat_map(|set| &set.roms).any(|rom| {
+            !rom.skipped
+                && rom.source.is_some()
+                && kind.review_reason(rom).is_none()
+                && download::portable_relative_path(&rom.name).is_some()
+        })
     }
 
     fn require_dat(&self) -> io::Result<()> {
@@ -882,17 +910,20 @@ impl Session {
         &'a self,
         preferences: Option<&'a SourcePreferences>,
     ) -> impl Iterator<Item = ReviewRow<'a>> {
-        self.plan
-            .sets()
+        let plan = self.effective_plan();
+        plan.sets()
             .iter()
-            .scan(0, |offset, set| {
+            .zip(self.plan.sets())
+            .enumerate()
+            .scan(0, |offset, (set_index, (set, original))| {
                 let start = *offset;
                 *offset += set.roms.len();
-                Some((start, set))
+                Some((set_index, start, set, original))
             })
-            .flat_map(move |(start, set)| {
+            .filter(|(set_index, ..)| self.region_includes(*set_index))
+            .flat_map(move |(_, start, set, original)| {
                 let set_name = set.name.as_str();
-                let rows = set.roms.iter().enumerate().map(move |(index, rom)| {
+                let rows = set.roms.iter().zip(&original.roms).enumerate().map(move |(index, (rom, original))| {
                     let index = start + index;
                     let note = self.evidence.get(index);
                     let source_review = rom.source.as_ref().and_then(|source| {
@@ -905,7 +936,12 @@ impl Session {
                                 .then_some(SourceReview::CheckPending),
                             })
                     });
-                    ReviewRow::from_rom(index, set_name, rom, self.plan.kind(), note, source_review)
+                    let mut row = ReviewRow::from_rom(index, set_name, rom, plan.kind(), note, source_review);
+                    if rom.source.is_none() && original.source.is_some() {
+                        row.review_reason = Some("This region excludes a required torrent member. Review the torrent selection before downloading.");
+                        row.discovery_needs_review = true;
+                    }
+                    row
                 });
                 let unsupported = set
                     .unsupported

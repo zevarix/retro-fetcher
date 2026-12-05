@@ -32,17 +32,26 @@ pub struct BatchEstimate {
 }
 
 pub(crate) fn estimate(plan: &Plan) -> BatchEstimate {
-    estimate_with(plan, |_| None)
+    estimate_with(plan, |_| true, |_| None)
 }
 
 pub(crate) fn estimate_with(
     plan: &Plan,
+    included_set: impl Fn(usize) -> bool,
     checked_piece_bytes: impl Fn(usize) -> Option<u64>,
 ) -> BatchEstimate {
     let mut result = BatchEstimate::default();
     let mut transfers = HashSet::new();
     let strict: HashSet<_> = plan.torrent_piece_targets().iter().collect();
-    for (row, rom) in plan.sets().iter().flat_map(|set| &set.roms).enumerate() {
+    let rows = plan
+        .sets()
+        .iter()
+        .enumerate()
+        .flat_map(|(set_index, set)| set.roms.iter().map(move |rom| (set_index, rom)));
+    for (row, (set_index, rom)) in rows.enumerate() {
+        if !included_set(set_index) {
+            continue;
+        }
         if rom.skipped {
             result.skipped += 1;
         } else if let Some(source) = &rom.source {
