@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -103,6 +104,10 @@ impl SourceSetting {
                 _ => None,
             },
         }
+    }
+
+    fn is_minerva(&self) -> bool {
+        self.id.definition().provider == ProviderId::Minerva
     }
 
     fn minerva_scope(&self) -> Option<&str> {
@@ -318,6 +323,17 @@ impl SourcePreferences {
                     SourceSetting::new(source.id, source.id == SourceId::InternetArchiveItems)
                 }),
         );
+        // Older lists could interleave individual MiNERVA catalogs with
+        // other providers. Keep the first position and the saved child order.
+        if let Some(first) = sources.iter().position(SourceSetting::is_minerva) {
+            let mut next = first;
+            for index in first..sources.len() {
+                if sources[index].is_minerva() {
+                    sources[next..=index].rotate_right(1);
+                    next += 1;
+                }
+            }
+        }
         Ok(Self {
             sources,
             sharing: file.sharing,
@@ -362,7 +378,8 @@ impl SourcePreferences {
         changed
     }
 
-    /// Move a source into the position of another available source.
+    /// Move a source to another available position. Cross-provider moves
+    /// treat the MiNERVA catalogs as a single block.
     pub fn move_source(&mut self, id: SourceId, target: SourceId) -> bool {
         if id == target
             || !id.definition().availability.is_available()
@@ -372,13 +389,35 @@ impl SourcePreferences {
         }
         let from = self.sources.iter().position(|source| source.id == id);
         let to = self.sources.iter().position(|source| source.id == target);
-        if let (Some(from), Some(to)) = (from, to) {
-            let source = self.sources.remove(from);
-            self.sources.insert(to, source);
-            true
+        let (Some(from), Some(to)) = (from, to) else {
+            return false;
+        };
+        let from_minerva = self.sources[from].is_minerva();
+        let to_minerva = self.sources[to].is_minerva();
+        let from = self.reorder_range(from, from_minerva && !to_minerva);
+        let to = self.reorder_range(to, to_minerva && !from_minerva);
+        if from.start < to.start {
+            self.sources[from.start..to.end].rotate_left(from.len());
         } else {
-            false
+            self.sources[to.start..from.end].rotate_right(from.len());
         }
+        true
+    }
+
+    fn reorder_range(&self, index: usize, whole_minerva: bool) -> Range<usize> {
+        if !whole_minerva {
+            return index..index + 1;
+        }
+        let before = self.sources[..index]
+            .iter()
+            .rev()
+            .take_while(|source| source.is_minerva())
+            .count();
+        let after = self.sources[index..]
+            .iter()
+            .take_while(|source| source.is_minerva())
+            .count();
+        index - before..index + after
     }
 
     pub(crate) fn discovery_routes(&self) -> impl Iterator<Item = DiscoveryRoute<'_>> {
@@ -786,6 +825,91 @@ mod tests {
                 DiscoveryRoute::Minerva(MinervaTosec, "tosec"),
             ]
         ));
+    }
+
+    #[test]
+    fn grouped_minerva_keeps_catalog_order_and_moves_as_one_source() -> io::Result<()> {
+        use SourceId::{
+            BitTorrentMagnet, EdgeEmu, GithubReleases, InternetArchiveItems, MinervaCustom,
+            MinervaNoIntro, MinervaRedump, MinervaTosec,
+        };
+        let ordered = |preferences: &SourcePreferences| {
+            preferences
+                .ordered_sources()
+                .filter(|(source, _)| source.availability.is_available())
+                .map(|(source, _)| source.id)
+                .collect::<Vec<_>>()
+        };
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sources.json");
+        fs::write(
+            &path,
+            r#"{"schema_version":1,"sources":[
+                {"id":"bit_torrent_magnet","enabled":true},
+                {"id":"minerva_no_intro","enabled":true},
+                {"id":"internet_archive_items","enabled":true,
+                 "scope":{"internet_archive_items":["example"]}},
+                {"id":"github_releases","enabled":false},
+                {"id":"minerva_tosec","enabled":true},
+                {"id":"edge_emu","enabled":false},
+                {"id":"minerva_redump","enabled":false},
+                {"id":"minerva_custom","enabled":true,"scope":{"minerva_custom":"path:TOSEC/Demo"}}
+            ]}"#,
+        )?;
+        let mut settings = SourcePreferences::open(&path)?;
+        let baseline = settings.clone();
+        assert_eq!(
+            ordered(&settings)[..8],
+            [
+                BitTorrentMagnet,
+                MinervaNoIntro,
+                MinervaTosec,
+                MinervaRedump,
+                MinervaCustom,
+                InternetArchiveItems,
+                GithubReleases,
+                EdgeEmu
+            ],
+        );
+        assert!(!settings.is_enabled(MinervaRedump));
+        assert_eq!(settings.minerva_custom_scope(), Some("path:TOSEC/Demo"));
+        assert_eq!(settings.internet_archive_items(), ["example"]);
+        assert!(settings.move_source(MinervaNoIntro, GithubReleases));
+        assert!(settings.move_source(MinervaRedump, MinervaNoIntro));
+        assert_eq!(
+            ordered(&settings)[..8],
+            [
+                BitTorrentMagnet,
+                InternetArchiveItems,
+                GithubReleases,
+                MinervaRedump,
+                MinervaNoIntro,
+                MinervaTosec,
+                MinervaCustom,
+                EdgeEmu
+            ],
+        );
+        assert!(settings.move_source(EdgeEmu, MinervaTosec));
+        assert_eq!(
+            ordered(&settings)[..8],
+            [
+                BitTorrentMagnet,
+                InternetArchiveItems,
+                GithubReleases,
+                EdgeEmu,
+                MinervaRedump,
+                MinervaNoIntro,
+                MinervaTosec,
+                MinervaCustom
+            ],
+        );
+        assert!(matches!(
+            settings.discovery_routes().next(),
+            Some(DiscoveryRoute::InternetArchive(_))
+        ));
+        settings.save(&path, Some(&baseline))?;
+        assert_eq!(SourcePreferences::open(&path)?, settings);
+        Ok(())
     }
 
     #[test]
