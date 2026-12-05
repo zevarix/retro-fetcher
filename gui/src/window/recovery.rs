@@ -58,6 +58,48 @@ impl WorkspaceReview {
 }
 
 impl FetcherWindow {
+    pub(super) fn browse_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.picker_open = true;
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose where to create the workspace folder".into()),
+        });
+        let window = self.window;
+        self._picker_task = Some(cx.spawn(async move |this, cx| {
+            let selection = receiver.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picker_open = false;
+                match selection {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(parent) = paths.into_iter().next() {
+                            let folder = parent.join("Retro Fetcher Workspace");
+                            if let Some(path) = folder.to_str() {
+                                let _ = window.update(cx, |_, window, cx| {
+                                    this.workspace.update(cx, |input, cx| {
+                                        input.set_value(path.to_owned(), window, cx);
+                                    });
+                                });
+                            } else {
+                                this.workspace_error = Some(
+                                    "Choose a location with a path the app can display.".into(),
+                                );
+                            }
+                        }
+                    }
+                    Ok(Err(error)) => this.workspace_error = Some(error.to_string()),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     pub(super) fn open_approved_workspace(&mut self, cx: &mut Context<Self>) {
         if let Some(folder) = input_path(&self.workspace, cx) {
             self.open_input(OpenInput::Workspace(folder), cx);

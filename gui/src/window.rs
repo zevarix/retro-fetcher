@@ -246,6 +246,7 @@ pub(crate) struct FetcherWindow {
     build_label: SharedString,
     status: String,
     error: Option<String>,
+    workspace_error: Option<String>,
     picker_open: bool,
     _table_subscription: Subscription,
     _document_subscription: Subscription,
@@ -302,7 +303,11 @@ impl FetcherWindow {
             }
             cx.notify();
         });
-        let workspace_subscription = cx.observe(&workspace, |this, _, cx| {
+        let workspace_subscription = cx.subscribe(&workspace, |this, _, event, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            this.workspace_error = None;
             if this.workspace_review.is_some() && this.current_workspace_review(cx).is_none() {
                 this.clear_workspace_review();
                 this.update_review_rows(cx);
@@ -393,6 +398,7 @@ impl FetcherWindow {
             build_label: build_label.into(),
             status: "Ready".into(),
             error: None,
+            workspace_error: None,
             picker_open: false,
             _table_subscription: table_subscription,
             _document_subscription: document_subscription,
@@ -857,7 +863,7 @@ impl FetcherWindow {
             return;
         }
         let Some(folder) = input_path(&self.workspace, cx) else {
-            self.error = Some("Enter the path of a new or previously reviewed workspace.".into());
+            self.workspace_error = Some("Enter a workspace path or use Browse.".into());
             cx.notify();
             return;
         };
@@ -904,7 +910,6 @@ impl FetcherWindow {
                 | Work::ExportCsv
                 | Work::OpenWorkspace
                 | Work::VerifyHandoff
-                | Work::Download { .. }
         ) {
             self.handoff = None;
         }
@@ -922,12 +927,10 @@ impl FetcherWindow {
             self.activity_filter = None;
         }
         if matches!(work, Work::Download { .. }) {
-            self.download_activity = Some(DownloadActivity::default());
-            self.show_download_results = true;
-            self.activity_filter = None;
-            self.section = Section::Activity;
+            self.download_activity = None;
         }
         self.error = None;
+        self.workspace_error = None;
         self.restart_review = None;
         self.work = Some(work);
         self.started = Some(Instant::now());
@@ -939,11 +942,10 @@ impl FetcherWindow {
 
     fn finish(&mut self, output: &ActivityWriter) -> Option<Work> {
         self.started = None;
-        let work = self.work.take();
-        if work.as_ref().is_some_and(Work::reports_activity) {
+        if self.work.as_ref().is_some_and(Work::reports_activity) {
             self.update_activity(output);
         }
-        work
+        self.work.take()
     }
 
     fn run_session(
@@ -966,13 +968,10 @@ impl FetcherWindow {
         let discovery_preferences =
             matches!(work, Work::Search(_) | Work::SearchAndCheckTorrents(_))
                 .then(|| self.preferences.clone());
-        let workspace_to_check = match &work {
-            Work::CheckWorkspace(folder) => Some(folder.clone()),
-            Work::Download { folder, .. } => {
-                self.last_download_workspace = Some(folder.clone());
-                Some(folder.clone())
-            }
-            _ => None,
+        let (workspace_to_check, downloading) = match &work {
+            Work::CheckWorkspace(folder) => (Some(folder.clone()), false),
+            Work::Download { folder, .. } => (Some(folder.clone()), true),
+            _ => (None, false),
         };
         let output = self.begin(work, cx);
         let started = Instant::now();
@@ -984,10 +983,12 @@ impl FetcherWindow {
                 .map(|preferences| RunLog::discovery(&session, preferences, started.elapsed()));
             let estimate = (changes_selection || (checks_torrent && result.is_ok()))
                 .then(|| session.estimate());
-            let review = workspace_to_check.map(|folder| {
-                let status = session.workspace_status(&folder);
-                status.map(|status| WorkspaceReview { folder, status })
-            });
+            let review = workspace_to_check
+                .filter(|_| !downloading || writer.download_started())
+                .map(|folder| {
+                    let status = session.workspace_status(&folder);
+                    status.map(|status| WorkspaceReview { folder, status })
+                });
             (session, result, estimate, review, log)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -1100,8 +1101,12 @@ impl FetcherWindow {
                         this.status = "Stopped. Resume uses the same workspace.".into();
                     }
                     (Some(Work::Download { .. }), Err(error)) => {
-                        this.resume_workspace = None;
-                        this.error = Some(error.to_string());
+                        if this.download_activity.is_none() {
+                            this.workspace_error = Some(error.to_string());
+                        } else {
+                            this.resume_workspace = None;
+                            this.error = Some(error.to_string());
+                        }
                     }
                     (_, Err(error)) => this.error = Some(error.to_string()),
                     _ => {}
@@ -1158,6 +1163,15 @@ impl FetcherWindow {
         self.activity_revision = snapshot.revision;
         self.activity = snapshot.lines;
         if let Some(download) = snapshot.download {
+            if self.download_activity.is_none()
+                && let Some(Work::Download { folder, .. }) = &self.work
+            {
+                self.last_download_workspace = Some(folder.clone());
+                self.handoff = None;
+                self.show_download_results = true;
+                self.activity_filter = None;
+                self.section = Section::Activity;
+            }
             self.download_activity = Some(download);
         }
         if let Some(discovery) = snapshot.discovery {
@@ -1752,6 +1766,35 @@ impl FetcherWindow {
                                 .disabled(busy),
                         ),
                     )
+                    .child(
+                        Button::new("browse-workspace")
+                            .label("Browse…")
+                            .accessibility_label("Browse for a new workspace location")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.browse_workspace(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(concat!(
+                        "For a new run, enter a path for a folder that doesn’t exist yet, ",
+                        "or use Browse. Retro Fetcher creates the folder when you start. ",
+                        "To resume a previous run, enter its path and select Open workspace.",
+                    )),
+            )
+            .when_some(self.workspace_error.as_ref(), |view, error| {
+                view.child(
+                    div()
+                        .text_sm()
+                        .text_color(plan_accent(cx))
+                        .child(error.clone()),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_2()
                     .child(
                         Button::new("open-approved-workspace")
                             .label("Open workspace")
