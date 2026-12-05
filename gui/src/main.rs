@@ -11,6 +11,8 @@ fn main() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
+            #[cfg(target_os = "macos")]
+            set_dock_icon();
             gpui_kit::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -47,4 +49,25 @@ fn desktop_icon() -> Option<std::sync::Arc<::image::RgbaImage>> {
             None
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn set_dock_icon() {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let Some(main_thread) = MainThreadMarker::new() else {
+        eprintln!("Could not set the Retro Fetcher Dock icon outside the main thread.");
+        return;
+    };
+    let data = NSData::with_bytes(include_bytes!("../assets/retro-fetcher.png"));
+    let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        eprintln!("Could not load the Retro Fetcher Dock icon.");
+        return;
+    };
+    let application = NSApplication::sharedApplication(main_thread);
+    // SAFETY: The main-thread marker qualifies the AppKit call, and the
+    // retained icon supplies a live, non-null NSImage for the setter.
+    unsafe { application.setApplicationIconImage(Some(&icon)) };
 }
