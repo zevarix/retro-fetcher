@@ -6,11 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::sidebar::{
-    Sidebar, SidebarCollapsible, SidebarFooter, SidebarMenu, SidebarMenuItem,
-};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -1318,31 +1316,38 @@ impl FetcherWindow {
             }
             _ => None,
         };
-        Sidebar::new("navigation")
-            .collapsible(SidebarCollapsible::None)
+        let charcoal = rgb(0x232327);
+        let selected_surface = rgb(0x33333a);
+        let secondary_text = rgb(0xb3b3ab);
+        let light_text = rgb(0xfdfdfb);
+        v_flex()
             .w_48()
-            .header(
-                div()
-                    .px_3()
-                    .py_3()
-                    .rounded(cx.theme().radius)
-                    .bg(rgb(0x232327))
-                    .text_color(rgb(0xfdfdfb))
+            .flex_shrink_0()
+            .gap_2()
+            .p_3()
+            .bg(charcoal)
+            .text_color(light_text)
+            .child(
+                h_flex()
+                    .gap_1()
+                    .px_2()
+                    .py_2()
                     .text_lg()
                     .font_bold()
-                    .child("Retro Fetcher"),
+                    .child("Retro")
+                    .child(div().text_color(rgb(0xff9185)).child("Fetcher")),
             )
             .child(
-                SidebarMenu::new().children(
+                v_flex().gap_1().children(
                     [
-                        (Section::Plan, "Plan"),
-                        (Section::Catalog, "Internet Archive"),
-                        (Section::Sources, "Settings"),
-                        (Section::Handoff, "Retro Distro handoff"),
-                        (Section::Activity, "Activity"),
+                        (Section::Plan, "nav-plan", "Plan"),
+                        (Section::Catalog, "nav-archive", "Internet Archive"),
+                        (Section::Sources, "nav-settings", "Settings"),
+                        (Section::Handoff, "nav-handoff", "Retro Distro handoff"),
+                        (Section::Activity, "nav-activity", "Activity"),
                     ]
                     .into_iter()
-                    .map(|(section, label)| {
+                    .map(|(section, id, label)| {
                         let badge = match section {
                             Section::Plan if plan_ready > 0 => Some((
                                 plan_ready.to_string(),
@@ -1356,19 +1361,39 @@ impl FetcherWindow {
                             }),
                             _ => None,
                         };
-                        SidebarMenuItem::new(label)
-                            .active(self.section == section)
-                            .when_some(badge, |item, (count, accessible_name)| {
-                                item.accessibility_label(accessible_name)
-                                    .suffix(move |_, cx| {
-                                        div()
-                                            .px_1()
-                                            .rounded(cx.theme().radius)
-                                            .bg(cx.theme().muted)
-                                            .text_xs()
-                                            .child(count.clone())
-                                    })
-                            })
+                        let active = self.section == section;
+                        let style = ButtonCustomVariant::new(cx)
+                            .foreground(if active { light_text } else { secondary_text }.into())
+                            .hover(selected_surface.into())
+                            .active(rgb(0x404048).into());
+                        let accessible_name = badge
+                            .as_ref()
+                            .map_or_else(|| label.to_owned(), |(_, name)| name.clone());
+                        Button::new(id)
+                            .w_full()
+                            .h(px(36.))
+                            .custom(style)
+                            .when(active, |button| button.bg(selected_surface))
+                            .toggled(active)
+                            .accessibility_label(accessible_name)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .justify_between()
+                                    .child(label)
+                                    .when_some(badge, |row, (count, _)| {
+                                        row.child(
+                                            div()
+                                                .px_1()
+                                                .rounded(cx.theme().radius)
+                                                .bg(rgb(0x404048))
+                                                .text_color(light_text)
+                                                .text_xs()
+                                                .child(count),
+                                        )
+                                    }),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.section = section;
                                 this.restart_review = None;
@@ -1377,28 +1402,28 @@ impl FetcherWindow {
                     }),
                 ),
             )
-            .footer(
-                SidebarFooter::new().child(
-                    v_flex()
-                        .min_w_0()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(self.build_label.clone())
-                        .when_some(self.document_title.as_ref(), |footer, title| {
-                            footer.child(
-                                div()
-                                    .id("sidebar-document-title")
-                                    .truncate()
-                                    .font_semibold()
-                                    .tooltip(full_text_tooltip(title.clone()))
-                                    .child(Text::new(
-                                        "active-document-title".into(),
-                                        title.clone(),
-                                    )),
-                            )
-                        }),
-                ),
+            .child(
+                v_flex()
+                    .mt_auto()
+                    .min_w_0()
+                    .gap_1()
+                    .px_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(0x404048))
+                    .text_xs()
+                    .text_color(secondary_text)
+                    .child(self.build_label.clone())
+                    .when_some(self.document_title.as_ref(), |footer, title| {
+                        footer.child(
+                            div()
+                                .id("sidebar-document-title")
+                                .truncate()
+                                .font_semibold()
+                                .tooltip(full_text_tooltip(title.clone()))
+                                .child(Text::new("active-document-title".into(), title.clone())),
+                        )
+                    }),
             )
     }
 
@@ -2172,10 +2197,8 @@ impl FetcherWindow {
             })
             .child(
                 v_flex()
-                    .id("activity-lines")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .gap_3()
                     .text_sm()
                     .when_some(self.download_activity.as_ref(), |body, download| {
@@ -2241,7 +2264,9 @@ impl FetcherWindow {
                     )
                     .when(self.show_activity_log, |body| {
                         body.children(self.activity.iter().cloned().map(|line| div().child(line)))
-                    }),
+                    })
+                    .overflow_y_scrollbar()
+                    .id("activity-lines"),
             )
     }
 
@@ -2340,7 +2365,7 @@ impl Render for FetcherWindow {
         h_flex()
             .size_full()
             .items_stretch()
-            .bg(cx.theme().background)
+            .bg(plan_background(cx))
             .text_color(cx.theme().foreground)
             .child(self.render_sidebar(cx))
             .child(
