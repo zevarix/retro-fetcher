@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -6,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarCollapsible, SidebarFooter, SidebarMenu, SidebarMenuItem,
 };
@@ -24,11 +25,12 @@ use retro_fetcher::sources::SourceId;
 mod sources;
 
 use crate::activity::{ActivityWriter, DownloadActivity, DownloadPhase, RunLog};
-use crate::review::{CoverageFilter, PAGE_SIZE, ReviewEntry, ReviewTable};
+use crate::review::{CoverageFilter, PAGE_SIZE, ReviewEntry, ReviewTable, display_text};
 
 mod activity_log;
 mod batch;
 mod catalog;
+mod document;
 mod download_activity;
 mod handoff;
 mod plan_overview;
@@ -37,6 +39,7 @@ mod sharing;
 mod torrent_review;
 
 use batch::ReviewExport;
+use document::{full_text_tooltip, middle_elide_path, path_text, remember_recent_dat};
 use handoff::HandoffReview;
 use plan_overview::{PlanOverview, plan_accent, plan_action, plan_background, plan_card};
 use recovery::{DownloadAction, WorkspaceReview};
@@ -180,6 +183,9 @@ pub(crate) struct FetcherWindow {
     section: Section,
     window: AnyWindowHandle,
     document: Entity<InputState>,
+    recent_dats: VecDeque<PathBuf>,
+    // The original native path and the editable field's representation of it.
+    recent_dat_choice: Option<(PathBuf, SharedString)>,
     archive_url: Entity<InputState>,
     workspace: Entity<InputState>,
     new_source: Entity<InputState>,
@@ -191,6 +197,7 @@ pub(crate) struct FetcherWindow {
     last_discovery_scope: Option<DiscoveryScope>,
     session: Option<Session>,
     document_path: Option<PathBuf>,
+    document_title: Option<SharedString>,
     saved_plan_path: Option<PathBuf>,
     table: Entity<TableState<ReviewTable>>,
     selected_row: Option<usize>,
@@ -241,6 +248,7 @@ pub(crate) struct FetcherWindow {
     error: Option<String>,
     picker_open: bool,
     _table_subscription: Subscription,
+    _document_subscription: Subscription,
     _workspace_subscription: Subscription,
     _task: Option<Task<()>>,
     _picker_task: Option<Task<()>>,
@@ -261,6 +269,12 @@ impl FetcherWindow {
         window.set_window_title(&format!("Retro Fetcher {build_label}"));
         let document =
             cx.new(|cx| InputState::new(window, cx).placeholder("DAT, FixDAT, or plan path"));
+        let document_subscription = cx.subscribe(&document, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.recent_dat_choice = None;
+                cx.notify();
+            }
+        });
         let archive_url = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Paste an Internet Archive item or file URL")
         });
@@ -317,6 +331,8 @@ impl FetcherWindow {
             section: Section::Plan,
             window: window.window_handle(),
             document,
+            recent_dats: VecDeque::new(),
+            recent_dat_choice: None,
             archive_url,
             workspace,
             new_source,
@@ -328,6 +344,7 @@ impl FetcherWindow {
             last_discovery_scope: None,
             session: None,
             document_path: None,
+            document_title: None,
             saved_plan_path: None,
             table,
             selected_row: None,
@@ -378,6 +395,7 @@ impl FetcherWindow {
             error: None,
             picker_open: false,
             _table_subscription: table_subscription,
+            _document_subscription: document_subscription,
             _workspace_subscription: workspace_subscription,
             _task: None,
             _picker_task: None,
@@ -423,6 +441,7 @@ impl FetcherWindow {
                 match selection {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
+                            this.recent_dat_choice = None;
                             let _ = window.update(cx, |_, window, cx| {
                                 this.document.update(cx, |input, cx| {
                                     input.set_value(
@@ -446,7 +465,7 @@ impl FetcherWindow {
     }
 
     fn open_typed_document(&mut self, kind: InputKind, cx: &mut Context<Self>) {
-        if let Some(path) = input_path(&self.document, cx) {
+        if let Some(path) = self.document_input_path(cx) {
             self.open_input(OpenInput::File(path, kind), cx);
         } else {
             self.error = Some("Enter a file path or choose Browse.".into());
@@ -486,6 +505,7 @@ impl FetcherWindow {
         if self.busy() {
             return;
         }
+        let opening_dat = matches!(&input, OpenInput::File(_, InputKind::Dat));
         let work = match input {
             OpenInput::File(..) => Work::Open,
             OpenInput::Workspace(..) => Work::OpenWorkspace,
@@ -538,6 +558,24 @@ impl FetcherWindow {
                             "File opened"
                         }
                         .into();
+                        if opening_dat && let Some(path) = path.as_deref() {
+                            remember_recent_dat(&mut this.recent_dats, path);
+                        }
+                        this.document_title = session
+                            .catalog_header()
+                            .0
+                            .filter(|name| !name.trim().is_empty())
+                            .map(display_text)
+                            .or_else(|| {
+                                path.as_ref()
+                                    .and_then(|path| path.file_name())
+                                    .map(|name| display_text(&name.to_string_lossy()))
+                            })
+                            .or_else(|| {
+                                session
+                                    .is_archive_download()
+                                    .then(|| "Internet Archive".into())
+                            });
                         this.saved_plan_path = session.saved_plan_sha256().and(path.clone());
                         this.download_only = false;
                         this.session = Some(session);
@@ -1241,6 +1279,30 @@ impl FetcherWindow {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let plan_ready = self.plan_overview.as_ref().map_or_else(
+            || {
+                self.estimate
+                    .as_ref()
+                    .map_or(0, |estimate| estimate.selected)
+            },
+            |overview| overview.count(CoverageFilter::Selected),
+        );
+        let activity_progress = match self.work.as_ref() {
+            Some(Work::Download { .. }) => self
+                .download_activity
+                .as_ref()
+                .filter(|download| download.rows > 0)
+                .map(|download| (download.processed(), download.rows)),
+            Some(Work::Search(_) | Work::SearchAndCheckTorrents(_)) => {
+                match self.discovery_progress {
+                    DiscoveryProgress::MatchingRows { completed, total } if total > 0 => {
+                        Some((completed, total))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         Sidebar::new("navigation")
             .collapsible(SidebarCollapsible::None)
             .w_48()
@@ -1266,8 +1328,32 @@ impl FetcherWindow {
                     ]
                     .into_iter()
                     .map(|(section, label)| {
+                        let badge = match section {
+                            Section::Plan if plan_ready > 0 => Some((
+                                plan_ready.to_string(),
+                                format!("Plan, {plan_ready} rows with selected sources"),
+                            )),
+                            Section::Activity => activity_progress.map(|(processed, total)| {
+                                (
+                                    format!("{processed}/{total}"),
+                                    format!("Activity, {processed} of {total} rows processed"),
+                                )
+                            }),
+                            _ => None,
+                        };
                         SidebarMenuItem::new(label)
                             .active(self.section == section)
+                            .when_some(badge, |item, (count, accessible_name)| {
+                                item.accessibility_label(accessible_name)
+                                    .suffix(move |_, cx| {
+                                        div()
+                                            .px_1()
+                                            .rounded(cx.theme().radius)
+                                            .bg(cx.theme().muted)
+                                            .text_xs()
+                                            .child(count.clone())
+                                    })
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.section = section;
                                 this.restart_review = None;
@@ -1278,10 +1364,25 @@ impl FetcherWindow {
             )
             .footer(
                 SidebarFooter::new().child(
-                    div()
+                    v_flex()
+                        .min_w_0()
+                        .gap_1()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(self.build_label.clone()),
+                        .child(self.build_label.clone())
+                        .when_some(self.document_title.as_ref(), |footer, title| {
+                            footer.child(
+                                div()
+                                    .id("sidebar-document-title")
+                                    .truncate()
+                                    .font_semibold()
+                                    .tooltip(full_text_tooltip(title.clone()))
+                                    .child(Text::new(
+                                        "active-document-title".into(),
+                                        title.clone(),
+                                    )),
+                            )
+                        }),
                 ),
             )
     }
@@ -1380,7 +1481,12 @@ impl FetcherWindow {
         let page_start = self.page * PAGE_SIZE;
         let displayed_rows = self.displayed_row_count();
         let page_end = (page_start + PAGE_SIZE).min(displayed_rows);
-        let typed_document = input_path(&self.document, cx);
+        let typed_document = self.document_input_path(cx);
+        let loaded_path = self.document_path.as_ref().and_then(|path| {
+            let text = path_text(path);
+            let preview = middle_elide_path(&text);
+            (Some(path) != typed_document.as_ref() || preview != text).then_some((text, preview))
+        });
         let workspace = input_path(&self.workspace, cx);
         let workspace_checked = self.current_workspace_review(cx).is_some();
         let resume = self
@@ -1406,11 +1512,7 @@ impl FetcherWindow {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        div().min_w_0().flex_1().child(
-                            Input::new(&self.document).aria_label("DAT, FixDAT, or plan path"),
-                        ),
-                    )
+                    .child(self.render_document_input(cx))
                     .child(
                         Button::new("browse-document")
                             .label("Browse…")
@@ -1435,23 +1537,20 @@ impl FetcherWindow {
                     ),
             )
             .child(self.render_archive_url_input(cx))
-            .when_some(
-                self.document_path
-                    .as_ref()
-                    .filter(|path| Some(*path) != typed_document.as_ref()),
-                |view, path| {
-                    view.child(
-                        div()
-                            .text_sm()
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(Text::new(
-                                "loaded-document".into(),
-                                format!("Loaded · {}", path.display()).into(),
-                            )),
-                    )
-                },
-            )
+            .when_some(loaded_path, |view, (path, preview)| {
+                view.child(
+                    div()
+                        .id("loaded-document-path")
+                        .text_sm()
+                        .truncate()
+                        .text_color(cx.theme().muted_foreground)
+                        .tooltip(full_text_tooltip(path.into()))
+                        .child(Text::new(
+                            "loaded-document".into(),
+                            format!("Loaded · {preview}").into(),
+                        )),
+                )
+            })
             .when_some(self.plan_overview.as_ref(), |view, overview| {
                 view.child(overview.render(self.plan_filter, self.show_size_distribution, busy || !self.preferences_ready(), cx))
             })
@@ -2070,12 +2169,34 @@ impl FetcherWindow {
                         )
                     })
                     .when(
-                        log.is_none()
+                        log.is_none_or(|log| log.total == 0)
                             && self.activity.is_empty()
-                            && self.download_activity.is_none(),
+                            && self.download_activity.is_none()
+                            && torrents.is_empty()
+                            && self
+                                .work
+                                .as_ref()
+                                .is_none_or(|work| !work.reports_activity()),
                         |body| {
-                            body.text_color(cx.theme().muted_foreground).child(
-                                "Start a download from a reviewed plan to see its progress here.",
+                            body.child(
+                                v_flex()
+                                    .gap_2()
+                                    .items_start()
+                                    .child(
+                                        div().text_color(cx.theme().muted_foreground).child(
+                                            "Discovery and download progress will appear here.",
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new("activity-go-to-plan")
+                                            .label("Go to Plan")
+                                            .custom(plan_action(cx))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.section = Section::Plan;
+                                                this.restart_review = None;
+                                                cx.notify();
+                                            })),
+                                    ),
                             )
                         },
                     )
