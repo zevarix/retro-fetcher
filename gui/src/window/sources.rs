@@ -4,6 +4,7 @@ use std::io;
 use gpui_base::{LogicalStyledExt as _, StyledExt, Switch, SwitchThumb, SwitchTrack};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -320,10 +321,8 @@ impl FetcherWindow {
             })
             .child(
                 v_flex()
-                    .id("source-catalog")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .child(self.render_sharing_settings(cx))
                     .child(div().pb_2().font_bold().child("Sources"))
                     .child(div().pb_1().text_sm().child("Search priority"))
@@ -342,7 +341,9 @@ impl FetcherWindow {
                             .text_color(cx.theme().muted_foreground)
                             .child("These sources can’t be enabled."),
                     )
-                    .children(unavailable_rows),
+                    .children(unavailable_rows)
+                    .overflow_y_scrollbar()
+                    .id("source-catalog"),
             )
             .child(
                 h_flex()
