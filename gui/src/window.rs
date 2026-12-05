@@ -200,6 +200,7 @@ pub(crate) struct FetcherWindow {
     plan_filter: Option<CoverageFilter>,
     show_size_distribution: bool,
     plan_scroll: ScrollHandle,
+    row_details_scroll: ScrollHandle,
     torrent_review_page: Option<TorrentReviewPage>,
     torrent_files_scroll: ScrollHandle,
     page: usize,
@@ -281,6 +282,7 @@ impl FetcherWindow {
             };
             if this.selected_row != selected {
                 this.selected_row = selected;
+                this.row_details_scroll.set_offset(Point::default());
                 this.comparison_open = false;
                 this.restart_review = None;
             }
@@ -335,6 +337,7 @@ impl FetcherWindow {
             plan_filter: None,
             show_size_distribution: false,
             plan_scroll: ScrollHandle::new(),
+            row_details_scroll: ScrollHandle::new(),
             torrent_review_page: None,
             torrent_files_scroll: ScrollHandle::new(),
             page: 0,
@@ -1138,6 +1141,7 @@ impl FetcherWindow {
     fn refresh_page(&mut self, cx: &mut Context<Self>) {
         self.update_visible_review_rows(cx);
         self.selected_row = None;
+        self.row_details_scroll.set_offset(Point::default());
         self.comparison_open = false;
         self.restart_review = None;
         self.table.update(cx, |table, cx| {
@@ -1210,6 +1214,7 @@ impl FetcherWindow {
         let selection_changed = retained != self.selected_row;
         if selection_changed {
             self.selected_row = retained;
+            self.row_details_scroll.set_offset(Point::default());
             self.comparison_open = false;
             self.restart_review = None;
         }
@@ -1765,21 +1770,35 @@ impl FetcherWindow {
     }
 
     fn render_details(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let archive_download = self.is_archive_review(cx);
-        let selected = self
-            .selected_row
-            .and_then(|index| self.table.read(cx).delegate().rows.get(index).cloned());
-        let panel = v_flex()
+        v_flex()
             .id("plan-row-details")
-            .gap_1()
-            .p_3()
+            .role(Role::Group)
+            .aria_label("Selected row details")
+            .relative()
+            .flex_shrink_0()
+            .max_h(px(264.))
             .border_1()
             .border_color(cx.theme().border)
             .bg(plan_card(cx))
             .rounded(cx.theme().radius)
-            .max_h(px(264.))
-            .overflow_y_scroll()
-            .text_sm();
+            .child(
+                v_flex()
+                    .id("plan-row-details-scroll")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.row_details_scroll)
+                    .lock_scroll_axis()
+                    .child(self.render_details_content(cx)),
+            )
+            .child(Scrollbar::vertical(&self.row_details_scroll).mode(ScrollbarMode::Always))
+    }
+
+    fn render_details_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let archive_download = self.is_archive_review(cx);
+        let selected = self
+            .selected_row
+            .and_then(|index| self.table.read(cx).delegate().rows.get(index).cloned());
+        let panel = v_flex().flex_shrink_0().gap_1().p_3().pr_5().text_sm();
         let Some(row) = selected else {
             return panel
                 .text_color(cx.theme().muted_foreground)
