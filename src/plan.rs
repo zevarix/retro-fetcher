@@ -4,12 +4,15 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Cursor, Read, Write};
 use std::path::Path;
 
 use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
+use zip::read::{Config, ZipReadOptions};
+use zip::result::ZipError;
+use zip::unstable::read::ZipIterable;
 
 use crate::dat;
 use crate::discovery::Evidence;
@@ -29,6 +32,7 @@ const HTTPS_MANIFEST_PLAN_VERSION: u32 = 6;
 const TORRENT_PIECE_PLAN_VERSION: u32 = 7;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
+const MAX_DAT_ZIP_ENTRIES: usize = 256;
 pub(crate) const MAX_TORRENT_REVIEW_MEMBERS: usize = 8_192;
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,7 +179,14 @@ fn read_file_md5<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, 
 
 impl Plan {
     pub(crate) fn open_dat(path: &Path) -> io::Result<Self> {
-        Self::from_dat(&read_metadata(path)?)
+        let bytes = read_metadata(path)?;
+        let zip_named = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
+        if zip_named || matches!(bytes.get(..4), Some(b"PK\x03\x04" | b"PK\x05\x06")) {
+            return Self::from_dat(&read_dat_zip(&bytes)?);
+        }
+        Self::from_dat(&bytes)
     }
 
     fn from_dat(bytes: &[u8]) -> io::Result<Self> {
@@ -1089,6 +1100,63 @@ fn read_metadata_bytes(input: impl Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn read_dat_zip(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let mut archive =
+        ZipIterable::try_new(Cursor::new(bytes), Config::default()).map_err(dat_zip_error)?;
+    if archive.len() > MAX_DAT_ZIP_ENTRIES {
+        return Err(invalid_data(format!(
+            "A DAT ZIP may contain up to {MAX_DAT_ZIP_ENTRIES} entries"
+        )));
+    }
+
+    let records = archive.files().map_err(dat_zip_error)?;
+    let mut catalog = None;
+    for record in &mut *records {
+        let entry = record.map_err(dat_zip_error)?;
+        let name = entry.name().map_err(dat_zip_error)?;
+        let catalog_extension = Path::new(name.as_ref())
+            .extension()
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("dat") || extension.eq_ignore_ascii_case("xml")
+            });
+        if !catalog_extension || entry.is_dir() {
+            continue;
+        }
+        if catalog.is_some() {
+            return Err(invalid_data(
+                "This ZIP contains more than one DAT or XML catalog. Open the catalog you want individually.",
+            ));
+        }
+        catalog = Some(entry);
+    }
+
+    let entry = catalog.ok_or_else(|| invalid_data("This ZIP contains no DAT or XML catalog"))?;
+    if !entry.is_file() || entry.encrypted() {
+        return Err(invalid_data(
+            "The DAT in the ZIP must be a regular, unencrypted file",
+        ));
+    }
+    let expected_size = entry.size();
+    if expected_size > MAX_METADATA_BYTES as u64 {
+        return Err(metadata_too_large());
+    }
+    let options = ZipReadOptions::new().enforce_header_consistency(true);
+    let member = entry
+        .with_reader(records.reader_mut(), options)
+        .map_err(dat_zip_error)?;
+    let data = read_metadata_bytes(member)?;
+    if data.len() as u64 != expected_size {
+        return Err(invalid_data(
+            "The DAT ZIP member size does not match its contents",
+        ));
+    }
+    Ok(data)
+}
+
+fn dat_zip_error(error: ZipError) -> io::Error {
+    invalid_data(format!("Could not read DAT ZIP. {error}"))
+}
+
 fn require_name(field: &str, value: &str) -> io::Result<()> {
     if value.trim().is_empty() {
         return Err(invalid_data(format!("Expected a {field} name")));
@@ -1119,6 +1187,7 @@ fn invalid_data(message: impl Into<String>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
     const DAT: &[u8] = br#"
 <datafile>
@@ -1127,6 +1196,58 @@ mod tests {
     <rom name="part2.bin" size="23" sha1="0123456789abcdef0123456789abcdef01234567"/>
   </game>
 </datafile>"#;
+
+    fn write_catalog_zip(path: &Path, entries: &[(&str, &[u8])]) -> io::Result<()> {
+        let mut archive = ZipWriter::new(File::create(path)?);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (name, contents) in entries {
+            archive
+                .start_file(*name, options)
+                .map_err(io::Error::other)?;
+            archive.write_all(contents)?;
+        }
+        archive.finish().map_err(io::Error::other)?;
+        Ok(())
+    }
+
+    #[test]
+    fn zipped_dat_has_the_same_catalog_and_fingerprint_as_the_plain_dat() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let plain = directory.path().join("catalog.dat");
+        std::fs::write(&plain, DAT)?;
+        let archive = directory.path().join("Catalog.ZIP");
+        write_catalog_zip(
+            &archive,
+            &[("README.txt", b"catalog metadata"), ("Catalog.DAT", DAT)],
+        )?;
+        assert_eq!(Plan::open_dat(&archive)?, Plan::open_dat(&plain)?);
+        Ok(())
+    }
+
+    #[test]
+    fn zipped_dat_reports_missing_ambiguous_and_corrupt_catalogs() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let archive = directory.path().join("catalog.zip");
+        for (name, entries, expected) in [
+            ("missing", &[("notes.txt", DAT)][..], "no DAT or XML"),
+            (
+                "ambiguous",
+                &[("one.dat", DAT), ("two.xml", DAT)][..],
+                "more than one",
+            ),
+        ] {
+            write_catalog_zip(&archive, entries)?;
+            let error = Plan::open_dat(&archive).expect_err(name);
+            assert!(error.to_string().contains(expected), "{name}: {error}");
+        }
+        std::fs::write(&archive, b"PK\x03\x04truncated")?;
+        let error = Plan::open_dat(&archive).expect_err("truncated ZIP");
+        assert!(
+            error.to_string().contains("Could not read DAT ZIP"),
+            "{error}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn edge_emu_plan_keeps_dat_names_and_pins_exact_zip() -> io::Result<()> {
