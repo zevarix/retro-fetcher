@@ -122,7 +122,10 @@ pub enum DownloadProgress<'a> {
         rate: Option<TransferRate>,
     },
     Verifying,
-    RowFinished(RowOutcome),
+    RowFinished {
+        outcome: RowOutcome,
+        detail: Option<&'a str>,
+    },
     Finalizing,
 }
 
@@ -476,17 +479,16 @@ pub(crate) fn run_selection(
             {
                 csv_report = Err(error);
             }
-            if let Some(detail) = &detail {
-                writeln!(
-                    reporter.output,
-                    "  {} — {}",
-                    outcome.label(),
-                    safe_diagnostic(detail)
-                )?;
+            let diagnostic = detail.as_deref().map(safe_diagnostic);
+            if let Some(detail) = &diagnostic {
+                writeln!(reporter.output, "  {} — {detail}", outcome.label())?;
             } else {
                 writeln!(reporter.output, "  {}", outcome.label())?;
             }
-            reporter.progress(DownloadProgress::RowFinished(outcome));
+            reporter.progress(DownloadProgress::RowFinished {
+                outcome,
+                detail: diagnostic.as_deref(),
+            });
             if counts.stopped {
                 break 'sets;
             }
@@ -1248,7 +1250,10 @@ mod tests {
                         rate: None,
                     } => phases.push("bytes"),
                     DownloadProgress::Verifying => phases.push("verifying"),
-                    DownloadProgress::RowFinished(RowOutcome::Verified) => phases.push("verified"),
+                    DownloadProgress::RowFinished {
+                        outcome: RowOutcome::Verified,
+                        detail: None,
+                    } => phases.push("verified"),
                     DownloadProgress::Finalizing => phases.push("finalizing"),
                     _ => {}
                 }),
@@ -1310,8 +1315,34 @@ mod tests {
         drop(workspace);
 
         let mut report = Vec::new();
-        run(&plan, &fingerprint, &folder, &[], &stopped, &mut report)
-            .expect_err("same-size mismatched bytes must fail DAT verification");
+        let mut completion = None;
+        run_selection(
+            &plan,
+            &fingerprint,
+            &folder,
+            RunSelection::All,
+            &[],
+            &stopped,
+            DownloadReporter {
+                output: &mut report,
+                on_torrent_completed: None,
+                on_progress: Some(&mut |event| {
+                    if let DownloadProgress::RowFinished {
+                        outcome: RowOutcome::Failed,
+                        detail,
+                    } = event
+                    {
+                        completion = detail.map(str::to_owned);
+                    }
+                }),
+            },
+        )
+        .expect_err("same-size mismatched bytes must fail DAT verification");
+        assert!(
+            completion
+                .expect("the failed row reports a completion diagnostic")
+                .contains("SHA-256 mismatch")
+        );
         assert!(String::from_utf8_lossy(&report).contains("SHA-256 mismatch"));
         let output = folder.join("verified/000001-Fixture/game.gb");
         assert!(!output.exists());

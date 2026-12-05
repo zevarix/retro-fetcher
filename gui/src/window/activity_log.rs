@@ -88,12 +88,17 @@ pub(super) fn render(
                             elapsed % 60
                         ))),
                 )
-                .children(source.map(|source| {
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(source)
-                }))
+                .children(
+                    source
+                        .into_iter()
+                        .chain(entry.detail.clone())
+                        .map(|detail| {
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(detail)
+                        }),
+                )
         }))
 }
 
