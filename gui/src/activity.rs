@@ -5,14 +5,16 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::SharedString;
 use retro_fetcher::application::{
-    DiscoveryProgress, DownloadProgress, RowOutcome, Session, SourcePreferences, TransferRate,
+    DiscoveryProgress, DownloadProgress, RowOutcome, Session, SourcePreferences,
+    TorrentDownloadStatus, TransferRate,
 };
 
 use crate::review::{CoverageFilter, display_text};
 
 const MAX_LINES: usize = 120;
 const MAX_LINE_BYTES: usize = 1200;
-const RATE_HISTORY_SAMPLES: usize = 20;
+mod transfer_history;
+use transfer_history::TransferHistory;
 const ENTRIES_PER_OUTCOME: usize = 24;
 
 #[derive(Clone, Default)]
@@ -135,7 +137,14 @@ impl ActivityWriter {
     }
 
     pub(crate) fn snapshot(&self, last_revision: u64) -> Option<ActivitySnapshot> {
-        let buffer = self.0.try_lock().ok()?;
+        let mut buffer = self.0.try_lock().ok()?;
+        if buffer
+            .download
+            .as_mut()
+            .is_some_and(|download| download.sample_rate(Instant::now(), false))
+        {
+            buffer.revision = buffer.revision.saturating_add(1);
+        }
         if buffer.revision == last_revision {
             return None;
         }
@@ -204,6 +213,7 @@ pub(crate) struct DownloadActivity {
     pub(crate) review: usize,
     pub(crate) failed: usize,
     pub(crate) current: Option<DownloadRow>,
+    pub(crate) history: TransferHistory,
     pub(crate) log: Option<Arc<RunLog>>,
     started: Option<Instant>,
 }
@@ -217,7 +227,7 @@ pub(crate) struct DownloadRow {
     pub(crate) outcome: Option<RowOutcome>,
     pub(crate) bytes: Option<(u64, u64)>,
     pub(crate) rate: Option<TransferRate>,
-    pub(crate) recent_rates: VecDeque<TransferRate>,
+    pub(crate) torrent_status: Option<TorrentDownloadStatus>,
 }
 
 impl DownloadActivity {
@@ -225,11 +235,20 @@ impl DownloadActivity {
         self.verified + self.skipped + self.review + self.failed
     }
 
+    fn sample_rate(&mut self, now: Instant, finished: bool) -> bool {
+        self.phase != DownloadPhase::Finalizing
+            && self
+                .started
+                .is_some_and(|started| self.history.sample(started, now, finished))
+    }
+
     fn report(&mut self, progress: DownloadProgress<'_>) {
         match progress {
             DownloadProgress::Started { rows } => {
                 self.rows = rows;
-                self.started = Some(Instant::now());
+                let now = Instant::now();
+                self.started = Some(now);
+                self.history.start(now);
             }
             DownloadProgress::RowStarted {
                 row,
@@ -247,7 +266,7 @@ impl DownloadActivity {
                     outcome: None,
                     bytes: None,
                     rate: None,
-                    recent_rates: VecDeque::new(),
+                    torrent_status: None,
                 });
             }
             DownloadProgress::Transferring {
@@ -257,19 +276,15 @@ impl DownloadActivity {
             } => {
                 self.phase = DownloadPhase::Transferring;
                 if let Some(row) = &mut self.current {
-                    if row.bytes.is_some_and(|(previous, _)| received < previous) {
-                        row.recent_rates.clear();
-                    }
-                    if let Some(rate) = rate
-                        && row.recent_rates.back() != Some(&rate)
-                    {
-                        if row.recent_rates.len() == RATE_HISTORY_SAMPLES {
-                            row.recent_rates.pop_front();
-                        }
-                        row.recent_rates.push_back(rate);
-                    }
+                    self.history
+                        .observe(row.bytes.map(|(previous, _)| previous), received);
                     row.bytes = Some((received, total));
                     row.rate = rate;
+                }
+            }
+            DownloadProgress::Torrent(status) => {
+                if let Some(row) = &mut self.current {
+                    row.torrent_status = Some(status);
                 }
             }
             DownloadProgress::Verifying => self.phase = DownloadPhase::Verifying,
@@ -295,7 +310,10 @@ impl DownloadActivity {
                     RowOutcome::Pending | RowOutcome::Stopped => {}
                 }
             }
-            DownloadProgress::Finalizing => self.phase = DownloadPhase::Finalizing,
+            DownloadProgress::Finalizing => {
+                self.sample_rate(Instant::now(), true);
+                self.phase = DownloadPhase::Finalizing;
+            }
         }
     }
 }

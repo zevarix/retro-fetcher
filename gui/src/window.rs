@@ -1045,6 +1045,10 @@ impl FetcherWindow {
                         }
                         Err(_) => DownloadPhase::Failed,
                     };
+                    if activity.failed > 0 && this.activity_filter.is_none() {
+                        this.activity_filter =
+                            Some(retro_fetcher::application::RowOutcome::Failed.label());
+                    }
                 }
                 let resets_review = matches!(
                     work,
@@ -2298,14 +2302,31 @@ impl FetcherWindow {
                             cx,
                         ))
                     })
+                    .when(
+                        !self.busy()
+                            && self.show_download_results
+                            && self.last_download_workspace.as_ref()
+                                == input_path(&self.workspace, cx).as_ref()
+                            && self.last_download_workspace.is_some(),
+                        |body| {
+                            body.child(
+                                Button::new("review-download-workspace")
+                                    .small()
+                                    .label("Review workspace")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_approved_workspace(cx)
+                                    })),
+                            )
+                        },
+                    )
+                    .when_some(log.filter(|log| log.total != 0), |body, log| {
+                        body.child(activity_log::render(log, self.activity_filter, cx))
+                    })
                     .child(sharing::render_give_back(
                         &torrents,
                         self.give_back_dismissed,
                         cx,
                     ))
-                    .when_some(log.filter(|log| log.total != 0), |body, log| {
-                        body.child(activity_log::render(log, self.activity_filter, cx))
-                    })
                     .when(!self.activity.is_empty(), |body| {
                         body.child(
                             Button::new("toggle-activity-log")

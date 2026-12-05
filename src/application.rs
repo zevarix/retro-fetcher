@@ -48,6 +48,7 @@ use crate::internet_archive::{InternetArchive, ItemListing};
 use crate::minerva;
 use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
 use crate::torrent;
+pub use crate::torrent::TorrentDownloadStatus;
 pub use crate::torrent::TorrentFile;
 pub use crate::torrent::seed::{
     RatioLimit, SeedHold, SeedIntent, SeedOptions, SeedSnapshot, VerifiedSeed,
