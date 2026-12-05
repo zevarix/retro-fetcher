@@ -151,6 +151,35 @@ use SourceAvailability::{
 
 pub const SOURCE_CATALOG: &[SourceDefinition] = &[
     SourceDefinition {
+        id: SourceId::BitTorrentMagnet,
+        provider: ProviderId::BitTorrent,
+        name: "BitTorrent magnet links",
+        coverage: "Approved v1 torrent files with DHT peer discovery. The desktop can share verified pieces.",
+        availability: SourceAvailability::Available,
+        discovery: None,
+        transfer: Some(TransferCapability::BitTorrentFile),
+    },
+    minerva_entry(
+        SourceId::MinervaNoIntro,
+        "MiNERVA No-Intro",
+        "No-Intro cartridge, tape, and other sets",
+    ),
+    minerva_entry(
+        SourceId::MinervaRedump,
+        "MiNERVA Redump",
+        "Optical disc listings. SBI transfers verified. Optical-disc transfers are still being qualified.",
+    ),
+    minerva_entry(
+        SourceId::MinervaTosec,
+        "MiNERVA TOSEC",
+        "TOSEC computer, console, and disc sets",
+    ),
+    minerva_entry(
+        SourceId::MinervaCustom,
+        "MiNERVA custom directory",
+        "A chosen directory in No-Intro, Redump, or TOSEC",
+    ),
+    SourceDefinition {
         id: SourceId::InternetArchiveItems,
         provider: ProviderId::InternetArchive,
         name: "Internet Archive user-supplied items",
@@ -158,6 +187,33 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         availability: SourceAvailability::Available,
         discovery: Some(DiscoveryCapability::InternetArchiveItems),
         transfer: Some(TransferCapability::InternetArchiveFile),
+    },
+    SourceDefinition {
+        id: SourceId::GithubReleases,
+        provider: ProviderId::Github,
+        name: "GitHub Releases",
+        coverage: "Standalone files in the public releases you select",
+        availability: SourceAvailability::Available,
+        discovery: Some(DiscoveryCapability::GithubReleases),
+        transfer: Some(TransferCapability::GithubReleaseAsset),
+    },
+    SourceDefinition {
+        id: SourceId::EdgeEmu,
+        provider: ProviderId::EdgeEmu,
+        name: "EdgeEmu",
+        coverage: "Public ZIP listings with individual DAT row review",
+        availability: SourceAvailability::Available,
+        discovery: Some(DiscoveryCapability::EdgeEmu),
+        transfer: Some(TransferCapability::EdgeEmuZip),
+    },
+    SourceDefinition {
+        id: SourceId::CustomHttps,
+        provider: ProviderId::Custom,
+        name: "Custom HTTPS manifests",
+        coverage: "Locally configured manifests with approved HTTPS hosts",
+        availability: SourceAvailability::Available,
+        discovery: Some(DiscoveryCapability::HttpsManifests),
+        transfer: Some(TransferCapability::CustomHttpsFile),
     },
     catalog_entry(
         SourceId::InternetArchiveSearch,
@@ -177,24 +233,6 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
             "Use Suggest from DAT to review system collection membership and listing coverage.",
         ),
     ),
-    SourceDefinition {
-        id: SourceId::GithubReleases,
-        provider: ProviderId::Github,
-        name: "GitHub Releases",
-        coverage: "Standalone files in the public releases you select",
-        availability: SourceAvailability::Available,
-        discovery: Some(DiscoveryCapability::GithubReleases),
-        transfer: Some(TransferCapability::GithubReleaseAsset),
-    },
-    SourceDefinition {
-        id: SourceId::BitTorrentMagnet,
-        provider: ProviderId::BitTorrent,
-        name: "BitTorrent magnet links",
-        coverage: "Approved v1 torrent files with DHT peer discovery. The desktop can share verified pieces.",
-        availability: SourceAvailability::Available,
-        discovery: None,
-        transfer: Some(TransferCapability::BitTorrentFile),
-    },
     catalog_entry(
         SourceId::PlanetEmu,
         ProviderId::PlanetEmu,
@@ -271,26 +309,6 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
             "The catalog hostname did not resolve in the latest check. Hosted transfers still need qualification.",
         ),
     ),
-    minerva_entry(
-        SourceId::MinervaNoIntro,
-        "MiNERVA No-Intro",
-        "No-Intro cartridge, tape, and other sets",
-    ),
-    minerva_entry(
-        SourceId::MinervaRedump,
-        "MiNERVA Redump",
-        "Optical disc listings. SBI transfers verified. Optical-disc transfers are still being qualified.",
-    ),
-    minerva_entry(
-        SourceId::MinervaTosec,
-        "MiNERVA TOSEC",
-        "TOSEC computer, console, and disc sets",
-    ),
-    minerva_entry(
-        SourceId::MinervaCustom,
-        "MiNERVA custom directory",
-        "A chosen directory in No-Intro, Redump, or TOSEC",
-    ),
     catalog_entry(
         SourceId::Myrient,
         ProviderId::Myrient,
@@ -298,15 +316,6 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
         "Former HTTP collection spanning many systems",
         Retired("Myrient ended its HTTP download service on 2026-03-31."),
     ),
-    SourceDefinition {
-        id: SourceId::EdgeEmu,
-        provider: ProviderId::EdgeEmu,
-        name: "EdgeEmu",
-        coverage: "Public ZIP listings with individual DAT row review",
-        availability: SourceAvailability::Available,
-        discovery: Some(DiscoveryCapability::EdgeEmu),
-        transfer: Some(TransferCapability::EdgeEmuZip),
-    },
     catalog_entry(
         SourceId::OneFichier,
         ProviderId::OneFichier,
@@ -325,15 +334,6 @@ pub const SOURCE_CATALOG: &[SourceDefinition] = &[
             "These account-backed transfer services fall outside the supported public routes.",
         ),
     ),
-    SourceDefinition {
-        id: SourceId::CustomHttps,
-        provider: ProviderId::Custom,
-        name: "Custom HTTPS manifests",
-        coverage: "Locally configured manifests with approved HTTPS hosts",
-        availability: SourceAvailability::Available,
-        discovery: Some(DiscoveryCapability::HttpsManifests),
-        transfer: Some(TransferCapability::CustomHttpsFile),
-    },
     catalog_entry(
         SourceId::LocalChecksum,
         ProviderId::LocalChecksum,

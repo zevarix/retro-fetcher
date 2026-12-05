@@ -1192,8 +1192,8 @@ async fn download_sharing_fixture(
             anyhow::bail!("Expected one reviewed torrent");
         };
         let fingerprint = app.saved_plan_sha256().unwrap();
-        let mut preferences = SourcePreferences::default();
-        assert!(preferences.set_enabled(crate::sources::SourceId::BitTorrentMagnet, true));
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[crate::sources::SourceId::BitTorrentMagnet]);
         assert!(peer.ip().is_loopback());
         FIXTURE.with_borrow_mut(|fixture| {
             assert!(fixture.is_none());
@@ -1555,8 +1555,8 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
             DownloadSelection::All
         };
         let app = application::Session::open_plan(Path::new(&input))?;
-        let mut preferences = SourcePreferences::default();
-        assert!(preferences.set_enabled(crate::sources::SourceId::BitTorrentMagnet, true));
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[crate::sources::SourceId::BitTorrentMagnet]);
         app.download_observed(
             workspace,
             &preferences,

@@ -1315,7 +1315,7 @@ mod tests {
         let error = session
             .download(
                 &workspace,
-                &crate::sources::SourcePreferences::default(),
+                &crate::sources::SourcePreferences::with_enabled_sources(&[]),
                 &std::sync::atomic::AtomicBool::new(false),
                 &mut io::sink(),
             )

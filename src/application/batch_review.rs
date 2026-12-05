@@ -530,7 +530,8 @@ mod tests {
         session
             .evidence
             .push(SearchNote::EdgeEmu(vec![candidate.clone()]));
-        let mut preferences = SourcePreferences::default();
+        let mut preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
         assert!(!session.has_edge_emu_batch_candidates(0, &preferences));
         assert!(preferences.set_enabled(SourceId::EdgeEmu, true));
         assert!(session.has_edge_emu_batch_candidates(0, &preferences));
@@ -616,7 +617,7 @@ mod tests {
             r#"<datafile><game name="Sample"><rom name="sample.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/></game></datafile>"#,
         )?;
         let mut session = Session::open_dat(&dat)?;
-        let mut preferences = SourcePreferences::default();
+        let mut preferences = SourcePreferences::with_enabled_sources(&[]);
         let cached_scope = "path:TOSEC/Example";
         let other_scope = "path:TOSEC/Alternate";
         let hash = "0".repeat(40);
@@ -703,7 +704,7 @@ mod tests {
             r#"<datafile><game name="Sample"><rom name="sample.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/></game></datafile>"#,
         )?;
         let mut session = Session::open_dat(&dat)?;
-        let mut preferences = SourcePreferences::default();
+        let mut preferences = SourcePreferences::with_enabled_sources(&[]);
         assert!(
             session
                 .compare_minerva_with(0, &preferences, &mut Vec::new(), |_, _, _| {

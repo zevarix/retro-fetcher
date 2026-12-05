@@ -550,7 +550,8 @@ mod tests {
         }
 
         // Saved locators can be checked on another machine with empty search scopes.
-        let preferences = SourcePreferences::default();
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
         let mut requested = Vec::new();
         let checked = CheckedSources::default().check_with(
             &plan,
@@ -613,7 +614,8 @@ mod tests {
             });
         }
 
-        let preferences = SourcePreferences::default();
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
         let saved = [true; MAX_CHECKED_ITEMS + 1];
         let mut calls = 0;
         let first = CheckedSources::default().check_with(

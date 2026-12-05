@@ -91,6 +91,20 @@ pub(crate) enum DiscoveryRoute<'a> {
 }
 
 impl SourceSetting {
+    fn new(id: SourceId, enabled: bool) -> Self {
+        Self {
+            id,
+            enabled,
+            scope: match id {
+                SourceId::InternetArchiveItems => {
+                    Some(SourceScope::InternetArchiveItems(Vec::new()))
+                }
+                SourceId::GithubReleases => Some(SourceScope::GithubReleases(Vec::new())),
+                _ => None,
+            },
+        }
+    }
+
     fn minerva_scope(&self) -> Option<&str> {
         if !self.enabled {
             return None;
@@ -144,27 +158,27 @@ struct LegacyInternetArchive {
 
 impl Default for SourcePreferences {
     fn default() -> Self {
-        Self {
-            sources: SOURCE_CATALOG.iter().map(default_setting).collect(),
-            sharing: SharingSettings::default(),
-            archive_search_only: false,
-        }
-    }
-}
-
-fn default_setting(source: &SourceDefinition) -> SourceSetting {
-    SourceSetting {
-        id: source.id,
-        enabled: source.id == SourceId::InternetArchiveItems,
-        scope: match source.id {
-            SourceId::InternetArchiveItems => Some(SourceScope::InternetArchiveItems(Vec::new())),
-            SourceId::GithubReleases => Some(SourceScope::GithubReleases(Vec::new())),
-            _ => None,
-        },
+        Self::with_enabled_sources(&[
+            SourceId::BitTorrentMagnet,
+            SourceId::MinervaNoIntro,
+            SourceId::MinervaRedump,
+            SourceId::MinervaTosec,
+        ])
     }
 }
 
 impl SourcePreferences {
+    pub(crate) fn with_enabled_sources(enabled: &[SourceId]) -> Self {
+        Self {
+            sources: SOURCE_CATALOG
+                .iter()
+                .map(|source| SourceSetting::new(source.id, enabled.contains(&source.id)))
+                .collect(),
+            sharing: SharingSettings::default(),
+            archive_search_only: false,
+        }
+    }
+
     /// Find this installation's source settings path.
     pub fn local_path() -> Option<PathBuf> {
         if let Some(path) =
@@ -227,9 +241,12 @@ impl SourcePreferences {
         enabled: bool,
         items: Vec<String>,
     ) -> io::Result<Self> {
-        let mut preferences = Self::default().with_internet_archive_items(items)?;
-        preferences.internet_archive_setting().enabled = enabled;
-        Ok(preferences)
+        let enabled = if enabled {
+            &[SourceId::InternetArchiveItems][..]
+        } else {
+            &[]
+        };
+        Self::with_enabled_sources(enabled).with_internet_archive_items(items)
     }
 
     pub(crate) fn with_internet_archive_items(&self, items: Vec<String>) -> io::Result<Self> {
@@ -282,7 +299,7 @@ impl SourcePreferences {
                     validate_custom_scope(scope)?;
                 }
                 (None, id) => {
-                    source.scope = default_setting(id.definition()).scope;
+                    source.scope = SourceSetting::new(id, false).scope;
                 }
                 _ => {
                     return Err(invalid_preferences(
@@ -291,11 +308,15 @@ impl SourcePreferences {
                 }
             }
         }
+        // An existing file keeps its saved settings and the historical
+        // defaults for omitted entries. Clean installs use Default.
         sources.extend(
             SOURCE_CATALOG
                 .iter()
                 .filter(|source| !seen.contains(&source.id))
-                .map(default_setting),
+                .map(|source| {
+                    SourceSetting::new(source.id, source.id == SourceId::InternetArchiveItems)
+                }),
         );
         Ok(Self {
             sources,
@@ -730,6 +751,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fresh_settings_match_the_source_order_and_toggles_in_settings() {
+        use SourceId::{
+            BitTorrentMagnet, CustomHttps, EdgeEmu, GithubReleases, InternetArchiveItems,
+            MinervaCustom, MinervaNoIntro, MinervaRedump, MinervaTosec,
+        };
+        let preferences = SourcePreferences::default();
+        assert_eq!(
+            preferences
+                .ordered_sources()
+                .filter(|(source, _)| source.availability.is_available())
+                .map(|(source, enabled)| (source.id, enabled))
+                .collect::<Vec<_>>(),
+            [
+                (BitTorrentMagnet, true),
+                (MinervaNoIntro, true),
+                (MinervaRedump, true),
+                (MinervaTosec, true),
+                (MinervaCustom, false),
+                (InternetArchiveItems, false),
+                (GithubReleases, false),
+                (EdgeEmu, false),
+                (CustomHttps, false),
+            ],
+        );
+        assert!(matches!(
+            preferences
+                .discovery_routes()
+                .collect::<Vec<_>>()
+                .as_slice(),
+            [
+                DiscoveryRoute::Minerva(MinervaNoIntro, "no-intro"),
+                DiscoveryRoute::Minerva(MinervaRedump, "redump"),
+                DiscoveryRoute::Minerva(MinervaTosec, "tosec"),
+            ]
+        ));
+    }
+
+    #[test]
     fn legacy_settings_migrate_and_reopen_with_toggles_and_order() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("sources.json");
@@ -795,6 +854,16 @@ mod tests {
         assert!(original.is_enabled(SourceId::GithubReleases));
         assert!(!original.internet_archive_enabled());
         assert_eq!(original.internet_archive_items(), ["second", "first"]);
+        assert!(!original.is_enabled(SourceId::BitTorrentMagnet));
+        assert!(original.minerva_scopes().next().is_none());
+        assert_eq!(
+            original
+                .ordered_sources()
+                .take(2)
+                .map(|(source, _)| source.id)
+                .collect::<Vec<_>>(),
+            [SourceId::GithubReleases, SourceId::InternetArchiveItems],
+        );
 
         let mut edited = original.clone();
         edited.set_sharing_settings(SharingSettings {
@@ -841,7 +910,7 @@ mod tests {
         let path = directory.path().join("sources.json");
         let first = GithubReleaseScope::parse("Example/Project@v1")?;
         let second = GithubReleaseScope::parse("example/project@builds/v2")?;
-        let mut preferences = SourcePreferences::default();
+        let mut preferences = SourcePreferences::with_enabled_sources(&[]);
         assert!(!preferences.is_enabled(SourceId::GithubReleases));
         preferences.add_github_release(first.clone())?;
         preferences.add_github_release(second.clone())?;
@@ -859,9 +928,13 @@ mod tests {
         assert_eq!(
             reopened
                 .ordered_sources()
-                .next()
-                .map(|(source, _)| source.id),
-            Some(SourceId::GithubReleases)
+                .filter_map(|(source, _)| matches!(
+                    source.id,
+                    SourceId::GithubReleases | SourceId::InternetArchiveItems
+                )
+                .then_some(source.id))
+                .collect::<Vec<_>>(),
+            [SourceId::GithubReleases, SourceId::InternetArchiveItems]
         );
         let targeted = reopened.for_internet_archive_search(vec!["public-item".into()])?;
         assert!(targeted.is_enabled(SourceId::GithubReleases));
@@ -872,7 +945,8 @@ mod tests {
 
     #[test]
     fn minerva_scopes_follow_priority_and_require_enabled_configured_sources() -> io::Result<()> {
-        let mut preferences = SourcePreferences::default();
+        let mut preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
         assert!(preferences.minerva_scopes().next().is_none());
         for id in [
             SourceId::MinervaNoIntro,
