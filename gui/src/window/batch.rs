@@ -12,6 +12,7 @@ use retro_fetcher::sources::SourceId;
 
 use crate::review::{ReviewEntry, display_text};
 
+use super::plan_overview::plan_accent;
 use super::{FetcherWindow, Work};
 
 #[derive(Clone, Copy)]
@@ -181,10 +182,10 @@ impl FetcherWindow {
                         "Workspace estimate · {} (transfers and verified output)",
                         estimated_bytes(workspace_bytes, unknown),
                     )))
-                    .when(workspace_bytes > 0 && unknown == 0, |summary| {
+                    .when(estimate.selected > 0, |summary| {
                         summary.child(workspace_breakdown(
-                            estimate.transfer_bytes,
-                            estimate.output_bytes,
+                            (estimate.transfer_bytes, estimate.unknown_transfers),
+                            (estimate.output_bytes, estimate.unknown_outputs),
                             cx,
                         ))
                     })
@@ -423,6 +424,10 @@ impl FetcherWindow {
 }
 
 pub(super) fn estimated_bytes(known: u128, unknown: usize) -> String {
+    let unknown_label = if unknown == 1 { "size" } else { "sizes" };
+    if known == 0 && unknown > 0 {
+        return format!("{unknown} unknown {unknown_label}");
+    }
     let value = [
         (1_u128 << 40, "TiB"),
         (1 << 30, "GiB"),
@@ -438,45 +443,71 @@ pub(super) fn estimated_bytes(known: u128, unknown: usize) -> String {
     if unknown == 0 {
         value
     } else {
-        format!("{value} known + {unknown} unknown sizes")
+        format!("{value} known + {unknown} unknown {unknown_label}")
     }
 }
 
-pub(super) fn workspace_breakdown(transfer: u128, output: u128, cx: &App) -> impl IntoElement {
-    let total = transfer + output;
+pub(super) fn workspace_breakdown(
+    (transfer, unknown_transfers): (u128, usize),
+    (output, unknown_outputs): (u128, usize),
+    cx: &App,
+) -> impl IntoElement {
+    let total = transfer as f64 + output as f64;
+    let staging = rgb(if cx.theme().is_dark() {
+        0xb3a99f
+    } else {
+        0x45403b
+    })
+    .into();
     let parts = [
-        ("Transfer staging", transfer, rgb(0x607895)),
-        ("Verified output", output, rgb(0x608367)),
+        ("Transfer staging", transfer, unknown_transfers, staging),
+        ("Verified output", output, unknown_outputs, plan_accent(cx)),
     ];
     v_flex()
         .gap_1()
-        .when(total > 0, |chart| {
-            chart.child(
-                h_flex()
-                    .h(px(6.))
-                    .w_full()
-                    .max_w(px(420.))
-                    .rounded_full()
-                    .overflow_hidden()
-                    .children(parts.map(|(_, bytes, color)| {
-                        div()
-                            .h_full()
-                            .w(relative(bytes as f32 / total as f32))
-                            .bg(color)
-                    })),
-            )
-        })
+        .when(
+            total > 0. && unknown_transfers == 0 && unknown_outputs == 0,
+            |chart| {
+                chart.child(
+                    h_flex()
+                        .h(px(6.))
+                        .w_full()
+                        .max_w(px(420.))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .children(parts.map(|(_, bytes, _, color)| {
+                            div()
+                                .h_full()
+                                .flex_shrink_0()
+                                .w(relative((bytes as f64 / total) as f32))
+                                .bg(color)
+                        })),
+                )
+            },
+        )
         .child(
             h_flex()
                 .flex_wrap()
                 .gap_3()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .children(parts.map(|(label, bytes, color)| {
+                .children(parts.map(|(label, bytes, unknown, color)| {
                     h_flex()
                         .gap_1()
                         .child(div().size(px(7.)).rounded_full().bg(color))
-                        .child(format!("{label} {}", estimated_bytes(bytes, 0)))
+                        .child(format!("{label} · {}", estimated_bytes(bytes, unknown)))
                 })),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::estimated_bytes;
+
+    #[test]
+    fn estimate_distinguishes_unknown_sizes_from_empty_output() {
+        assert_eq!(estimated_bytes(0, 0), "0 bytes");
+        assert_eq!(estimated_bytes(0, 2), "2 unknown sizes");
+        assert_eq!(estimated_bytes(2048, 1), "2.0 KiB known + 1 unknown size");
+    }
 }

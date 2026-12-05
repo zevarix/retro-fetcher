@@ -1,8 +1,10 @@
 use gpui_base::StyledExt;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px, rgb,
+    App, Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
 use retro_fetcher::application::{ReviewRow, RowOutcome, SourceReview, UnresolvedDiscovery};
 
@@ -20,21 +22,13 @@ pub(crate) struct ReviewCoverage {
 
 impl ReviewCoverage {
     pub(crate) fn record(&mut self, row: &ReviewRow<'_>) {
-        if row.index.is_none() {
-            self.warnings += 1;
-            return;
-        }
-        match RowStatus::from_row(row) {
-            RowStatus::Selected => self.selected += 1,
-            RowStatus::Ambiguous
-            | RowStatus::Minerva
-            | RowStatus::EdgeEmu
-            | RowStatus::NeedsReview => {
-                self.needs_review += 1;
-            }
-            RowStatus::NoMatch => self.no_match += 1,
-            RowStatus::Unchecked => self.unchecked += 1,
-            RowStatus::Skipped => self.skipped += 1,
+        match CoverageFilter::from_row(row) {
+            Some(CoverageFilter::Selected) => self.selected += 1,
+            Some(CoverageFilter::NeedsReview) => self.needs_review += 1,
+            Some(CoverageFilter::NoMatch) => self.no_match += 1,
+            Some(CoverageFilter::Unchecked) => self.unchecked += 1,
+            Some(CoverageFilter::Skipped) => self.skipped += 1,
+            None => self.warnings += 1,
         }
     }
 
@@ -141,11 +135,11 @@ impl RowStatus {
 
     fn chip_colors(self, dark: bool) -> (u32, u32) {
         let (light, dark_colors) = match self {
-            Self::Selected => ((0xe8eff4, 0x36566c), (0x253947, 0xb6d5ec)),
+            Self::Selected => ((0xfbe9e6, 0x861614), (0x482720, 0xffb5ac)),
             Self::Ambiguous | Self::Minerva | Self::EdgeEmu | Self::NeedsReview => {
                 ((0xfff2dc, 0x805109), (0x46321c, 0xffd797))
             }
-            Self::NoMatch => ((0xe8eff4, 0x36566c), (0x253947, 0xb6d5ec)),
+            Self::NoMatch => ((0xeae6df, 0x45403b), (0x3e3934, 0xe4ddd4)),
             Self::Unchecked => ((0xf2efea, 0x5b574f), (0x353430, 0xe0d9cc)),
             Self::Skipped => ((0xf0ebf2, 0x64556a), (0x3a303d, 0xe1cee5)),
         };
@@ -267,6 +261,19 @@ impl ReviewEntry {
     }
 }
 
+fn name_cell(id: impl Into<ElementId>, name: &SharedString) -> Stateful<Div> {
+    let tooltip = name.clone();
+    div()
+        .id(id)
+        .truncate()
+        .tooltip(move |window, cx| {
+            Tooltip::new(tooltip.clone())
+                .max_w(px(420.))
+                .build(window, cx)
+        })
+        .child(name.clone())
+}
+
 impl TableDelegate for ReviewTable {
     fn columns_count(&self, _: &App) -> usize {
         self.columns().len() + usize::from(self.workspace_checked)
@@ -308,7 +315,22 @@ impl TableDelegate for ReviewTable {
                     .child(entry.status.label()),
             );
         }
-        if !self.archive_download && matches!(column, 0 | 2) {
+        if !self.archive_download
+            && column == 0
+            && let Some(entry) = self.rows.get(row)
+        {
+            return div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(name_cell(("plan-set-name", row), &entry.set).font_semibold())
+                .child(
+                    name_cell(("plan-rom-name", row), &entry.rom)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                );
+        }
+        if !self.archive_download && column == 2 {
             let label = self.cell(row, column).unwrap_or_default();
             let (first, second) = label.split_once('\n').unwrap_or((&label, ""));
             return div()

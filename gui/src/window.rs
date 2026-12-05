@@ -1731,7 +1731,7 @@ impl FetcherWindow {
             })
     }
 
-    fn render_dat_expectations(row: &ReviewEntry, cx: &App) -> Stateful<Div> {
+    fn render_dat_expectations(&self, row: &ReviewEntry, cx: &mut Context<Self>) -> Stateful<Div> {
         let hashes = [
             ("expected-sha256", "SHA-256", row.sha256.as_ref()),
             ("expected-sha1", "SHA-1", row.sha1.as_ref()),
@@ -1746,10 +1746,35 @@ impl FetcherWindow {
             .p_2()
             .rounded(cx.theme().radius)
             .bg(cx.theme().muted)
-            .child(div().font_semibold().child(Text::new(
-                "expected-dat-heading".into(),
-                "Expected from DAT".into(),
-            )))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_between()
+                    .child(div().font_semibold().child(Text::new(
+                        "expected-dat-heading".into(),
+                        "Expected from DAT".into(),
+                    )))
+                    .when_some(row.index, |header, index| {
+                        header.child(
+                            Button::new("copy-dat-names")
+                                .small()
+                                .label("Copy set / ROM names")
+                                .tooltip("Copy the full set and ROM names")
+                                .disabled(self.session.is_none())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let Some(row) = this.session.as_ref().and_then(|session| {
+                                        session.review_rows().find(|row| row.index == Some(index))
+                                    }) else {
+                                        return;
+                                    };
+                                    let names = format!("{}\n{}", row.set, row.rom);
+                                    cx.write_to_clipboard(ClipboardItem::new_string(names));
+                                    this.status = "Set and ROM names copied".into();
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
             .child(Text::new(
                 "expected-dat-size".into(),
                 row.size.map_or_else(
@@ -1817,7 +1842,7 @@ impl FetcherWindow {
             });
         if let Some(comparison) = comparison {
             return panel
-                .child(Self::render_dat_expectations(&row, cx))
+                .child(self.render_dat_expectations(&row, cx))
                 .child(self.render_comparison(&row, comparison, cx));
         }
         let workspace_row = self
@@ -1846,7 +1871,7 @@ impl FetcherWindow {
                     ),
             )
             .when(!archive_download && row.index.is_some(), |panel| {
-                panel.child(Self::render_dat_expectations(&row, cx))
+                panel.child(self.render_dat_expectations(&row, cx))
             })
             .when_some(workspace_row, |panel, row| {
                 panel.child(self.render_workspace_row(row, cx))

@@ -26,10 +26,10 @@ pub(super) struct PlanOverview {
 
 const SIZE_RANGES: [(&str, u64); 6] = [
     ("≤32 KiB", 32 << 10),
-    ("≤128 KiB", 128 << 10),
-    ("≤512 KiB", 512 << 10),
-    ("≤1 MiB", 1 << 20),
-    ("≤4 MiB", 4 << 20),
+    (">32–128 KiB", 128 << 10),
+    (">128–512 KiB", 512 << 10),
+    (">512 KiB–1 MiB", 1 << 20),
+    (">1–4 MiB", 4 << 20),
     (">4 MiB", u64::MAX),
 ];
 
@@ -148,27 +148,27 @@ impl PlanOverview {
             (
                 CoverageFilter::Selected,
                 self.coverage.selected,
-                rgb(if dark { 0x9db1c7 } else { 0x4b637e }),
+                plan_accent(cx),
             ),
             (
                 CoverageFilter::NeedsReview,
                 self.coverage.needs_review,
-                rgb(if dark { 0xe3ac55 } else { 0x9d6608 }),
+                rgb(if dark { 0xe3ac55 } else { 0x9d6608 }).into(),
             ),
             (
                 CoverageFilter::NoMatch,
                 self.coverage.no_match,
-                rgb(if dark { 0x9bb2c1 } else { 0x5c7688 }),
+                rgb(if dark { 0xd5cfc5 } else { 0x45403b }).into(),
             ),
             (
                 CoverageFilter::Unchecked,
                 self.coverage.unchecked,
-                rgb(if dark { 0x9d9992 } else { 0x827d73 }),
+                rgb(if dark { 0x9d9992 } else { 0x827d73 }).into(),
             ),
             (
                 CoverageFilter::Skipped,
                 self.coverage.skipped,
-                rgb(if dark { 0x77717c } else { 0xb8aeb9 }),
+                rgb(if dark { 0x777169 } else { 0xbdb4a9 }).into(),
             ),
         ];
         let track = h_flex()
@@ -288,25 +288,46 @@ impl PlanOverview {
                     .into_iter()
                     .zip(self.size_counts)
                     .map(|((label, _), count)| (label, count));
+                let labels = data
+                    .clone()
+                    .map(|(range, count)| format!("{range}, {count}"))
+                    .collect::<Vec<_>>()
+                    .join(". ");
+                let accent = plan_accent(cx);
                 overview.child(
                     v_flex()
                         .gap_1()
-                        .child(div().text_sm().child("ROM counts by size range"))
-                        .child(
-                            div().h(px(110.)).child(
-                                BarChart::new(data)
-                                    .band(|(range, _)| *range)
-                                    .value(|(_, count)| *count as f64)
-                                    .appear(false),
-                            ),
-                        )
+                        .when(count > self.unknown_sizes, |chart| {
+                            chart
+                                .child(div().text_sm().child("Expected ROM sizes"))
+                                .child(
+                                    div()
+                                        .id("rom-size-histogram")
+                                        .role(Role::Group)
+                                        .aria_label(format!(
+                                            "ROM counts by expected size. {labels}"
+                                        ))
+                                        .h(px(110.))
+                                        .child(
+                                            BarChart::new(data)
+                                                .band(|(range, _)| *range)
+                                                .value(|(_, count)| *count as f64)
+                                                .name("ROM count")
+                                                .label(|(_, count)| count.to_string())
+                                                .fill(move |_, _, _, _| accent)
+                                                .appear(false),
+                                        ),
+                                )
+                        })
                         .when(self.unknown_sizes > 0, |chart| {
-                            chart.child(
-                                div()
-                                    .text_sm()
-                                    .child(format!("{} ROM sizes unavailable", self.unknown_sizes)),
-                            )
-                        }),
+                            let message = if self.unknown_sizes == 1 {
+                                "1 ROM size unavailable".to_owned()
+                            } else {
+                                format!("{} ROM sizes unavailable", self.unknown_sizes)
+                            };
+                            chart.child(Text::new("rom-size-unavailable".into(), message.into()))
+                        })
+                        .when(count == 0, |chart| chart.child("No ROM sizes to show")),
                 )
             })
             .when(!self.diagnostics.is_empty(), |overview| {
