@@ -200,8 +200,8 @@ pub(crate) struct DownloadPaths<'a> {
     pub(crate) output: Option<&'a Path>,
 }
 
-pub(crate) fn run_selection<'plan, W: Write>(
-    plan: &'plan Plan,
+pub(crate) fn run_selection<W: Write>(
+    plan: &Plan,
     fingerprint: &str,
     folder: &Path,
     selection: RunSelection,
