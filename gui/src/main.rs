@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod activity;
+mod picker;
 mod review;
 mod window;
 
@@ -8,6 +9,9 @@ use gpui_kit::*;
 use window::FetcherWindow;
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    picker::run_helper();
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {

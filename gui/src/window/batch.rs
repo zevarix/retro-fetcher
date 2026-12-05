@@ -39,13 +39,13 @@ impl FetcherWindow {
             ReviewExport::Csv => "retro-fetcher-review.csv",
         };
         self.picker_open = true;
-        let receiver = cx.prompt_for_new_path(directory, Some(filename));
+        let receiver = crate::picker::save(cx, directory, filename);
         self._picker_task = Some(cx.spawn(async move |this, cx| {
             let selection = receiver.await;
             let _ = this.update(cx, |this, cx| {
                 this.picker_open = false;
                 match selection {
-                    Ok(Ok(Some(path))) => match export {
+                    Ok(Some(path)) => match export {
                         ReviewExport::Plan => {
                             this.run_session(Work::ExportPlan, cx, move |session, _| {
                                 session.export_plan(&path)
@@ -58,8 +58,8 @@ impl FetcherWindow {
                             });
                         }
                     },
-                    Ok(Err(error)) => this.error = Some(error.to_string()),
-                    _ => {}
+                    Err(error) => this.error = Some(error.to_string()),
+                    Ok(None) => {}
                 }
                 cx.notify();
             });
