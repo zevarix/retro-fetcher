@@ -1323,7 +1323,7 @@ impl FetcherWindow {
         let secondary_text = rgb(0xb3b3ab);
         let light_text = rgb(0xfdfdfb);
         v_flex()
-            .w_52()
+            .w(px(208.))
             .flex_shrink_0()
             .gap_2()
             .p_3()
