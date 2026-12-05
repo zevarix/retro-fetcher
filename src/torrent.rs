@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use librqbit::api::TorrentIdOrHash;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListOnlyResponse, Magnet,
     Session, SessionOptions,
@@ -172,63 +173,122 @@ pub(crate) enum TransferUpdate {
     Torrent(TorrentDownloadStatus),
 }
 
-pub(crate) fn fetch(
-    member: DownloadMember<'_>,
-    cache: &DirectoryAnchor,
-    stopped: &AtomicBool,
-    progress: &mut impl FnMut(TransferUpdate) -> io::Result<()>,
-    capture_metainfo: bool,
-) -> io::Result<VerifiedTorrentMember> {
-    member.file.validate()?;
-    check_stopped(stopped)?;
-    #[cfg(test)]
-    if let Some(result) =
-        tests::fetch_from_loopback_fixture(member, cache, stopped, progress, capture_metainfo)
-    {
-        return result;
-    }
-    runtime()?.block_on(fetch_member(
-        member,
-        cache,
-        stopped,
-        progress,
-        true,
-        &[],
-        capture_metainfo,
-    ))
+/// Run-local engine and metadata for the most recently used parent torrent.
+/// Staging and verification remain scoped to the approved member.
+#[derive(Default)]
+pub(crate) struct DownloadSession {
+    engine: Option<DownloadEngine>,
 }
 
-async fn fetch_member(
-    member: DownloadMember<'_>,
-    cache: &DirectoryAnchor,
-    stopped: &AtomicBool,
-    progress: &mut impl FnMut(TransferUpdate) -> io::Result<()>,
-    dht: bool,
-    peers: &[SocketAddr],
-    capture_metainfo: bool,
-) -> io::Result<VerifiedTorrentMember> {
-    cache.verify_current()?;
-    progress(TransferUpdate::Torrent(
-        TorrentDownloadStatus::FindingMetadata,
-    ))?;
-    let session = start_session(cache.path(), dht.then(ephemeral_dht_config)).await?;
-    let size = member.file.size;
-    let result = transfer_member(
-        &session,
-        member,
-        cache,
-        stopped,
-        progress,
-        peers,
-        capture_metainfo,
-    )
-    .await;
-    session.stop().await;
-    let (staging, result, metainfo) = result?;
-    staging.sync()?;
-    result?;
-    check_stopped(stopped)?;
-    staging.verified_member(size, metainfo)
+struct DownloadEngine {
+    runtime: tokio::runtime::Runtime,
+    session: Arc<Session>,
+    listing: Option<ListOnlyResponse>,
+}
+
+impl Drop for DownloadEngine {
+    fn drop(&mut self) {
+        self.runtime.block_on(self.session.stop());
+    }
+}
+
+impl DownloadSession {
+    pub(crate) fn fetch(
+        &mut self,
+        member: DownloadMember<'_>,
+        cache: &DirectoryAnchor,
+        stopped: &AtomicBool,
+        progress: &mut impl FnMut(TransferUpdate) -> io::Result<()>,
+        capture_metainfo: bool,
+    ) -> io::Result<VerifiedTorrentMember> {
+        #[cfg(test)]
+        if let Some(result) = tests::fetch_from_loopback_fixture(
+            self,
+            member,
+            cache,
+            stopped,
+            progress,
+            capture_metainfo,
+        ) {
+            return result;
+        }
+        self.fetch_with_discovery(member, cache, stopped, progress, capture_metainfo, None)
+    }
+
+    fn fetch_with_discovery(
+        &mut self,
+        member: DownloadMember<'_>,
+        cache: &DirectoryAnchor,
+        stopped: &AtomicBool,
+        progress: &mut impl FnMut(TransferUpdate) -> io::Result<()>,
+        capture_metainfo: bool,
+        peers: Option<&[SocketAddr]>,
+    ) -> io::Result<VerifiedTorrentMember> {
+        member.file.validate()?;
+        check_stopped(stopped)?;
+        cache.verify_current()?;
+        let needs_listing = self.engine.as_ref().is_none_or(|engine| {
+            engine
+                .listing
+                .as_ref()
+                .is_none_or(|listing| listing.info_hash.as_string() != member.file.info_hash)
+        });
+        if needs_listing {
+            progress(TransferUpdate::Torrent(
+                TorrentDownloadStatus::FindingMetadata,
+            ))?;
+        }
+        let engine = match &mut self.engine {
+            Some(engine) => engine,
+            slot @ None => {
+                let runtime = runtime()?;
+                let dht = peers.is_none().then(ephemeral_dht_config);
+                let session = runtime.block_on(start_session(cache.path(), dht))?;
+                slot.insert(DownloadEngine {
+                    runtime,
+                    session,
+                    listing: None,
+                })
+            }
+        };
+        engine.runtime.block_on(async {
+            if needs_listing {
+                engine.listing = None;
+                engine.listing = Some(
+                    resolve(
+                        &engine.session,
+                        &member.file.info_hash,
+                        peers.unwrap_or_default(),
+                        stopped,
+                    )
+                    .await?,
+                );
+            }
+            let listing = engine
+                .listing
+                .as_ref()
+                .ok_or_else(|| invalid("Missing torrent metadata"))?;
+            let result = transfer_member(
+                &engine.session,
+                member,
+                cache,
+                stopped,
+                progress,
+                listing,
+                capture_metainfo,
+            )
+            .await;
+            // Re-resolve on the next row after a transfer timeout, so saved
+            // metadata and discovery hints never pin the run to stale peers.
+            if result
+                .as_ref()
+                .is_err_and(|error| error.kind() == io::ErrorKind::TimedOut)
+            {
+                engine.listing = None;
+            }
+            result
+        })
+    }
 }
 
 async fn transfer_member(
@@ -237,11 +297,10 @@ async fn transfer_member(
     cache: &DirectoryAnchor,
     stopped: &AtomicBool,
     progress: &mut impl FnMut(TransferUpdate) -> io::Result<()>,
-    peers: &[SocketAddr],
+    listing: &ListOnlyResponse,
     capture_metainfo: bool,
-) -> io::Result<(storage::Staging, io::Result<()>, Option<Bytes>)> {
+) -> io::Result<VerifiedTorrentMember> {
     let file = member.file;
-    let listing = resolve(session, &file.info_hash, peers, stopped).await?;
     progress(TransferUpdate::Torrent(
         TorrentDownloadStatus::CheckingFiles,
     ))?;
@@ -253,36 +312,48 @@ async fn transfer_member(
             .collect();
         // Check the current metadata before opening partial files or permitting
         // the engine to fetch payload. Companions only cover this file's pieces.
-        piece_review::PieceReview::new(&listing)?.verify(file, &other_members)?;
-    } else if selected_file(&listing, file.index)? != *file {
+        piece_review::PieceReview::new(listing)?.verify(file, &other_members)?;
+    } else if selected_file(listing, file.index)? != *file {
         return Err(invalid("Torrent metadata does not match the reviewed file"));
     }
     check_stopped(stopped)?;
-    let (staging, factory) = storage::Staging::open(cache, file, &listing)?;
+    let (staging, factory) = storage::Staging::open(cache, file, listing)?;
     let options = AddTorrentOptions {
         only_files: Some(vec![file.index]),
-        initial_peers: Some(listing.seen_peers.into_iter().take(PEER_LIMIT).collect()),
+        initial_peers: Some(
+            listing
+                .seen_peers
+                .iter()
+                .copied()
+                .take(PEER_LIMIT)
+                .collect(),
+        ),
         storage_factory: Some(factory),
         paused: true,
         disable_trackers: true,
         ..AddTorrentOptions::default()
     };
     check_stopped(stopped)?;
-    let session_handle = session.clone();
     let metainfo = capture_metainfo.then(|| listing.torrent_bytes.clone());
-    let mut add = tokio::spawn(async move {
-        session_handle
-            .add_torrent(AddTorrent::from_bytes(listing.torrent_bytes), Some(options))
-            .await
-    });
-    let job = wait_task(&mut add, METADATA_TIMEOUT, stopped)
-        .await
-        .map_err(|error| timeout_context(error, "Timed out preparing the torrent transfer."))?
-        .map_err(|error| io::Error::other(format!("Could not prepare the torrent. {error:#}")))?
-        .into_handle()
-        .ok_or_else(|| invalid("The BitTorrent engine did not prepare a transfer"))?;
-
     let result = async {
+        let session_handle = session.clone();
+        let torrent_bytes = listing.torrent_bytes.clone();
+        let mut add = tokio::spawn(async move {
+            session_handle
+                .add_torrent(AddTorrent::from_bytes(torrent_bytes), Some(options))
+                .await
+        });
+        let response = wait_task(&mut add, METADATA_TIMEOUT, stopped)
+            .await
+            .map_err(|error| timeout_context(error, "Timed out preparing the torrent transfer."))?
+            .map_err(|error| {
+                io::Error::other(format!("Could not prepare the torrent. {error:#}"))
+            })?;
+        let AddTorrentResponse::Added(_, job) = response else {
+            return Err(invalid(
+                "The BitTorrent engine did not prepare a new transfer",
+            ));
+        };
         wait_until(job.wait_until_initialized(), TRANSFER_IDLE_TIMEOUT, stopped)
             .await
             .map_err(|error| {
@@ -346,8 +417,19 @@ async fn transfer_member(
         check_stopped(stopped)
     }
     .await;
-    // The caller closes the engine before syncing or returning the file.
-    Ok((staging, result, metainfo))
+    // The engine indexes jobs by info hash. Detach even after cancellation
+    // during add, then fence off late storage accesses before returning.
+    let id = TorrentIdOrHash::Hash(listing.info_hash);
+    let detach = if session.get(id).is_some() {
+        session.delete(id, false).await.map_err(io::Error::other)
+    } else {
+        Ok(())
+    };
+    staging.sync()?;
+    detach?;
+    result?;
+    check_stopped(stopped)?;
+    staging.verified_member(file.size, metainfo)
 }
 
 pub(crate) fn reviewed_selection(
