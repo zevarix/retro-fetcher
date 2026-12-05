@@ -269,7 +269,7 @@ impl FetcherWindow {
         let build_label = format!("{} · {revision}{suffix}", env!("CARGO_PKG_VERSION"));
         window.set_window_title(&format!("Retro Fetcher {build_label}"));
         let document =
-            cx.new(|cx| InputState::new(window, cx).placeholder("DAT, FixDAT, or plan path"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("DAT, DAT ZIP, or plan path"));
         let document_subscription = cx.subscribe(&document, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.recent_dat_choice = None;
@@ -438,7 +438,7 @@ impl FetcherWindow {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open DAT, FixDAT, or plan".into()),
+            prompt: Some("Open DAT, DAT ZIP, or plan".into()),
         });
         let window = self.window;
         self._picker_task = Some(cx.spawn(async move |this, cx| {
@@ -1697,7 +1697,7 @@ impl FetcherWindow {
                                         div()
                                             .text_sm()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("Browse for a DAT, FixDAT, or saved plan."),
+                                            .child("Browse for a DAT, a ZIP with one DAT, or a saved plan."),
                                     )
                                 }),
                         )
