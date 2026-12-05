@@ -1,9 +1,10 @@
 use gpui_base::StyledExt;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    App, Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    App, Context, Div, Edges, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
 use retro_fetcher::application::{ReviewRow, RowOutcome, SourceReview, UnresolvedDiscovery};
@@ -133,17 +134,31 @@ impl RowStatus {
         }
     }
 
-    fn chip_colors(self, dark: bool) -> (u32, u32) {
-        let (light, dark_colors) = match self {
-            Self::Selected => ((0xfbe9e6, 0x861614), (0x482720, 0xffb5ac)),
-            Self::Ambiguous | Self::Minerva | Self::EdgeEmu | Self::NeedsReview => {
-                ((0xfff2dc, 0x805109), (0x46321c, 0xffd797))
-            }
-            Self::NoMatch => ((0xeae6df, 0x45403b), (0x3e3934, 0xe4ddd4)),
-            Self::Unchecked => ((0xf2efea, 0x5b574f), (0x353430, 0xe0d9cc)),
-            Self::Skipped => ((0xf0ebf2, 0x64556a), (0x3a303d, 0xe1cee5)),
+    fn badge(self, dark: bool) -> Div {
+        let (icon, light, dark_colors) = match self {
+            Self::Selected => (IconName::Check, (0x252321, 0xffffff), (0xe4ddd4, 0x272322)),
+            Self::Ambiguous | Self::Minerva | Self::EdgeEmu | Self::NeedsReview => (
+                IconName::Diamond,
+                (0xfff2dc, 0x805109),
+                (0x46321c, 0xffd797),
+            ),
+            Self::NoMatch => (IconName::X, (0xeae6df, 0x45403b), (0x3e3934, 0xe4ddd4)),
+            Self::Unchecked => (IconName::Circle, (0xf2efea, 0x5b574f), (0x353430, 0xe0d9cc)),
+            Self::Skipped => (IconName::Minus, (0xf0ebf2, 0x64556a), (0x3a303d, 0xe1cee5)),
         };
-        if dark { dark_colors } else { light }
+        let (background, foreground) = if dark { dark_colors } else { light };
+        h_flex()
+            .gap_1()
+            .self_start()
+            .px_2()
+            .py(px(2.))
+            .rounded_full()
+            .bg(rgb(background))
+            .text_color(rgb(foreground))
+            .text_xs()
+            .font_semibold()
+            .child(Icon::new(icon).size(px(11.)))
+            .child(self.label())
     }
 }
 
@@ -248,16 +263,36 @@ impl ReviewEntry {
             };
         }
         match column {
-            0 => format!("{}\n{}", self.set, self.rom).into(),
-            1 => self.status.label().into(),
-            2 => match (&self.provider, &self.item_id) {
-                (Some(provider), Some(scope)) => format!("{provider}\n{scope}").into(),
-                (Some(provider), None) => provider.clone(),
-                _ if self.index.is_some() => "None selected".into(),
-                _ => "—".into(),
-            },
-            _ => self.file_path.clone().unwrap_or_else(|| "—".into()),
+            0 => self
+                .index
+                .map_or_else(|| "—".into(), |index| (index + 1).to_string().into()),
+            1 => format!("{}\n{}", self.set, self.rom).into(),
+            2 => self
+                .size
+                .map_or_else(|| "Unknown".into(), |bytes| format!("{bytes} bytes").into()),
+            3 => self.dat_digest_label(),
+            _ => self.status.label().into(),
         }
+    }
+
+    fn dat_digest_label(&self) -> SharedString {
+        let digests = [
+            (self.sha256.is_some(), "SHA-256"),
+            (self.md5.is_some(), "MD5"),
+            (self.sha1.is_some(), "SHA-1"),
+            (self.crc32.is_some(), "CRC32"),
+        ];
+        let mut labels: Vec<_> = digests
+            .into_iter()
+            .filter_map(|(available, label)| available.then_some(label))
+            .collect();
+        if labels.is_empty() {
+            return "None".into();
+        }
+        if self.sha256.is_none() {
+            labels.push("no SHA-256");
+        }
+        labels.join(" · ").into()
     }
 }
 
@@ -265,7 +300,11 @@ fn name_cell(id: impl Into<ElementId>, name: &SharedString) -> Stateful<Div> {
     let tooltip = name.clone();
     div()
         .id(id)
-        .truncate()
+        .whitespace_normal()
+        // Keep trailing region and revision details when the fixed row fills.
+        .text_ellipsis_middle()
+        .line_clamp(2)
+        .line_height(px(11.))
         .tooltip(move |window, cx| {
             Tooltip::new(tooltip.clone())
                 .max_w(px(420.))
@@ -289,7 +328,34 @@ impl TableDelegate for ReviewTable {
         } else {
             self.columns()[ix]
         };
-        Column::new(id, label).width(px(width)).movable(false)
+        let column = Column::new(id, label).width(px(width)).movable(false);
+        if self.archive_download {
+            column
+        } else {
+            column.paddings(Edges {
+                top: px(0.),
+                right: px(6.),
+                bottom: px(0.),
+                left: px(6.),
+            })
+        }
+    }
+
+    fn render_th(
+        &mut self,
+        column: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let header = div().w_full().child(self.column(column, cx).name);
+        if self.archive_download {
+            header
+        } else {
+            header
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().muted_foreground)
+        }
     }
 
     fn render_td(
@@ -299,56 +365,31 @@ impl TableDelegate for ReviewTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        if !self.archive_download
-            && column == 1
-            && let Some(entry) = self.rows.get(row)
-        {
-            let (background, foreground) = entry.status.chip_colors(cx.theme().is_dark());
-            return div().flex().items_center().child(
-                div()
-                    .px_2()
-                    .rounded_full()
-                    .bg(rgb(background))
-                    .text_color(rgb(foreground))
-                    .text_xs()
-                    .font_semibold()
-                    .child(entry.status.label()),
-            );
-        }
-        if !self.archive_download
-            && column == 0
-            && let Some(entry) = self.rows.get(row)
-        {
+        if self.archive_download {
             return div()
-                .min_w_0()
-                .flex()
-                .flex_col()
+                .truncate()
+                .child(self.cell(row, column).unwrap_or_default());
+        }
+        let Some(entry) = self.rows.get(row) else {
+            return div();
+        };
+        let cell = v_flex().min_w_0().h_full().justify_center().text_xs();
+        match column {
+            1 => cell
                 .child(name_cell(("plan-set-name", row), &entry.set).font_semibold())
                 .child(
                     name_cell(("plan-rom-name", row), &entry.rom)
-                        .text_xs()
+                        .font_family(cx.theme().mono_font_family.clone())
                         .text_color(cx.theme().muted_foreground),
-                );
+                ),
+            4 => cell.child(entry.status.badge(cx.theme().is_dark())),
+            _ => cell.child(
+                div()
+                    .whitespace_normal()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(self.cell(row, column).unwrap_or_default()),
+            ),
         }
-        if !self.archive_download && column == 2 {
-            let label = self.cell(row, column).unwrap_or_default();
-            let (first, second) = label.split_once('\n').unwrap_or((&label, ""));
-            return div()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().truncate().font_semibold().child(first.to_owned()))
-                .child(
-                    div()
-                        .truncate()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(second.to_owned()),
-                );
-        }
-        div()
-            .truncate()
-            .child(self.cell(row, column).unwrap_or_default())
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
@@ -375,10 +416,11 @@ impl ReviewTable {
             ]
         } else {
             &[
-                ("set-rom", "Set / ROM", 340.),
-                ("status", "Status", 140.),
-                ("provider-scope", "Provider / scope", 205.),
-                ("file", "Source file", 176.),
+                ("row", "Row", 52.),
+                ("set-rom", "Set / ROM", 320.),
+                ("size", "Size", 96.),
+                ("dat-digests", "Digests in DAT", 120.),
+                ("status", "Status", 134.),
             ]
         }
     }

@@ -1736,7 +1736,8 @@ impl FetcherWindow {
                                     "Plan ROM candidates"
                                 })
                                 .stripe(true)
-                                .with_size(px(if archive_download { 32. } else { 48. }))
+                                .when(!archive_download, |table| table.header_row_height(px(30.)))
+                                .with_size(px(if archive_download { 32. } else { 46. }))
                                 .scrollbar_mode(ScrollbarMode::Always),
                         )
                     })
