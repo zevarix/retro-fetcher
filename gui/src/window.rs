@@ -246,7 +246,7 @@ pub(crate) struct FetcherWindow {
     build_label: SharedString,
     status: String,
     error: Option<String>,
-    workspace_error: Option<String>,
+    workspace_error: Option<(Option<PathBuf>, String)>,
     picker_open: bool,
     _table_subscription: Subscription,
     _document_subscription: Subscription,
@@ -303,11 +303,12 @@ impl FetcherWindow {
             }
             cx.notify();
         });
-        let workspace_subscription = cx.subscribe(&workspace, |this, _, event, cx| {
-            if !matches!(event, InputEvent::Change) {
-                return;
+        let workspace_subscription = cx.observe(&workspace, |this, _, cx| {
+            if let Some((path, _)) = &this.workspace_error
+                && *path != input_path(&this.workspace, cx)
+            {
+                this.workspace_error = None;
             }
-            this.workspace_error = None;
             if this.workspace_review.is_some() && this.current_workspace_review(cx).is_none() {
                 this.clear_workspace_review();
                 this.update_review_rows(cx);
@@ -863,7 +864,7 @@ impl FetcherWindow {
             return;
         }
         let Some(folder) = input_path(&self.workspace, cx) else {
-            self.workspace_error = Some("Enter a workspace path or use Browse.".into());
+            self.set_workspace_error("Enter a workspace path or use Browse.".into(), cx);
             cx.notify();
             return;
         };
@@ -1102,7 +1103,7 @@ impl FetcherWindow {
                     }
                     (Some(Work::Download { .. }), Err(error)) => {
                         if this.download_activity.is_none() {
-                            this.workspace_error = Some(error.to_string());
+                            this.set_workspace_error(error.to_string(), cx);
                         } else {
                             this.resume_workspace = None;
                             this.error = Some(error.to_string());
@@ -1776,22 +1777,17 @@ impl FetcherWindow {
             )
             .child(
                 div()
+                    .min_h(px(44.))
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(concat!(
-                        "For a new run, enter a path for a folder that doesn’t exist yet, ",
-                        "or use Browse. Retro Fetcher creates the folder when you start. ",
-                        "To resume a previous run, enter its path and select Open workspace.",
-                    )),
+                    .map(|note| match &self.workspace_error {
+                        Some((_, error)) => note.text_color(plan_accent(cx)).child(error.clone()),
+                        None => note.text_color(cx.theme().muted_foreground).child(concat!(
+                            "For a new run, enter a path for a folder that doesn’t exist yet, ",
+                            "or use Browse. Retro Fetcher creates the folder when you start. ",
+                            "To resume a previous run, enter its path and select Open workspace.",
+                        )),
+                    }),
             )
-            .when_some(self.workspace_error.as_ref(), |view, error| {
-                view.child(
-                    div()
-                        .text_sm()
-                        .text_color(plan_accent(cx))
-                        .child(error.clone()),
-                )
-            })
             .child(
                 h_flex()
                     .gap_2()

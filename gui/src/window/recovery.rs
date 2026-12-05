@@ -58,6 +58,10 @@ impl WorkspaceReview {
 }
 
 impl FetcherWindow {
+    pub(super) fn set_workspace_error(&mut self, error: String, cx: &App) {
+        self.workspace_error = Some((input_path(&self.workspace, cx), error));
+    }
+
     pub(super) fn browse_workspace(&mut self, cx: &mut Context<Self>) {
         if self.busy() {
             return;
@@ -85,13 +89,14 @@ impl FetcherWindow {
                                     });
                                 });
                             } else {
-                                this.workspace_error = Some(
+                                this.set_workspace_error(
                                     "Choose a location with a path the app can display.".into(),
+                                    cx,
                                 );
                             }
                         }
                     }
-                    Ok(Err(error)) => this.workspace_error = Some(error.to_string()),
+                    Ok(Err(error)) => this.set_workspace_error(error.to_string(), cx),
                     _ => {}
                 }
                 cx.notify();
