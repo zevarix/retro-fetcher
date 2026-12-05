@@ -285,8 +285,7 @@ impl FetcherWindow {
         let archive_url = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Paste an Internet Archive item or file URL")
         });
-        let workspace =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Download workspace folder"));
+        let workspace = cx.new(|cx| InputState::new(window, cx).placeholder("Download folder"));
         let new_source = cx
             .new(|cx| InputState::new(window, cx).placeholder("Internet Archive item ID or link"));
         let github_release = cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo@tag"));
@@ -876,7 +875,7 @@ impl FetcherWindow {
             return;
         }
         let Some(folder) = input_path(&self.workspace, cx) else {
-            self.set_workspace_error("Enter a workspace path or use Browse.".into(), cx);
+            self.set_workspace_error("Enter a download folder or use Browse.".into(), cx);
             cx.notify();
             return;
         };
@@ -1879,18 +1878,18 @@ impl FetcherWindow {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().text_sm().child("Workspace"))
+                    .child(div().text_sm().child("Download folder"))
                     .child(
                         div().min_w_0().flex_1().child(
                             Input::new(&self.workspace)
-                                .aria_label("Download workspace folder")
+                                .aria_label("Download folder")
                                 .disabled(busy),
                         ),
                     )
                     .child(
                         Button::new("browse-workspace")
                             .label("Browse…")
-                            .accessibility_label("Browse for a workspace folder")
+                            .accessibility_label("Browse for a download folder")
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.browse_workspace(cx))),
                     ),
@@ -1942,7 +1941,7 @@ impl FetcherWindow {
                     div()
                         .text_sm()
                         .font_semibold()
-                        .child("Choose a workspace folder to continue"),
+                        .child("Choose a download folder to continue"),
                 )
             })
             .when(workspace_checked, |view| {

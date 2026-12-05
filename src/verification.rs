@@ -80,6 +80,10 @@ impl PreparedDownload {
         Ok(Self { file, members })
     }
 
+    pub(crate) fn original(&mut self) -> &mut File {
+        &mut self.file
+    }
+
     /// The caller publishes this output only if verification succeeds.
     pub(crate) fn write_verified(
         &mut self,
@@ -387,7 +391,7 @@ fn check_size(expected: u64, actual: u64) -> io::Result<()> {
     Ok(())
 }
 
-fn check_stopped(stopped: &AtomicBool) -> io::Result<()> {
+pub(crate) fn check_stopped(stopped: &AtomicBool) -> io::Result<()> {
     if stopped.load(Ordering::Relaxed) {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,

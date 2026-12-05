@@ -1,6 +1,8 @@
 //! Runs a reviewed plan in a dedicated workspace and publishes verified files.
 
+mod desktop_destination;
 mod handoff;
+mod publication;
 mod rate;
 mod recovery;
 mod workspace_plan;
@@ -15,8 +17,10 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio_util::bytes::Bytes;
 
+pub(crate) use desktop_destination::DesktopDestination;
 pub use handoff::VerifiedHandoff;
 pub(crate) use handoff::inspect as verified_handoff;
+use publication::Publication;
 use rate::RateMeter;
 pub use rate::TransferRate;
 pub(crate) use workspace_plan::{approve_workspace_plan, open_workspace_plan, workspace_plan_path};
@@ -191,6 +195,11 @@ pub(crate) fn review_partial_restart(
     })
 }
 
+pub(crate) struct DownloadPaths<'a> {
+    pub(crate) workspace: &'a Path,
+    pub(crate) output: Option<&'a Path>,
+}
+
 pub(crate) fn run_selection<'plan, W: Write>(
     plan: &'plan Plan,
     fingerprint: &str,
@@ -198,10 +207,33 @@ pub(crate) fn run_selection<'plan, W: Write>(
     selection: RunSelection,
     manifest_scopes: &[HttpsManifestScope],
     stopped: &AtomicBool,
+    reporter: DownloadReporter<'_, W>,
+) -> io::Result<()> {
+    run_selection_at(
+        plan,
+        fingerprint,
+        DownloadPaths {
+            workspace: folder,
+            output: None,
+        },
+        selection,
+        manifest_scopes,
+        stopped,
+        reporter,
+    )
+}
+
+pub(crate) fn run_selection_at<'plan, W: Write>(
+    plan: &'plan Plan,
+    fingerprint: &str,
+    paths: DownloadPaths<'_>,
+    selection: RunSelection,
+    manifest_scopes: &[HttpsManifestScope],
+    stopped: &AtomicBool,
     mut reporter: DownloadReporter<'_, W>,
 ) -> io::Result<()> {
     // A trailing slash or dot can hide a directory link from symlink_metadata.
-    let workspace_path: PathBuf = folder.components().collect();
+    let workspace_path: PathBuf = paths.workspace.components().collect();
     let folder = workspace_path.as_path();
     let (only_row, restart) = match selection {
         RunSelection::All => (None, None),
@@ -234,7 +266,11 @@ pub(crate) fn run_selection<'plan, W: Write>(
             manifest_scope(manifest_scopes, &asset.manifest_id)?;
         }
     }
-    let workspace = Workspace::open_for(folder, fingerprint, kind)?;
+    let mut workspace = Workspace::open_for(folder, fingerprint, kind)?;
+    if let Some(output) = paths.output {
+        workspace.verify_root()?;
+        workspace.publication = Some(Publication::open(output, &workspace.filesystem_root)?);
+    }
     let restart = if let Some(review) = restart {
         if review.workspace.path() != folder
             || review.fingerprint != fingerprint
@@ -642,6 +678,11 @@ pub(crate) fn run_selection<'plan, W: Write>(
             .map(|(_, path)| path)
             .map_err(|error| error.error)
     });
+    if let Some(output) = paths.output
+        && counts.verified > 0
+    {
+        writeln!(reporter.output, "Completed downloads in {output:?}")?;
+    }
     let handoff = if ordinary {
         let result = workspace.verified.verify_current();
         if result.is_ok() && counts.verified > 0 {
@@ -900,6 +941,18 @@ fn stage_rom<'a>(
                 )
             },
         )?;
+        if let Some(output) = &workspace.publication {
+            match source {
+                ProviderLocator::BitTorrent(source) => {
+                    output.recover_torrent(source, &workspace.cache, stopped)?
+                }
+                _ => output.publish_file(
+                    &rom.name,
+                    &mut recovery::open_regular(&destination)?,
+                    stopped,
+                )?,
+            }
+        }
         return Ok(Outcome::AlreadyVerified);
     }
     if let Some(reviewed) = active.restart.take() {
@@ -1080,8 +1133,21 @@ fn stage_rom<'a>(
     workspace.verify_root()?;
     workspace.cache.verify_current()?;
     workspace.verified.verify_current()?;
-    for parent in parents {
+    for parent in &parents {
         parent.verify_current()?;
+    }
+    if let Some(output) = &workspace.publication {
+        match source {
+            ProviderLocator::BitTorrent(source) => {
+                output.publish_torrent(source, package.original(), stopped)?
+            }
+            _ => output.publish_file(&rom.name, temporary.as_file_mut(), stopped)?,
+        }
+        workspace.verify_root()?;
+        workspace.verified.verify_current()?;
+        for parent in parents {
+            parent.verify_current()?;
+        }
     }
     temporary
         .persist_noclobber(&destination)
@@ -1230,6 +1296,7 @@ struct Workspace {
     cache: DirectoryAnchor,
     verified: DirectoryAnchor,
     _lock: File,
+    publication: Option<Publication>,
 }
 
 impl Workspace {
@@ -1298,6 +1365,7 @@ impl Workspace {
             cache,
             verified,
             _lock: lock,
+            publication: None,
         })
     }
 
@@ -1315,20 +1383,24 @@ impl Workspace {
 
     fn prepare_parent(&self, relative: &Path) -> io::Result<Vec<DirectoryAnchor>> {
         self.verify_root()?;
-        self.verified.verify_current()?;
-        let mut path = self.verified.path().to_owned();
-        let mut parents = Vec::<DirectoryAnchor>::new();
-        if let Some(parent) = relative.parent() {
-            for component in parent {
-                if let Some(previous) = parents.last() {
-                    previous.verify_current()?;
-                }
-                path.push(component);
-                parents.push(ensure_directory(&path)?);
-            }
-        }
-        Ok(parents)
+        anchored_parents(&self.verified, relative)
     }
+}
+
+fn anchored_parents(root: &DirectoryAnchor, relative: &Path) -> io::Result<Vec<DirectoryAnchor>> {
+    root.verify_current()?;
+    let mut path = root.path().to_owned();
+    let mut parents = Vec::<DirectoryAnchor>::new();
+    if let Some(parent) = relative.parent() {
+        for component in parent {
+            if let Some(previous) = parents.last() {
+                previous.verify_current()?;
+            }
+            path.push(component);
+            parents.push(ensure_directory(&path)?);
+        }
+    }
+    Ok(parents)
 }
 
 fn ensure_directory(path: &Path) -> io::Result<DirectoryAnchor> {

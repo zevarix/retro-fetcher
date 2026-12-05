@@ -37,7 +37,7 @@ pub use crate::discover_command::{DiscoveryControl, DiscoveryProgress, ItemAmbig
 pub use crate::discovery_diagnostics::{
     DiscoveryDiagnostic, DiscoveryProblem, UnresolvedDiscovery,
 };
-use crate::download;
+use crate::download::{self, DesktopDestination, DownloadPaths};
 pub use crate::download::{
     CompletedTorrent, DownloadProgress, DownloadReporter, DownloadSelection, PartialRestartReview,
     RecoveryFailure, RowOutcome, TransferRate, VerifiedHandoff, WorkspaceRow, WorkspaceStatus,
@@ -93,7 +93,7 @@ impl Session {
 
     /// Reopen the approved plan stored with a desktop download workspace.
     pub fn open_workspace(workspace: &Path) -> io::Result<(Self, PathBuf)> {
-        let saved = download::open_workspace_plan(workspace)?;
+        let saved = download::open_workspace_plan(&DesktopDestination::open(workspace)?.workspace)?;
         Ok((Self::new(saved.plan, Some(saved.fingerprint)), saved.path))
     }
 
@@ -375,6 +375,23 @@ impl Session {
         workspace: &Path,
         preferences: &SourcePreferences,
     ) -> io::Result<Option<PathBuf>> {
+        self.check_workspace_approval(preferences)?;
+        self.bind_workspace(workspace)
+    }
+
+    /// Approve a desktop destination and return its private workspace and saved plan.
+    pub fn approve_download_destination(
+        &mut self,
+        destination: &Path,
+        preferences: &SourcePreferences,
+    ) -> io::Result<(PathBuf, Option<PathBuf>)> {
+        self.check_workspace_approval(preferences)?;
+        let layout = DesktopDestination::prepare(destination)?;
+        let plan = self.bind_workspace(&layout.workspace)?;
+        Ok((layout.workspace, plan))
+    }
+
+    fn check_workspace_approval(&self, preferences: &SourcePreferences) -> io::Result<()> {
         if !self.can_start_download() {
             return Err(io::Error::other(
                 "Choose at least one file with a reviewed source before downloading",
@@ -397,6 +414,10 @@ impl Session {
         {
             return Err(io::Error::other(review.reason()));
         }
+        Ok(())
+    }
+
+    fn bind_workspace(&mut self, workspace: &Path) -> io::Result<Option<PathBuf>> {
         let saved = download::approve_workspace_plan(
             workspace,
             self.effective_plan(),
@@ -410,7 +431,13 @@ impl Session {
 
     /// Find the workspace-owned copy for retry and torrent sharing.
     pub fn approved_workspace_plan_path(&self, workspace: &Path) -> io::Result<Option<PathBuf>> {
-        download::workspace_plan_path(workspace, self.reviewed_fingerprint()?)
+        let layout = DesktopDestination::open(workspace)?;
+        download::workspace_plan_path(&layout.workspace, self.reviewed_fingerprint()?)
+    }
+
+    /// Locate the internal workspace for storing and reopening sharing approvals.
+    pub fn download_workspace_path(destination: &Path) -> io::Result<PathBuf> {
+        Ok(DesktopDestination::open(destination)?.workspace)
     }
 
     pub fn search(
@@ -679,21 +706,42 @@ impl Session {
         stopped: &AtomicBool,
         reporter: DownloadReporter<'_, impl Write>,
     ) -> io::Result<()> {
+        let layout = DesktopDestination::open(workspace)?;
+        self.run_observed(
+            DownloadPaths {
+                workspace: &layout.workspace,
+                output: layout.output.as_deref(),
+            },
+            preferences,
+            selection,
+            stopped,
+            reporter,
+        )
+    }
+
+    fn run_observed(
+        &self,
+        paths: DownloadPaths<'_>,
+        preferences: &SourcePreferences,
+        selection: DownloadSelection,
+        stopped: &AtomicBool,
+        reporter: DownloadReporter<'_, impl Write>,
+    ) -> io::Result<()> {
         match selection {
-            DownloadSelection::All => download::run_selection(
+            DownloadSelection::All => download::run_selection_at(
                 self.effective_plan(),
                 self.download_fingerprint(preferences)?,
-                workspace,
+                paths,
                 download::RunSelection::All,
                 preferences.https_manifests(),
                 stopped,
                 reporter,
             ),
             DownloadSelection::RetryRow(row) => {
-                self.submit_row(workspace, preferences, row, None, stopped, reporter)
+                self.submit_row(paths, preferences, row, None, stopped, reporter)
             }
             DownloadSelection::RestartPartial(review) => self.submit_row(
-                workspace,
+                paths,
                 preferences,
                 review.row,
                 Some(*review),
@@ -716,7 +764,7 @@ impl Session {
         download::workspace_status(
             self.effective_plan(),
             self.reviewed_fingerprint()?,
-            workspace,
+            &DesktopDestination::open(workspace)?.workspace,
         )
     }
 
@@ -756,11 +804,13 @@ impl Session {
         } else {
             None
         };
-        self.submit_row(
+        let selection = restart.map_or(DownloadSelection::RetryRow(row), |review| {
+            DownloadSelection::RestartPartial(Box::new(review))
+        });
+        self.download_observed(
             workspace,
             preferences,
-            row,
-            restart,
+            selection,
             stopped,
             DownloadReporter {
                 output,
@@ -776,7 +826,7 @@ impl Session {
         row: usize,
     ) -> io::Result<PartialRestartReview> {
         download::review_partial_restart(
-            workspace,
+            &DesktopDestination::open(workspace)?.workspace,
             self.reviewed_fingerprint()?,
             row,
             self.reviewed_source(row)?,
@@ -791,11 +841,10 @@ impl Session {
         stopped: &AtomicBool,
         output: &mut impl Write,
     ) -> io::Result<()> {
-        self.submit_row(
+        self.download_observed(
             workspace,
             preferences,
-            review.row,
-            Some(review),
+            DownloadSelection::RestartPartial(Box::new(review)),
             stopped,
             DownloadReporter {
                 output,
@@ -831,7 +880,7 @@ impl Session {
 
     fn submit_row(
         &self,
-        workspace: &Path,
+        paths: DownloadPaths<'_>,
         preferences: &SourcePreferences,
         row: usize,
         restart: Option<PartialRestartReview>,
@@ -843,10 +892,10 @@ impl Session {
         if let Some(review) = local_locator_review(source, preferences) {
             return Err(io::Error::other(review.reason()));
         }
-        download::run_selection(
+        download::run_selection_at(
             self.effective_plan(),
             fingerprint,
-            workspace,
+            paths,
             download::RunSelection::Row {
                 number: row,
                 restart: restart.map(Box::new),
@@ -873,7 +922,13 @@ impl Session {
         let fingerprint = self.fingerprint.as_deref().ok_or_else(|| {
             io::Error::other("Open the saved plan that was used for this workspace")
         })?;
-        download::verified_handoff(self.effective_plan(), fingerprint, workspace, |_| Ok(()))
+        let layout = DesktopDestination::open(workspace)?;
+        download::verified_handoff(
+            self.effective_plan(),
+            fingerprint,
+            &layout.workspace,
+            |_| Ok(()),
+        )
     }
 
     pub fn can_download(&self) -> bool {
@@ -1300,6 +1355,58 @@ mod tests {
             std::fs::remove_file(workspace.join("reviewed-plan.sha256"))?;
             assert!(Session::open_workspace(&workspace).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_destination_keeps_recovery_private_and_republishes_verified_files() -> io::Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let destination = directory.path().join("download");
+        let mut session = download_ready_dat(directory.path())?;
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
+        let (state, plan) = session.approve_download_destination(&destination, &preferences)?;
+        let run = |session: &Session, stop: bool| {
+            session.download_observed(
+                &destination,
+                &preferences,
+                DownloadSelection::All,
+                &AtomicBool::new(stop),
+                DownloadReporter {
+                    output: &mut io::sink(),
+                    on_torrent_completed: None,
+                    on_progress: None,
+                },
+            )
+        };
+        assert_eq!(
+            run(&session, true).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        let verified = state.join("verified/000001-Sample");
+        std::fs::create_dir_all(&verified)?;
+        std::fs::write(verified.join("sample.bin"), b"abc")?;
+        let (reopened, saved_plan) = Session::open_workspace(&destination)?;
+        assert_eq!(Some(saved_plan), plan);
+        run(&reopened, false)?;
+        run(&reopened, false)?;
+        assert_eq!(std::fs::read(destination.join("sample.bin"))?, b"abc");
+        assert_eq!(std::fs::read_dir(&destination)?.count(), 2);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+            assert_ne!(
+                std::fs::metadata(&state)?.file_attributes() & FILE_ATTRIBUTE_HIDDEN,
+                0
+            );
+        }
+        assert_eq!(
+            reopened.workspace_status(&destination)?.rows[0].outcome,
+            RowOutcome::AlreadyVerified
+        );
+        assert_eq!(reopened.verified_handoff(&destination)?.verified_rows, 1);
         Ok(())
     }
 

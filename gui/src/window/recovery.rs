@@ -182,11 +182,14 @@ impl FetcherWindow {
             },
             cx,
             move |session, output| {
-                let workspace_plan_path = match action {
+                let (sharing_workspace, workspace_plan_path) = match action {
                     DownloadAction::Batch => {
-                        session.approve_workspace(&download_folder, &preferences)?
+                        session.approve_download_destination(&download_folder, &preferences)?
                     }
-                    _ => session.approved_workspace_plan_path(&download_folder)?,
+                    _ => (
+                        Session::download_workspace_path(&download_folder)?,
+                        session.approved_workspace_plan_path(&download_folder)?,
+                    ),
                 };
                 let share = share.zip(workspace_plan_path.or(legacy_plan_path));
                 let fingerprint = session.saved_plan_sha256();
@@ -207,7 +210,7 @@ impl FetcherWindow {
                         && let Err(error) = sharing.register_verified(
                             plan,
                             fingerprint,
-                            &download_folder,
+                            &sharing_workspace,
                             review,
                             completed,
                         )
