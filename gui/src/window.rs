@@ -10,7 +10,9 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
@@ -1321,33 +1323,64 @@ impl FetcherWindow {
         let secondary_text = rgb(0xb3b3ab);
         let light_text = rgb(0xfdfdfb);
         v_flex()
-            .w_48()
+            .w_52()
             .flex_shrink_0()
             .gap_2()
             .p_3()
             .bg(charcoal)
             .text_color(light_text)
             .child(
-                h_flex()
+                v_flex()
                     .gap_1()
                     .px_2()
                     .py_2()
-                    .text_lg()
-                    .font_bold()
-                    .child("Retro")
-                    .child(div().text_color(rgb(0xff9185)).child("Fetcher")),
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .text_lg()
+                            .font_bold()
+                            .italic()
+                            .child("Retro")
+                            .child(div().text_color(rgb(0xff9185)).child("Fetcher")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(secondary_text)
+                            .child("Find · verify · hand off"),
+                    ),
             )
             .child(
                 v_flex().gap_1().children(
                     [
-                        (Section::Plan, "nav-plan", "Plan"),
-                        (Section::Catalog, "nav-archive", "Internet Archive"),
-                        (Section::Sources, "nav-settings", "Settings"),
-                        (Section::Handoff, "nav-handoff", "Retro Distro handoff"),
-                        (Section::Activity, "nav-activity", "Activity"),
+                        (Section::Plan, "nav-plan", "Plan", IconName::FileText),
+                        (
+                            Section::Catalog,
+                            "nav-archive",
+                            "Internet Archive",
+                            IconName::Globe,
+                        ),
+                        (
+                            Section::Sources,
+                            "nav-settings",
+                            "Settings",
+                            IconName::Settings,
+                        ),
+                        (
+                            Section::Handoff,
+                            "nav-handoff",
+                            "Retro Distro handoff",
+                            IconName::FolderOpen,
+                        ),
+                        (
+                            Section::Activity,
+                            "nav-activity",
+                            "Activity",
+                            IconName::ChartPie,
+                        ),
                     ]
                     .into_iter()
-                    .map(|(section, id, label)| {
+                    .map(|(section, id, label, icon)| {
                         let badge = match section {
                             Section::Plan if plan_ready > 0 => Some((
                                 plan_ready.to_string(),
@@ -1381,7 +1414,12 @@ impl FetcherWindow {
                                     .w_full()
                                     .gap_1()
                                     .justify_between()
-                                    .child(label)
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .child(Icon::new(icon).with_size(px(14.)))
+                                            .child(label),
+                                    )
                                     .when_some(badge, |row, (count, _)| {
                                         row.child(
                                             div()
@@ -2283,8 +2321,8 @@ impl FetcherWindow {
             },
         );
         v_flex()
-            .px_4()
-            .py_2()
+            .px_5()
+            .py_3()
             .gap_1()
             .border_t_1()
             .border_color(cx.theme().border)
