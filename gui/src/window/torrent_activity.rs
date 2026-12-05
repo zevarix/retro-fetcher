@@ -1,0 +1,308 @@
+use gpui_base::{Disableable, StyledExt};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use retro_fetcher::application::TorrentBatchState;
+
+use super::FetcherWindow;
+use super::download_activity::{clock, download_outcome_label, format_bytes};
+use crate::activity::{DownloadPhase, TorrentActivity, TorrentGroup};
+use crate::review::display_text;
+
+const PARENTS_PER_PAGE: usize = 10;
+const FILES_PER_PAGE: usize = 16;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Selection {
+    parent: usize,
+    parent_page: usize,
+    file_page: usize,
+}
+
+pub(super) fn render(
+    activity: &TorrentActivity,
+    selection: Selection,
+    phase: DownloadPhase,
+    cx: &Context<FetcherWindow>,
+) -> Div {
+    let groups = &activity.groups;
+    let selected = selection.parent.min(groups.len().saturating_sub(1));
+    let parent_start = selection.parent_page * PARENTS_PER_PAGE;
+    let stopped = phase == DownloadPhase::Stopped;
+    let downloading = groups
+        .iter()
+        .filter(|g| {
+            g.stats.is_some_and(|stat| {
+                matches!(
+                    stat.state,
+                    TorrentBatchState::FindingMetadata
+                        | TorrentBatchState::CheckingFiles
+                        | TorrentBatchState::Downloading
+                        | TorrentBatchState::WaitingForPieces
+                )
+            })
+        })
+        .count();
+    let waiting = groups.iter().filter(|group| group.stats.is_none()).count();
+    let summary = if stopped {
+        format!("{} torrents", groups.len())
+    } else {
+        format!(
+            "{downloading} active · {waiting} queued · {} total",
+            groups.len()
+        )
+    };
+    let theme = cx.theme();
+    v_flex()
+        .min_w_0()
+        .gap_2()
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius)
+        .p_3()
+        .child(
+            h_flex()
+                .justify_between()
+                .gap_2()
+                .child(div().font_bold().child("Torrent transfers"))
+                .child(div().text_color(theme.muted_foreground).child(summary)),
+        )
+        .children(
+            groups
+                .iter()
+                .enumerate()
+                .skip(parent_start)
+                .take(PARENTS_PER_PAGE)
+                .map(|(id, group)| parent_row(id, group, id == selected, stopped, cx)),
+        )
+        .when(groups.len() > PARENTS_PER_PAGE, |panel| {
+            panel.child(page_controls(
+                "torrents",
+                selection.parent_page,
+                groups.len(),
+                PARENTS_PER_PAGE,
+                cx,
+                |selection, page| {
+                    selection.parent_page = page;
+                    selection.parent = page * PARENTS_PER_PAGE;
+                    selection.file_page = 0;
+                },
+            ))
+        })
+        .when_some(groups.get(selected), |panel, group| {
+            panel.child(files(group, selection.file_page, stopped, cx))
+        })
+}
+
+fn parent_row(
+    id: usize,
+    group: &TorrentGroup,
+    selected: bool,
+    stopped: bool,
+    cx: &Context<FetcherWindow>,
+) -> Div {
+    let theme = cx.theme();
+    let label = group.name.as_deref().map(display_text).unwrap_or_else(|| {
+        group
+            .files
+            .values()
+            .next()
+            .map(|file| display_text(&file.name))
+            .unwrap_or_else(|| "Torrent".into())
+    });
+    let received = group.stats.map_or(0, |stats| stats.received);
+    let status = state_label(group, stopped);
+    let status_line = if let Some(stats) = group.stats {
+        let remaining = group.total.saturating_sub(received);
+        let eta = if stats.down_bytes_per_second > 0
+            && remaining > 0
+            && stats.state == TorrentBatchState::Downloading
+        {
+            format!(
+                " · ETA {}",
+                clock(remaining.div_ceil(stats.down_bytes_per_second))
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "{status} · {} / {} · ↓ {}/s · ↑ {}/s · {} peers · {} seeders{eta}",
+            format_bytes(received),
+            format_bytes(group.total),
+            format_bytes(stats.down_bytes_per_second),
+            format_bytes(stats.up_bytes_per_second),
+            stats.connected,
+            stats.seeders
+        )
+    } else {
+        format!("{status} · {}", format_bytes(group.total))
+    };
+    v_flex()
+        .min_w_0()
+        .p_2()
+        .gap_1()
+        .rounded(theme.radius)
+        .when(selected, |row| row.bg(theme.muted))
+        .child(
+            h_flex()
+                .justify_between()
+                .min_w_0()
+                .gap_2()
+                .child(div().truncate().font_semibold().child(label))
+                .child(
+                    Button::new(SharedString::from(format!("torrent-transfer-{id}")))
+                        .small()
+                        .label(if selected { "Selected" } else { "View files" })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.torrent_activity_selection.parent = id;
+                            this.torrent_activity_selection.file_page = 0;
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(status_line),
+        )
+        .child(
+            Progress::new(SharedString::from(format!("torrent-bytes-{id}")))
+                .with_size(px(4.))
+                .accessibility_label("Torrent payload progress")
+                .value(percent(received, group.total)),
+        )
+}
+
+fn files(group: &TorrentGroup, page: usize, stopped: bool, cx: &Context<FetcherWindow>) -> Div {
+    let theme = cx.theme();
+    let state = state_label(group, stopped);
+    v_flex()
+        .min_w_0()
+        .p_2()
+        .gap_2()
+        .border_t_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .font_semibold()
+                .child(format!("Selected files ({})", group.files.len())),
+        )
+        .children(
+            group
+                .files
+                .iter()
+                .skip(page * FILES_PER_PAGE)
+                .take(FILES_PER_PAGE)
+                .map(|(index, file)| {
+                    let status = file.outcome.map(download_outcome_label).unwrap_or(
+                        if file.received >= file.size {
+                            "Ready to verify"
+                        } else if state == "Downloading" && file.received > 0 {
+                            "Downloading"
+                        } else if state == "Downloading" {
+                            "Waiting for pieces"
+                        } else {
+                            state
+                        },
+                    );
+                    v_flex()
+                        .gap_1()
+                        .min_w_0()
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .min_w_0()
+                                .gap_2()
+                                .child(div().truncate().child(display_text(&file.name)))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!(
+                                            "{status} · {} / {}",
+                                            format_bytes(file.received),
+                                            format_bytes(file.size)
+                                        )),
+                                ),
+                        )
+                        .child(
+                            Progress::new(SharedString::from(format!("torrent-member-{index}")))
+                                .with_size(px(3.))
+                                .accessibility_label("Selected file progress")
+                                .value(percent(file.received, file.size)),
+                        )
+                }),
+        )
+        .when(group.files.len() > FILES_PER_PAGE, |panel| {
+            panel.child(page_controls(
+                "torrent-files",
+                page,
+                group.files.len(),
+                FILES_PER_PAGE,
+                cx,
+                |selection, page| selection.file_page = page,
+            ))
+        })
+}
+
+fn page_controls(
+    id: &'static str,
+    page: usize,
+    count: usize,
+    size: usize,
+    cx: &Context<FetcherWindow>,
+    update: fn(&mut Selection, usize),
+) -> Div {
+    let pages = count.div_ceil(size);
+    h_flex()
+        .gap_2()
+        .child(
+            Button::new(SharedString::from(format!("{id}-previous")))
+                .small()
+                .label("Previous")
+                .disabled(page == 0)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    update(&mut this.torrent_activity_selection, page.saturating_sub(1));
+                    cx.notify();
+                })),
+        )
+        .child(
+            div()
+                .text_xs()
+                .child(format!("Page {} of {pages}", page + 1)),
+        )
+        .child(
+            Button::new(SharedString::from(format!("{id}-next")))
+                .small()
+                .label("Next")
+                .disabled(page + 1 >= pages)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    update(
+                        &mut this.torrent_activity_selection,
+                        (page + 1).min(pages - 1),
+                    );
+                    cx.notify();
+                })),
+        )
+}
+
+fn percent(received: u64, total: u64) -> f32 {
+    if total == 0 {
+        0.
+    } else {
+        (100. * received.min(total) as f64 / total as f64) as f32
+    }
+}
+
+fn state_label(group: &TorrentGroup, stopped: bool) -> &'static str {
+    match group.stats.map(|stats| stats.state) {
+        Some(TorrentBatchState::Finished) if group.failed > 0 => "Check file results",
+        Some(state) => state.label(),
+        None if stopped => "Not started",
+        None => "Queued",
+    }
+}

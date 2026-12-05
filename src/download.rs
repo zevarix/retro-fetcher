@@ -28,7 +28,8 @@ use crate::https_manifest::HttpsManifestScope;
 use crate::package::ArchiveFormat;
 use crate::plan::{Hashes, Plan, PlanKind, ProviderLocator, Rom};
 use crate::sources::SourceReview;
-use crate::torrent::{TorrentFile, TorrentMemberVerification};
+use crate::torrent::batch_download::{self, TorrentBatchProgress};
+use crate::torrent::{TorrentFile, TorrentMemberVerification, VerifiedTorrentMember};
 use crate::verification::{self, PreparedDownload, SevenZipBudget};
 use crate::{safe_diagnostic, torrent, transfer};
 
@@ -122,6 +123,7 @@ pub enum DownloadProgress<'a> {
         rate: Option<TransferRate>,
     },
     Torrent(torrent::TorrentDownloadStatus),
+    TorrentBatch(TorrentBatchProgress<'a>),
     Verifying,
     RowFinished {
         outcome: RowOutcome,
@@ -189,14 +191,14 @@ pub(crate) fn review_partial_restart(
     })
 }
 
-pub(crate) fn run_selection(
-    plan: &Plan,
+pub(crate) fn run_selection<'plan, W: Write>(
+    plan: &'plan Plan,
     fingerprint: &str,
     folder: &Path,
     selection: RunSelection,
     manifest_scopes: &[HttpsManifestScope],
     stopped: &AtomicBool,
-    mut reporter: DownloadReporter<'_, impl Write>,
+    mut reporter: DownloadReporter<'_, W>,
 ) -> io::Result<()> {
     // A trailing slash or dot can hide a directory link from symlink_metadata.
     let workspace_path: PathBuf = folder.components().collect();
@@ -274,6 +276,8 @@ pub(crate) fn run_selection(
     let mut csv_report = open_results_csv(&workspace.filesystem_root);
     let mut counts = RunCounts::default();
     let mut qualified_paths = HashMap::new();
+    let torrent_piece_reviews = TorrentPieceReviews::from_plan(plan);
+    let capture_torrent_metainfo = reporter.on_torrent_completed.is_some();
     let mut active = ActiveTransfers {
         current: [None, None],
         prepared_archives: HashSet::new(),
@@ -287,8 +291,9 @@ pub(crate) fn run_selection(
         progress: TransferProgress::default(),
         restart,
         torrent_session: torrent::DownloadSession::default(),
-        torrent_piece_reviews: TorrentPieceReviews::from_plan(plan),
-        capture_torrent_metainfo: reporter.on_torrent_completed.is_some(),
+        torrent_piece_reviews: &torrent_piece_reviews,
+        capture_torrent_metainfo,
+        queued_torrent: None,
     };
     let mut row_index = 0;
     if reporter.on_progress.is_some() {
@@ -297,6 +302,175 @@ pub(crate) fn run_selection(
         reporter.progress(DownloadProgress::Started { rows });
     }
 
+    let mut process_row = |planned: PlannedRow<'plan>,
+                           staged: Option<(u64, io::Result<VerifiedTorrentMember>)>,
+                           reporter: &mut DownloadReporter<'_, W>,
+                           qualified_paths: &mut HashMap<PathBuf, &'plan Rom>|
+     -> io::Result<Outcome> {
+        let PlannedRow {
+            row_index,
+            index,
+            rom,
+            relative,
+            reason,
+            duplicate,
+        } = planned;
+        let set = &plan.sets()[index];
+        reporter.progress(DownloadProgress::RowStarted {
+            row: row_index,
+            name: &rom.name,
+            source: rom.source.as_ref().map(ProviderLocator::file_path),
+            expected_digest: [
+                ("SHA-256", rom.hashes.sha256.as_deref()),
+                ("SHA-1", rom.hashes.sha1.as_deref()),
+                ("MD5", rom.hashes.md5.as_deref()),
+            ]
+            .into_iter()
+            .find_map(|(algorithm, digest)| digest.map(|digest| (algorithm, digest))),
+        });
+        let row_label = if ordinary { "File" } else { "ROM" };
+        writeln!(reporter.output, "  {row_label} {:?}", rom.name)?;
+        let mut failure = None;
+        let received = staged.as_ref().map(|(received, _)| *received);
+        active.queued_torrent = staged.map(|(_, result)| result);
+        active.progress = TransferProgress {
+            total: rom.source.as_ref().and_then(ProviderLocator::file_size),
+            downloaded: received,
+            ..TransferProgress::default()
+        };
+        let (outcome, detail) = match reason {
+            _ if rom.skipped => (Outcome::Skipped, Some("Skipped by review".into())),
+            Some(reason) => (Outcome::NeedsReview, Some(reason.into())),
+            None => match &rom.source {
+                Some(_) if relative.is_none() => (
+                    Outcome::NeedsReview,
+                    Some("The ROM name cannot be used as a portable output path".into()),
+                ),
+                Some(_) if duplicate => (
+                    Outcome::NeedsReview,
+                    Some("Another row uses this output filename in the same set".into()),
+                ),
+                Some(source) => {
+                    let path = relative
+                        .as_deref()
+                        .ok_or_else(|| io::Error::other("The ROM has no portable output path"))?;
+                    // An ordinary file is checked against its transport evidence
+                    // without borrowing any DAT expectations.
+                    let listing_expectation = ordinary
+                        .then(|| transport_expectation(rom, source))
+                        .transpose()?;
+                    let expectation = listing_expectation.as_ref().unwrap_or(rom);
+                    match stage_rom(
+                        expectation,
+                        source,
+                        path,
+                        &workspace,
+                        &mut active,
+                        stopped,
+                        reporter,
+                    ) {
+                        Ok(outcome) => {
+                            if !ordinary {
+                                let published =
+                                    workspace.verified.path().join(path).canonicalize()?;
+                                qualified_paths.insert(published, rom);
+                            }
+                            (outcome, None)
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                            (Outcome::Stopped, Some(error.to_string()))
+                        }
+                        Err(error) => {
+                            failure = Some(
+                                active
+                                    .progress
+                                    .failure
+                                    .unwrap_or_else(|| recovery_failure(&error)),
+                            );
+                            (Outcome::Failed, Some(error.to_string()))
+                        }
+                    }
+                }
+                None => (
+                    Outcome::Unresolved,
+                    Some("Choose a source for this ROM".into()),
+                ),
+            },
+        };
+        match outcome {
+            Outcome::Verified | Outcome::AlreadyVerified => counts.verified += 1,
+            Outcome::Failed => counts.failed += 1,
+            Outcome::Stopped => counts.stopped = true,
+            _ => counts.skipped += 1,
+        }
+        serde_json::to_writer(
+            &mut outcomes,
+            &RowResult {
+                plan_sha256: fingerprint,
+                row_index,
+                set_index: index + 1,
+                rom: &rom.name,
+                source: rom.source.as_ref(),
+                verification: ordinary.then_some("archive_listing"),
+                outcome: &outcome,
+                detail: detail.as_deref(),
+                bytes_downloaded: active.progress.downloaded,
+                total_bytes: active.progress.total,
+                torrent_member: active.progress.torrent_member,
+                failure_kind: failure,
+            },
+        )
+        .map_err(io::Error::other)?;
+        writeln!(outcomes)?;
+        if matches!(
+            outcome,
+            Outcome::Verified | Outcome::Failed | Outcome::Stopped
+        ) {
+            outcomes.flush()?;
+        }
+        if outcome == Outcome::Verified
+            && let Some(on_completed) = reporter.on_torrent_completed.as_deref_mut()
+            && let Some(metainfo) = active.progress.metainfo.take()
+            && let Some(ProviderLocator::BitTorrent(source)) = &rom.source
+        {
+            // The desktop can now open the receipt and recheck the held payload.
+            outcomes.get_ref().sync_all()?;
+            workspace.verify_root()?;
+            on_completed(CompletedTorrent {
+                row: row_index,
+                info_hash: source.info_hash.clone(),
+                metainfo,
+            });
+        }
+        // A spreadsheet export failure must not interrupt the queue or
+        // discard the authoritative JSON Lines result.
+        if let Ok((csv, _)) = &mut csv_report
+            && let Err(error) = batch::csv_rom(
+                csv,
+                plan.catalog(),
+                &set.name,
+                rom,
+                outcome.label(),
+                detail.as_deref(),
+                kind,
+            )
+        {
+            csv_report = Err(error);
+        }
+        let diagnostic = detail.as_deref().map(safe_diagnostic);
+        if let Some(detail) = &diagnostic {
+            writeln!(reporter.output, "  {} — {detail}", outcome.label())?;
+        } else {
+            writeln!(reporter.output, "  {}", outcome.label())?;
+        }
+        reporter.progress(DownloadProgress::RowFinished {
+            outcome,
+            detail: diagnostic.as_deref(),
+        });
+        Ok(outcome)
+    };
+    let batch_enabled = only_row.is_none() && has_torrent_batch(plan);
+    let mut queued = QueuedTorrents::default();
     'sets: for (index, set) in plan.sets().iter().enumerate() {
         let group_label = if ordinary {
             "Internet Archive item"
@@ -343,158 +517,116 @@ pub(crate) fn run_selection(
             if only_row.is_some() {
                 writeln!(reporter.output, "{group_label} {:?}", set.name)?;
             }
-            reporter.progress(DownloadProgress::RowStarted {
-                row: row_index,
-                name: &rom.name,
-                source: rom.source.as_ref().map(ProviderLocator::file_path),
-                expected_digest: [
-                    ("SHA-256", rom.hashes.sha256.as_deref()),
-                    ("SHA-1", rom.hashes.sha1.as_deref()),
-                    ("MD5", rom.hashes.md5.as_deref()),
-                ]
-                .into_iter()
-                .find_map(|(algorithm, digest)| digest.map(|digest| (algorithm, digest))),
-            });
-            let row_label = if ordinary { "File" } else { "ROM" };
-            writeln!(reporter.output, "  {row_label} {:?}", rom.name)?;
-            let mut failure = None;
-            active.progress = TransferProgress {
-                total: rom.source.as_ref().and_then(ProviderLocator::file_size),
-                ..TransferProgress::default()
+            let row = PlannedRow {
+                row_index,
+                index,
+                rom,
+                relative,
+                reason,
+                duplicate,
             };
-            let (outcome, detail) = match reason {
-                _ if rom.skipped => (Outcome::Skipped, Some("Skipped by review".into())),
-                Some(reason) => (Outcome::NeedsReview, Some(reason.into())),
-                None => match &rom.source {
-                    Some(_) if relative.is_none() => (
-                        Outcome::NeedsReview,
-                        Some("The ROM name cannot be used as a portable output path".into()),
-                    ),
-                    Some(_) if duplicate => (
-                        Outcome::NeedsReview,
-                        Some("Another row uses this output filename in the same set".into()),
-                    ),
-                    Some(source) => {
-                        let path = relative.as_deref().ok_or_else(|| {
-                            io::Error::other("The ROM has no portable output path")
-                        })?;
-                        // An ordinary file is checked against its transport evidence
-                        // without borrowing any DAT expectations.
-                        let listing_expectation = ordinary
-                            .then(|| transport_expectation(rom, source))
-                            .transpose()?;
-                        let expectation = listing_expectation.as_ref().unwrap_or(rom);
-                        match stage_rom(
-                            expectation,
-                            source,
-                            path,
-                            &workspace,
-                            &mut active,
-                            stopped,
-                            &mut reporter,
-                        ) {
-                            Ok(outcome) => {
-                                if !ordinary {
-                                    let published =
-                                        workspace.verified.path().join(path).canonicalize()?;
-                                    qualified_paths.insert(published, rom);
-                                }
-                                (outcome, None)
-                            }
-                            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                                (Outcome::Stopped, Some(error.to_string()))
-                            }
-                            Err(error) => {
-                                failure = Some(
-                                    active
-                                        .progress
-                                        .failure
-                                        .unwrap_or_else(|| recovery_failure(&error)),
-                                );
-                                (Outcome::Failed, Some(error.to_string()))
-                            }
-                        }
-                    }
-                    None => (
-                        Outcome::Unresolved,
-                        Some("Choose a source for this ROM".into()),
-                    ),
-                },
-            };
-            match outcome {
-                Outcome::Verified | Outcome::AlreadyVerified => counts.verified += 1,
-                Outcome::Failed => counts.failed += 1,
-                Outcome::Stopped => counts.stopped = true,
-                _ => counts.skipped += 1,
-            }
-            serde_json::to_writer(
-                &mut outcomes,
-                &RowResult {
-                    plan_sha256: fingerprint,
-                    row_index,
-                    set_index: index + 1,
-                    rom: &rom.name,
-                    source: rom.source.as_ref(),
-                    verification: ordinary.then_some("archive_listing"),
-                    outcome: &outcome,
-                    detail: detail.as_deref(),
-                    bytes_downloaded: active.progress.downloaded,
-                    total_bytes: active.progress.total,
-                    torrent_member: active.progress.torrent_member,
-                    failure_kind: failure,
-                },
-            )
-            .map_err(io::Error::other)?;
-            writeln!(outcomes)?;
-            if matches!(
-                outcome,
-                Outcome::Verified | Outcome::Failed | Outcome::Stopped
-            ) {
-                outcomes.flush()?;
-            }
-            if outcome == Outcome::Verified
-                && let Some(on_completed) = reporter.on_torrent_completed.as_deref_mut()
-                && let Some(metainfo) = active.progress.metainfo.take()
-                && let Some(ProviderLocator::BitTorrent(source)) = &rom.source
+            if batch_enabled
+                && !rom.skipped
+                && reason.is_none()
+                && !duplicate
+                && let Some(ProviderLocator::BitTorrent(file)) = &rom.source
+                && queued.accepts(file)
+                && let Some(path) = &row.relative
+                && rom.size.is_none_or(|size| size <= MAX_FILE_BYTES)
+                && workspace
+                    .prepare_parent(path)
+                    .and_then(|_| metadata_if_present(&workspace.verified.path().join(path)))
+                    .is_ok_and(|existing| existing.is_none())
             {
-                // The desktop can now open the receipt and recheck the held payload.
-                outcomes.get_ref().sync_all()?;
-                workspace.verify_root()?;
-                on_completed(CompletedTorrent {
-                    row: row_index,
-                    info_hash: source.info_hash.clone(),
-                    metainfo,
-                });
+                queued.add(row, file, torrent_piece_reviews.members_for(file));
+                continue;
             }
-            // A spreadsheet export failure must not interrupt the queue or
-            // discard the authoritative JSON Lines result.
-            if let Ok((csv, _)) = &mut csv_report
-                && let Err(error) = batch::csv_rom(
-                    csv,
-                    plan.catalog(),
-                    &set.name,
-                    rom,
-                    outcome.label(),
-                    detail.as_deref(),
-                    kind,
-                )
-            {
-                csv_report = Err(error);
-            }
-            let diagnostic = detail.as_deref().map(safe_diagnostic);
-            if let Some(detail) = &diagnostic {
-                writeln!(reporter.output, "  {} — {detail}", outcome.label())?;
-            } else {
-                writeln!(reporter.output, "  {}", outcome.label())?;
-            }
-            reporter.progress(DownloadProgress::RowFinished {
-                outcome,
-                detail: diagnostic.as_deref(),
-            });
-            if counts.stopped {
+            if process_row(row, None, &mut reporter, &mut qualified_paths)? == Outcome::Stopped {
                 break 'sets;
             }
         }
+    }
+
+    if !queued.groups.is_empty() && !stopped.load(Ordering::Relaxed) {
+        queued.report_waiting(&mut reporter);
+        let mut last_state = vec![None; queued.groups.len()];
+        batch_download::run(
+            &queued.groups,
+            &workspace.cache,
+            stopped,
+            capture_torrent_metainfo,
+            |event| {
+                match event {
+                    batch_download::Event::Parent(group, name) => {
+                        reporter.progress(DownloadProgress::TorrentBatch(
+                            TorrentBatchProgress::Parent { group, name: &name },
+                        ));
+                    }
+                    batch_download::Event::Transfer(group, stats) => {
+                        if last_state[group].replace(stats.state) != Some(stats.state) {
+                            writeln!(
+                                reporter.output,
+                                "  Torrent {}: {} · {}/{} bytes",
+                                group + 1,
+                                stats.state.label(),
+                                stats.received,
+                                stats.total,
+                            )?;
+                        }
+                        reporter.progress(DownloadProgress::TorrentBatch(
+                            TorrentBatchProgress::Transfer { group, stats },
+                        ));
+                    }
+                    batch_download::Event::Member(group, index, received) => {
+                        reporter.progress(DownloadProgress::TorrentBatch(
+                            TorrentBatchProgress::Member {
+                                group,
+                                index,
+                                received,
+                            },
+                        ));
+                    }
+                    batch_download::Event::Completed(group, index, received, payload) => {
+                        if stopped.load(Ordering::Relaxed) {
+                            return Ok(());
+                        }
+                        if let Some(rows) = queued.rows.remove(&(group, index)) {
+                            for row in rows {
+                                let result = match &payload {
+                                    Ok(member) => {
+                                        member.file.try_clone().map(|file| VerifiedTorrentMember {
+                                            file,
+                                            verification: member.verification,
+                                            metainfo: member.metainfo.clone(),
+                                        })
+                                    }
+                                    Err(error) => {
+                                        Err(io::Error::new(error.kind(), error.to_string()))
+                                    }
+                                };
+                                let outcome = process_row(
+                                    row,
+                                    Some((received, result)),
+                                    &mut reporter,
+                                    &mut qualified_paths,
+                                )?;
+                                reporter.progress(DownloadProgress::TorrentBatch(
+                                    TorrentBatchProgress::Outcome {
+                                        group,
+                                        index,
+                                        outcome,
+                                    },
+                                ));
+                                if outcome == Outcome::Stopped {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )?;
     }
     reporter.progress(DownloadProgress::Finalizing);
     outcomes.flush()?;
@@ -636,6 +768,92 @@ fn manifest_scope<'a>(
         .ok_or_else(transfer::missing_manifest)
 }
 
+fn has_torrent_batch(plan: &Plan) -> bool {
+    let kind = plan.kind();
+    let mut files = plan
+        .sets()
+        .iter()
+        .flat_map(|set| &set.roms)
+        .filter_map(|rom| match &rom.source {
+            Some(ProviderLocator::BitTorrent(file))
+                if !rom.skipped && kind.review_reason(rom).is_none() =>
+            {
+                Some(file)
+            }
+            _ => None,
+        });
+    files
+        .next()
+        .is_some_and(|first| files.any(|file| file != first))
+}
+
+struct PlannedRow<'a> {
+    row_index: usize,
+    index: usize,
+    rom: &'a Rom,
+    relative: Option<PathBuf>,
+    reason: Option<&'static str>,
+    duplicate: bool,
+}
+
+#[derive(Default)]
+struct QueuedTorrents<'a, 'review> {
+    by_hash: HashMap<&'a str, usize>,
+    groups: Vec<batch_download::Group<'review>>,
+    rows: HashMap<(usize, usize), Vec<PlannedRow<'a>>>,
+}
+
+impl<'a: 'review, 'review> QueuedTorrents<'a, 'review> {
+    fn accepts(&self, file: &TorrentFile) -> bool {
+        self.by_hash
+            .get(file.info_hash.as_str())
+            .and_then(|&group| self.rows.get(&(group, file.index)))
+            .and_then(|rows| rows.first())
+            .is_none_or(|row| {
+                matches!(&row.rom.source,
+                Some(ProviderLocator::BitTorrent(reviewed)) if reviewed == file)
+            })
+    }
+
+    fn add(
+        &mut self,
+        row: PlannedRow<'a>,
+        file: &'a TorrentFile,
+        reviewed_members: Option<&'review [&'review TorrentFile]>,
+    ) {
+        let group = *self.by_hash.entry(&file.info_hash).or_insert_with(|| {
+            let group = self.groups.len();
+            self.groups.push(batch_download::Group {
+                members: Vec::new(),
+            });
+            group
+        });
+        let rows = self.rows.entry((group, file.index)).or_default();
+        if rows.is_empty() {
+            self.groups[group].members.push(torrent::DownloadMember {
+                file,
+                reviewed_members,
+            });
+        }
+        rows.push(row);
+    }
+
+    fn report_waiting(&self, reporter: &mut DownloadReporter<'_, impl Write>) {
+        for (group, torrent) in self.groups.iter().enumerate() {
+            for member in &torrent.members {
+                reporter.progress(DownloadProgress::TorrentBatch(
+                    TorrentBatchProgress::Queued {
+                        group,
+                        index: member.file.index,
+                        name: &member.file.path,
+                        size: member.file.size,
+                    },
+                ));
+            }
+        }
+    }
+}
+
 fn stage_rom<'a>(
     rom: &Rom,
     source: &'a ProviderLocator,
@@ -754,9 +972,9 @@ fn stage_rom<'a>(
             Ok(())
         };
         let file = match source {
-            ProviderLocator::BitTorrent(file) => active
-                .torrent_session
-                .fetch(
+            ProviderLocator::BitTorrent(file) => match active.queued_torrent.take() {
+                Some(result) => result,
+                None => active.torrent_session.fetch(
                     torrent::DownloadMember {
                         file,
                         reviewed_members: active.torrent_piece_reviews.members_for(file),
@@ -765,8 +983,9 @@ fn stage_rom<'a>(
                     stopped,
                     &mut progress,
                     active.capture_torrent_metainfo,
-                )
-                .map(|member| (member.file, Some(member.verification), member.metainfo)),
+                ),
+            }
+            .map(|member| (member.file, Some(member.verification), member.metainfo)),
             _ => transfer::fetch(
                 source,
                 &workspace.cache,
@@ -886,7 +1105,8 @@ struct ActiveTransfers<'a> {
     progress: TransferProgress,
     restart: Option<transfer::CheckpointReview>,
     torrent_session: torrent::DownloadSession,
-    torrent_piece_reviews: TorrentPieceReviews<'a>,
+    torrent_piece_reviews: &'a TorrentPieceReviews<'a>,
+    queued_torrent: Option<io::Result<VerifiedTorrentMember>>,
     capture_torrent_metainfo: bool,
 }
 

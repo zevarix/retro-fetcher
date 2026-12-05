@@ -50,6 +50,9 @@ use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
 use crate::torrent;
 pub use crate::torrent::TorrentDownloadStatus;
 pub use crate::torrent::TorrentFile;
+pub use crate::torrent::batch_download::{
+    TorrentBatchProgress, TorrentBatchState, TorrentBatchStats,
+};
 pub use crate::torrent::seed::{
     RatioLimit, SeedHold, SeedIntent, SeedOptions, SeedSnapshot, VerifiedSeed,
 };

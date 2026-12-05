@@ -6,14 +6,16 @@ use std::time::{Duration, Instant};
 use gpui_kit::SharedString;
 use retro_fetcher::application::{
     DiscoveryProgress, DownloadProgress, RowOutcome, Session, SourcePreferences,
-    TorrentDownloadStatus, TransferRate,
+    TorrentBatchProgress, TorrentDownloadStatus, TransferRate,
 };
 
 use crate::review::{CoverageFilter, display_text};
 
 const MAX_LINES: usize = 120;
 const MAX_LINE_BYTES: usize = 1200;
+mod torrents;
 mod transfer_history;
+pub(crate) use torrents::{TorrentActivity, TorrentGroup};
 use transfer_history::TransferHistory;
 const ENTRIES_PER_OUTCOME: usize = 24;
 
@@ -214,6 +216,7 @@ pub(crate) struct DownloadActivity {
     pub(crate) failed: usize,
     pub(crate) current: Option<DownloadRow>,
     pub(crate) history: TransferHistory,
+    pub(crate) torrents: TorrentActivity,
     pub(crate) log: Option<Arc<RunLog>>,
     started: Option<Instant>,
 }
@@ -285,6 +288,12 @@ impl DownloadActivity {
             DownloadProgress::Torrent(status) => {
                 if let Some(row) = &mut self.current {
                     row.torrent_status = Some(status);
+                }
+            }
+            DownloadProgress::TorrentBatch(event) => {
+                self.torrents.report(event, &mut self.history);
+                if matches!(event, TorrentBatchProgress::Transfer { .. }) {
+                    self.phase = DownloadPhase::Transferring;
                 }
             }
             DownloadProgress::Verifying => self.phase = DownloadPhase::Verifying,

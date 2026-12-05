@@ -37,6 +37,7 @@ mod handoff;
 mod plan_overview;
 mod recovery;
 mod sharing;
+mod torrent_activity;
 mod torrent_review;
 
 use batch::ReviewExport;
@@ -243,6 +244,7 @@ pub(crate) struct FetcherWindow {
     activity_revision: u64,
     discovery_progress: DiscoveryProgress,
     download_activity: Option<DownloadActivity>,
+    torrent_activity_selection: torrent_activity::Selection,
     show_activity_log: bool,
     show_download_results: bool,
     discovery_log: Option<RunLog>,
@@ -401,6 +403,7 @@ impl FetcherWindow {
             activity_revision: 0,
             discovery_progress: DiscoveryProgress::LoadingSources,
             download_activity: None,
+            torrent_activity_selection: torrent_activity::Selection::default(),
             show_activity_log: false,
             show_download_results: false,
             discovery_log: None,
@@ -951,6 +954,7 @@ impl FetcherWindow {
         }
         if matches!(work, Work::Download { .. }) {
             self.download_activity = None;
+            self.torrent_activity_selection = torrent_activity::Selection::default();
         }
         self.error = None;
         self.workspace_error = None;
@@ -2301,6 +2305,17 @@ impl FetcherWindow {
                             self.last_download_workspace.as_deref(),
                             cx,
                         ))
+                        .when(
+                            !download.torrents.groups.is_empty(),
+                            |body| {
+                                body.child(torrent_activity::render(
+                                    &download.torrents,
+                                    self.torrent_activity_selection,
+                                    download.phase,
+                                    cx,
+                                ))
+                            },
+                        )
                     })
                     .when(
                         !self.busy()

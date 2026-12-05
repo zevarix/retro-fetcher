@@ -347,7 +347,7 @@ fn metric(label: &'static str, value: usize, cx: &App) -> Stateful<Div> {
         .child(div().text_color(cx.theme().muted_foreground).child(label))
 }
 
-fn clock(seconds: u64) -> String {
+pub(super) fn clock(seconds: u64) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
@@ -355,7 +355,7 @@ fn pct(value: u64, total: u64) -> f32 {
     (value.min(total) as f64 / total as f64 * 100.) as f32
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub(super) fn format_bytes(bytes: u64) -> String {
     const UNITS: [(u64, &str); 3] = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
     if let Some((unit, label)) = UNITS.into_iter().find(|(unit, _)| bytes >= *unit) {
         format!("{:.1} {label}", bytes as f64 / unit as f64)
