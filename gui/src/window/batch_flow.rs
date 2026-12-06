@@ -799,8 +799,8 @@ mod tests {
     use crate::activity::{ActivityQueue, ActivityWriter, DownloadPhase};
     use crate::batch_workflow::BatchApproval;
     use retro_fetcher::application::{
-        BatchRowId, BatchRun, BatchSession, CatalogId, DownloadProgress, RowOutcome, Session,
-        SourcePreferences,
+        BatchRowId, BatchRun, BatchSession, CatalogId, DownloadProgress, DownloadReporter,
+        DownloadSelection, RowOutcome, Session, SourcePreferences,
     };
     use retro_fetcher::sources::SourceId;
     use std::path::Path;
@@ -1074,6 +1074,24 @@ mod tests {
         let (workspace, _) = approval
             .run_mut()
             .approve_download_destination(&folder, &preferences)?;
+        // Create the executor's ownership marker and empty stopped attempt before
+        // corrupting its history; approval correctly rejects foreign files in an
+        // otherwise unstarted snapshot-only destination.
+        let stopped = approval
+            .run()
+            .download_observed(
+                &folder,
+                &preferences,
+                DownloadSelection::All,
+                &AtomicBool::new(true),
+                DownloadReporter {
+                    output: &mut io::sink(),
+                    on_torrent_completed: None,
+                    on_progress: None,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(stopped.kind(), io::ErrorKind::Interrupted);
         fs::write(
             workspace.join("results-00000000000000000001-owned.jsonl"),
             b"not a valid receipt",
@@ -1091,8 +1109,10 @@ mod tests {
             },
             |_| panic!("Unreadable outcomes must not start a transfer"),
         );
-        assert!(execution.result.is_err());
-        let saved = execution.saved.expect("The exact batch was bound");
+        let failure = execution.result.err().expect("Invalid receipts must fail");
+        let saved = execution.saved.unwrap_or_else(|| {
+            panic!("The exact bound batch must be retained after a read failure: {failure}")
+        });
         assert!(saved.status.is_err());
         let mut queue = ActivityQueue::default();
         queue.begin_attempt(8);
