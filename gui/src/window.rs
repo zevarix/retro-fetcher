@@ -25,6 +25,8 @@ use retro_fetcher::sources::SourceId;
 mod sources;
 
 use crate::activity::{ActivityWriter, DownloadActivity, DownloadPhase, RunLog};
+use crate::catalog_browser::CatalogBrowser;
+use crate::catalog_document::CatalogDocument;
 use crate::picker::{self, OpenKind};
 use crate::review::{CoverageFilter, PAGE_SIZE, ReviewEntry, ReviewTable, display_text};
 use crate::theme;
@@ -32,6 +34,7 @@ use crate::theme;
 mod activity_log;
 mod batch;
 mod catalog;
+mod catalog_picker;
 mod document;
 mod download_activity;
 mod handoff;
@@ -51,6 +54,7 @@ use torrent_review::TorrentReviewPage;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
+    BrowseCatalogs,
     Plan,
     Catalog,
     Sources,
@@ -112,6 +116,7 @@ enum Work {
     CheckTorrent(Arc<AtomicBool>),
     Skip(bool),
     SetRegion,
+    SelectCatalog,
     CheckSources,
     ExportPlan,
     ExportCsv,
@@ -150,6 +155,7 @@ impl Work {
             Self::Skip(true) => "Skipping row",
             Self::Skip(false) => "Restoring row",
             Self::SetRegion => "Updating plan region",
+            Self::SelectCatalog => "Selecting catalog",
             Self::CheckSources => "Checking saved sources",
             Self::ExportPlan => "Exporting plan",
             Self::ExportCsv => "Exporting review CSV",
@@ -202,6 +208,15 @@ pub(crate) struct FetcherWindow {
     dismissed_catalog_items: std::collections::HashSet<String>,
     last_discovery_scope: Option<DiscoveryScope>,
     session: Option<Session>,
+    catalog_document: CatalogDocument,
+    catalog_context: catalog_picker::CatalogContext,
+    catalog_browser: Entity<CatalogBrowser>,
+    catalog_importing: bool,
+    catalog_import_started_empty: bool,
+    catalog_views: std::collections::HashMap<
+        retro_fetcher::application::CatalogId,
+        catalog_picker::CatalogReviewState,
+    >,
     document_path: Option<PathBuf>,
     document_title: Option<SharedString>,
     saved_plan_path: Option<PathBuf>,
@@ -257,6 +272,8 @@ pub(crate) struct FetcherWindow {
     workspace_error: Option<(Option<PathBuf>, String)>,
     picker_open: bool,
     _table_subscription: Subscription,
+    _catalog_browser_subscription: Subscription,
+    _catalog_admission_task: Option<Task<()>>,
     _document_subscription: Subscription,
     _workspace_subscription: Subscription,
     _task: Option<Task<()>>,
@@ -287,6 +304,10 @@ impl FetcherWindow {
                 this.recent_dat_choice = None;
                 cx.notify();
             }
+        });
+        let catalog_browser = cx.new(|cx| CatalogBrowser::new(window, cx));
+        let catalog_browser_subscription = cx.subscribe(&catalog_browser, |this, _, event, cx| {
+            this.handle_catalog_browser_event(event, cx);
         });
         let archive_url = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Paste an Internet Archive item or file URL")
@@ -340,6 +361,10 @@ impl FetcherWindow {
                 if this.work.as_ref().and_then(Work::stop_flag).is_some() {
                     this.request_stop(cx);
                     false
+                } else if this.catalog_importing {
+                    this.catalog_browser
+                        .update(cx, |browser, cx| browser.cancel_import(cx));
+                    false
                 } else {
                     this.finish_sharing_before_close(cx)
                 }
@@ -365,6 +390,12 @@ impl FetcherWindow {
             dismissed_catalog_items: std::collections::HashSet::new(),
             last_discovery_scope: None,
             session: None,
+            catalog_document: CatalogDocument::new(),
+            catalog_context: catalog_picker::CatalogContext::default(),
+            catalog_browser,
+            catalog_importing: false,
+            catalog_import_started_empty: false,
+            catalog_views: std::collections::HashMap::new(),
             document_path: None,
             document_title: None,
             saved_plan_path: None,
@@ -420,6 +451,8 @@ impl FetcherWindow {
             workspace_error: None,
             picker_open: false,
             _table_subscription: table_subscription,
+            _catalog_browser_subscription: catalog_browser_subscription,
+            _catalog_admission_task: None,
             _document_subscription: document_subscription,
             _workspace_subscription: workspace_subscription,
             _task: None,
@@ -432,7 +465,7 @@ impl FetcherWindow {
     }
 
     fn busy(&self) -> bool {
-        self.work.is_some() || self.picker_open
+        self.work.is_some() || self.picker_open || self.catalog_importing
     }
 
     fn is_archive_review(&self, cx: &App) -> bool {
@@ -604,6 +637,10 @@ impl FetcherWindow {
                         this.saved_plan_path = session.saved_plan_sha256().and(path.clone());
                         this.download_only = false;
                         this.session = Some(session);
+                        this.catalog_document = CatalogDocument::new();
+                        this.catalog_context = catalog_picker::CatalogContext::default();
+                        this.catalog_views.clear();
+                        this.sync_catalog_browser(cx);
                         this.update_sharing_review();
                         this.estimate = Some(estimate);
                         this.catalog_selection.clear();
@@ -1013,33 +1050,70 @@ impl FetcherWindow {
         let output = self.begin(work, cx);
         let started = Instant::now();
         let mut writer = output.clone();
+        let mut catalog_document = self
+            .catalog_document
+            .active_id()
+            .is_some()
+            .then(|| std::mem::take(&mut self.catalog_document));
         let task = cx.background_spawn(async move {
             let result = run(&mut session, &mut writer);
-            let log = discovery_preferences
-                .as_ref()
-                .map(|preferences| RunLog::discovery(&session, preferences, started.elapsed()));
-            let estimate = (changes_selection || (checks_torrent && result.is_ok()))
-                .then(|| session.estimate());
+            let mut session = Some(session);
+            let sync = catalog_document
+                .as_mut()
+                .map_or(Ok(()), |document| document.sync_active(&mut session));
+            let result = sync.and(result);
+            let log = discovery_preferences.as_ref().zip(session.as_ref()).map(
+                |(preferences, session)| RunLog::discovery(session, preferences, started.elapsed()),
+            );
+            let estimate = if changes_selection || (checks_torrent && result.is_ok()) {
+                session.as_ref().map(Session::estimate)
+            } else {
+                None
+            };
             let review = workspace_to_check
                 .filter(|_| !downloading || writer.download_started())
                 .map(|folder| {
-                    let status = session.workspace_status(&folder);
+                    let status = session
+                        .as_ref()
+                        .ok_or_else(|| {
+                            io::Error::other(
+                                "The catalog is no longer available for workspace review",
+                            )
+                        })
+                        .and_then(|session| session.workspace_status(&folder));
                     status.map(|status| WorkspaceReview { folder, status })
                 });
-            (session, result, estimate, review, log)
+            let context = catalog_document
+                .as_ref()
+                .map(catalog_picker::CatalogContext::from_document);
+            (
+                session,
+                catalog_document,
+                context,
+                result,
+                estimate,
+                review,
+                log,
+            )
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (session, result, estimate, workspace_review, log) = task.await;
+            let (session, document, context, result, estimate, workspace_review, log) = task.await;
             let _ = this.update(cx, |this, cx| {
-                let archive_download = session.is_archive_download();
+                let archive_download = session.as_ref().is_some_and(Session::is_archive_download);
                 if let Some(estimate) = estimate {
                     this.estimate = Some(estimate);
                     this.clear_workspace_review();
-                    if !session.can_download() {
+                    if !session.as_ref().is_some_and(Session::can_download) {
                         this.resume_workspace = None;
                     }
                 }
-                this.session = Some(session);
+                this.session = session;
+                if let Some(document) = document {
+                    this.catalog_document = document;
+                }
+                if let Some(context) = context {
+                    this.catalog_context = context;
+                }
                 if let Some(log) = log {
                     this.discovery_log = Some(log);
                 }
@@ -1168,6 +1242,7 @@ impl FetcherWindow {
                 } else {
                     this.update_review_rows(cx);
                 }
+                this.sync_catalog_browser(cx);
                 cx.notify();
             });
         }));
@@ -1405,6 +1480,12 @@ impl FetcherWindow {
             .child(
                 v_flex().gap_1().children(
                     [
+                        (
+                            Section::BrowseCatalogs,
+                            "nav-catalog-browser",
+                            "Browse catalogs",
+                            IconName::Search,
+                        ),
                         (Section::Plan, "nav-plan", "Plan", IconName::FileText),
                         (
                             Section::Catalog,
@@ -1487,9 +1568,13 @@ impl FetcherWindow {
                                     }),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.section = section;
-                                this.restart_review = None;
-                                cx.notify();
+                                if section == Section::BrowseCatalogs {
+                                    this.open_catalog_browser(cx);
+                                } else {
+                                    this.section = section;
+                                    this.restart_review = None;
+                                    cx.notify();
+                                }
                             }))
                     }),
                 ),
@@ -1593,6 +1678,7 @@ impl FetcherWindow {
             .size_full()
             .min_h_0()
             .bg(plan_background(cx))
+            .child(self.render_catalog_context(cx))
             .child(
                 v_flex()
                     .relative()
@@ -1612,7 +1698,11 @@ impl FetcherWindow {
                             .overflow_y_scroll()
                             .track_scroll(&self.plan_scroll)
                             .lock_scroll_axis()
-                            .child(self.render_plan_content(cx)),
+                            .child(if self.catalogs_overview_visible() {
+                                self.render_catalog_overview(cx).into_any_element()
+                            } else {
+                                self.render_plan_content(cx).into_any_element()
+                            }),
                     )
                     .child(Scrollbar::vertical(&self.plan_scroll).mode(ScrollbarMode::Always)),
             )
@@ -1875,8 +1965,14 @@ impl FetcherWindow {
                                         div()
                                             .text_sm()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("Browse for a DAT, a ZIP with one DAT, or a saved plan."),
+                                            .child("Choose catalogs from the mirror, or open a local DAT, FixDAT, ZIP or saved plan."),
                                     )
+                                    .child(Button::new("empty-browse-catalogs")
+                                        .label("Browse catalogs")
+                                        .custom(plan_action(cx))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_catalog_browser(cx);
+                                        })))
                                 }),
                         )
                     }),
@@ -1931,7 +2027,11 @@ impl FetcherWindow {
                         )
                         .child(
                             Button::new("save-plan")
-                                .label("Export plan…")
+                                .label(if self.catalog_context.catalogs.len() > 1 {
+                                    "Export catalog plan…"
+                                } else {
+                                    "Export plan…"
+                                })
                                 .disabled(busy || !has_plan || selection_empty)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.save_review(ReviewExport::Plan, cx);
@@ -2510,6 +2610,7 @@ impl FetcherWindow {
                     })
                     .when(
                         self.section == Section::Plan
+                            && !self.catalogs_overview_visible()
                             && active.is_none()
                             && self
                                 .session
@@ -2587,6 +2688,7 @@ fn has_more_below(scroll: &ScrollHandle) -> bool {
 impl Render for FetcherWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.section {
+            Section::BrowseCatalogs => self.catalog_browser.clone().into_any_element(),
             Section::Plan => self.render_plan(cx).into_any_element(),
             Section::Catalog => self.render_catalog(cx).into_any_element(),
             Section::Sources => self.render_sources(cx).into_any_element(),
