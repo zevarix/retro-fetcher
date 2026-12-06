@@ -142,6 +142,14 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
     assert_eq!(handoff.verified_origins, [run.row(1).unwrap().origin]);
 
     stopped.store(false, Ordering::Relaxed);
+    // The owned provider fixture can now satisfy the previously failed catalog.
+    // Already verified rows must keep their earlier bytes and receipts.
+    let workspace = Workspace::open(&folder, fingerprint)?;
+    transfer::checkpoint_fixture(&source(1)?, &workspace.cache, b"xyz")?;
+    drop(workspace);
+    let first_before = status.rows[0].clone();
+    let mut retried = Vec::new();
+    let mut starts = Vec::new();
     run_selection_view_at(
         &reopened_run,
         fingerprint,
@@ -149,19 +157,37 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
             workspace: &folder,
             output: None,
         },
-        RunSelection::Row {
-            number: 2,
-            restart: None,
-        },
+        RunSelection::Rows(vec![3, 2, 1, 3]),
         &[],
         &stopped,
         DownloadReporter {
             output: &mut io::sink(),
             on_torrent_completed: None,
-            on_progress: None,
+            on_progress: Some(&mut |event| match event {
+                DownloadProgress::Started { rows } => starts.push(rows),
+                DownloadProgress::RowStarted { row, origin, .. } => {
+                    assert_eq!(origin, Some(run.row(row).unwrap().origin));
+                    retried.push(row);
+                }
+                _ => {}
+            }),
         },
     )?;
+    assert_eq!(
+        starts,
+        [2],
+        "One attempt reports only unfinished selected rows"
+    );
+    assert_eq!(
+        retried,
+        [3, 2],
+        "Original ordinals survive physical grouping"
+    );
     let status = workspace_status_view(&reopened_run, fingerprint, &folder)?;
+    assert_eq!(
+        status.rows[0], first_before,
+        "Verified receipts are preserved"
+    );
     assert_eq!(
         status
             .rows
@@ -171,15 +197,19 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
         [
             RowOutcome::Verified,
             RowOutcome::Verified,
-            RowOutcome::Failed
+            RowOutcome::Verified
         ]
     );
     let handoff = verified_batch_handoff(&reopened_run, fingerprint, &folder, |_| Ok(()))?;
-    assert_eq!((handoff.verified_rows, handoff.remaining_rows), (2, 1));
+    assert_eq!((handoff.verified_rows, handoff.remaining_rows), (3, 0));
     assert_eq!(handoff.catalogs[1].verified_row_indices, [2]);
     assert_eq!(
         handoff.verified_origins,
-        [run.row(1).unwrap().origin, run.row(2).unwrap().origin]
+        [
+            run.row(1).unwrap().origin,
+            run.row(2).unwrap().origin,
+            run.row(3).unwrap().origin
+        ]
     );
     assert_eq!(
         fs::read_dir(folder.join("downloads"))?.count(),
@@ -413,5 +443,135 @@ fn torrent_publication_uses_the_raw_member_path() -> io::Result<()> {
             .contains("conflicting reviewed torrent member identities")
     );
     assert!(!folder.exists());
+    Ok(())
+}
+
+#[test]
+fn bulk_retry_rejects_unrunnable_and_restart_only_rows_before_writing() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let mut plans = [
+        catalog(temporary.path(), 1, "first.bin", b"abc", source(1)?)?,
+        catalog(temporary.path(), 2, "unresolved.bin", b"abc", source(2)?)?,
+    ];
+    plans[1].plan.sets_mut()[0].roms[0].source = None;
+    let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+    let folder = temporary.path().join("workspace");
+    let saved = approve_workspace_run(&folder, BorrowedPlan::Batch(&plans), None)?
+        .expect("The fixture has a saved batch");
+    let before = fs::read_dir(&folder)?.count();
+    let attempt = |rows| {
+        run_selection_view_at(
+            &run,
+            &saved.fingerprint,
+            DownloadPaths {
+                workspace: &folder,
+                output: None,
+            },
+            RunSelection::Rows(rows),
+            &[],
+            &AtomicBool::new(false),
+            DownloadReporter {
+                output: &mut io::sink(),
+                on_torrent_completed: None,
+                on_progress: Some(&mut |_| panic!("Rejected recovery must not start")),
+            },
+        )
+    };
+    for rows in [vec![], vec![0], vec![3], vec![1, 2]] {
+        assert!(attempt(rows).is_err());
+        assert_eq!(fs::read_dir(&folder)?.count(), before);
+    }
+
+    let workspace = Workspace::open(&folder, &saved.fingerprint)?;
+    let row = run.row(1).unwrap();
+    let record = RowResult {
+        plan_sha256: &saved.fingerprint,
+        origin: Some(row.origin),
+        row_index: 1,
+        set_index: row.global_set_index + 1,
+        rom: &row.rom.name,
+        source: row.rom.source.as_ref(),
+        verification: None,
+        outcome: &RowOutcome::Failed,
+        detail: Some("Owned incomplete transfer requires explicit restart"),
+        bytes_downloaded: Some(1),
+        total_bytes: Some(3),
+        torrent_member: None,
+        failure_kind: Some(RecoveryFailure::RestartPartial),
+    };
+    fs::write(
+        workspace
+            .filesystem_root
+            .join("results-000001-fixture.jsonl"),
+        format!("{}\n", serde_json::to_string(&record)?),
+    )?;
+    drop(workspace);
+    let before = fs::read_dir(&folder)?.count();
+    let error = attempt(vec![1]).unwrap_err();
+    assert!(error.to_string().contains("explicit partial restart"));
+    assert_eq!(fs::read_dir(&folder)?.count(), before);
+    Ok(())
+}
+
+#[test]
+fn torrent_queue_identifies_every_requested_component_alias() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let source = |index| {
+        ProviderLocator::BitTorrent(TorrentFile {
+            info_hash: "a".repeat(40),
+            index,
+            path: format!("member-{index}.bin"),
+            size: 3,
+        })
+    };
+    let plans = [
+        catalog(temporary.path(), 1, "first.bin", b"abc", source(0))?,
+        catalog(temporary.path(), 2, "second.bin", b"abc", source(0))?,
+        catalog(temporary.path(), 3, "third.bin", b"xyz", source(1))?,
+    ];
+    let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+    let mut queued = QueuedTorrents::default();
+    for row in planned_rows(&run) {
+        let Some(ProviderLocator::BitTorrent(file)) = &row.row.rom.source else {
+            unreachable!("Owned torrent locator");
+        };
+        queued.add(row, file, None);
+    }
+    let mut aliases = Vec::new();
+    let mut physical = Vec::new();
+    queued.report_waiting(
+        &mut DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |event| match event {
+                DownloadProgress::TorrentRowQueued {
+                    row,
+                    origin,
+                    group,
+                    index,
+                } => {
+                    aliases.push((row, origin, group, index));
+                }
+                DownloadProgress::TorrentBatch(TorrentBatchProgress::Queued {
+                    group,
+                    index,
+                    ..
+                }) => {
+                    physical.push((group, index));
+                }
+                _ => {}
+            }),
+        },
+        true,
+    );
+    assert_eq!(physical, [(0, 0), (0, 1)]);
+    assert_eq!(
+        aliases,
+        [
+            (1, Some(run.row(1).unwrap().origin), 0, 0),
+            (2, Some(run.row(2).unwrap().origin), 0, 0),
+            (3, Some(run.row(3).unwrap().origin), 0, 1),
+        ]
+    );
     Ok(())
 }

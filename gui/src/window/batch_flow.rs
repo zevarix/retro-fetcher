@@ -13,10 +13,11 @@ use retro_fetcher::application::{
 };
 use retro_fetcher::sources::SourceId;
 
-use crate::activity::{ActivityWriter, DownloadActivity, DownloadPhase};
+use crate::activity::{ActivityQueue, ActivityWriter, DownloadActivity, DownloadPhase, QueueSeed};
 use crate::batch_workflow::{BatchApproval, BatchReview};
 use crate::picker::{self, OpenKind};
 
+use super::batch_recovery::BatchRecoveryReview;
 use super::catalog_picker::CatalogContext;
 use super::plan_flow::PlanStage;
 use super::recovery::DownloadAction;
@@ -32,6 +33,9 @@ pub(super) struct BatchFlowState {
     pub(super) download_only: bool,
     pub(super) last_run: Option<BatchRunResult>,
     pub(super) activity: Option<DownloadActivity>,
+    pub(super) queue: ActivityQueue,
+    pub(super) recovery: Option<BatchRecoveryReview>,
+    pub(super) recovery_error: Option<String>,
     pub(super) activity_lines: Vec<String>,
     pub(super) activity_revision: u64,
     pub(super) activity_folder: Option<PathBuf>,
@@ -56,8 +60,8 @@ pub(super) struct BatchRunResult {
     pub(super) fingerprint: String,
     pub(super) review: Arc<BatchReview>,
     pub(super) status: io::Result<WorkspaceStatus>,
-    stopped: bool,
-    restored: bool,
+    pub(super) stopped: bool,
+    pub(super) restored: bool,
 }
 
 impl BatchRunResult {
@@ -79,8 +83,9 @@ impl BatchRunResult {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum BatchOperation {
+pub(super) enum BatchOperation {
     Prepare,
+    ReviewRecovery,
     CheckDestination,
     Download,
 }
@@ -90,7 +95,7 @@ impl BatchFlowState {
         matches!(self.operation, Some((_, BatchOperation::Download)))
     }
 
-    fn begin_operation(&mut self, kind: BatchOperation) -> io::Result<u64> {
+    pub(super) fn begin_operation(&mut self, kind: BatchOperation) -> io::Result<u64> {
         let operation = self.next_operation.checked_add(1).ok_or_else(|| {
             io::Error::other("Reopen the window before starting another operation")
         })?;
@@ -99,12 +104,12 @@ impl BatchFlowState {
         Ok(operation)
     }
 
-    fn is_current(&self, operation: u64) -> bool {
+    pub(super) fn is_current(&self, operation: u64) -> bool {
         self.operation
             .is_some_and(|(current, _)| current == operation)
     }
 
-    fn finish_operation(&mut self, operation: u64) {
+    pub(super) fn finish_operation(&mut self, operation: u64) {
         if self.is_current(operation) {
             self.operation = None;
         }
@@ -385,15 +390,18 @@ impl FetcherWindow {
         None
     }
 
-    pub(super) fn batch_start_label(&self, cx: &App) -> &'static str {
-        let resumable = self.batch_flow.last_run.as_ref().is_some_and(|last| {
+    fn batch_resume_available(&self, cx: &App) -> bool {
+        self.batch_flow.last_run.as_ref().is_some_and(|last| {
             (last.stopped || last.restored)
                 && input_path(&self.batch_destination, cx).as_ref() == Some(&last.folder)
                 && self.batch_flow.approval.as_ref().is_some_and(|approval| {
                     approval.run().saved_plan_sha256() == Some(last.fingerprint.as_str())
                 })
-        });
-        if resumable {
+        })
+    }
+
+    pub(super) fn batch_start_label(&self, cx: &App) -> &'static str {
+        if self.batch_resume_available(cx) {
             "Resume download"
         } else if self.batch_sharing_enabled(cx) {
             "Download and share"
@@ -403,6 +411,10 @@ impl FetcherWindow {
     }
 
     pub(super) fn start_batch_download(&mut self, cx: &mut Context<Self>) {
+        if self.batch_resume_available(cx) {
+            self.resume_batch_download(cx);
+            return;
+        }
         if let Some(reason) = self.batch_start_reason(cx) {
             self.error = Some(reason);
             cx.notify();
@@ -443,6 +455,11 @@ impl FetcherWindow {
                 return;
             }
         };
+        self.batch_flow.queue.begin_attempt(operation);
+        self.batch_flow.recovery = None;
+        self.batch_flow.recovery_error = None;
+        self.batch_handoff = None;
+        self.show_batch_handoff = true;
         self.batch_flow.activity = None;
         self.batch_flow.activity_lines.clear();
         self.batch_flow.activity_revision = 0;
@@ -476,7 +493,7 @@ impl FetcherWindow {
                     &preferences,
                     &stop,
                     &mut writer,
-                    sharing,
+                    BatchAttempt { operation, sharing },
                     |event| progress.report_download(event),
                 ),
                 Err(error) => BatchExecution {
@@ -526,10 +543,6 @@ impl FetcherWindow {
                 }
                 if let Some(activity) = &mut this.batch_flow.activity {
                     activity.phase = phase;
-                    if activity.failed > 0 {
-                        this.batch_flow.activity_filter =
-                            Some(retro_fetcher::application::RowOutcome::Failed.label());
-                    }
                 }
                 match execution.result {
                     Ok(()) => this.status = "Batch download finished".into(),
@@ -544,10 +557,16 @@ impl FetcherWindow {
                 }
                 this.update_review_rows(cx);
                 this.sync_catalog_browser(cx);
+                this.refresh_activity_page(cx);
                 cx.notify();
             });
         }));
     }
+}
+
+pub(super) struct BatchAttempt {
+    pub(super) operation: u64,
+    pub(super) sharing: Option<DesktopSharing>,
 }
 
 struct BatchExecution {
@@ -585,12 +604,12 @@ fn execute_batch(
     preferences: &SourcePreferences,
     stopped: &AtomicBool,
     output: &mut ActivityWriter,
-    sharing: Option<DesktopSharing>,
+    attempt: BatchAttempt,
     mut on_progress: impl FnMut(DownloadProgress<'_>),
 ) -> BatchExecution {
     let review = approval.review();
     let mut bound = None;
-    let result = (|| {
+    let mut result = (|| {
         check_stopped(stopped)?;
         let (workspace, plan_path) = approval
             .run_mut()
@@ -602,6 +621,15 @@ fn execute_batch(
             .to_owned();
         bound = Some(fingerprint.clone());
         check_stopped(stopped)?;
+        let status = approval.run().workspace_status(&folder)?;
+        output.seed_queue(QueueSeed::from_run(
+            approval.run(),
+            &folder,
+            attempt.operation,
+            Some(&status),
+            DownloadPhase::Preparing,
+        )?);
+        let sharing = &attempt.sharing;
         let sharing_reviews: HashMap<_, _> = review
             .sharing
             .iter()
@@ -609,7 +637,7 @@ fn execute_batch(
             .collect();
         let mut diagnostics = output.clone();
         let mut completed = |completion: CompletedTorrent| {
-            if let Some(sharing) = &sharing
+            if let Some(sharing) = sharing
                 && let Some(review) = sharing_reviews.get(completion.info_hash.as_str())
                 && let Err(error) = sharing.register_verified(
                     &plan_path,
@@ -639,13 +667,32 @@ fn execute_batch(
     let stopped = result
         .as_ref()
         .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted);
-    let saved = bound.map(|fingerprint| BatchRunResult {
-        status: approval.run().workspace_status(&folder),
-        folder,
-        fingerprint,
-        review,
-        stopped,
-        restored: false,
+    let saved = bound.map(|fingerprint| {
+        let status = approval.run().workspace_status(&folder);
+        match &status {
+            Ok(status) => {
+                if let Err(error) = output.reconcile_queue(status, phase_for_result(&result)) {
+                    result = Err(error);
+                    output.finish_queue(DownloadPhase::Failed);
+                }
+            }
+            Err(error) => {
+                if result.is_ok() {
+                    result = Err(io::Error::other(format!(
+                        "Could not read batch outcomes. {error}"
+                    )));
+                }
+                output.finish_queue(phase_for_result(&result));
+            }
+        }
+        BatchRunResult {
+            status,
+            folder,
+            fingerprint,
+            review,
+            stopped,
+            restored: false,
+        }
     });
     BatchExecution {
         approval,
@@ -655,7 +702,7 @@ fn execute_batch(
     }
 }
 
-fn check_stopped(stopped: &AtomicBool) -> io::Result<()> {
+pub(super) fn check_stopped(stopped: &AtomicBool) -> io::Result<()> {
     if stopped.load(Ordering::Relaxed) {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -666,9 +713,17 @@ fn check_stopped(stopped: &AtomicBool) -> io::Result<()> {
     }
 }
 
+pub(super) fn phase_for_result(result: &io::Result<()>) -> DownloadPhase {
+    match result {
+        Ok(()) => DownloadPhase::Finished,
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => DownloadPhase::Stopped,
+        Err(_) => DownloadPhase::Failed,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BatchFlowState, BatchOperation, execute_batch, prepare_review};
+    use super::{BatchAttempt, BatchFlowState, BatchOperation, execute_batch, prepare_review};
     use crate::activity::ActivityWriter;
     use crate::batch_workflow::BatchApproval;
     use retro_fetcher::application::{
@@ -774,7 +829,10 @@ mod tests {
             &preferences,
             &AtomicBool::new(true),
             &mut ActivityWriter::default(),
-            None,
+            BatchAttempt {
+                operation: 1,
+                sharing: None,
+            },
             |_| panic!("no transfer should start"),
         );
         assert_eq!(
@@ -807,7 +865,10 @@ mod tests {
             &preferences,
             &stopped,
             &mut ActivityWriter::default(),
-            None,
+            BatchAttempt {
+                operation: 1,
+                sharing: None,
+            },
             |progress| {
                 if let DownloadProgress::Started { rows } = progress {
                     started = Some(rows);
