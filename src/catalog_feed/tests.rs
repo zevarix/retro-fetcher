@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 use super::*;
 
+mod admission;
+
 const OWNED_DAT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <datafile>
   <header><name>Owned test catalog</name><version>inside-dat-7</version></header>

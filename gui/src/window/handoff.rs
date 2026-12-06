@@ -29,7 +29,10 @@ impl FetcherWindow {
     }
 
     fn check_handoff(&mut self, cx: &mut Context<Self>) {
-        if self.busy() || !self.session.as_ref().is_some_and(supports_handoff) {
+        if self.busy()
+            || self.catalogs_overview_visible()
+            || !self.session.as_ref().is_some_and(supports_handoff)
+        {
             return;
         }
         let Some(workspace) = input_path(&self.workspace, cx) else {
@@ -87,6 +90,8 @@ impl FetcherWindow {
         let has_dat_plan = self.session.as_ref().is_some_and(supports_handoff);
         let recheck_hint = if self.busy() {
             Some("Wait for the current operation to finish.")
+        } else if self.catalogs_overview_visible() {
+            Some("Select a catalog in Plan to recheck its verified files.")
         } else if !has_workspace {
             Some("Enter a workspace folder to recheck it.")
         } else if !has_dat_plan {
@@ -108,7 +113,7 @@ impl FetcherWindow {
                         div().min_w_0().flex_1().child(
                             Input::new(&self.workspace)
                                 .aria_label("Download workspace folder")
-                                .disabled(self.busy()),
+                                .disabled(self.busy() || self.catalogs_overview_visible()),
                         ),
                     )
                     .child(
@@ -121,7 +126,7 @@ impl FetcherWindow {
                     .child(
                         Button::new("open-handoff-workspace")
                             .label("Open workspace")
-                            .disabled(self.busy() || input_path(&self.workspace, cx).is_none())
+                            .disabled(self.busy() || self.catalogs_overview_visible() || input_path(&self.workspace, cx).is_none())
                             .on_click(cx.listener(|this, _, _, cx| this.open_approved_workspace(cx))),
                     ),
             )

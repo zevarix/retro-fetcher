@@ -15,6 +15,9 @@ use super::{DiscoveryScope, FetcherWindow, Section, Work};
 
 impl FetcherWindow {
     pub(super) fn suggest_items(&mut self, item: Option<String>, cx: &mut Context<Self>) {
+        if !self.require_selected_catalog(cx) {
+            return;
+        }
         if self.busy()
             || self.session.is_none()
             || self.is_archive_review(cx)
@@ -37,6 +40,9 @@ impl FetcherWindow {
     }
 
     fn review_typed_item(&mut self, cx: &mut Context<Self>) {
+        if !self.require_selected_catalog(cx) {
+            return;
+        }
         let text = self.catalog_item.read(cx).value();
         let input = text.trim();
         match internet_archive_item_id(input) {
@@ -81,7 +87,10 @@ impl FetcherWindow {
     pub(super) fn render_catalog(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_session = self.session.is_some();
         let archive_download = self.is_archive_review(cx);
-        let ready = has_session && !self.busy() && self.preferences_ready();
+        let ready = has_session
+            && !self.busy()
+            && !self.catalogs_overview_visible()
+            && self.preferences_ready();
         let suggestions = self
             .session
             .as_ref()
@@ -116,7 +125,7 @@ impl FetcherWindow {
                     .child(
                         Button::new("catalog-scope")
                             .label("Review")
-                            .disabled(self.busy() || !self.preferences_ready())
+                            .disabled(self.busy() || self.catalogs_overview_visible() || !self.preferences_ready())
                             .on_click(cx.listener(|this, _, _, cx| this.review_typed_item(cx))),
                     ),
             )
@@ -237,6 +246,9 @@ impl FetcherWindow {
                     .checked(selected)
                     .disabled(!ready || !item.is_selectable())
                     .on_click(cx.listener(move |this, checked, _, cx| {
+                        if this.busy() || !this.require_selected_catalog(cx) {
+                            return;
+                        }
                         if *checked {
                             if !this.catalog_selection.contains(&item_id) {
                                 this.catalog_selection.push(item_id.clone());
@@ -300,7 +312,11 @@ impl FetcherWindow {
                     Button::new(SharedString::from(format!("dismiss-{}", item.item_id)))
                         .small()
                         .label("Dismiss")
+                        .disabled(!ready)
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.busy() || !this.require_selected_catalog(cx) {
+                                return;
+                            }
                             this.catalog_selection.retain(|id| id != &dismiss_id);
                             this.dismissed_catalog_items.insert(dismiss_id.clone());
                             cx.notify();

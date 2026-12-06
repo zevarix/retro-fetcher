@@ -147,6 +147,9 @@ impl FetcherWindow {
         action: DownloadAction,
         cx: &mut Context<Self>,
     ) {
+        if !self.require_selected_catalog(cx) {
+            return;
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let download_folder = folder.clone();
         let download_stop = Arc::clone(&stop);

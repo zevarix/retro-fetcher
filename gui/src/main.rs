@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod activity;
+mod catalog_browser;
+mod catalog_document;
 mod picker;
 mod review;
 mod theme;
