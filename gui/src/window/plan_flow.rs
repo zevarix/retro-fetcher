@@ -814,6 +814,9 @@ impl FetcherWindow {
         if self.busy() {
             return Some("Finish or stop the current operation before starting.".into());
         }
+        if self.catalogs_overview_visible() {
+            return Some("Select the saved catalog in Plan before resuming its download.".into());
+        }
         if !self.preferences_ready() {
             return Some("Review and save Source settings before starting.".into());
         }
