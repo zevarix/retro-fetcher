@@ -17,20 +17,26 @@ Qualified on 2026-12-06 for [#150](https://github.com/zevarix/retro-fetcher/issu
 | Final Linux desktop binary SHA-256 | `17b9bc7b88db84971542cb8d74a7ac8cffa9327fdf1db323a129a69635804feb` |
 | Final Linux CLI binary SHA-256 | `8c37583826e5941f9a601c21b2b9caee7e195589e532777fe64023496f8226ac` |
 
-Every `final-*.png` was captured from the final built source above. The later PR evidence commit changes only this documentation, its manifest and PNGs. Earlier supplemental captures are explicitly identified below; their source differs by one Activity caption line, not by Handoff, verification, recovery or layout behavior. The current caption is “Recorded outcomes. Handoff checks the files currently present.”
+Every `final-*.png` was captured from the final built source above. The later PR evidence commits change only this documentation, its manifest and PNGs. Earlier supplemental captures are explicitly identified below; their source differs by one Activity caption line, not by Handoff, verification, recovery or layout behavior. The current caption is “Recorded outcomes. Handoff checks the files currently present.”
 
 [screenshots.json](screenshots.json) records the source revision, state, dimensions, theme and SHA-256 of every retained PNG. Images were captured directly from the native window, copied without image transformation, and individually checked during visual review. Synthetic fixture payloads and build outputs are not committed.
 
 ## Design reference and intentional corrections
 
-The exact supplied [HTML](../original.html) is pinned at `78a6611d4363eb670abad40ccf0ae7365d8265a3`, with SHA-256 `e6235a32c6a3a3813129d8a2a0dffe273a68970b9cf9743e3d2f15bd4e4c8a17`. Screen 9 partial/full/empty and screen 8's next action were inspected before implementation. The six settled [reference renders and capture provenance](../reference-renders/README.md) preserve those scenarios in both themes.
+The exact supplied [HTML](../original.html) is pinned at `78a6611d4363eb670abad40ccf0ae7365d8265a3`, with SHA-256 `e6235a32c6a3a3813129d8a2a0dffe273a68970b9cf9743e3d2f15bd4e4c8a17`. Screen 9 partial/full/empty and screen 8's next action were inspected before implementation. The six settled screen 9 captures preserve those scenarios in both themes; [Handoff reference provenance](../reference-renders/handoff-reference-provenance.json) records their source and capture details.
+
+| Reference scenario | Light | Dark |
+| --- | --- | --- |
+| Partial | [Light reference](../reference-renders/screen-09-partial-light.png) | [Dark reference](../reference-renders/screen-09-partial-dark.png) |
+| Full | [Light reference](../reference-renders/screen-09-full-light.png) | [Dark reference](../reference-renders/screen-09-full-dark.png) |
+| Empty | [Light reference](../reference-renders/screen-09-empty-light.png) | [Dark reference](../reference-renders/screen-09-empty-dark.png) |
 
 The native implementation follows the approved typography, restrained palette, spacing and hierarchy. Its specific corrections are:
 
 - The shared light/dark control stays at the bottom left, as directed by the owner. It remains reachable outside the scrolling content.
 - Full means all requested components are currently verified: a nonzero verified count and zero remaining. The prototype's “Complete” scenario still has three remaining components and is not used as the semantic definition.
 - The approved run, catalog identities, versions and original DAT digests come from the saved run. The selected editable draft does not redefine that run.
-- Copy and Open use the separately qualified `.retro-fetcher/verified` root. The visible download destination still contains the original files and is not substituted for the qualified extracted-member tree.
+- Copy and Open use the qualified folder returned by the verifier—`.retro-fetcher/verified` for these desktop fixtures. Existing legacy workspace layouts retain their own qualified `verified` folder. The visible download destination still contains the original files and is not substituted for the qualified extracted-member tree.
 - Catalog results use a scrollable, bounded 40-catalog page, with the header, actions and pager retained outside it.
 - Guidance names the existing Retro Distro source/scan/hash/Archive Draft review. A ready Handoff does not perform or authorize an import.
 
@@ -70,6 +76,8 @@ The GUI tests additionally cover rejecting obsolete check results by exact run k
 
 ### Changed and missing files, Copy and Open
 
+Handoff counts describe the completed qualification; they are not a continuous filesystem watch. Recheck, Copy and Open obtain fresh qualification.
+
 With a ready result displayed, an owned verified file was changed to different bytes. Selecting Copy launched fresh qualification, reported the hash failure, removed ready actions and left the X11 clipboard sentinel unchanged. The final-source error matrix records that result. Restoring the original owned bytes made the result recoverable through Recheck.
 
 In the earlier `cbab623` fixture, deleting the only qualified file changed the result to [0 verified / 6 remaining](15-empty-light-1000.png), even though the run retained its recorded outcomes. No stale root action survived. The fixture was restored afterward.
@@ -98,7 +106,7 @@ All names, metadata and payloads used for these Handoff scenarios are owned synt
 
 | Fixture | Approved plan SHA-256 | Relevant result |
 | --- | --- | --- |
-| Partial, 3 catalogs / 6 rows | `59ff58fb6e37c650fb7f7db0509248c75dd3656501f9dffa3649cdb2aaf55661` | Initially 1 verified, 1 failed, 1 stopped, 3 unresolved; failed-only retry reaches 2/4 |
+| Partial, 3 catalogs / 6 rows | `59ff58fb6e37c650fb7f7db0509248c75dd3656501f9dffa3649cdb2aaf55661` | Recorded outcomes initially: 1 verified, 1 failed, 1 stopped, 3 unresolved; failed-only retry produces qualified Handoff of 2 verified / 4 remaining |
 | Success, 3 catalogs / 6 rows | `4f1c18b83df9569902c4643ccf3f52ca913328df2faf726bbb28b03d092fefc7` | Recovery and ordinary Start each reach 6/0 in different destinations |
 | Empty, 3 catalogs / 6 rows | `6e8dd1f2ed9f0928ad18d6a37a7b09deef7cace5876310705cc6b8aa94f363b2` | 0/6 with 0/2 per catalog |
 | Checking, 2 catalogs / 2 rows | `02b27a9e2fc01d9efd86e69dd524c1aa421e71c0d2ba622ae168cb9a7f820e68` | Large and small components both verified; observable check and cancellation |
