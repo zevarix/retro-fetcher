@@ -13,7 +13,8 @@ use retro_fetcher::application::{
 };
 use retro_fetcher::sources::SourceId;
 
-use crate::activity::{ActivityQueue, ActivityWriter, DownloadActivity, DownloadPhase, QueueSeed};
+use crate::activity::queue::QueueSeed;
+use crate::activity::{ActivityQueue, ActivityWriter, DownloadActivity, DownloadPhase};
 use crate::batch_workflow::{BatchApproval, BatchReview};
 use crate::picker::{self, OpenKind};
 
