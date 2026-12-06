@@ -218,6 +218,56 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
 }
 
 #[test]
+fn batch_execution_requires_the_exact_persisted_definition_before_effects() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let mut plans = [
+        catalog(temporary.path(), 1, "first.bin", b"abc", source(1)?)?,
+        catalog(temporary.path(), 2, "second.bin", b"abc", source(1)?)?,
+    ];
+    let folder = temporary.path().join("unapproved");
+    let attempt = |plans: &[BatchPlan], fingerprint: &str, folder: &Path| {
+        run_selection_view_at(
+            &RunView::new(BorrowedPlan::Batch(plans))?,
+            fingerprint,
+            DownloadPaths {
+                workspace: folder,
+                output: None,
+            },
+            RunSelection::All,
+            &[],
+            &AtomicBool::new(true),
+            DownloadReporter {
+                output: &mut io::sink(),
+                on_progress: None,
+                on_torrent_completed: None,
+            },
+        )
+    };
+    let wrong_fingerprint = "a".repeat(64);
+    assert!(attempt(&plans, &wrong_fingerprint, &folder).is_err());
+    assert!(!folder.exists());
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("reviewed-plan.sha256"), &wrong_fingerprint)?;
+    assert!(attempt(&plans, &wrong_fingerprint, &folder).is_err());
+    assert_eq!(fs::read_dir(&folder)?.count(), 1);
+
+    let approved = temporary.path().join("approved");
+    let saved = approve_workspace_run(&approved, BorrowedPlan::Batch(&plans), None)?.unwrap();
+    let original = fs::read(&saved.path)?;
+    assert!(attempt(&plans, &wrong_fingerprint, &approved).is_err());
+    plans[0].region = Some("USA".into());
+    assert!(attempt(&plans, &saved.fingerprint, &approved).is_err());
+    plans[0].region = None;
+    plans.swap(0, 1);
+    assert!(attempt(&plans, &saved.fingerprint, &approved).is_err());
+    assert_eq!(fs::read(&saved.path)?, original);
+    assert_eq!(fs::read_dir(&approved)?.count(), 1);
+    assert!(!approved.join("downloads").exists());
+    assert!(!approved.join("verified").exists());
+    Ok(())
+}
+
+#[test]
 fn publication_conflicts_fail_before_workspace_creation() -> io::Result<()> {
     let temporary = tempfile::tempdir()?;
     for names in [
@@ -240,7 +290,7 @@ fn publication_conflicts_fail_before_workspace_creation() -> io::Result<()> {
             },
             RunSelection::All,
             &[],
-            &AtomicBool::new(false),
+            &AtomicBool::new(true),
             DownloadReporter {
                 output: &mut io::sink(),
                 on_progress: None,
@@ -254,6 +304,46 @@ fn publication_conflicts_fail_before_workspace_creation() -> io::Result<()> {
         catalog(temporary.path(), 1, "same.bin", b"abc", source(1)?)?,
         catalog(temporary.path(), 2, "same.bin", b"abc", source(1)?)?,
     ];
+    validate_publication(&RunView::new(BorrowedPlan::Batch(&plans))?)?;
+    Ok(())
+}
+
+#[test]
+fn shared_output_accumulates_digest_constraints_before_any_effects() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let mut plans = [
+        catalog(temporary.path(), 1, "same.bin", b"abc", source(1)?)?,
+        catalog(temporary.path(), 2, "same.bin", b"abc", source(1)?)?,
+        catalog(temporary.path(), 3, "same.bin", b"xyz", source(1)?)?,
+    ];
+    for entry in &mut plans {
+        entry.plan.sets_mut()[0].roms[0].hashes.sha1 =
+            Some("a9993e364706816aba3e25717850c26c9cd0d89d".into());
+    }
+    plans[0].plan.sets_mut()[0].roms[0].hashes.sha256 = None;
+    let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+    let folder = temporary.path().join("conflicting-digests");
+    let error = run_selection_view_at(
+        &run,
+        &"a".repeat(64),
+        DownloadPaths {
+            workspace: &folder,
+            output: None,
+        },
+        RunSelection::All,
+        &[],
+        &AtomicBool::new(true),
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_progress: None,
+            on_torrent_completed: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(!folder.exists());
+    plans[2].plan.sets_mut()[0].roms[0].hashes.sha256 =
+        plans[1].plan.sets()[0].roms[0].hashes.sha256.clone();
     validate_publication(&RunView::new(BorrowedPlan::Batch(&plans))?)?;
     Ok(())
 }
@@ -297,6 +387,7 @@ fn torrent_publication_uses_the_raw_member_path() -> io::Result<()> {
     };
     file.path = "conflicting.zip".into();
     let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+    assert!(validate_publication(&run).is_err());
     let folder = temporary.path().join("conflicting-parent");
     let error = run_selection_view_at(
         &run,
@@ -307,7 +398,7 @@ fn torrent_publication_uses_the_raw_member_path() -> io::Result<()> {
         },
         RunSelection::All,
         &[],
-        &AtomicBool::new(false),
+        &AtomicBool::new(true),
         DownloadReporter {
             output: &mut io::sink(),
             on_progress: None,
