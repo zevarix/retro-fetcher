@@ -540,6 +540,7 @@ fn a_returned_candidate_must_fit_the_combined_metadata_budget() -> io::Result<()
 #[test]
 fn checkout_retains_saved_review_and_regional_state_without_taking_the_draft() -> io::Result<()> {
     use crate::discover_command::SearchNote;
+    use crate::source_suggestions::{ItemAvailability, ItemSuggestion, ItemSuggestions};
     use crate::sources::SourceReview;
 
     let directory = tempfile::tempdir()?;
@@ -560,6 +561,19 @@ fn checkout_retains_saved_review_and_regional_state_without_taking_the_draft() -
         .evidence
         .push(SearchNote::Unchecked("Fixture remains unchecked"));
     original.last_items.push("owned-fixture".into());
+    original.suggestions = Some(ItemSuggestions {
+        catalog_terms: vec!["shared".into()],
+        searchable_rows: 1,
+        sampled_rows: 1,
+        items: vec![ItemSuggestion {
+            item_id: "suggested-fixture".into(),
+            title: Some("Fixture suggestion".into()),
+            collections: Vec::new(),
+            matching_terms: vec!["shared".into()],
+            system_collection: None,
+            availability: ItemAvailability::Unavailable("Fixture requires review".into()),
+        }],
+    });
     let mut batch = BatchSession::new();
     let id = batch.add_session(original)?;
     let before = batch.snapshot()?;
@@ -577,6 +591,13 @@ fn checkout_retains_saved_review_and_regional_state_without_taking_the_draft() -
         SearchNote::Unchecked("Fixture remains unchecked")
     ));
     assert_eq!(worker.last_items, ["owned-fixture"]);
+    let suggestions = worker.item_suggestions().unwrap();
+    assert_eq!(suggestions.catalog_terms, ["shared"]);
+    assert_eq!(suggestions.items[0].item_id, "suggested-fixture");
+    assert!(matches!(&suggestions.items[0].availability,
+        ItemAvailability::Unavailable(reason) if reason == "Fixture requires review"));
+    worker.suggestions.as_mut().unwrap().items.clear();
+    assert_eq!(visible.item_suggestions().unwrap().items.len(), 1);
     worker.set_region(None)?;
     assert_eq!(worker.saved_plan_sha256(), Some(saved_fingerprint.as_str()));
     assert_eq!(visible.region(), Some(usa));
