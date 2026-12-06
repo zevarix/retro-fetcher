@@ -16,15 +16,16 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
-    BatchEstimate, BatchSession, DesktopSharing, DesktopSharingSettings, DesktopSharingView,
-    DiscoveryControl, DiscoveryProgress, Region, Session, SourcePreferences, TorrentShareAction,
-    TorrentShareReview, TorrentShareState,
+    BatchEstimate, BatchRun, BatchSession, DesktopSharing, DesktopSharingSettings,
+    DesktopSharingView, DiscoveryControl, DiscoveryProgress, Region, Session, SourcePreferences,
+    TorrentShareAction, TorrentShareReview, TorrentShareState, WorkspaceStatus,
 };
 use retro_fetcher::sources::SourceId;
 
 mod sources;
 
 use crate::activity::{ActivityWriter, DownloadActivity, DownloadPhase, RunLog};
+use crate::batch_workflow::BatchApproval;
 use crate::catalog_browser::CatalogBrowser;
 use crate::catalog_document::CatalogDocument;
 use crate::picker::{self, OpenKind};
@@ -177,6 +178,21 @@ impl Work {
     }
 }
 
+struct OpenedBatch {
+    approval: BatchApproval,
+    fingerprint: String,
+    check: io::Result<()>,
+}
+
+struct OpenedDownload {
+    document: CatalogDocument,
+    context: catalog_picker::CatalogContext,
+    session: Option<Session>,
+    saved_path: PathBuf,
+    batch: Option<OpenedBatch>,
+    status: io::Result<WorkspaceStatus>,
+}
+
 pub(crate) struct FetcherWindow {
     section: Section,
     appearance: theme::Preference,
@@ -197,6 +213,9 @@ pub(crate) struct FetcherWindow {
     dismissed_catalog_items: std::collections::HashSet<String>,
     last_discovery_scope: Option<DiscoveryScope>,
     session: Option<Session>,
+    // An explicitly reopened Single workspace keeps its original contract.
+    // Adding catalogs returns the document to the shared batch flow.
+    legacy_workspace: bool,
     catalog_document: CatalogDocument,
     catalog_context: catalog_picker::CatalogContext,
     catalog_browser: Entity<CatalogBrowser>,
@@ -312,7 +331,17 @@ impl FetcherWindow {
         let batch_destination_subscription =
             cx.subscribe(&batch_destination, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.invalidate_batch_destination();
+                    if this
+                        .batch_flow
+                        .destination_check
+                        .as_ref()
+                        .is_some_and(|checked| {
+                            Some(&checked.folder)
+                                != input_path(&this.batch_destination, cx).as_ref()
+                        })
+                    {
+                        this.invalidate_batch_destination();
+                    }
                     cx.notify();
                 }
             });
@@ -395,6 +424,7 @@ impl FetcherWindow {
             dismissed_catalog_items: std::collections::HashSet::new(),
             last_discovery_scope: None,
             session: None,
+            legacy_workspace: false,
             catalog_document: CatalogDocument::new(),
             catalog_context: catalog_picker::CatalogContext::default(),
             catalog_browser,
@@ -482,6 +512,10 @@ impl FetcherWindow {
         self.table.read(cx).delegate().archive_download
     }
 
+    fn uses_single_download(&self, cx: &App) -> bool {
+        self.legacy_workspace || self.is_archive_review(cx)
+    }
+
     fn archive_selection_empty(&self, cx: &App) -> bool {
         self.is_archive_review(cx)
             && self
@@ -521,6 +555,123 @@ impl FetcherWindow {
 
     fn browse_saved_plan(&mut self, cx: &mut Context<Self>) {
         self.browse_plan_input(InputKind::Plan, cx);
+    }
+
+    fn browse_download_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.picker_open = true;
+        let receiver = picker::open(cx, OpenKind::Workspace, None);
+        self._picker_task = Some(cx.spawn(async move |this, cx| {
+            let selected = receiver.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picker_open = false;
+                match selected {
+                    Ok(Some(folder)) => this.open_download_workspace_path(folder, cx),
+                    Ok(None) => {}
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn open_download_workspace(&mut self, cx: &mut Context<Self>) {
+        if let Some(folder) = input_path(&self.batch_destination, cx) {
+            self.open_download_workspace_path(folder, cx);
+        }
+    }
+
+    fn open_download_workspace_path(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let Some(display_path) = folder.to_str().map(str::to_owned) else {
+            self.error = Some("Choose a location with a path the app can display.".into());
+            cx.notify();
+            return;
+        };
+        let output = self.begin(Work::OpenWorkspace, cx);
+        let preferences = self.preferences.clone();
+        let job = cx.background_spawn(async move {
+            let result = read_download_workspace(&folder, &preferences);
+            (folder, preferences, result)
+        });
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let (folder, preferences, result) = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let _ = this.finish(&output);
+                match result {
+                    Ok(opened) => {
+                        this.catalog_document = opened.document;
+                        this.catalog_context = opened.context;
+                        this.session = opened.session;
+                        this.catalog_views.clear();
+                        this.clear_catalog_view(cx);
+                        this.document_path = Some(opened.saved_path.clone());
+                        this.set_catalog_document_input(
+                            opened.saved_path.to_string_lossy().into_owned(),
+                            cx,
+                        );
+                        this.legacy_workspace = opened.batch.is_none()
+                            && !this
+                                .session
+                                .as_ref()
+                                .is_some_and(Session::is_archive_download);
+                        this.batch_sharing_page = None;
+                        if let Some(batch) = opened.batch {
+                            let last_run = batch_flow::BatchRunResult::opened(
+                                folder.clone(),
+                                batch.fingerprint,
+                                batch.approval.review(),
+                                opened.status,
+                            );
+                            this.restore_batch_approval(Some(batch.approval), batch.check);
+                            this.set_reviewed_batch_preferences(preferences);
+                            this.batch_flow.last_run = Some(last_run);
+                            this.batch_flow.activity = None;
+                            this.batch_flow.activity_lines.clear();
+                            this.batch_flow.activity_folder = Some(folder.clone());
+                            let window = this.window;
+                            let _ = window.update(cx, |_, window, cx| {
+                                this.batch_destination.update(cx, |input, cx| {
+                                    input.set_value(display_path, window, cx);
+                                });
+                            });
+                            this.batch_flow.destination_check =
+                                Some(batch_flow::BatchDestinationCheck {
+                                    folder,
+                                    error: None,
+                                });
+                        } else {
+                            this.invalidate_batch_review(
+                                "A saved single-catalog workspace is open.".into(),
+                            );
+                            this.saved_plan_path = Some(opened.saved_path);
+                            this.resume_workspace = Some(folder.clone());
+                            this.set_catalog_workspace(display_path, cx);
+                            this.set_workspace_review(
+                                opened
+                                    .status
+                                    .map(|status| WorkspaceReview { folder, status }),
+                                cx,
+                            );
+                        }
+                        this.update_sharing_review();
+                        this.refresh_page(cx);
+                        this.section = Section::Plan;
+                        this.plan_stage = plan_flow::PlanStage::Download;
+                        this.show_batch_activity = false;
+                        this.status = "Approved download folder opened".into();
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                this.sync_catalog_browser(cx);
+                cx.notify();
+            });
+        }));
     }
 
     fn browse_plan_input(&mut self, kind: InputKind, cx: &mut Context<Self>) {
@@ -586,6 +737,7 @@ impl FetcherWindow {
                 }
                 match result {
                     Ok(_) => {
+                        this.legacy_workspace = false;
                         this.invalidate_batch_review(
                             "The catalogs changed. Review the updated download batch.".into(),
                         );
@@ -642,6 +794,7 @@ impl FetcherWindow {
                 let _ = this.finish(&output);
                 match result {
                     Ok((document, context, session)) => {
+                        this.legacy_workspace = false;
                         this.catalog_document = document;
                         this.catalog_context = context;
                         this.session = session;
@@ -676,7 +829,7 @@ impl FetcherWindow {
         if self.busy() || self.session.is_none() {
             return;
         }
-        if self.is_archive_review(cx) {
+        if self.uses_single_download(cx) {
             self.save_review(ReviewExport::Plan, cx);
             return;
         }
@@ -801,6 +954,8 @@ impl FetcherWindow {
                 let _ = this.finish(&activity);
                 match result {
                     Ok((session, estimate, row_count, review)) => {
+                        this.legacy_workspace =
+                            workspace.is_some() && !session.is_archive_download();
                         this.status = if workspace.is_some() {
                             "Approved workspace opened"
                         } else if session.is_archive_download() {
@@ -2342,4 +2497,57 @@ fn input_path(input: &Entity<InputState>, cx: &App) -> Option<PathBuf> {
     let value = input.read(cx).value();
     let value = value.trim();
     (!value.is_empty()).then(|| PathBuf::from(value))
+}
+
+fn read_download_workspace(
+    folder: &Path,
+    preferences: &SourcePreferences,
+) -> io::Result<OpenedDownload> {
+    match BatchRun::open_workspace(folder) {
+        Ok((run, saved_path)) => {
+            let fingerprint = run
+                .saved_plan_sha256()
+                .ok_or_else(|| io::Error::other("The approved batch has no saved identity"))?
+                .to_owned();
+            let draft = BatchSession::open_plan(&saved_path)?;
+            let approval = BatchApproval::restore(run, &draft)?;
+            let check = approval
+                .run()
+                .check_draft(&draft, preferences)
+                .and_then(|()| {
+                    approval
+                        .run()
+                        .check_download_destination(folder, preferences)
+                });
+            let status = approval.run().workspace_status(folder);
+            let (document, session) = CatalogDocument::from_batch(draft)?;
+            let context = catalog_picker::CatalogContext::from_document(&document);
+            Ok(OpenedDownload {
+                document,
+                context,
+                session,
+                saved_path,
+                status,
+                batch: Some(OpenedBatch {
+                    approval,
+                    fingerprint,
+                    check,
+                }),
+            })
+        }
+        Err(batch_error) => match Session::open_workspace(folder) {
+            Ok((session, saved_path)) => {
+                let status = session.workspace_status(folder);
+                Ok(OpenedDownload {
+                    document: CatalogDocument::new(),
+                    context: catalog_picker::CatalogContext::default(),
+                    session: Some(session),
+                    saved_path,
+                    batch: None,
+                    status,
+                })
+            }
+            Err(_) => Err(batch_error),
+        },
+    }
 }

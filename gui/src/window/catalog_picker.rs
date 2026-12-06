@@ -264,6 +264,7 @@ impl FetcherWindow {
                     this.refresh_page(cx);
                 }
                 if result.is_ok() {
+                    this.legacy_workspace = false;
                     this.invalidate_batch_review(
                         "The catalogs changed. Review the updated download batch.".into(),
                     );
@@ -523,7 +524,7 @@ impl FetcherWindow {
             }))
     }
 
-    fn set_catalog_workspace(&mut self, value: String, cx: &mut Context<Self>) {
+    pub(super) fn set_catalog_workspace(&mut self, value: String, cx: &mut Context<Self>) {
         let window = self.window;
         let _ = window.update(cx, |_, window, cx| {
             self.workspace
