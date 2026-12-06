@@ -45,7 +45,7 @@ pub(super) fn local_locator_review(
     })
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct CheckedSources {
     rows: Vec<Option<Result<(), SourceReview>>>,
     pending: bool,

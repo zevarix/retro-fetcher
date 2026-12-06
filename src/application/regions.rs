@@ -100,6 +100,7 @@ fn available_regions(plan: &Plan) -> Vec<Region> {
         .collect()
 }
 
+#[derive(Clone)]
 pub(super) struct RegionSelection {
     region: Region,
     included_sets: Vec<bool>,
@@ -107,6 +108,7 @@ pub(super) struct RegionSelection {
     full_plan_fingerprint: Option<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct RegionalPlan {
     pub(super) plan: Plan,
     pub(super) source_ids: HashSet<SourceId>,

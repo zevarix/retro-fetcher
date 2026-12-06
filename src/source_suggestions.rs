@@ -16,6 +16,7 @@ const MAX_COVERAGE_ROWS: usize = 128;
 const MAX_COLLECTION_SUGGESTIONS: usize = 3;
 
 /// The contents of an Internet Archive listing can still change before transfer.
+#[derive(Clone)]
 pub enum ItemAvailability {
     Listed {
         public_files: usize,
@@ -25,7 +26,7 @@ pub enum ItemAvailability {
 }
 
 /// Listing evidence for a bounded sample of outstanding, searchable DAT rows.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ListingCoverage {
     pub digest_matches: usize,
     pub name_matches: usize,
@@ -34,6 +35,7 @@ pub struct ListingCoverage {
 }
 
 /// A public item considered for inclusion in candidate discovery.
+#[derive(Clone)]
 pub struct ItemSuggestion {
     pub item_id: String,
     pub title: Option<String>,
@@ -56,6 +58,7 @@ impl ItemSuggestion {
 }
 
 /// Evidence for choosing item scopes. A suggestion never selects a source.
+#[derive(Clone)]
 pub struct ItemSuggestions {
     pub catalog_terms: Vec<String>,
     pub searchable_rows: usize,

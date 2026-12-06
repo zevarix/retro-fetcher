@@ -89,6 +89,25 @@ pub struct Session {
 }
 
 impl Session {
+    /// Copy review metadata for a catalog worker while the visible draft stays intact.
+    pub(crate) fn worker_copy(&self) -> Self {
+        Self {
+            plan: self.plan.clone(),
+            regions: self.regions.clone(),
+            region_selection: self.region_selection.clone(),
+            fingerprint: self.fingerprint.clone(),
+            saved_sources: self.saved_sources.clone(),
+            saved_source_ids: self.saved_source_ids.clone(),
+            checked_sources: self.checked_sources.clone(),
+            evidence: self.evidence.clone(),
+            discovery_diagnostics: self.discovery_diagnostics.clone(),
+            suggestions: self.suggestions.clone(),
+            comparison: self.comparison.clone(),
+            last_items: self.last_items.clone(),
+            minerva_review: self.minerva_review.clone(),
+        }
+    }
+
     pub fn open_dat(path: &Path) -> io::Result<Self> {
         Ok(Self::new(Plan::open_dat(path)?, None))
     }

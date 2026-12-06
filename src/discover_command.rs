@@ -103,6 +103,7 @@ fn report_source_wait(
 }
 
 /// Listing evidence retained for an unresolved match in desktop review.
+#[derive(Clone)]
 pub struct ItemAmbiguity {
     pub provider: &'static str,
     pub item_id: String,
@@ -110,6 +111,7 @@ pub struct ItemAmbiguity {
     pub examples: Vec<String>,
 }
 
+#[derive(Clone)]
 pub(crate) enum SearchNote {
     Candidate(&'static str),
     Review(&'static str),
@@ -121,6 +123,7 @@ pub(crate) enum SearchNote {
     EdgeEmu(Vec<EdgeEmuCandidate>),
 }
 
+#[derive(Clone)]
 pub(crate) struct MinervaListing {
     pub(crate) source: SourceId,
     pub(crate) scope: String,
