@@ -474,6 +474,26 @@ impl BatchRun {
         )
     }
 
+    /// Check the current output against this exact reviewed batch. A successful
+    /// empty result retains the catalog counts but is not ready for import.
+    /// Progress names each file before verification; it is not completion proof.
+    /// Stopping returns `Interrupted` without a partially qualified result.
+    pub fn verified_handoff_observed(
+        &self,
+        destination: &Path,
+        stopped: &AtomicBool,
+        progress: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<BatchVerifiedHandoff> {
+        crate::verification::check_stopped(stopped)?;
+        download::verified_batch_handoff_observed(
+            &self.view()?,
+            self.reviewed_fingerprint()?,
+            &self.bound_workspace(destination)?.workspace,
+            stopped,
+            progress,
+        )
+    }
+
     pub(crate) fn view(&self) -> io::Result<RunView<'_>> {
         RunView::new(self.definition.as_borrowed())
     }

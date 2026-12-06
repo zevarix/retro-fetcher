@@ -59,8 +59,28 @@ pub(crate) fn inspect_run(
     run: &RunView<'_>,
     fingerprint: &str,
     folder: &Path,
+    progress: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<BatchVerifiedHandoff> {
+    let handoff =
+        inspect_run_observed(run, fingerprint, folder, &AtomicBool::new(false), progress)?;
+    if handoff.verified_rows == 0 {
+        return Err(io::Error::other(
+            "There are no DAT-verified files to hand off. Check the workspace results.",
+        ));
+    }
+    Ok(handoff)
+}
+
+/// Inspect the complete current tree, including a valid empty result. Progress
+/// names a file before its bytes are checked; only the final result qualifies it.
+pub(crate) fn inspect_run_observed(
+    run: &RunView<'_>,
+    fingerprint: &str,
+    folder: &Path,
+    stopped: &AtomicBool,
     mut progress: impl FnMut(&Path) -> io::Result<()>,
 ) -> io::Result<BatchVerifiedHandoff> {
+    verification::check_stopped(stopped)?;
     if run.kind() != PlanKind::Dat {
         return Err(io::Error::other(
             "Retro Distro handoff requires a DAT or FixDAT plan",
@@ -78,6 +98,7 @@ pub(crate) fn inspect_run(
     let mut current_set = None;
     let mut filenames = HashSet::new();
     for row in run.rows() {
+        verification::check_stopped(stopped)?;
         if current_set != Some(row.global_set_index) {
             current_set = Some(row.global_set_index);
             filenames.clear();
@@ -123,7 +144,7 @@ pub(crate) fn inspect_run(
     }
 
     let mut verified_components = Vec::new();
-    let verified_rows = check_files(&verified, &AtomicBool::new(false), |relative, path| {
+    let verified_rows = check_files(&verified, stopped, |relative, path| {
         if let Some(row) = expected.remove(&path.canonicalize()?) {
             progress(relative)?;
             verified_components.push((row.ordinal, row.origin));
@@ -134,11 +155,6 @@ pub(crate) fn inspect_run(
     })?;
     verify_plan(&root, fingerprint)?;
     verified.verify_current()?;
-    if verified_rows == 0 {
-        return Err(io::Error::other(
-            "There are no DAT-verified files to hand off. Check the workspace results.",
-        ));
-    }
     verified_components.sort_unstable_by_key(|(ordinal, _)| *ordinal);
     let verified_origins = verified_components
         .iter()
@@ -167,6 +183,7 @@ pub(crate) fn inspect_run(
             }
         })
         .collect();
+    verification::check_stopped(stopped)?;
     Ok(BatchVerifiedHandoff {
         folder: verified.path().to_owned(),
         plan_sha256: fingerprint.to_owned(),
@@ -184,11 +201,13 @@ pub(super) fn check_files<'a>(
     stopped: &AtomicBool,
     mut expectation: impl FnMut(&Path, &Path) -> io::Result<Option<&'a Rom>>,
 ) -> io::Result<usize> {
+    verification::check_stopped(stopped)?;
     verified.verify_current()?;
     let mut directories = vec![PathBuf::new()];
     let mut encountered = 0;
     let mut entries_left = MAX_HANDOFF_ENTRIES;
     while let Some(directory) = directories.pop() {
+        verification::check_stopped(stopped)?;
         verified.verify_current()?;
         let path = if directory.as_os_str().is_empty() {
             verified.path().to_owned()
@@ -238,6 +257,7 @@ pub(super) fn check_files<'a>(
         current.verify_current()?;
     }
     verified.verify_current()?;
+    verification::check_stopped(stopped)?;
     Ok(encountered)
 }
 
