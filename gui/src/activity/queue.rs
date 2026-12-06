@@ -3,7 +3,9 @@
 //! Immutable metadata is shared once. The worker and UI each own compact row
 //! states; snapshots move only changed states, never clone the complete list.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +17,7 @@ use retro_fetcher::application::{
 };
 
 use super::DownloadPhase;
+use crate::table_controls::TableSort;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct RunIdentity {
@@ -149,7 +152,7 @@ impl QueueFilter {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::All => "All outcomes",
+            Self::All => "All states",
             Self::Queued => "Queued",
             Self::Active => "Active",
             Self::Verified => "Verified",
@@ -537,6 +540,17 @@ pub(crate) struct ActivityQueue {
     filter: QueueFilter,
     base_matches: Vec<bool>,
     visible: Visibility,
+    sort: Option<TableSort>,
+    sorted: RefCell<SortedRows>,
+}
+
+/// Only row ordinals are cached. Metadata and operation identities stay owned
+/// by the run. Byte ticks do not invalidate text/state ordering.
+#[derive(Default)]
+struct SortedRows {
+    all: Option<Vec<usize>>,
+    visible: Option<Vec<usize>>,
+    scope: Option<(Vec<usize>, Vec<usize>)>,
 }
 
 impl ActivityQueue {
@@ -563,6 +577,7 @@ impl ActivityQueue {
         self.metadata = Some(seed.metadata);
         self.states = seed.states;
         self.members.clear();
+        *self.sorted.get_mut() = SortedRows::default();
         self.counts = QueueCounts {
             total: self.states.len(),
             ..QueueCounts::default()
@@ -592,6 +607,22 @@ impl ActivityQueue {
             return false;
         }
         self.sequence = update.sequence;
+        let mut order_changed = HashSet::new();
+        let mut visibility_changed = false;
+        let changed_members: HashSet<_> = if self.sort.is_some_and(|sort| sort.column == 2) {
+            update
+                .members
+                .iter()
+                .filter(|(key, next)| {
+                    self.members
+                        .get(key)
+                        .is_none_or(|old| (old.received, old.total) != (next.received, next.total))
+                })
+                .map(|(key, _)| *key)
+                .collect()
+        } else {
+            HashSet::new()
+        };
         for (index, state) in update.rows {
             let Some(previous) = self.states.get_mut(index) else {
                 continue;
@@ -599,6 +630,20 @@ impl ActivityQueue {
             let changed_phase = previous.phase != state.phase;
             self.failures.remove(previous);
             self.failures.add(&state);
+            if self.sort.is_some_and(|sort| match sort.column {
+                1 => changed_phase,
+                2 => {
+                    changed_phase
+                        || previous.bytes != state.bytes
+                        || previous.transfer != state.transfer
+                }
+                _ => false,
+            }) {
+                order_changed.insert(index + 1);
+            }
+            visibility_changed |= changed_phase
+                && self.base_matches[index]
+                && self.filter.matches(previous.phase) != self.filter.matches(state.phase);
             self.counts.replace(previous.phase, state.phase);
             *previous = state;
             if changed_phase {
@@ -609,6 +654,15 @@ impl ActivityQueue {
             }
         }
         self.members.extend(update.members);
+        if !changed_members.is_empty() {
+            order_changed.extend(self.states.iter().enumerate().filter_map(|(index, state)| {
+                state
+                    .transfer
+                    .filter(|key| changed_members.contains(key))
+                    .map(|_| index + 1)
+            }));
+        }
+        self.refresh_sorted_changes(&order_changed, visibility_changed);
         self.revision = self.revision.saturating_add(1);
         true
     }
@@ -645,6 +699,18 @@ impl ActivityQueue {
     }
     pub(crate) fn filter(&self) -> QueueFilter {
         self.filter
+    }
+
+    pub(crate) fn sort(&self) -> Option<TableSort> {
+        self.sort
+    }
+
+    pub(crate) fn set_sort(&mut self, sort: Option<TableSort>) {
+        if self.sort != sort {
+            self.sort = sort;
+            *self.sorted.get_mut() = SortedRows::default();
+            self.revision = self.revision.saturating_add(1);
+        }
     }
 
     pub(crate) fn catalogs(&self) -> &[QueueCatalog] {
@@ -691,6 +757,7 @@ impl ActivityQueue {
     }
 
     fn rebuild_visibility(&mut self) {
+        self.sorted.get_mut().visible = None;
         self.visible =
             Visibility::new(self.states.iter().enumerate().map(|(index, state)| {
                 self.base_matches[index] && self.filter.matches(state.phase)
@@ -742,6 +809,20 @@ impl ActivityQueue {
     }
 
     pub(crate) fn visible_rows(&self, offset: usize, limit: usize) -> Vec<QueueRowView<'_>> {
+        if self.sort.is_some() {
+            self.prepare_sorted_visible();
+            return self
+                .sorted
+                .borrow()
+                .visible
+                .as_ref()
+                .into_iter()
+                .flatten()
+                .skip(offset)
+                .take(limit)
+                .filter_map(|ordinal| self.row(*ordinal))
+                .collect();
+        }
         (offset..offset.saturating_add(limit).min(self.visible_len()))
             .filter_map(|rank| {
                 self.visible
@@ -749,6 +830,203 @@ impl ActivityQueue {
                     .and_then(|index| self.row(index + 1))
             })
             .collect()
+    }
+
+    pub(crate) fn visible_position(&self, ordinal: usize) -> Option<usize> {
+        if self.sort.is_some() {
+            self.prepare_sorted_visible();
+            return self
+                .sorted
+                .borrow()
+                .visible
+                .as_ref()?
+                .iter()
+                .position(|row| *row == ordinal);
+        }
+        let index = ordinal.checked_sub(1)?;
+        if !self.visible.bits.get(index).copied().unwrap_or(false) {
+            return None;
+        }
+        Some(
+            self.visible.bits[..index]
+                .iter()
+                .filter(|visible| **visible)
+                .count(),
+        )
+    }
+
+    /// Sorting only reorders this exact reviewed subset. Search and ordinary
+    /// state/catalog filters cannot expand or remove recovery admissions.
+    pub(crate) fn scope_rows(
+        &self,
+        scope: &[usize],
+        offset: usize,
+        limit: usize,
+    ) -> Vec<QueueRowView<'_>> {
+        if self.sort.is_none() {
+            return scope
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .filter_map(|ordinal| self.row(*ordinal))
+                .collect();
+        }
+        self.prepare_sorted_scope(scope);
+        self.sorted
+            .borrow()
+            .scope
+            .as_ref()
+            .into_iter()
+            .flat_map(|(_, order)| order)
+            .skip(offset)
+            .take(limit)
+            .filter_map(|ordinal| self.row(*ordinal))
+            .collect()
+    }
+
+    pub(crate) fn scope_position(&self, scope: &[usize], ordinal: usize) -> Option<usize> {
+        if self.sort.is_none() {
+            return scope.iter().position(|row| *row == ordinal);
+        }
+        self.prepare_sorted_scope(scope);
+        self.sorted
+            .borrow()
+            .scope
+            .as_ref()?
+            .1
+            .iter()
+            .position(|row| *row == ordinal)
+    }
+
+    fn prepare_sorted_visible(&self) {
+        let mut sorted = self.sorted.borrow_mut();
+        if sorted.visible.is_some() {
+            return;
+        }
+        if sorted.all.is_none() {
+            let mut order: Vec<_> = (1..=self.len()).collect();
+            order.sort_unstable_by(|left, right| self.compare_rows(*left, *right));
+            sorted.all = Some(order);
+        }
+        sorted.visible = Some(
+            sorted
+                .all
+                .as_ref()
+                .into_iter()
+                .flatten()
+                .filter(|ordinal| self.visible.bits[**ordinal - 1])
+                .copied()
+                .collect(),
+        );
+    }
+
+    fn prepare_sorted_scope(&self, scope: &[usize]) {
+        let mut sorted = self.sorted.borrow_mut();
+        if sorted
+            .scope
+            .as_ref()
+            .is_some_and(|(previous, _)| previous == scope)
+        {
+            return;
+        }
+        let mut order = scope.to_vec();
+        order.sort_unstable_by(|left, right| self.compare_rows(*left, *right));
+        sorted.scope = Some((scope.to_vec(), order));
+    }
+
+    /// Reposition changed ordinals inside existing indexes. A normal byte tick
+    /// does one linear compaction/insertion and logarithmic comparisons, rather
+    /// than sorting every component again. Bulk phase changes may rebuild order.
+    fn refresh_sorted_changes(&mut self, changed: &HashSet<usize>, visibility_changed: bool) {
+        if changed.is_empty() && !visibility_changed {
+            return;
+        }
+        let mut sorted = std::mem::take(self.sorted.get_mut());
+        if !changed.is_empty() {
+            if let Some(order) = sorted.all.as_mut() {
+                self.reposition_sorted(order, changed);
+            }
+            if let Some((_, order)) = sorted.scope.as_mut() {
+                self.reposition_sorted(order, changed);
+            }
+        }
+        if sorted.visible.is_some() {
+            sorted.visible = sorted.all.as_ref().map(|order| {
+                order
+                    .iter()
+                    .filter(|ordinal| self.visible.bits[**ordinal - 1])
+                    .copied()
+                    .collect()
+            });
+        }
+        *self.sorted.get_mut() = sorted;
+    }
+
+    fn reposition_sorted(&self, order: &mut Vec<usize>, changed: &HashSet<usize>) {
+        let moved: Vec<_> = order
+            .iter()
+            .filter(|ordinal| changed.contains(ordinal))
+            .copied()
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        // Avoid quadratic insertion work when a single coalesced update changes
+        // a substantial part of the run (for example, a group finishes).
+        if moved.len() > 64 || moved.len() > order.len() / 8 {
+            order.sort_unstable_by(|a, b| self.compare_rows(*a, *b));
+            return;
+        }
+        order.retain(|ordinal| !changed.contains(ordinal));
+        for ordinal in moved {
+            let position = order
+                .binary_search_by(|other| self.compare_rows(*other, ordinal))
+                .unwrap_or_else(|position| position);
+            order.insert(position, ordinal);
+        }
+    }
+
+    fn compare_rows(&self, left: usize, right: usize) -> Ordering {
+        let Some(sort) = self.sort else {
+            return left.cmp(&right);
+        };
+        let (Some(a), Some(b)) = (self.row(left), self.row(right)) else {
+            return left.cmp(&right);
+        };
+        let order = match sort.column {
+            0 => a.name.cmp(b.name).then_with(|| a.catalog.cmp(b.catalog)),
+            1 => phase_order(a.phase).cmp(&phase_order(b.phase)),
+            // Received bytes, then component total. Unknown values sort after
+            // known numbers ascending; display abbreviations never affect order.
+            _ => match (a.bytes, b.bytes) {
+                (Some(a), Some(b)) => a.cmp(&b),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            },
+        };
+        sort.order(order).then_with(|| left.cmp(&right))
+    }
+}
+
+/// Workflow order, independent of display labels and stable for equal states.
+fn phase_order(phase: QueuePhase) -> u8 {
+    match phase {
+        QueuePhase::Queued => 0,
+        QueuePhase::Preparing => 1,
+        QueuePhase::FindingMetadata => 2,
+        QueuePhase::CheckingFiles => 3,
+        QueuePhase::Waiting => 4,
+        QueuePhase::Active => 5,
+        QueuePhase::Verifying => 6,
+        QueuePhase::Verified => 7,
+        QueuePhase::AlreadyVerified => 8,
+        QueuePhase::Failed => 9,
+        QueuePhase::Unresolved => 10,
+        QueuePhase::NeedsReview => 11,
+        QueuePhase::Skipped => 12,
+        QueuePhase::NotAttempted => 13,
+        QueuePhase::Stopped => 14,
     }
 }
 
@@ -1677,5 +1955,166 @@ mod tests {
             );
         }
         assert_eq!(queue.counts().verified, 3);
+    }
+    #[test]
+    fn sort_filters_the_whole_run_before_paging_and_keeps_exact_recovery_ids() {
+        let mut initial = seed(620, 1);
+        let catalog = initial.metadata.catalogs[0].id;
+        for (index, state) in initial.states.iter_mut().enumerate() {
+            state.phase = if index % 2 == 0 {
+                QueuePhase::Failed
+            } else {
+                QueuePhase::Verified
+            };
+        }
+        let mut queue = ActivityQueue::default();
+        queue.replace(initial);
+        queue.set_query("component");
+        queue.set_catalog(Some(catalog));
+        queue.set_filter(QueueFilter::Failed);
+        queue.set_sort(Some(TableSort {
+            column: 0,
+            descending: true,
+        }));
+        assert_eq!(queue.visible_len(), 310);
+        assert_eq!(queue.visible_rows(0, 200)[0].row, 619);
+        let last_page = queue.visible_rows(200, 200);
+        assert_eq!(last_page.len(), 110);
+        assert_eq!(last_page[0].row, 219);
+        assert_eq!(last_page.last().unwrap().row, 1);
+        let selected = queue.row(3).unwrap().origin;
+        assert_eq!(queue.visible_position(3), Some(308));
+        assert_eq!(queue.visible_rows(300, 10)[8].origin, selected);
+        // Catalog and Failed filters exclude 600/302. Recovery must still show
+        // precisely its reviewed IDs, independent of those ordinary filters.
+        let scope = [1, 600, 302];
+        assert_eq!(
+            queue
+                .scope_rows(&scope, 0, 200)
+                .iter()
+                .map(|row| row.row)
+                .collect::<Vec<_>>(),
+            vec![600, 302, 1]
+        );
+        assert_eq!(queue.scope_position(&scope, 302), Some(1));
+        let mut table = crate::activity_table::ActivityTable::default();
+        assert!(table.update_scope(&queue, &scope, 0, QueueFilter::Failed));
+        assert_eq!(table.global_row(1), Some(302));
+        assert!(table.update_scope(&queue, &[1, 600, 304], 0, QueueFilter::Failed));
+        assert_eq!(table.global_row(1), Some(304));
+        assert_eq!(queue.scope_rows(&[1, 600, 304], 0, 200)[1].row, 304);
+        queue.set_sort(None);
+        assert_eq!(queue.visible_rows(0, 200)[0].row, 1);
+        assert_eq!(queue.row(3).unwrap().origin, selected);
+    }
+
+    #[test]
+    fn numeric_and_state_sort_follow_progress_without_rebuilding_text_order() {
+        let mut reporter = QueueReporter::new(seed(4, 1));
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        deliver(&mut reporter, &mut queue);
+        queue.set_sort(Some(TableSort {
+            column: 0,
+            descending: true,
+        }));
+        queue.visible_rows(0, 200);
+        for (ordinal, received) in [(1, 100), (2, 2), (3, 10)] {
+            start(&mut reporter, ordinal);
+            reporter.report(DownloadProgress::Transferring {
+                received,
+                total: 100,
+                rate: None,
+            });
+        }
+        deliver(&mut reporter, &mut queue);
+        assert!(
+            queue.sorted.borrow().all.is_some(),
+            "byte ticks retain the cached text order"
+        );
+        queue.set_sort(Some(TableSort {
+            column: 2,
+            descending: false,
+        }));
+        assert_eq!(
+            queue
+                .visible_rows(0, 200)
+                .iter()
+                .map(|row| row.row)
+                .collect::<Vec<_>>(),
+            vec![2, 3, 1, 4]
+        );
+        start(&mut reporter, 2);
+        reporter.report(DownloadProgress::Transferring {
+            received: 20,
+            total: 100,
+            rate: None,
+        });
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(
+            queue
+                .visible_rows(0, 200)
+                .iter()
+                .map(|row| row.row)
+                .collect::<Vec<_>>(),
+            vec![3, 2, 1, 4]
+        );
+        queue.set_sort(Some(TableSort {
+            column: 1,
+            descending: false,
+        }));
+        assert_eq!(
+            queue.visible_rows(0, 200)[0].row,
+            4,
+            "queued precedes active"
+        );
+        reporter.report(DownloadProgress::RowFinished {
+            outcome: RowOutcome::Failed,
+            detail: None,
+        });
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(
+            queue
+                .visible_rows(0, 200)
+                .iter()
+                .map(|row| row.row)
+                .collect::<Vec<_>>(),
+            vec![4, 1, 3, 2]
+        );
+    }
+
+    #[test]
+    fn large_numeric_sort_reuses_its_index_and_keeps_last_page_identity_after_a_byte_delta() {
+        let mut initial = seed(60_000, 1);
+        for (index, state) in initial.states.iter_mut().enumerate() {
+            state.phase = QueuePhase::Active;
+            state.bytes = Some((index as u64, 80_000));
+        }
+        let mut reporter = QueueReporter::new(initial);
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        deliver(&mut reporter, &mut queue);
+        queue.set_sort(Some(TableSort {
+            column: 2,
+            descending: false,
+        }));
+        let selected = queue.row(1).unwrap().origin;
+        assert_eq!(queue.visible_rows(59_800, 200).last().unwrap().row, 60_000);
+        let order_buffer = queue.sorted.borrow().all.as_ref().unwrap().as_ptr();
+        start(&mut reporter, 1);
+        reporter.report(DownloadProgress::Transferring {
+            received: 70_000,
+            total: 80_000,
+            rate: None,
+        });
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(
+            queue.sorted.borrow().all.as_ref().unwrap().as_ptr(),
+            order_buffer
+        );
+        let last = queue.visible_rows(59_800, 200);
+        assert_eq!(last.len(), 200);
+        assert_eq!(last.last().unwrap().row, 1);
+        assert_eq!(last.last().unwrap().origin, selected);
     }
 }

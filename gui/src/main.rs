@@ -7,6 +7,7 @@ mod catalog_browser;
 mod catalog_document;
 mod picker;
 mod review;
+mod table_controls;
 mod theme;
 mod window;
 

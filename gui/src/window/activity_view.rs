@@ -8,7 +8,7 @@ use std::time::Instant;
 use gpui_base::{ElementExt as _, InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::DataTable;
@@ -25,6 +25,7 @@ use crate::activity::queue::QueueCounts;
 use crate::activity::{DownloadPhase, QueueFilter, QueuePhase, QueueRowView};
 use crate::activity_table::{ACTIVITY_PAGE_SIZE, phase_badge};
 use crate::review::display_text;
+use crate::table_controls::{AccessibleMenu, TableSort};
 
 use super::batch_recovery::{BatchRecoveryKind, BatchRecoveryReview};
 use super::download_activity::{self, clock, format_bytes};
@@ -118,6 +119,22 @@ impl FetcherWindow {
             || self.batch_flow.queue.visible_len(),
             |review| review.runnable.len(),
         )
+    }
+
+    pub(super) fn sort_activity(&mut self, sort: Option<TableSort>, cx: &mut Context<Self>) {
+        self.batch_flow.queue.set_sort(sort);
+        let position = self.activity_selected_row.and_then(|row| {
+            self.batch_flow.recovery.as_ref().map_or_else(
+                || self.batch_flow.queue.visible_position(row),
+                |review| self.batch_flow.queue.scope_position(&review.runnable, row),
+            )
+        });
+        self.activity_page = position.unwrap_or(0) / ACTIVITY_PAGE_SIZE;
+        self.refresh_activity_page(cx);
+        self.activity_table.update(cx, |table, cx| {
+            table.scroll_to_row(position.unwrap_or(0) % ACTIVITY_PAGE_SIZE, cx);
+        });
+        cx.notify();
     }
 
     pub(super) fn set_activity_queue_filter(
@@ -503,50 +520,54 @@ impl FetcherWindow {
                         .aria_label("Search activity components, catalogs and sources"),
                 ),
             )
-            .child(
+            .child(AccessibleMenu::new(
+                "activity-catalog-menu",
                 Button::new("activity-catalog-filter")
                     .small()
                     .max_w(px(208.))
                     .tooltip(catalog_label.clone())
-                    .label(catalog_label)
-                    .accessibility_label("Filter Activity by catalog")
-                    .dropdown_menu(move |menu, _, _| {
-                        let all_owner = owner.clone();
-                        let menu = menu.item(PopupMenuItem::new("All catalogs").on_click(
-                            move |_, _, cx| {
-                                let _ = all_owner
-                                    .update(cx, |this, cx| this.select_activity_catalog(None, cx));
-                            },
-                        ));
-                        catalogs.iter().fold(menu, |menu, (id, name)| {
-                            let owner = owner.clone();
-                            let id = *id;
-                            menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.select_activity_catalog(Some(id), cx)
-                                });
-                            }))
-                        })
-                    }),
-            )
-            .child(
+                    .label(catalog_label.clone())
+                    .accessibility_label(format!("Filter Activity by catalog: {catalog_label}")),
+                move |menu, _, _| {
+                    let all_owner = owner.clone();
+                    let menu = menu.item(PopupMenuItem::new("All catalogs").on_click(
+                        move |_, _, cx| {
+                            let _ = all_owner
+                                .update(cx, |this, cx| this.select_activity_catalog(None, cx));
+                        },
+                    ));
+                    catalogs.iter().fold(menu, |menu, (id, name)| {
+                        let owner = owner.clone();
+                        let id = *id;
+                        menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+                            let _ = owner
+                                .update(cx, |this, cx| this.select_activity_catalog(Some(id), cx));
+                        }))
+                    })
+                },
+            ))
+            .child(AccessibleMenu::new(
+                "activity-state-menu",
                 Button::new("activity-outcome-filter")
                     .small()
-                    .label(queue.filter().label())
-                    .accessibility_label("Filter Activity by outcome")
-                    .dropdown_menu(move |menu, _, _| {
-                        QueueFilter::ALL.iter().copied().fold(menu, |menu, filter| {
-                            let owner = outcome_owner.clone();
-                            menu.item(PopupMenuItem::new(filter.label()).on_click(
-                                move |_, _, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.set_activity_queue_filter(filter, cx)
-                                    });
-                                },
-                            ))
-                        })
-                    }),
-            )
+                    .label(format!("State: {}", queue.filter().label()))
+                    .accessibility_label(format!(
+                        "Filter Activity by state: {}",
+                        queue.filter().label()
+                    )),
+                move |menu, _, _| {
+                    QueueFilter::ALL.iter().copied().fold(menu, |menu, filter| {
+                        let owner = outcome_owner.clone();
+                        menu.item(
+                            PopupMenuItem::new(filter.label()).on_click(move |_, _, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.set_activity_queue_filter(filter, cx)
+                                });
+                            }),
+                        )
+                    })
+                },
+            ))
             .when(filtered, |bar| {
                 bar.child(
                     Button::new("activity-clear-filters")

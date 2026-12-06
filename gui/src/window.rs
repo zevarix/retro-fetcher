@@ -31,7 +31,10 @@ use crate::batch_workflow::BatchApproval;
 use crate::catalog_browser::CatalogBrowser;
 use crate::catalog_document::CatalogDocument;
 use crate::picker::{self, OpenKind};
-use crate::review::{CoverageFilter, PAGE_SIZE, ReviewEntry, ReviewTable, display_text};
+use crate::review::{
+    CoverageFilter, PAGE_SIZE, ReviewEntry, ReviewTable, display_text, ordered_review_rows,
+};
+use crate::table_controls::TableSort;
 use crate::theme;
 
 mod activity_log;
@@ -255,6 +258,7 @@ pub(crate) struct FetcherWindow {
     estimate: Option<BatchEstimate>,
     plan_overview: Option<PlanOverview>,
     plan_filter: Option<CoverageFilter>,
+    plan_sort: Option<TableSort>,
     show_size_distribution: bool,
     show_dat_hashes: bool,
     plan_stage: plan_flow::PlanStage,
@@ -308,6 +312,8 @@ pub(crate) struct FetcherWindow {
     workspace_error: Option<(Option<PathBuf>, String)>,
     picker_open: bool,
     _table_subscription: Subscription,
+    _table_sort_subscription: Subscription,
+    _activity_sort_subscription: Subscription,
     _catalog_browser_subscription: Subscription,
     _catalog_admission_task: Option<Task<()>>,
     _document_subscription: Subscription,
@@ -385,6 +391,12 @@ impl FetcherWindow {
             }
             cx.notify();
         });
+        let activity_sort_subscription = cx.observe(&activity_table, |this, table, cx| {
+            let sort = table.read(cx).delegate().sort;
+            if this.batch_flow.queue.sort() != sort {
+                this.sort_activity(sort, cx);
+            }
+        });
         let batch_destination_subscription =
             cx.subscribe(&batch_destination, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -423,6 +435,11 @@ impl FetcherWindow {
                 this.restart_review = None;
             }
             cx.notify();
+        });
+        let table_sort_subscription = cx.observe(&table, |this, table, cx| {
+            if this.plan_sort != table.read(cx).delegate().sort {
+                this.project_review_rows(true, cx);
+            }
         });
         let workspace_subscription = cx.observe(&workspace, |this, _, cx| {
             if let Some((path, _)) = &this.workspace_error
@@ -504,6 +521,7 @@ impl FetcherWindow {
             estimate: None,
             plan_overview: None,
             plan_filter: None,
+            plan_sort: None,
             show_size_distribution: false,
             show_dat_hashes: false,
             plan_stage: plan_flow::PlanStage::default(),
@@ -557,6 +575,8 @@ impl FetcherWindow {
             workspace_error: None,
             picker_open: false,
             _table_subscription: table_subscription,
+            _table_sort_subscription: table_sort_subscription,
+            _activity_sort_subscription: activity_sort_subscription,
             _catalog_browser_subscription: catalog_browser_subscription,
             _catalog_admission_task: None,
             _document_subscription: document_subscription,
@@ -1874,7 +1894,7 @@ impl FetcherWindow {
 
     fn update_review_rows(&mut self, cx: &mut Context<Self>) {
         self.update_plan_overview();
-        self.update_visible_review_rows(cx);
+        self.project_review_rows(true, cx);
     }
 
     fn update_plan_overview(&mut self) {
@@ -1891,6 +1911,16 @@ impl FetcherWindow {
     }
 
     fn update_visible_review_rows(&mut self, cx: &mut Context<Self>) {
+        self.project_review_rows(false, cx);
+    }
+
+    fn set_plan_filter(&mut self, filter: Option<CoverageFilter>, cx: &mut Context<Self>) {
+        self.plan_filter = filter;
+        self.page = 0;
+        self.project_review_rows(true, cx);
+    }
+
+    fn project_review_rows(&mut self, reveal_selection: bool, cx: &mut Context<Self>) {
         // Background work temporarily owns the session. Keep its displayed rows
         // until the session returns and can be rendered from current preferences.
         let Some(session) = &self.session else {
@@ -1902,36 +1932,51 @@ impl FetcherWindow {
             .selected_row
             .and_then(|index| self.table.read(cx).delegate().rows.get(index))
             .and_then(|row| row.index);
-        let last_page = self.displayed_row_count().saturating_sub(1) / PAGE_SIZE;
-        let page = self.page.min(last_page);
-        let rows: Vec<_> = session
-            .review_rows_with_preferences(Some(&self.preferences))
-            .filter(|row| {
-                self.plan_filter
-                    .is_none_or(|filter| CoverageFilter::from_row(row) == Some(filter))
-            })
+        let sort = self
+            .table
+            .read(cx)
+            .delegate()
+            .sort
+            .filter(|sort| sort.column < 3 || review.is_some());
+        let ordered = ordered_review_rows(
+            session.review_rows_with_preferences(Some(&self.preferences)),
+            self.plan_filter,
+            sort,
+            archive_download,
+            |index| {
+                review
+                    .and_then(|review| review.row(index))
+                    .map(|row| row.outcome)
+            },
+        );
+        let last_page = ordered.len().saturating_sub(1) / PAGE_SIZE;
+        let mut page = self.page.min(last_page);
+        if reveal_selection
+            && let Some(selected) = selected
+            && let Some(position) = ordered
+                .iter()
+                .position(|(row, _)| row.index == Some(selected))
+        {
+            page = position / PAGE_SIZE;
+        }
+        let rows: Vec<_> = ordered
+            .into_iter()
             .skip(page * PAGE_SIZE)
             .take(PAGE_SIZE)
-            .map(|row| {
-                let outcome = review
-                    .zip(row.index)
-                    .and_then(|(review, index)| review.row(index))
-                    .map(|row| row.outcome);
+            .map(|(row, outcome)| {
                 let mut entry = ReviewEntry::from(row);
                 entry.last_outcome = outcome;
                 entry
             })
             .collect();
         let has_review = review.is_some();
-        let retained = if self.plan_filter.is_some() && selected.is_some() {
-            rows.iter().position(|entry| entry.index == selected)
-        } else {
-            self.selected_row
-        };
+        let retained = selected
+            .and_then(|selected| rows.iter().position(|entry| entry.index == Some(selected)));
         self.page = page;
+        self.plan_sort = sort;
         let selection_changed = retained != self.selected_row;
-        if selection_changed {
-            self.selected_row = retained;
+        self.selected_row = retained;
+        if selection_changed && retained.is_none() {
             self.row_details_scroll.set_offset(Point::default());
             self.comparison_open = false;
             self.restart_review = None;
@@ -1941,6 +1986,7 @@ impl FetcherWindow {
                 || table.delegate().workspace_checked != has_review;
             table.delegate_mut().archive_download = archive_download;
             table.delegate_mut().workspace_checked = has_review;
+            table.delegate_mut().sort = sort;
             table.delegate_mut().rows = rows;
             if columns_changed {
                 table.refresh(cx);

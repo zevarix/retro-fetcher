@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crate::activity::{ActivityQueue, QueueFilter, QueuePhase, QueueRowView};
 use crate::review::display_text;
+use crate::table_controls::{TableSort, sort_header};
 use gpui_base::StyledExt;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -21,6 +22,8 @@ pub(crate) struct ActivityTable {
     rows: Vec<ActivityCell>,
     viewport_width: Pixels,
     page_key: Option<PageKey>,
+    scope_ordinals: Vec<usize>,
+    pub(crate) sort: Option<TableSort>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,7 +80,8 @@ impl ActivityTable {
     }
 
     /// Recovery review presents the exact approved subset, independently of
-    /// ordinary search/outcome filters, without cloning the full ordinal list.
+    /// ordinary search/outcome filters. Cache identity includes the exact subset,
+    /// so replacing it with another subset of the same size refreshes the rows.
     pub(crate) fn update_scope(
         &mut self,
         queue: &ActivityQueue,
@@ -90,16 +94,19 @@ impl ActivityTable {
             page,
             scope: Some((kind, ordinals.len())),
         };
-        if self.page_key == Some(key) {
+        if self.page_key == Some(key) && self.scope_ordinals == ordinals {
             return false;
         }
         self.page_key = Some(key);
-        let visible = ordinals
-            .iter()
-            .skip(page.saturating_mul(ACTIVITY_PAGE_SIZE))
-            .take(ACTIVITY_PAGE_SIZE)
-            .filter_map(|ordinal| queue.row(*ordinal))
-            .collect();
+        if self.scope_ordinals != ordinals {
+            self.scope_ordinals.clear();
+            self.scope_ordinals.extend_from_slice(ordinals);
+        }
+        let visible = queue.scope_rows(
+            ordinals,
+            page.saturating_mul(ACTIVITY_PAGE_SIZE),
+            ACTIVITY_PAGE_SIZE,
+        );
         self.update_rows(visible)
     }
 
@@ -187,12 +194,17 @@ impl TableDelegate for ActivityTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        div()
-            .w_full()
-            .text_xs()
-            .font_semibold()
-            .text_color(cx.theme().muted_foreground)
-            .child(self.column(column, cx).name)
+        sort_header(
+            ("activity-sort", column),
+            self.column(column, cx).name,
+            column,
+            self.sort,
+        )
+        .on_click(cx.listener(move |table, _, _, cx| {
+            let sort = TableSort::next(table.delegate().sort, column);
+            table.delegate_mut().sort = sort;
+            cx.notify();
+        }))
     }
 
     fn render_td(

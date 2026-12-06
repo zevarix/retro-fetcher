@@ -1,3 +1,6 @@
+use std::cmp::Ordering;
+
+use crate::table_controls::{TableSort, sort_header};
 use gpui_base::StyledExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
@@ -168,6 +171,7 @@ pub(crate) struct ReviewTable {
     pub(crate) rows: Vec<ReviewEntry>,
     pub(crate) archive_download: bool,
     pub(crate) workspace_checked: bool,
+    pub(crate) sort: Option<TableSort>,
     viewport_width: Pixels,
 }
 
@@ -271,6 +275,93 @@ impl ReviewEntry {
     }
 }
 
+/// Filter and sort borrowed full-data rows before constructing a bounded page.
+/// Stable sorting keeps equal values in original plan order; indices continue
+/// to identify the source-choice and recovery rows after their positions change.
+pub(crate) fn ordered_review_rows<'a>(
+    rows: impl Iterator<Item = ReviewRow<'a>>,
+    filter: Option<CoverageFilter>,
+    sort: Option<TableSort>,
+    archive: bool,
+    outcome: impl Fn(usize) -> Option<RowOutcome>,
+) -> Vec<(ReviewRow<'a>, Option<RowOutcome>)> {
+    let mut rows: Vec<_> = rows
+        .filter(|row| filter.is_none_or(|filter| CoverageFilter::from_row(row) == Some(filter)))
+        .map(|row| {
+            let last = row.index.and_then(&outcome);
+            (row, last)
+        })
+        .collect();
+    if let Some(sort) = sort {
+        rows.sort_by(|(a, a_outcome), (b, b_outcome)| {
+            let order = match sort.column {
+                0 if archive => a
+                    .file_path
+                    .unwrap_or(a.rom)
+                    .cmp(b.file_path.unwrap_or(b.rom)),
+                0 => a.set.cmp(b.set).then_with(|| a.rom.cmp(b.rom)),
+                1 => optional_size(
+                    if archive { a.transfer_size } else { a.size },
+                    if archive { b.transfer_size } else { b.size },
+                ),
+                2 if archive => archive_status(a).cmp(&archive_status(b)),
+                2 => {
+                    status_order(RowStatus::from_row(a)).cmp(&status_order(RowStatus::from_row(b)))
+                }
+                _ => outcome_order(*a_outcome).cmp(&outcome_order(*b_outcome)),
+            };
+            sort.order(order)
+        });
+    }
+    rows
+}
+
+fn optional_size(a: Option<u64>, b: Option<u64>) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn archive_status(row: &ReviewRow<'_>) -> u8 {
+    if row.review_reason.is_some() || row.file_path.is_none() {
+        2
+    } else if row.skipped {
+        1
+    } else {
+        0
+    }
+}
+
+fn status_order(status: RowStatus) -> u8 {
+    match status {
+        RowStatus::Unchecked => 0,
+        RowStatus::NoMatch => 1,
+        RowStatus::Ambiguous => 2,
+        RowStatus::Minerva => 3,
+        RowStatus::EdgeEmu => 4,
+        RowStatus::NeedsReview => 5,
+        RowStatus::Selected => 6,
+        RowStatus::Skipped => 7,
+    }
+}
+
+fn outcome_order(outcome: Option<RowOutcome>) -> u8 {
+    match outcome {
+        Some(RowOutcome::Pending) => 0,
+        Some(RowOutcome::Verified) => 1,
+        Some(RowOutcome::AlreadyVerified) => 2,
+        Some(RowOutcome::Failed) => 3,
+        Some(RowOutcome::Unresolved) => 4,
+        Some(RowOutcome::NeedsReview) => 5,
+        Some(RowOutcome::Skipped) => 6,
+        Some(RowOutcome::Stopped) => 7,
+        None => 8,
+    }
+}
+
 fn compact_bytes(bytes: u64) -> SharedString {
     [
         (1_u64 << 40, "TiB"),
@@ -352,15 +443,17 @@ impl TableDelegate for ReviewTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let header = div().w_full().child(self.column(column, cx).name);
-        if self.archive_download {
-            header
-        } else {
-            header
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().muted_foreground)
-        }
+        sort_header(
+            ("plan-sort", column),
+            self.column(column, cx).name,
+            column,
+            self.sort,
+        )
+        .on_click(cx.listener(move |table, _, _, cx| {
+            let sort = TableSort::next(table.delegate().sort, column);
+            table.delegate_mut().sort = sort;
+            cx.notify();
+        }))
     }
 
     fn render_td(
@@ -455,5 +548,170 @@ impl ReviewTable {
                 ("status", "Status", 134.),
             ]
         }
+    }
+}
+
+#[cfg(test)]
+mod sorting_tests {
+    use super::*;
+
+    fn row(index: usize, name: &str, size: u64) -> ReviewRow<'_> {
+        ReviewRow {
+            index: Some(index),
+            skipped: false,
+            provider: Some("BitTorrent"),
+            set: name,
+            rom: name,
+            item_id: None,
+            file_path: Some(name),
+            size: Some(size),
+            transfer_size: Some(size),
+            transfer_md5: None,
+            source_listing_sha256: None,
+            crc32: None,
+            md5: None,
+            sha1: None,
+            sha256: None,
+            review_reason: None,
+            source_review: None,
+            evidence: None,
+            ambiguity: None,
+            has_minerva_candidates: false,
+            has_edge_emu_candidates: false,
+            discovery_needs_review: false,
+            unresolved_discovery: None,
+            warning: false,
+        }
+    }
+
+    #[test]
+    fn plan_sort_and_state_filter_apply_before_page_selection() {
+        let names: Vec<_> = (0..620)
+            .map(|index| format!("owned-{index:04}.bin"))
+            .collect();
+        let rows = names.iter().enumerate().map(|(index, name)| {
+            let mut row = row(index, name, index as u64);
+            if index % 2 == 1 {
+                row.provider = None;
+            }
+            row
+        });
+        let ordered = ordered_review_rows(
+            rows,
+            Some(CoverageFilter::Selected),
+            Some(TableSort {
+                column: 0,
+                descending: true,
+            }),
+            false,
+            |index| {
+                Some(if index == 2 {
+                    RowOutcome::Failed
+                } else {
+                    RowOutcome::Verified
+                })
+            },
+        );
+        assert_eq!(ordered.len(), 310);
+        assert_eq!(ordered[0].0.index, Some(618));
+        assert_eq!(ordered[PAGE_SIZE].0.index, Some(218));
+        // The retained source/recovery identity is index 2 even after it moves
+        // to another page; its recorded outcome moves with that same row.
+        let position = ordered
+            .iter()
+            .position(|(row, _)| row.index == Some(2))
+            .unwrap();
+        assert_eq!(position, 308);
+        assert_eq!(ordered[position].1, Some(RowOutcome::Failed));
+        assert_eq!(
+            ReviewEntry::from(ordered.into_iter().nth(position).unwrap().0).index,
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn sizes_are_numeric_with_stable_ties_for_both_review_modes() {
+        for archive in [false, true] {
+            for (descending, expected) in [(false, vec![1, 2, 3, 0]), (true, vec![0, 2, 3, 1])] {
+                let rows = [100, 2, 10, 10]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, size)| row(index, "owned.bin", size));
+                let ordered = ordered_review_rows(
+                    rows,
+                    None,
+                    Some(TableSort {
+                        column: 1,
+                        descending,
+                    }),
+                    archive,
+                    |_| None,
+                );
+                assert_eq!(
+                    ordered
+                        .iter()
+                        .map(|(row, _)| row.index.unwrap())
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "archive={archive}, descending={descending}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn state_and_recorded_outcome_have_defined_workflow_order() {
+        let rows = (0..4).map(|index| {
+            let mut row = row(index, "owned.bin", 10);
+            match index {
+                1 => row.provider = None,
+                2 => row.skipped = true,
+                3 => row.discovery_needs_review = true,
+                _ => {}
+            }
+            row
+        });
+        let ordered = ordered_review_rows(
+            rows,
+            None,
+            Some(TableSort {
+                column: 2,
+                descending: false,
+            }),
+            false,
+            |_| None,
+        );
+        assert_eq!(
+            ordered
+                .iter()
+                .map(|(row, _)| row.index.unwrap())
+                .collect::<Vec<_>>(),
+            vec![1, 3, 0, 2]
+        );
+        let rows = (0..4).map(|index| row(index, "owned.bin", 10));
+        let ordered = ordered_review_rows(
+            rows,
+            None,
+            Some(TableSort {
+                column: 3,
+                descending: false,
+            }),
+            false,
+            |index| {
+                [
+                    Some(RowOutcome::Failed),
+                    None,
+                    Some(RowOutcome::Verified),
+                    Some(RowOutcome::Pending),
+                ][index]
+            },
+        );
+        assert_eq!(
+            ordered
+                .iter()
+                .map(|(row, _)| row.index.unwrap())
+                .collect::<Vec<_>>(),
+            vec![3, 2, 0, 1]
+        );
     }
 }

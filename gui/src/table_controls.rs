@@ -1,0 +1,183 @@
+//! Shared table controls. Presentation order never becomes an operation identity.
+
+use std::cmp::Ordering;
+
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::popover::Popover;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TableSort {
+    pub(crate) column: usize,
+    pub(crate) descending: bool,
+}
+
+impl TableSort {
+    pub(crate) fn next(current: Option<Self>, column: usize) -> Option<Self> {
+        match current.filter(|sort| sort.column == column) {
+            None => Some(Self {
+                column,
+                descending: false,
+            }),
+            Some(Self {
+                descending: false, ..
+            }) => Some(Self {
+                column,
+                descending: true,
+            }),
+            Some(_) => None,
+        }
+    }
+
+    pub(crate) fn order(self, order: Ordering) -> Ordering {
+        if self.descending {
+            order.reverse()
+        } else {
+            order
+        }
+    }
+}
+
+/// The whole heading is a native, keyboard-focusable button. The label states
+/// both the current direction and the next action, including the reset to plan order.
+pub(crate) fn sort_header(
+    id: impl Into<ElementId>,
+    name: SharedString,
+    column: usize,
+    sort: Option<TableSort>,
+) -> Button {
+    let active = sort.filter(|sort| sort.column == column);
+    let (symbol, current, next) = match active {
+        None => ("↕", "original order", "sort ascending"),
+        Some(TableSort {
+            descending: false, ..
+        }) => ("↑", "ascending", "sort descending"),
+        Some(_) => ("↓", "descending", "restore original order"),
+    };
+    Button::new(id)
+        .ghost()
+        .small()
+        .compact()
+        .w_full()
+        .justify_start()
+        .label(format!("{name} {symbol}"))
+        .accessibility_label(format!("{name}, {current}. Activate to {next}"))
+        .tooltip(format!("{name}: {current}; {next}"))
+}
+
+type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
+/// The stock dropdown attaches activation to a parent, leaving its Button
+/// without an accessibility Press action. Keep the same PopupMenu navigation,
+/// while giving the actual filter button a controlled activation path.
+#[derive(IntoElement)]
+pub(crate) struct AccessibleMenu {
+    id: &'static str,
+    button: Button,
+    build: MenuBuilder,
+}
+
+impl AccessibleMenu {
+    pub(crate) fn new(
+        id: &'static str,
+        button: Button,
+        build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        Self {
+            id,
+            button,
+            build: Box::new(build),
+        }
+    }
+}
+
+struct MenuState {
+    open: bool,
+    menu: Option<Entity<PopupMenu>>,
+    focus: FocusHandle,
+}
+
+impl RenderOnce for AccessibleMenu {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id, cx, |_, cx| MenuState {
+            open: false,
+            menu: None,
+            focus: cx.focus_handle(),
+        });
+        let parent = window.current_view();
+        let open = state.read(cx).open;
+        let focus = state.read(cx).focus.clone();
+        if open && state.read(cx).menu.is_none() {
+            let menu = PopupMenu::build(window, cx, self.build);
+
+            let weak = state.downgrade();
+            window
+                .subscribe(&menu, cx, move |_, _: &DismissEvent, _, cx| {
+                    _ = weak.update(cx, |state, _| {
+                        state.open = false;
+                        state.menu = None;
+                    });
+                    cx.notify(parent);
+                })
+                .detach();
+            let menu_focus = menu.focus_handle(cx);
+            state.update(cx, |state, _| state.menu = Some(menu));
+            let weak = state.downgrade();
+            window.defer(cx, move |window, cx| {
+                if let Some(state) = weak.upgrade()
+                    && state.read(cx).open
+                {
+                    menu_focus.focus(window, cx);
+                }
+            });
+        }
+        let menu = state.read(cx).menu.clone();
+        let activate = state.downgrade();
+        let activation_focus = focus.clone();
+        let changed = state.downgrade();
+        Popover::new(SharedString::from(format!("{}-popover", self.id)))
+            .appearance(false)
+            .overlay_closable(false)
+            .open(open)
+            .when_some(menu.as_ref(), |popover, menu| {
+                popover.track_focus(&menu.focus_handle(cx))
+            })
+            .trigger(
+                self.button
+                    .dropdown_caret(true)
+                    .aria_expanded(open)
+                    .track_focus(&focus)
+                    .on_click(move |event, window, cx| {
+                        // Mouse-down already opens the surrounding popover.
+                        // Keyboard/native Press directly activates this button.
+                        if event.is_keyboard() {
+                            activation_focus.focus(window, cx);
+                            _ = activate.update(cx, |state, _| {
+                                state.open = !state.open;
+                                if !state.open {
+                                    state.menu = None;
+                                }
+                            });
+                            cx.notify(parent);
+                        }
+                    }),
+            )
+            .on_open_change(move |open, _, cx| {
+                _ = changed.update(cx, |state, _| {
+                    state.open = *open;
+                    if !open {
+                        state.menu = None;
+                    }
+                });
+                cx.notify(parent);
+            })
+            .content(move |_, _, _| {
+                menu.clone()
+                    .map(IntoElement::into_any_element)
+                    .unwrap_or_else(|| div().into_any_element())
+            })
+    }
+}

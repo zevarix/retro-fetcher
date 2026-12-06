@@ -125,6 +125,7 @@ pub(super) struct CatalogReviewState {
     estimate: Option<BatchEstimate>,
     plan_overview: Option<PlanOverview>,
     plan_filter: Option<CoverageFilter>,
+    plan_sort: Option<crate::table_controls::TableSort>,
     show_size_distribution: bool,
     plan_offset: Point<Pixels>,
     detail_offset: Point<Pixels>,
@@ -604,6 +605,7 @@ impl FetcherWindow {
             estimate: self.estimate.take(),
             plan_overview: self.plan_overview.take(),
             plan_filter: self.plan_filter.take(),
+            plan_sort: self.plan_sort,
             show_size_distribution: self.show_size_distribution,
             plan_offset: self.plan_scroll.offset(),
             detail_offset: self.row_details_scroll.offset(),
@@ -647,6 +649,11 @@ impl FetcherWindow {
         self.estimate = view.estimate;
         self.plan_overview = view.plan_overview;
         self.plan_filter = view.plan_filter;
+        self.plan_sort = view.plan_sort;
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().sort = view.plan_sort;
+            cx.notify();
+        });
         self.show_size_distribution = view.show_size_distribution;
         self.plan_scroll.set_offset(view.plan_offset);
         self.row_details_scroll.set_offset(view.detail_offset);
@@ -690,6 +697,11 @@ impl FetcherWindow {
         self.selected_row = None;
         self.comparison_open = false;
         self.plan_filter = None;
+        self.plan_sort = None;
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().sort = None;
+            cx.notify();
+        });
         self.show_size_distribution = false;
         self.plan_scroll.set_offset(Point::default());
         self.row_details_scroll.set_offset(Point::default());
