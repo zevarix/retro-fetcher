@@ -112,6 +112,14 @@ impl BatchFlowState {
 }
 
 impl FetcherWindow {
+    pub(super) fn set_reviewed_batch_preferences(&mut self, preferences: SourcePreferences) {
+        if !self.batch_flow.sharing_choice_set {
+            self.batch_flow.download_only = !preferences.is_enabled(SourceId::BitTorrentMagnet);
+            self.batch_flow.sharing_choice_set = true;
+        }
+        self.batch_flow.reviewed_preferences = Some(preferences);
+    }
+
     pub(super) fn invalidate_batch_destination(&mut self) {
         self.batch_flow.destination_check = None;
     }
@@ -203,7 +211,7 @@ impl FetcherWindow {
                 let ready = check.is_ok();
                 this.restore_batch_approval(approval, check);
                 if ready {
-                    this.batch_flow.reviewed_preferences = Some(preferences);
+                    this.set_reviewed_batch_preferences(preferences);
                     this.batch_flow.destination_check = destination;
                     this.status = "Download batch reviewed".into();
                 } else {
