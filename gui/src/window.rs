@@ -1027,6 +1027,12 @@ impl FetcherWindow {
         if self.busy() {
             return;
         }
+        if self.catalogs_overview_visible() {
+            self.error = Some("Select a catalog in Plan before running this action.".into());
+            self.section = Section::Plan;
+            cx.notify();
+            return;
+        }
         let Some(mut session) = self.session.take() else {
             return;
         };
@@ -2706,6 +2712,13 @@ impl Render for FetcherWindow {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
+                    .when(
+                        matches!(
+                            self.section,
+                            Section::Catalog | Section::Handoff | Section::Activity
+                        ),
+                        |view| view.child(self.render_catalog_context(cx)),
+                    )
                     .child(div().flex_1().min_h_0().child(content))
                     .child(self.render_footer(cx)),
             )

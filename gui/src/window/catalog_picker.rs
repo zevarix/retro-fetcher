@@ -362,61 +362,75 @@ impl FetcherWindow {
             .map(|catalog| (catalog.id, display_text(&catalog.title)))
             .collect();
         let owner = cx.weak_entity();
-        v_flex().flex_shrink_0().when(count > 0, |area| {
-            area.px_4()
-                .py_2()
-                .gap_1()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .justify_between()
+        v_flex()
+            .flex_shrink_0()
+            .when(count > 0, |area| {
+                area.px_4()
+                    .py_2()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .justify_between()
+                            .child(
+                                Button::new("catalog-review-choice")
+                                    .label(label)
+                                    .small()
+                                    .disabled(self.busy())
+                                    .accessibility_label(
+                                        "Choose a catalog or the complete catalog overview",
+                                    )
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let all_owner = owner.clone();
+                                        let menu =
+                                            menu.item(PopupMenuItem::new("All catalogs").on_click(
+                                                move |_, _, cx| {
+                                                    let _ = all_owner.update(cx, |view, cx| {
+                                                        view.select_all_catalogs(cx)
+                                                    });
+                                                },
+                                            ));
+                                        choices.iter().fold(menu, |menu, (id, label)| {
+                                            let owner = owner.clone();
+                                            let id = *id;
+                                            menu.item(PopupMenuItem::new(label.clone()).on_click(
+                                                move |_, _, cx| {
+                                                    let _ = owner.update(cx, |view, cx| {
+                                                        view.select_review_catalog(id, cx)
+                                                    });
+                                                },
+                                            ))
+                                        })
+                                    }),
+                            )
+                            .child(
+                                Button::new("plan-add-mirror-catalogs")
+                                    .label("Browse catalogs")
+                                    .small()
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.open_catalog_browser(cx)),
+                                    ),
+                            ),
+                    )
+                    .when(count > 1 && !all, |area| {
+                        area.child(div().text_xs().text_color(cx.theme().muted_foreground)
+                .child("Discovery and download actions below apply to the selected catalog."))
+                    })
+            })
+            .when(count > 0 && all, |area| {
+                area.child(
+                    div()
+                        .px_4()
+                        .pb_2()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
                         .child(
-                            Button::new("catalog-review-choice")
-                                .label(label)
-                                .small()
-                                .disabled(self.busy())
-                                .accessibility_label(
-                                    "Choose a catalog or the complete catalog overview",
-                                )
-                                .dropdown_menu(move |menu, _, _| {
-                                    let all_owner = owner.clone();
-                                    let menu =
-                                        menu.item(PopupMenuItem::new("All catalogs").on_click(
-                                            move |_, _, cx| {
-                                                let _ = all_owner.update(cx, |view, cx| {
-                                                    view.select_all_catalogs(cx)
-                                                });
-                                            },
-                                        ));
-                                    choices.iter().fold(menu, |menu, (id, label)| {
-                                        let owner = owner.clone();
-                                        let id = *id;
-                                        menu.item(PopupMenuItem::new(label.clone()).on_click(
-                                            move |_, _, cx| {
-                                                let _ = owner.update(cx, |view, cx| {
-                                                    view.select_review_catalog(id, cx)
-                                                });
-                                            },
-                                        ))
-                                    })
-                                }),
-                        )
-                        .child(
-                            Button::new("plan-add-mirror-catalogs")
-                                .label("Browse catalogs")
-                                .small()
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.open_catalog_browser(cx)),
-                                ),
+                            "Select a catalog to review its sources, transfers and verified files.",
                         ),
                 )
-                .when(count > 1 && !all, |area| {
-                    area.child(div().text_xs().text_color(cx.theme().muted_foreground)
-                .child("Discovery and download actions below apply to the selected catalog."))
-                })
-        })
+            })
     }
 
     pub(super) fn render_catalog_overview(&self, cx: &mut Context<Self>) -> impl IntoElement {
