@@ -426,7 +426,7 @@ pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
                     div()
                         .text_color(cx.theme().muted_foreground)
                         .child(if done {
-                            "Recorded outcomes. View Handoff rechecks the files currently present."
+                            "Recorded outcomes. Handoff checks the files currently present."
                                 .to_owned()
                         } else {
                             eta.map_or_else(
