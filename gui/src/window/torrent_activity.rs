@@ -324,6 +324,13 @@ pub(super) fn render_component_transfer(
     let stats = group.stats;
     let received = stats.map_or(0, |stats| stats.received);
     let stopped = phase == DownloadPhase::Stopped;
+    let done = matches!(
+        phase,
+        DownloadPhase::Finalizing
+            | DownloadPhase::Finished
+            | DownloadPhase::Stopped
+            | DownloadPhase::Failed
+    );
     Some(
         v_flex()
             .min_w_0()
@@ -361,19 +368,23 @@ pub(super) fn render_component_transfer(
                     format_bytes(stats.down_bytes_per_second),
                     format_bytes(stats.up_bytes_per_second)
                 )))
-                .child(div().text_color(cx.theme().muted_foreground).child(
-                    if stats.state == TorrentBatchState::Downloading
-                        && stats.down_bytes_per_second > 0
-                        && received < group.total
-                    {
-                        format!(
-                            "Torrent ETA {}",
-                            clock((group.total - received).div_ceil(stats.down_bytes_per_second))
-                        )
-                    } else {
-                        "Torrent ETA unknown".to_owned()
-                    },
-                ))
+                .when(!done, |view| {
+                    view.child(div().text_color(cx.theme().muted_foreground).child(
+                        if stats.state == TorrentBatchState::Downloading
+                            && stats.down_bytes_per_second > 0
+                            && received < group.total
+                        {
+                            format!(
+                                "Torrent ETA {}",
+                                clock(
+                                    (group.total - received).div_ceil(stats.down_bytes_per_second)
+                                )
+                            )
+                        } else {
+                            "Torrent ETA unknown".to_owned()
+                        },
+                    ))
+                })
             })
             .when_some(member, |view, member| {
                 view.child(div().text_color(cx.theme().muted_foreground).child(format!(

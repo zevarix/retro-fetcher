@@ -304,7 +304,7 @@ impl FetcherWindow {
                 .child(total("Unresolved", counts.unresolved, cx.theme().muted_foreground))
                 .child(total("Needs review", counts.needs_review, cx.theme().muted_foreground))
                 .child(total("Skipped", counts.skipped, cx.theme().muted_foreground))
-                .child(total("Remaining", remaining, cx.theme().foreground))
+                .child(total("Pending", remaining, cx.theme().foreground))
                 .child(total("Stopped", counts.stopped, cx.theme().muted_foreground)))
             .when_some(self.batch_flow.activity.as_ref(), |view, activity| view
                 .when_some(activity.current.as_ref().filter(|row| !self.batch_flow.is_downloading() || row.outcome.is_none()), |view, row| view.child(
@@ -377,6 +377,8 @@ impl FetcherWindow {
             .child(
                 Button::new("activity-catalog-filter")
                     .small()
+                    .max_w(px(208.))
+                    .tooltip(catalog_label.clone())
                     .label(catalog_label)
                     .accessibility_label("Filter Activity by catalog")
                     .dropdown_menu(move |menu, _, _| {
