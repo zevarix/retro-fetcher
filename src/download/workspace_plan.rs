@@ -63,8 +63,13 @@ pub(crate) fn approve_workspace_run(
     current: BorrowedPlan<'_>,
     previous_fingerprint: Option<&str>,
 ) -> io::Result<Option<WorkspaceRun>> {
-    // Reject an invalid or excessive definition before creating a directory.
-    current.write_json(io::sink())?;
+    // Bound a new batch before creating a directory. A legacy single-plan
+    // resume keeps its original byte identity; compact valid input need not
+    // fit a newly pretty-printed representation.
+    match current {
+        BorrowedPlan::Batch(_) => current.write_json(io::sink())?,
+        BorrowedPlan::Single(plan) => plan.validate()?,
+    }
     // Strip a trailing slash or dot before checking the workspace directory.
     let folder: PathBuf = folder.components().collect();
     match fs::create_dir(&folder) {
