@@ -107,6 +107,11 @@ fn saved_fixture(
         workspace,
         rows: view.rows().map(|row| row.ordinal).collect(),
     };
+    // Transfer start binds this marker before any result records are published.
+    fs::write(
+        approval.workspace.join("reviewed-plan.sha256"),
+        &approval.plan_fingerprint,
+    )?;
     write_records(&approval, &records)?;
     Ok(approval)
 }
