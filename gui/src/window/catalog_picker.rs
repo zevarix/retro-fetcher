@@ -16,6 +16,7 @@ use retro_fetcher::application::{
 };
 
 use super::handoff::HandoffReview;
+use super::plan_flow::PlanStage;
 use super::plan_overview::{PlanOverview, plan_card};
 use super::recovery::WorkspaceReview;
 use super::sharing::SharingPayload;
@@ -32,6 +33,7 @@ use crate::review::{CoverageFilter, display_text};
 #[derive(Default)]
 pub(super) struct CatalogContext {
     pub(super) catalogs: Vec<CatalogContextRow>,
+    pub(super) can_start_download: bool,
     selection: BatchSelection,
     summary: BatchSummary,
 }
@@ -76,10 +78,27 @@ impl CatalogContext {
                 }
             })
             .collect();
+        // Eligibility follows the core's effective region, source, skip and
+        // file-identity rules. Compute it on the metadata worker, not on repaint.
+        let can_start_download = document
+            .batch()
+            .catalogs()
+            .iter()
+            .any(|catalog| catalog.session().can_start_download());
         Self {
             catalogs,
+            can_start_download,
             selection: document.selection(),
             summary: document.summary(),
+        }
+    }
+
+    fn source_review_target(&self, active: Option<CatalogId>) -> Option<CatalogId> {
+        match self.selection {
+            BatchSelection::Catalog(id) => Some(id),
+            BatchSelection::All => {
+                active.or_else(|| self.catalogs.first().map(|catalog| catalog.id))
+            }
         }
     }
 }
@@ -129,6 +148,26 @@ pub(super) struct CatalogReviewState {
 }
 
 impl FetcherWindow {
+    /// Return to source review without changing the batch or an approved run.
+    pub(super) fn review_batch_sources(&mut self, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.section = Section::Plan;
+        self.plan_stage = PlanStage::Review;
+        self.error = None;
+        if self.catalogs_overview_visible()
+            && let Some(id) = self
+                .catalog_context
+                .source_review_target(self.catalog_document.active_id())
+        {
+            self.select_review_catalog(id, cx);
+            return;
+        }
+        self.status = "Find or review sources for this catalog before downloading.".into();
+        cx.notify();
+    }
+
     pub(super) fn require_selected_catalog(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.catalogs_overview_visible() {
             return true;
@@ -675,5 +714,129 @@ impl FetcherWindow {
         self.discovery_log = None;
         self.activity_filter = None;
         self.error = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CatalogContext;
+    use crate::batch_workflow::BatchApproval;
+    use crate::catalog_document::CatalogDocument;
+    use retro_fetcher::application::{BatchSelection, Session, SourcePreferences};
+    use retro_fetcher::sources::SourceId;
+    use std::path::Path;
+    use std::{fs, io};
+
+    fn catalog(
+        folder: &Path,
+        identity: char,
+        with_source: bool,
+        with_hash: bool,
+    ) -> io::Result<Session> {
+        let digest = identity.to_string().repeat(64);
+        let path = folder.join(format!("{identity}.json"));
+        let hashes = if with_hash {
+            r#"{"md5":"900150983cd24fb0d6963f7d28e17f72"}"#
+        } else {
+            "{}"
+        };
+        let source = if with_source {
+            r#","source":{"internet_archive":{"item_id":"owned-fixture",
+                "file_path":"shared.bin","file_size":3,
+                "file_md5":"900150983cd24fb0d6963f7d28e17f72"}}"#
+        } else {
+            ""
+        };
+        fs::write(
+            &path,
+            format!(
+                r#"{{
+                    "schema_version":2,
+                    "catalog":{{"sha256":"{digest}","header":{{"name":"Owned {identity}"}}}},
+                    "sets":[{{"name":"Owned set (USA)","roms":[{{
+                        "name":"{identity}.bin","size":3,"hashes":{hashes}{source}
+                    }}]}}]
+                }}"#
+            ),
+        )?;
+        Session::open_plan(&path)
+    }
+
+    #[test]
+    fn zero_source_review_returns_to_the_retained_catalog_without_dropping_the_batch()
+    -> io::Result<()> {
+        let owned = tempfile::tempdir()?;
+        let mut document = CatalogDocument::new();
+        let mut active = None;
+        let first =
+            document.admit_session(catalog(owned.path(), '1', false, true)?, &mut active)?;
+        let second =
+            document.admit_session(catalog(owned.path(), '2', false, true)?, &mut active)?;
+        document.select_catalog(second, &mut active)?;
+        document.select_all(&mut active)?;
+
+        let context = CatalogContext::from_document(&document);
+        assert!(!context.can_start_download);
+        assert_eq!(context.selection, BatchSelection::All);
+        let target = context.source_review_target(document.active_id()).unwrap();
+        assert_eq!(target, second);
+        document.select_catalog(target, &mut active)?;
+
+        assert_eq!(document.selection(), BatchSelection::Catalog(second));
+        assert_eq!(document.active_id(), Some(second));
+        assert_eq!(document.summary().catalogs, 2);
+        assert_eq!(document.summary().components, 2);
+        assert!(document.batch().catalog(first).is_some());
+        assert_eq!(active.as_ref().unwrap().catalog_header().0, Some("Owned 2"));
+        Ok(())
+    }
+
+    #[test]
+    fn batch_readiness_tracks_eligible_sources_across_catalog_edits() -> io::Result<()> {
+        let owned = tempfile::tempdir()?;
+        let mut document = CatalogDocument::new();
+        let mut active = None;
+        let first =
+            document.admit_session(catalog(owned.path(), '1', false, true)?, &mut active)?;
+        let ready = document.admit_session(catalog(owned.path(), '2', true, true)?, &mut active)?;
+        document.admit_session(catalog(owned.path(), '3', true, false)?, &mut active)?;
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
+
+        let context = CatalogContext::from_document(&document);
+        assert_eq!(context.selection, BatchSelection::Catalog(first));
+        assert!(
+            context.can_start_download,
+            "an offscreen eligible catalog is sufficient"
+        );
+        assert!(BatchApproval::prepare(document.batch(), &preferences).is_ok());
+
+        document.select_catalog(ready, &mut active)?;
+        active.as_mut().unwrap().set_skipped(0, true)?;
+        document.sync_active(&mut active)?;
+        let context = CatalogContext::from_document(&document);
+        assert_eq!(
+            context.summary.with_sources, 1,
+            "the hashless source is still selected"
+        );
+        assert!(
+            !context.can_start_download,
+            "a selected but unusable source is insufficient"
+        );
+        assert!(BatchApproval::prepare(document.batch(), &preferences).is_err());
+
+        active.as_mut().unwrap().set_skipped(0, false)?;
+        document.sync_active(&mut active)?;
+        assert!(
+            !CatalogContext::from_document(&document).can_start_download,
+            "including a skipped DAT row does not restore its cleared source"
+        );
+
+        document.admit_session(catalog(owned.path(), '4', true, true)?, &mut active)?;
+        document.select_all(&mut active)?;
+        assert!(CatalogContext::from_document(&document).can_start_download);
+        assert!(BatchApproval::prepare(document.batch(), &preferences).is_ok());
+        assert_eq!(document.summary().catalogs, 4);
+        Ok(())
     }
 }
