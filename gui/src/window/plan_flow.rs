@@ -198,6 +198,7 @@ impl FetcherWindow {
 
     fn render_plan_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy();
+        let table = self.table.clone();
         let archive = self.is_archive_review(cx);
         let displayed = self.displayed_row_count();
         let has_saved_sources = self
@@ -245,6 +246,14 @@ impl FetcherWindow {
                     .border_1().border_color(cx.theme().border).rounded(cx.theme().radius)
                     .bg(plan_card(cx)).overflow_hidden()
                     .child(div().flex_1().min_h_0().min_w_0()
+                        .on_prepaint(move |bounds, _, cx| {
+                            table.update(cx, |table, cx| {
+                                if table.delegate_mut().set_viewport_width(bounds.size.width) {
+                                    table.refresh(cx);
+                                    cx.notify();
+                                }
+                            });
+                        })
                         .when(displayed > 0, |area| area.child(
                             DataTable::new(&self.table)
                                 .accessibility_label(if archive { "Internet Archive file review" } else { "Plan ROM candidates" })

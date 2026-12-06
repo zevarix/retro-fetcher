@@ -5,7 +5,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
     App, Context, Div, Edges, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
+    Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    rgb,
 };
 use retro_fetcher::application::{ReviewRow, RowOutcome, SourceReview, UnresolvedDiscovery};
 
@@ -167,6 +168,7 @@ pub(crate) struct ReviewTable {
     pub(crate) rows: Vec<ReviewEntry>,
     pub(crate) archive_download: bool,
     pub(crate) workspace_checked: bool,
+    viewport_width: Pixels,
 }
 
 #[derive(Clone)]
@@ -263,24 +265,37 @@ impl ReviewEntry {
         }
         match column {
             0 => format!("{}\n{}", self.set, self.rom).into(),
-            1 => self
-                .size
-                .map_or_else(|| "Unknown".into(), |bytes| format!("{bytes} bytes").into()),
+            1 => self.size.map_or_else(|| "Unknown".into(), compact_bytes),
             _ => self.status.label().into(),
         }
     }
+}
+
+fn compact_bytes(bytes: u64) -> SharedString {
+    [
+        (1_u64 << 40, "TiB"),
+        (1 << 30, "GiB"),
+        (1 << 20, "MiB"),
+        (1 << 10, "KiB"),
+    ]
+    .into_iter()
+    .find(|(unit, _)| bytes >= *unit)
+    .map_or_else(
+        || format!("{bytes} B").into(),
+        |(unit, label)| format!("{:.1} {label}", bytes as f64 / unit as f64).into(),
+    )
 }
 
 fn name_cell(id: impl Into<ElementId>, name: &SharedString) -> Stateful<Div> {
     let tooltip = name.clone();
     div()
         .id(id)
-        .whitespace_normal()
-        // Keep trailing region and revision details when the fixed row fills.
-        .text_ellipsis_start()
-        .line_clamp(2)
-        .max_h(px(22.))
-        .line_height(px(11.))
+        .truncate()
+        // Each fixed-height row has exactly one set line and one ROM line.
+        // Keep both the identifying title and its region/revision suffix.
+        .text_ellipsis_middle()
+        .h(px(16.))
+        .line_height(px(16.))
         .tooltip(move |window, cx| {
             Tooltip::new(tooltip.clone())
                 .max_w(px(420.))
@@ -304,7 +319,21 @@ impl TableDelegate for ReviewTable {
         } else {
             self.columns()[ix]
         };
-        let column = Column::new(id, label).width(px(width)).movable(false);
+        let width = if ix == 0 {
+            let other_columns = self
+                .columns()
+                .iter()
+                .skip(1)
+                .map(|(_, _, width)| width)
+                .sum::<f32>()
+                + if self.workspace_checked { 146. } else { 0. };
+            // Reserve the visible vertical scrollbar. The name column receives
+            // the remaining width without resizing the inspector or the rows.
+            px(width).max(self.viewport_width - px(other_columns + 16.))
+        } else {
+            px(width)
+        };
+        let column = Column::new(id, label).width(width).movable(false);
         if self.archive_download {
             column
         } else {
@@ -358,14 +387,19 @@ impl TableDelegate for ReviewTable {
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_color(cx.theme().muted_foreground),
                 ),
-            1 => cell.child(
-                div()
-                    .whitespace_normal()
-                    .text_ellipsis_middle()
-                    .line_clamp(2)
-                    .line_height(px(13.))
-                    .child(entry.cell(column, false)),
-            ),
+            1 => {
+                let exact: SharedString = entry.size.map_or_else(
+                    || "Expected size unavailable".into(),
+                    |bytes| format!("{bytes} bytes").into(),
+                );
+                cell.child(
+                    div()
+                        .id(("plan-rom-size", row))
+                        .truncate()
+                        .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
+                        .child(entry.cell(column, false)),
+                )
+            }
             2 => cell.child(entry.status.badge(cx.theme().is_dark())),
             _ => cell.child(
                 div()
@@ -377,11 +411,28 @@ impl TableDelegate for ReviewTable {
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
+        if !self.archive_download && column == 1 {
+            return self.rows.get(row).map(|entry| {
+                entry.size.map_or_else(
+                    || "Expected size unavailable".into(),
+                    |bytes| format!("{bytes} bytes").into(),
+                )
+            });
+        }
         self.cell(row, column)
     }
 }
 
 impl ReviewTable {
+    pub(crate) fn set_viewport_width(&mut self, width: Pixels) -> bool {
+        let width = px(f32::from(width).floor());
+        if self.viewport_width == width {
+            return false;
+        }
+        self.viewport_width = width;
+        true
+    }
+
     fn cell(&self, row: usize, column: usize) -> Option<SharedString> {
         let entry = self.rows.get(row)?;
         if self.workspace_checked && column == self.columns().len() {
@@ -399,8 +450,8 @@ impl ReviewTable {
             ]
         } else {
             &[
-                ("set-rom", "Set / ROM", 228.),
-                ("size", "Size", 76.),
+                ("set-rom", "Set / ROM", 220.),
+                ("size", "Size", 84.),
                 ("status", "Status", 134.),
             ]
         }
