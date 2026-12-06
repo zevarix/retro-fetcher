@@ -6,7 +6,7 @@
 use std::sync::atomic::Ordering;
 
 use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -61,7 +61,7 @@ impl FetcherWindow {
                     "download-setup-scroll",
                     "Download review",
                     &self.download_setup_scroll,
-                    self.render_download_setup(cx),
+                    self.render_download_setup(cx).into_any_element(),
                     cx,
                 )
                 .into_any_element()
@@ -70,7 +70,7 @@ impl FetcherWindow {
                     "plan-empty-scroll",
                     "Plan input choices",
                     &self.plan_scroll,
-                    self.render_empty_plan(cx),
+                    self.render_empty_plan(cx).into_any_element(),
                     cx,
                 )
                 .into_any_element()
@@ -79,7 +79,7 @@ impl FetcherWindow {
                     "catalog-overview-scroll",
                     "Catalogs in the plan",
                     &self.plan_scroll,
-                    self.render_catalog_overview(cx),
+                    self.render_catalog_overview(cx).into_any_element(),
                     cx,
                 )
                 .into_any_element()
@@ -397,7 +397,9 @@ impl FetcherWindow {
                     "catalog-info-scroll",
                     "Catalog information",
                     &self.row_details_scroll,
-                    overview.render_metadata(self.busy() || !self.preferences_ready(), cx),
+                    overview
+                        .render_metadata(self.busy() || !self.preferences_ready(), cx)
+                        .into_any_element(),
                     cx,
                 )
                 .into_any_element()
@@ -861,7 +863,7 @@ impl FetcherWindow {
             "plan-row-details-scroll",
             "Selected row details",
             &self.row_details_scroll,
-            self.render_details_content(cx),
+            self.render_details_content(cx).into_any_element(),
             cx,
         )
     }
@@ -1168,7 +1170,7 @@ fn scroll_area(
     scroll: &ScrollHandle,
     content: impl IntoElement,
     cx: &App,
-) -> impl IntoElement {
+) -> Div {
     let observed = scroll.clone();
     let more = has_more_below(scroll);
     v_flex()
