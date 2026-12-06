@@ -80,3 +80,12 @@ Labels such as F-01, historical commit/version labels, component-kit names and f
 The HTML supports catalog search/filter/picking, tray removal, adding/removing selected plan DATs, theme switching, and some local filters/state selectors. Many other buttons are illustrative. Mirror Refresh shows a toast, Activity search is decorative, Plan detail uses only the first catalog, and later screens do not derive from arbitrary selected DATs. Sharing labels and some terminal/filter examples are inconsistent.
 
 Use the owning GitHub issues as the acceptance contract. Preserve this original reference and describe intentional deviations in the implementation PR with native screenshots for the affected screens and both themes.
+
+## Final cross-screen qualification
+
+[The #109 qualification report](native-final-qualification/README.md) records the
+combined native workflow at application revision `5a78b439`, the picker/recovery
+admission corrections, 67 source-bound captures, exact Windows gates, real HTTP
+Stop/reopen/resume/retry, current-byte Handoff and remaining platform limits.
+[PR #162](https://github.com/zevarix/retro-fetcher/pull/162) binds the final review
+and integration to the tested application inputs.

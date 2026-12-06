@@ -1,0 +1,1077 @@
+{
+  "format": "retro-fetcher-native-qualification-manifest-v1",
+  "repository": "zevarix/retro-fetcher",
+  "owning_issue": 109,
+  "parent_issue": 145,
+  "pull_request": "https://github.com/zevarix/retro-fetcher/pull/162",
+  "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+  "base_source": "a9213d1625b8d32370b1009cf388737ce1d5bbbd",
+  "capture_ref": "5de25d036f7ab53386abb82cf21833718f28665b",
+  "rcs_revision": "ad3eac4002dc3d512518582f5dd82dfeeae40b25",
+  "selected_capture_count": 67,
+  "platform": "Linux/X11 under WSL/Xvfb; software Vulkan",
+  "files": [
+    {
+      "path": "baseline-03-browse-after-cancel.png",
+      "sha256": "9a8578d56e240a8e1954e7e7f8a850b7a2d3b0668ce8bf1d2fdae3b0a5e1556f",
+      "git_blob_sha": "c29c858244a3217457f50a2eed5d6c32bf39f079",
+      "bytes": 134306,
+      "application_source": "a9213d1625b8d32370b1009cf388737ce1d5bbbd",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "picker-cancel-regression"
+      ]
+    },
+    {
+      "path": "fixed-02-browse-after-cancel.png",
+      "sha256": "44e5c97210afef5a8a4c4b60688998e41a364db641942d55e42a199e7edd8ebb",
+      "git_blob_sha": "01718727a6e68ec17d66f3c840a3ccb00cd58401",
+      "bytes": 133372,
+      "application_source": "c3876213aeae3f2408a5f7192a36068dfd3a42dc",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "picker-cancel-regression"
+      ]
+    },
+    {
+      "path": "recovery-before-08-stale-after-review.png",
+      "sha256": "1d9e685d040b891b72eebcdc90051ff97ceb2f5067662f4a2d5e6c322a4fd43f",
+      "git_blob_sha": "39ac6dac75317c7223f2fe21f626286e2edd642e",
+      "bytes": 97478,
+      "application_source": "c3876213aeae3f2408a5f7192a36068dfd3a42dc",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "recovery-admission-regression"
+      ]
+    },
+    {
+      "path": "recovery-fixed-12-admission-restored.png",
+      "sha256": "9020ec707025042185e4caf1e1951795c237d961d9fafdf5259e181412677a85",
+      "git_blob_sha": "4d5e9e9ad716658c1f78d893feef6fb715168f4c",
+      "bytes": 94331,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "recovery-admission-regression"
+      ]
+    },
+    {
+      "path": "recovery-fixed-13-catalog-added.png",
+      "sha256": "c39a6333b3a42c87b41058c9ec81e328ba96ce31929d902902924ad0011e0b9e",
+      "git_blob_sha": "80f8afd2151dd9f2ede0b4413a07b46f98e8a718",
+      "bytes": 95724,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "recovery-admission-regression"
+      ]
+    },
+    {
+      "path": "fixed-06-mirror-partial-admission-dark.png",
+      "sha256": "ea2f3a86795864234770d06751e7db3b444bafcb74b7e94cc00ddce05f35de8d",
+      "git_blob_sha": "954724ba096d8bc7839ac2f5f994fe3fc2c7e555",
+      "bytes": 131639,
+      "application_source": "c3876213aeae3f2408a5f7192a36068dfd3a42dc",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Dark",
+      "claims": [
+        "partial-catalog-admission"
+      ]
+    },
+    {
+      "path": "mirror-01-overview-light-1280.png",
+      "sha256": "b6ea1226fecbf61fc9a46987b0fdc0a81397370c86b03cce7d6d4736eb651373",
+      "git_blob_sha": "7650565043ab37b0bf1f6794103898d0d6965058",
+      "bytes": 105487,
+      "application_source": "c3876213aeae3f2408a5f7192a36068dfd3a42dc",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "full-mirror-intake"
+      ]
+    },
+    {
+      "path": "mirror-06-page2-scrolled-dark-1000.png",
+      "sha256": "02c2983e215c74c63c09e5712166eecc3f6ab84ff7344a71a33bf8fe37037252",
+      "git_blob_sha": "8b590bc74b4569b4443834da2148015d925ee78c",
+      "bytes": 154649,
+      "application_source": "c3876213aeae3f2408a5f7192a36068dfd3a42dc",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "page-selection-scroll-theme"
+      ]
+    },
+    {
+      "path": "mirror-07-theme-retains-page-selection-scroll-light.png",
+      "sha256": "479b491693a459299d01e3cb2ec5a3cec7f05b58ddea4979029391b23496842c",
+      "git_blob_sha": "ff8f430f430e500e67bcc7b2ef4e49fe3b0008f4",
+      "bytes": 156275,
+      "application_source": "c3876213aeae3f2408a5f7192a36068dfd3a42dc",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "page-selection-scroll-theme"
+      ]
+    },
+    {
+      "path": "keyboard-theme-space-light.png",
+      "sha256": "a8c4510b71a76e18987c803d4c69abc3f7ea2c3f2ae141b8f7b7026f8fd38324",
+      "git_blob_sha": "2eb43077b24fa1eb607da548c4b6feff4877b115",
+      "bytes": 126281,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "keyboard-theme-activation"
+      ]
+    },
+    {
+      "path": "keyboard-theme-enter-dark.png",
+      "sha256": "3eb684e63646938c8c6f36653fddc59e52619021b853477342f1e27e89da9d77",
+      "git_blob_sha": "e8622c18b96a4498ace8a74c73e3ec4dd1a5ee7f",
+      "bytes": 125886,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Dark",
+      "claims": [
+        "keyboard-theme-activation"
+      ]
+    },
+    {
+      "path": "resumed-06-settings-saved-dark.png",
+      "sha256": "401b824c4e06a42aec1fe2c00bb571237d6eee3b5479ce443c4c6da14773918e",
+      "git_blob_sha": "2d0b93d1d7848f6d4ff4642d9b178578c06ee2fd",
+      "bytes": 97433,
+      "application_source": "c3876213aeae3f2408a5f7192a36068dfd3a42dc",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "saved-preferences"
+      ]
+    },
+    {
+      "path": "archive-02-invalid-input-light-1000.png",
+      "sha256": "846e5de62b8b8875d942a62fea3908d83cb0d5a6adce5bb591103a6b59640d26",
+      "git_blob_sha": "70a86c0535be5467365f95635d80e238448da157",
+      "bytes": 59131,
+      "application_source": "c3876213aeae3f2408a5f7192a36068dfd3a42dc",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "invalid-archive-input"
+      ]
+    },
+    {
+      "path": "fixed-11-invalid-plan-preserves-three.png",
+      "sha256": "eeba4a7a1f750b230527b738e213cf8a0f952c89116ca5803a96043e95d47f9f",
+      "git_blob_sha": "a57ecfad9e1dcf953d7a5bf586afcf73e8cbd938",
+      "bytes": 131503,
+      "application_source": "c3876213aeae3f2408a5f7192a36068dfd3a42dc",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "invalid-plan-preservation"
+      ]
+    },
+    {
+      "path": "transfer-18-occupied-protected.png",
+      "sha256": "af1ef16553cc0c0a8783d8204fd0853bdb8806c87928fea5c579d62f6bf15691",
+      "git_blob_sha": "83e86bc0afc7348f80522c2d4597b1feb27cb765",
+      "bytes": 126101,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Dark",
+      "claims": [
+        "occupied-destination"
+      ]
+    },
+    {
+      "path": "transfer-07-gb-edge-review.png",
+      "sha256": "8caec6df536cfe2070091e633f7c454b3e09e0a815d6cc6bb34a5570361c99da",
+      "git_blob_sha": "f11992afe674a9d7a32d7d75ef740d324bffeead",
+      "bytes": 127325,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Dark",
+      "claims": [
+        "source-review"
+      ]
+    },
+    {
+      "path": "transfer-08-gb-zip-checked.png",
+      "sha256": "8b9daa11dcec28d418314125b26205c555b5133f23989d51d654c0543cf8be3b",
+      "git_blob_sha": "246d3d019eeacc3a5685167e88ef607d662dfaa0",
+      "bytes": 122090,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Dark",
+      "claims": [
+        "source-review"
+      ]
+    },
+    {
+      "path": "transfer-10-gbc-review.png",
+      "sha256": "811062dd389fd588d7bf8a4d7f9e6d1fcb86a24a54af5f877e480e3820cb36ff",
+      "git_blob_sha": "0cdb68dc10d0f169d8db3dc7d18d1bc4c221d723",
+      "bytes": 135237,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Dark",
+      "claims": [
+        "source-review"
+      ]
+    },
+    {
+      "path": "transfer-21-live-light.png",
+      "sha256": "98e93d7361ed092fd396f27d1256b805cc00046a5eb6b8047608be190c96888d",
+      "git_blob_sha": "98611d3d8b1f920914a573c046513e9e494e6712",
+      "bytes": 146417,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "live-wide"
+      ]
+    },
+    {
+      "path": "transfer-22-stopped-result.png",
+      "sha256": "e260600fb129330c6cfa73b483f78f7be47fca88884fb54af7b90877af8917cd",
+      "git_blob_sha": "cbc0253bab9a0819eb0f984e7062f203fef9f58d",
+      "bytes": 152586,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "stop"
+      ]
+    },
+    {
+      "path": "transfer-25-handoff-compact-scrolled.png",
+      "sha256": "74943be539eb17a9806a290963f3adb6dba394f3aaea6213295d529a1fe5a2d9",
+      "git_blob_sha": "29df43f104f4691481433f2fe08b8375b6c97ede",
+      "bytes": 129015,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "partial-handoff-scroll"
+      ]
+    },
+    {
+      "path": "transfer-31-reopened-activity.png",
+      "sha256": "79fda090ebe6fae185b5b830a758892347520e5ff8a97b0b0656334f851cba71",
+      "git_blob_sha": "201975ebf2979bb0b732776e94182eb6a8af56f3",
+      "bytes": 140769,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "reopened-run"
+      ]
+    },
+    {
+      "path": "transfer-32-resume-review.png",
+      "sha256": "48aa23faea6878cfc141c45103991a56850581d61f5ee59b6396b37ccdfa19ab",
+      "git_blob_sha": "5266f86d249ebc5eddf4bc222618f2b33ac118bc",
+      "bytes": 140125,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "resume-review"
+      ]
+    },
+    {
+      "path": "transfer-33-resume-live.png",
+      "sha256": "67d553c120071f9bacde154012e091d527dab753dbe048e14895f8235bb3b8b5",
+      "git_blob_sha": "56c16a394e79d5c7081ede91ad0f66b1ec1785b9",
+      "bytes": 146212,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "resumed-transfer"
+      ]
+    },
+    {
+      "path": "transfer-37-mixed-handoff-dark.png",
+      "sha256": "45a910d8266efcf8d22f3229a87f69ad7f4f1b46a9f7164e525b44275b10edcb",
+      "git_blob_sha": "f8a40b491603a717fcefed4d0ca1ec11a0835ddb",
+      "bytes": 127238,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "mixed-handoff"
+      ]
+    },
+    {
+      "path": "transfer-38-mixed-handoff-light.png",
+      "sha256": "a35a3409a82830802df286a41f7f71e235588f00dcaa0fc31e94be0363cfde40",
+      "git_blob_sha": "0b2081f96d1518bdefdadd614423c06dcff2b9de",
+      "bytes": 127622,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "mixed-handoff"
+      ]
+    },
+    {
+      "path": "transfer-42-failure-detail.png",
+      "sha256": "cca42590bbd975fc68ac703364ce7b9182c43ad89968378fc266bd67814386a1",
+      "git_blob_sha": "12c9db950d30431aa7f7abe6f89ae4aa515f1d57",
+      "bytes": 146329,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "failure-diagnostics"
+      ]
+    },
+    {
+      "path": "transfer-43-failure-detail-dark.png",
+      "sha256": "57156a23465812cae9cdc2c017b1196bc07b2d688e9459b0f74185d399aec766",
+      "git_blob_sha": "80a060693813cae2e88525a4882f966739216bdc",
+      "bytes": 146275,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "failure-diagnostics"
+      ]
+    },
+    {
+      "path": "transfer-40-sharing-status.png",
+      "sha256": "9f8e44d517c4f3ef8910b5323eb92e76460087a2dcad32be614fb26ba3911220",
+      "git_blob_sha": "6c181c46f47ec505b4b0b953b9e8bc744d32ea41",
+      "bytes": 119876,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "http-sharing-status"
+      ]
+    },
+    {
+      "path": "transfer-45-retry-reviewed.png",
+      "sha256": "c9d0d4f4082145de5c9bf425380ff72046466fe5eee54db01bcb41540771d44a",
+      "git_blob_sha": "3bb39bd4f20c09d1b79a12e6e7a5a58392c45b5d",
+      "bytes": 111846,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "failed-row-review"
+      ]
+    },
+    {
+      "path": "transfer-46-live-compact-dark.png",
+      "sha256": "b687cf0f2083130fa4b77aa63a5f3079de684aebcdd622fd1bc7a17fa5028c12",
+      "git_blob_sha": "2287ccd5107cf9b1c79cfc6e6255da6e2e5332b0",
+      "bytes": 137386,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "live-compact-theme"
+      ]
+    },
+    {
+      "path": "transfer-47-live-compact-light.png",
+      "sha256": "6dbd0ad3d2eb77197bfe588bc280b6c41a51622337d266d0c7f9b7b2b05cd263",
+      "git_blob_sha": "94b16dc7e27290431085066950990143d8e4240d",
+      "bytes": 138656,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "live-compact-theme"
+      ]
+    },
+    {
+      "path": "transfer-49-retry-complete.png",
+      "sha256": "3fbd08a7b101db0c2642d7a2abfb01df26e0c9dc2d1875bde2179bf49a6cf6cc",
+      "git_blob_sha": "6f711e89da407ad5d88ca15a283a267b444829af",
+      "bytes": 163226,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "final-outcomes"
+      ]
+    },
+    {
+      "path": "transfer-50-complete-handoff-light.png",
+      "sha256": "fae7ff3febb7328992e3ae0a56c492f9484b37249e4ced76d269a6336fc68657",
+      "git_blob_sha": "6617129ef1acede133fc421c670d2df0ef5f02d9",
+      "bytes": 132105,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "complete-handoff"
+      ]
+    },
+    {
+      "path": "transfer-54-complete-handoff-dark.png",
+      "sha256": "e4d54c2792f8f3dcd81614e665de1b7dfae529ebbc7d2f3226ec9edf6a4eea93",
+      "git_blob_sha": "39e0da11c00eceaba51278019930872ce8c24ec9",
+      "bytes": 132210,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Dark",
+      "claims": [
+        "complete-handoff"
+      ]
+    },
+    {
+      "path": "transfer-55-complete-handoff-compact-dark.png",
+      "sha256": "36d0e363008014bc501f94cd77067db666543e19f732acdf283c3792d93a7d2e",
+      "git_blob_sha": "39888a3bd22c242bc692656f785c30b4ee4abbd3",
+      "bytes": 125476,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "complete-handoff-compact"
+      ]
+    },
+    {
+      "path": "transfer-56-complete-handoff-compact-light.png",
+      "sha256": "dea1323531ebe70e8b9e76a34ac56a602b34b44a7fc3fe6fa94834feaa9538b6",
+      "git_blob_sha": "7e12eba12fbbe528b4c5c24455967bb3cd0ca545",
+      "bytes": 125777,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "complete-handoff-compact"
+      ]
+    },
+    {
+      "path": "transfer-51-handoff-copied.png",
+      "sha256": "7dd28b64e35c9a26ffc0e93df5a62615e800eb7149c325946672a7bb183b4b6e",
+      "git_blob_sha": "d25b1e2e7a13844394a6c611bb0c4f477e727c8f",
+      "bytes": 131030,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "copy-current-root"
+      ]
+    },
+    {
+      "path": "transfer-52-handoff-opened.png",
+      "sha256": "d0e0a19b333071c3a7b2878ad3f088d2c99a9115bf5ece6c5d84fed84afffb9a",
+      "git_blob_sha": "7c842770a89747c28ba6464644a62532e9f7536f",
+      "bytes": 131914,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "open-dispatch-recorder"
+      ]
+    },
+    {
+      "path": "transfer-53-handoff-rechecked.png",
+      "sha256": "40d978b6e5696d36dfbce524efa714fa1ea47266f0cf8c4590f89da7e50841d4",
+      "git_blob_sha": "5b50fd95c06473bcd3cc5c709e947dfccf288aab",
+      "bytes": 132599,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "Light",
+      "claims": [
+        "recheck-current-files"
+      ]
+    },
+    {
+      "path": "transfer-57-done-compact-light.png",
+      "sha256": "8048af50c41a442217e28f30a9107e11531f41e680b27257a43a0ad85845fbf0",
+      "git_blob_sha": "46e52b226b906935071ae92899979121bfb91580",
+      "bytes": 143245,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "done-compact"
+      ]
+    },
+    {
+      "path": "transfer-58-done-compact-dark.png",
+      "sha256": "c4b07f2481706e5a273f3a2d2a7eb152ba50ff631b69a63e117876ff30295c87",
+      "git_blob_sha": "1959d197ebb5215e1d68b708c948d0a5be25ada7",
+      "bytes": 143100,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "done-compact"
+      ]
+    },
+    {
+      "path": "transfer-60-download-compact-scrolled-dark.png",
+      "sha256": "72da515a21855d539490ccfc18ebf98990bd6e0bdc56aac983e99cb1a8a9dc70",
+      "git_blob_sha": "8ee930ff1e38efb45288830a1f00be970a68a687",
+      "bytes": 102367,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "download-inner-scroll-theme"
+      ]
+    },
+    {
+      "path": "transfer-61-download-compact-scrolled-light.png",
+      "sha256": "ead28fa1419a9af2cf87ee726432605bd422adf3d15e0cc65c25fdfec1b68540",
+      "git_blob_sha": "abd70991e9811a033d2e34402eff7d54d5e5ac35",
+      "bytes": 103283,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "download-inner-scroll-theme"
+      ]
+    },
+    {
+      "path": "transfer-62-combined-plan-light.png",
+      "sha256": "c3d2c7948884de24d4dcacf9f31afd85c32da631154620fecd147fe9bca96b33",
+      "git_blob_sha": "ad9fbb465d2a62144020bb26342ac0caa69e1a01",
+      "bytes": 99188,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "combined-plan"
+      ]
+    },
+    {
+      "path": "transfer-63-combined-plan-dark.png",
+      "sha256": "4d298514bd535c8c3db2d924c968ff6ae066bd7df6e0f921eb41524193aa15f6",
+      "git_blob_sha": "a8efd4fa58e8887f5d2562129986356ed2a0a03a",
+      "bytes": 98947,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "combined-plan"
+      ]
+    },
+    {
+      "path": "transfer-64b-selected-details-dark.png",
+      "sha256": "9f95de84275bfce671c1a1b33bbd99ff5309ddff8bb72d5783523f637c83089e",
+      "git_blob_sha": "df581613725caf01a84c5a066438791cde4618e3",
+      "bytes": 119783,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "selected-review-theme"
+      ]
+    },
+    {
+      "path": "transfer-65-selected-details-light.png",
+      "sha256": "869e52757fa346f2d2850d0e8325e1be82f8ea4a35b74c2cf14dc5cc83e23e56",
+      "git_blob_sha": "47600572e377ea2dc6c1f99f2006736cb8a2a3d0",
+      "bytes": 120957,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "selected-review-theme"
+      ]
+    },
+    {
+      "path": "transfer-68-plan-exported.png",
+      "sha256": "ac998e0312416dd4363a6f74d32842ea7069f16c31fb91a62c95ceafbbb722d5",
+      "git_blob_sha": "b42e56998b1489e525a55cf78477636f4bd9b2ac",
+      "bytes": 117501,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "native-plan-export"
+      ]
+    },
+    {
+      "path": "final-shell-01-empty-plan-light.png",
+      "sha256": "22c47042a415b69904e8df798c57708ad2d815b3558d7cf36927e2773052b7bd",
+      "git_blob_sha": "4768517e6a85f22eeba98dcbadaefd8706bbad0c",
+      "bytes": 69337,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "empty-plan"
+      ]
+    },
+    {
+      "path": "final-shell-02-empty-plan-dark.png",
+      "sha256": "8e07baeffc1b7ed1750a9402fbac79a560f2d591e10e8c9b95589529d9682d68",
+      "git_blob_sha": "aacc12c5a879ce03fad2df9caf9e288a62ead9ca",
+      "bytes": 69255,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "empty-plan"
+      ]
+    },
+    {
+      "path": "final-shell-03-empty-activity-dark.png",
+      "sha256": "0ff0fe116ddd683a2f3ec0d5831cc733b22d87ac171bea3c1811d67299da18ad",
+      "git_blob_sha": "a6825a6e10498f2ba378e7c840de33f43d63361d",
+      "bytes": 82810,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "empty-activity"
+      ]
+    },
+    {
+      "path": "final-shell-04-empty-activity-light.png",
+      "sha256": "b3481f8b10c6e8dfac37719908e819600b487f34becbf4baf0e6478e467366c5",
+      "git_blob_sha": "a8e0e396f074f73d0072fb042f45e30b8b8bd18e",
+      "bytes": 83733,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "empty-activity"
+      ]
+    },
+    {
+      "path": "final-shell-05-empty-handoff-light.png",
+      "sha256": "4ff9d97e71ed612a0481c7a360dbd60dc57d37f534ba1a0d87ec5a51e6ed17b4",
+      "git_blob_sha": "2f316941a357f20b9a13dd17d6dacac742e9d548",
+      "bytes": 55167,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "no-approved-handoff"
+      ]
+    },
+    {
+      "path": "final-shell-06-empty-handoff-dark.png",
+      "sha256": "454329bda0c0c42b86d3f579dec6f298e4671ee4647a9a088c78828c31442051",
+      "git_blob_sha": "c65cd8d6110b4ee06e05766f18ca92f8c42a63a2",
+      "bytes": 55138,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "no-approved-handoff"
+      ]
+    },
+    {
+      "path": "final-shell-07-settings-dark.png",
+      "sha256": "41b254634d100da4122c981f59c79f5ec5074a4922fd11fe969c74dcb0fd598c",
+      "git_blob_sha": "b3715d6f96060cb051936933832bc0ba5177d06e",
+      "bytes": 93541,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "settings"
+      ]
+    },
+    {
+      "path": "final-shell-08-settings-light.png",
+      "sha256": "30385b4bb9077e89e23c3709d159d10854280bf21d8178d92a97673861a1617d",
+      "git_blob_sha": "090172f1b191dbdd8ba2392f453ff8fe4ded128e",
+      "bytes": 95551,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "settings"
+      ]
+    },
+    {
+      "path": "final-shell-09-settings-bottom-light.png",
+      "sha256": "4587ea348b7812be0d80736ad7c20bf628845671c66e8dd0880d5a44a5b68670",
+      "git_blob_sha": "2bd3ae21d09a3fb5801f372c9fb2c4bf6a8a0435",
+      "bytes": 97797,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "settings-lower-scroll"
+      ]
+    },
+    {
+      "path": "final-shell-10-settings-bottom-dark.png",
+      "sha256": "8b5423819cf8b7f7fe5f479c6dad384cafce163069778c7b8a20d2b56a580a19",
+      "git_blob_sha": "bcfc52729e3459b58d6118cb662bce2189e075cf",
+      "bytes": 97230,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "settings-lower-scroll"
+      ]
+    },
+    {
+      "path": "final-shell-11-archive-dark.png",
+      "sha256": "0ecd145b4d0bc467f899b0f0f7f65557f2d6558696eb32d1c64c4bdc5fbd86b4",
+      "git_blob_sha": "f3202d454e1aba65629e0bc302da4d08e6bcf936",
+      "bytes": 41997,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "archive-empty"
+      ]
+    },
+    {
+      "path": "final-shell-12-archive-light.png",
+      "sha256": "e43a285868c83d3045e0b655188d8a99812cf81be89a867c949d462fd81b032d",
+      "git_blob_sha": "16dda83e09f6cff31e7f138775794aafe6dede99",
+      "bytes": 42349,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "archive-empty"
+      ]
+    },
+    {
+      "path": "final-shell-13-browse-light.png",
+      "sha256": "48092346f70210eff618941cb3c907e1df0e74b091f5ccaeb902dd0985d11b7d",
+      "git_blob_sha": "6f4472009cfb200cc5b68c69109c4539705e58e4",
+      "bytes": 106836,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "browse-catalogs"
+      ]
+    },
+    {
+      "path": "final-shell-14-browse-picked-dark.png",
+      "sha256": "3399fdfb66422a66b7f4ee8ed55c74770a26f776ce3e4c03f2b090bcf2b5822f",
+      "git_blob_sha": "6975df4a1711529f75b66d9dd10630098cef3073",
+      "bytes": 106373,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "browse-catalogs"
+      ]
+    },
+    {
+      "path": "final-shell-15-native-picker-pending.png",
+      "sha256": "533a6e6f421ac26fdac153e3a490f64c0e04fccfb4a46ed4d041ebee68b2719f",
+      "git_blob_sha": "dab77434b631be8cea0f89beba70bac449063e0e",
+      "bytes": 108173,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "native-escape-cancel"
+      ]
+    },
+    {
+      "path": "final-shell-16-native-cancel-restored.png",
+      "sha256": "852500ed48d0d0c31b705ac8d0539ce275806d9878d1452dbfa02504073ec704",
+      "git_blob_sha": "362890500b74aa183798c4547f3c0b3be14a94a2",
+      "bytes": 106084,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "native-escape-cancel"
+      ]
+    },
+    {
+      "path": "final-shell-18-no-current-verified-dark.png",
+      "sha256": "60c80989a88baaf49a100b33e2bcedab51a4b6dff42772bb330df843cea3c79d",
+      "git_blob_sha": "211f783028541b1c6c42601503dfcff569e701de",
+      "bytes": 112261,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Dark",
+      "claims": [
+        "approved-history-no-current-output"
+      ]
+    },
+    {
+      "path": "final-shell-19-no-current-verified-light.png",
+      "sha256": "94b4e81ac222355d56240e8c9865b46dddf0a49876997815d43d233c147f5b76",
+      "git_blob_sha": "c344ea87a78daa348d8b43a0dc3b20076306417d",
+      "bytes": 112460,
+      "application_source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "viewport": {
+        "width": 1000,
+        "height": 680
+      },
+      "theme": "Light",
+      "claims": [
+        "approved-history-no-current-output"
+      ]
+    }
+  ],
+  "metadata_artifacts": [
+    {
+      "path": "README.md",
+      "bytes": 29728,
+      "sha256": "07b75e00edd58c5d320f673fd0ac9cf0aa47d9858c493d3be1363f3808506bc8"
+    },
+    {
+      "path": "validation.json",
+      "bytes": 3399,
+      "sha256": "2aef6b72c7dd933ccf012cc9a0de2d8362eacc5a78e81ca7d3d4e7cfa8ea009a"
+    },
+    {
+      "path": "transfer-verification.json",
+      "bytes": 49963,
+      "sha256": "70bf9a5407669d2c2e4904ec19791041dc2a83d810f9079c656831b05757b7cd"
+    },
+    {
+      "path": "fixture-provenance.json",
+      "bytes": 11074,
+      "sha256": "7705a633f61293d3addcc153590672b436af8d1f3f609488478d1b3a601de5f5"
+    }
+  ],
+  "exclusions": [
+    {
+      "pattern": "mirror-08-theme-space-focus-dark.png; mirror-09-theme-enter-light.png",
+      "reason": "Identical Light frames with ROM table focus; not successful theme keyboard activation."
+    },
+    {
+      "pattern": "recovery-fixed-01 through recovery-fixed-04",
+      "reason": "Preliminary attempts before the correct workspace was loaded."
+    },
+    {
+      "pattern": "transfer-14-review-keyboard-attempt.png; transfer-15-review-tab-focus.png; transfer-16-keyboard-traversal.png",
+      "reason": "Setup/unsuccessful keyboard attempts; superseded by actual focused theme Space/Enter pair."
+    },
+    {
+      "pattern": "transfer-28-folder-picker.png; transfer-29-folder-navigated.png",
+      "reason": "Unsuccessful GTK picker attempts; not workspace selection proof."
+    },
+    {
+      "pattern": "transfer-66-native-save-dialog.png; transfer-67-save-picker-state.png",
+      "reason": "Dialog/setup only; actual saved file and transfer-68 provide export proof."
+    },
+    {
+      "pattern": "final-shell-17-picker-plan-controls.png",
+      "reason": "Picker/setup controls, not cancellation or selection success."
+    },
+    {
+      "pattern": "*picker-attempt*; *picker-step*; *picker-parent*; final-shell-empty-picker-attempt.png; final-shell-empty-picker-step.png; final-shell-empty-picker-parent.png",
+      "reason": "Failed chooser/setup attempts; excluded from success claims."
+    },
+    {
+      "pattern": "resumed-01-mirror-plan-reopened.png; resumed-02-settings-light.png",
+      "reason": "Not relied upon for distinct transitions."
+    }
+  ],
+  "scope": "Screenshots preserve original captured bytes. Application revisions are per-image; historical captures are not relabelled as final-source evidence."
+}
