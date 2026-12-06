@@ -298,6 +298,34 @@ mod tests {
     }
 
     #[test]
+    fn marker_only_legacy_resume_keeps_valid_compact_metadata_at_the_byte_limit() -> io::Result<()>
+    {
+        let mut plan = catalog("compact legacy");
+        plan.sets_mut()[0].description = Some(String::new());
+        let overhead = serde_json::to_vec(&plan)?.len();
+        plan.sets_mut()[0].description =
+            Some("x".repeat(crate::plan::MAX_METADATA_BYTES - overhead));
+        let compact = serde_json::to_vec(&plan)?;
+        assert_eq!(compact.len(), crate::plan::MAX_METADATA_BYTES);
+        drop(plan);
+        let (plan, fingerprint) = Plan::read_with_fingerprint(std::io::Cursor::new(compact))?;
+        assert!(
+            plan.write_json(io::sink()).is_err(),
+            "pretty-printing this valid legacy input exceeds the current byte limit"
+        );
+
+        let temporary = tempfile::tempdir()?;
+        let folder = temporary.path().join("legacy");
+        fs::create_dir(&folder)?;
+        let marker = folder.join("reviewed-plan.sha256");
+        fs::write(&marker, &fingerprint)?;
+        assert!(approve_workspace_plan(&folder, &plan, Some(&fingerprint))?.is_none());
+        assert_eq!(fs::read_to_string(&marker)?, fingerprint);
+        assert!(!folder.join(SNAPSHOT).exists());
+        Ok(())
+    }
+
+    #[test]
     fn single_plan_api_and_legacy_marker_compatibility_are_preserved() -> io::Result<()> {
         let temporary = tempfile::tempdir()?;
         let plan = catalog("legacy");
