@@ -16,6 +16,7 @@ mod internet_archive;
 mod minerva;
 mod package;
 mod plan;
+mod run_plan;
 mod source_suggestions;
 pub mod sources;
 mod torrent;
