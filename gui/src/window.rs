@@ -27,6 +27,7 @@ mod sources;
 use crate::activity::{ActivityWriter, DownloadActivity, DownloadPhase, RunLog};
 use crate::picker::{self, OpenKind};
 use crate::review::{CoverageFilter, PAGE_SIZE, ReviewEntry, ReviewTable, display_text};
+use crate::theme;
 
 mod activity_log;
 mod batch;
@@ -185,6 +186,7 @@ impl Work {
 
 pub(crate) struct FetcherWindow {
     section: Section,
+    appearance: theme::Preference,
     window: AnyWindowHandle,
     document: Entity<InputState>,
     recent_dats: VecDeque<PathBuf>,
@@ -264,7 +266,11 @@ pub(crate) struct FetcherWindow {
 }
 
 impl FetcherWindow {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        appearance: theme::Preference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let revision = env!("RETRO_FETCHER_BUILD_REVISION");
         let revision = revision.get(..7).unwrap_or(revision);
         let suffix = if env!("RETRO_FETCHER_BUILD_DIRTY") == "true" {
@@ -344,6 +350,7 @@ impl FetcherWindow {
         let plan_scroll = ScrollHandle::new();
         let mut view = Self {
             section: Section::Plan,
+            appearance,
             window: window.window_handle(),
             document,
             recent_dats: VecDeque::new(),
@@ -1331,6 +1338,12 @@ impl FetcherWindow {
         cx.notify();
     }
 
+    fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        self.appearance.toggle();
+        theme::apply(self.appearance.mode(), cx);
+        cx.notify();
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let plan_ready = self.plan_overview.as_ref().map_or_else(
             || {
@@ -1353,12 +1366,12 @@ impl FetcherWindow {
                 .map(|rows| (rows.completed, rows.total)),
             _ => None,
         };
-        let charcoal = rgb(0x232327);
-        let selected_surface = rgb(0x33333a);
-        let secondary_text = rgb(0xb3b3ab);
-        let light_text = rgb(0xfdfdfb);
+        let charcoal = cx.theme().sidebar;
+        let selected_surface = cx.theme().sidebar_accent;
+        let secondary_text = cx.theme().sidebar_foreground;
+        let light_text = cx.theme().sidebar_accent_foreground;
         v_flex()
-            .w(px(208.))
+            .w(px(212.))
             .flex_shrink_0()
             .gap_2()
             .p_3()
@@ -1376,7 +1389,11 @@ impl FetcherWindow {
                             .font_bold()
                             .italic()
                             .child("Retro")
-                            .child(div().text_color(rgb(0xff9185)).child("Fetcher")),
+                            .child(
+                                div()
+                                    .text_color(cx.theme().sidebar_primary)
+                                    .child("Fetcher"),
+                            ),
                     )
                     .child(
                         div()
@@ -1431,15 +1448,17 @@ impl FetcherWindow {
                         };
                         let active = self.section == section;
                         let style = ButtonCustomVariant::new(cx)
-                            .foreground(if active { light_text } else { secondary_text }.into())
-                            .hover(selected_surface.into())
-                            .active(rgb(0x404048).into());
+                            .foreground(if active { light_text } else { secondary_text })
+                            .hover(selected_surface)
+                            .active(cx.theme().sidebar_border);
                         let accessible_name = badge
                             .as_ref()
                             .map_or_else(|| label.to_owned(), |(_, name)| name.clone());
                         Button::new(id)
                             .w_full()
-                            .h(px(36.))
+                            .h(px(40.))
+                            .text_sm()
+                            .font_semibold()
                             .custom(style)
                             .when(active, |button| button.bg(selected_surface))
                             .toggled(active)
@@ -1460,7 +1479,7 @@ impl FetcherWindow {
                                             div()
                                                 .px_1()
                                                 .rounded(cx.theme().radius)
-                                                .bg(rgb(0x404048))
+                                                .bg(cx.theme().sidebar_border)
                                                 .text_color(light_text)
                                                 .text_xs()
                                                 .child(count),
@@ -1478,26 +1497,74 @@ impl FetcherWindow {
             .child(
                 v_flex()
                     .mt_auto()
+                    .flex_shrink_0()
                     .min_w_0()
-                    .gap_1()
-                    .px_2()
-                    .pt_2()
+                    .gap_2()
+                    .pt_3()
                     .border_t_1()
-                    .border_color(rgb(0x404048))
+                    .border_color(cx.theme().sidebar_border)
                     .text_xs()
                     .text_color(secondary_text)
-                    .child(self.build_label.clone())
+                    .child(div().px_2().child(self.build_label.clone()))
                     .when_some(self.document_title.as_ref(), |footer, title| {
                         footer.child(
                             div()
                                 .id("sidebar-document-title")
+                                .px_2()
                                 .truncate()
                                 .font_semibold()
                                 .tooltip(full_text_tooltip(title.clone()))
                                 .child(Text::new("active-document-title".into(), title.clone())),
                         )
-                    }),
+                    })
+                    .child(self.render_theme_control(cx)),
             )
+    }
+
+    fn render_theme_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = self.appearance.mode().is_dark();
+        let current = if dark { "Dark" } else { "Light" };
+        let target = if dark {
+            "Use light theme"
+        } else {
+            "Use dark theme"
+        };
+        let style = ButtonCustomVariant::new(cx)
+            .foreground(cx.theme().sidebar_accent_foreground)
+            .hover(cx.theme().sidebar_accent)
+            .active(cx.theme().sidebar_border);
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .px_2()
+                    .justify_between()
+                    .child("Appearance")
+                    .child(current),
+            )
+            .child(
+                Button::new("sidebar-theme-toggle")
+                    .w_full()
+                    .h(px(36.))
+                    .custom(style)
+                    .icon(if dark { IconName::Sun } else { IconName::Moon })
+                    .label(target)
+                    .toggled(dark)
+                    .accessibility_label(format!("{current} theme is on. {target}."))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+            )
+            .when_some(self.appearance.notice(), |control, notice| {
+                control.child(
+                    div()
+                        .id("theme-preference-notice")
+                        .truncate()
+                        .tooltip(full_text_tooltip(notice.to_owned().into()))
+                        .px_2()
+                        .text_xs()
+                        .text_color(cx.theme().sidebar_accent_foreground)
+                        .child(notice.to_owned()),
+                )
+            })
     }
 
     fn render_archive_url_input(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2415,7 +2482,8 @@ impl FetcherWindow {
             .py_3()
             .gap_1()
             .border_t_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.theme().status_bar_border)
+            .bg(cx.theme().status_bar)
             .child(
                 h_flex()
                     .gap_2()

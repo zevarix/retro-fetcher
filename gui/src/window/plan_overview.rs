@@ -441,39 +441,22 @@ impl PlanOverview {
 }
 
 pub(super) fn plan_background(cx: &App) -> Hsla {
-    if cx.theme().is_dark() {
-        cx.theme().background
-    } else {
-        rgb(0xf4f3ef).into()
-    }
+    cx.theme().background
 }
 
 pub(super) fn plan_card(cx: &App) -> Hsla {
-    if cx.theme().is_dark() {
-        cx.theme().secondary
-    } else {
-        rgb(0xfdfdfb).into()
-    }
+    cx.theme().popover
 }
 
 pub(super) fn plan_accent(cx: &App) -> Hsla {
-    rgb(if cx.theme().is_dark() {
-        0xff9185
-    } else {
-        0xb92422
-    })
-    .into()
+    cx.theme().primary
 }
 
 pub(super) fn plan_action(cx: &App) -> ButtonCustomVariant {
     let accent = plan_accent(cx);
     ButtonCustomVariant::new(cx)
         .color(accent)
-        .foreground(if cx.theme().is_dark() {
-            cx.theme().foreground
-        } else {
-            rgb(0x861614).into()
-        })
+        .foreground(cx.theme().link)
         .hover(accent.opacity(0.26))
         .active(accent.opacity(0.32))
 }
