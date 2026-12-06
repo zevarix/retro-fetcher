@@ -19,6 +19,7 @@ use crate::batch_workflow::BatchReview;
 
 use super::batch_flow::{
     BatchAttempt, BatchOperation, BatchRunResult, check_stopped, phase_for_result,
+    reconcile_batch_activity,
 };
 use super::recovery::DownloadAction;
 use super::{FetcherWindow, Section, Work};
@@ -393,6 +394,7 @@ fn execute_recovery(
         }
     };
     let mut changed_review = None;
+    let mut seeded = false;
     let mut result = (|| {
         check_stopped(stopped)?;
         let status = run.workspace_status(&review.folder)?;
@@ -415,6 +417,7 @@ fn execute_recovery(
         } else {
             seed.with_selection(&current.runnable)?
         });
+        seeded = true;
         // Do not expand or silently change the accepted scope after its review.
         if scope_changed {
             changed_review = Some(current);
@@ -469,7 +472,15 @@ fn execute_recovery(
     let status = run.workspace_status(&review.folder);
     match &status {
         Ok(status) => {
-            if let Err(error) = output.reconcile_queue(status, phase_for_result(&result)) {
+            if let Err(error) = reconcile_batch_activity(
+                &run,
+                &review.folder,
+                attempt.operation,
+                status,
+                phase_for_result(&result),
+                output,
+                seeded,
+            ) {
                 result = Err(error);
                 output.finish_queue(DownloadPhase::Failed);
             }
