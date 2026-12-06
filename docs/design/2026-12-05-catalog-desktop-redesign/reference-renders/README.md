@@ -1,6 +1,6 @@
 # Settled reference renders
 
-These are review renders of screens 1–5 of the approved HTML reference. They are
+These are review renders of screens 1–8 of the approved HTML reference. They are
 reference material, not screenshots of the native application and not native
 acceptance evidence.
 

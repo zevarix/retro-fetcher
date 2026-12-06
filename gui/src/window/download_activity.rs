@@ -186,7 +186,7 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
         })
 }
 
-fn transfer_status(row: &DownloadRow, phase: DownloadPhase) -> &'static str {
+pub(super) fn transfer_status(row: &DownloadRow, phase: DownloadPhase) -> &'static str {
     match row.torrent_status {
         Some(TorrentDownloadStatus::FindingMetadata) => "Finding torrent metadata",
         Some(TorrentDownloadStatus::CheckingFiles) => "Checking torrent files",
@@ -362,4 +362,108 @@ pub(super) fn format_bytes(bytes: u64) -> String {
     } else {
         format!("{bytes} B")
     }
+}
+
+/// Compact telemetry for the bounded unified queue. Samples are the existing
+/// physical-transfer history, not a sum of logical component rows.
+pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
+    let history = &activity.history;
+    let done = matches!(
+        activity.phase,
+        DownloadPhase::Finalizing
+            | DownloadPhase::Finished
+            | DownloadPhase::Stopped
+            | DownloadPhase::Failed
+    );
+    let peak = history
+        .samples
+        .iter()
+        .map(|sample| sample.bytes_per_second)
+        .max();
+    let rate = if done {
+        peak.map_or_else(
+            || "No rate samples".to_owned(),
+            |rate| format!("Recent peak {}/s", format_bytes(rate)),
+        )
+    } else {
+        history.samples.back().map_or_else(
+            || "Measuring speed…".to_owned(),
+            |sample| format!("{}/s", format_bytes(sample.bytes_per_second)),
+        )
+    };
+    let eta = activity
+        .current
+        .as_ref()
+        .filter(|row| row.outcome.is_none() && !done)
+        .and_then(|row| {
+            let (received, total) = row.bytes?;
+            row.rate
+                .filter(|rate| rate.is_current(Instant::now()))?
+                .eta(received, (total > 0).then_some(total))
+        });
+    let scale = peak.unwrap_or(0);
+    let divisor = if scale >= 1024 * 1024 {
+        1024. * 1024.
+    } else if scale >= 1024 {
+        1024.
+    } else {
+        1.
+    };
+    h_flex()
+        .min_w_0()
+        .gap_3()
+        .text_xs()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(div().font_semibold().child(Text::new(
+                    "activity-transfer-summary".into(),
+                    format!("{rate} · {} received", format_bytes(history.bytes_received)).into(),
+                )))
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(if done {
+                            "Measured transfer bytes; verified totals are shown above.".to_owned()
+                        } else {
+                            eta.map_or_else(
+                                || "File ETA unknown".to_owned(),
+                                |eta| format!("File ETA {}", clock(eta.as_secs())),
+                            )
+                        }),
+                ),
+        )
+        .when_else(
+            history.samples.len() >= 2,
+            |line| {
+                let samples: Vec<_> = history.samples.iter().copied().collect();
+                line.child(
+                    div().w(px(192.)).h(px(44.)).flex_shrink_0().child(
+                        LineChart::new(samples)
+                            .x(|sample| format!("{} ms", sample.elapsed.as_millis()))
+                            .y(move |sample| sample.bytes_per_second as f64 / divisor)
+                            .y_domain(0., (scale as f64 / divisor).max(1.))
+                            .x_axis(false)
+                            .stroke(cx.theme().primary)
+                            .appear(false)
+                            .interactive(false),
+                    ),
+                )
+            },
+            |line| {
+                line.child(
+                    div()
+                        .w(px(192.))
+                        .min_w_0()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(if done {
+                            "No transfer trend was measured."
+                        } else {
+                            "Collecting real transfer samples…"
+                        }),
+                )
+            },
+        )
 }
