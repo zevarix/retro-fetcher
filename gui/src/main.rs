@@ -3,6 +3,7 @@
 mod activity;
 mod picker;
 mod review;
+mod theme;
 mod window;
 
 use gpui_kit::*;
@@ -18,6 +19,8 @@ fn main() {
             #[cfg(target_os = "macos")]
             set_dock_icon();
             gpui_kit::init(cx);
+            let appearance = theme::Preference::load();
+            theme::apply(appearance.mode(), cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -35,7 +38,7 @@ fn main() {
                 ..Default::default()
             };
             if let Err(error) = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| FetcherWindow::new(window, cx))
+                cx.new(|cx| FetcherWindow::new(appearance, window, cx))
             }) {
                 eprintln!("Could not open Retro Fetcher. {error}");
                 cx.quit();

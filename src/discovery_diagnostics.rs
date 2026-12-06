@@ -6,6 +6,22 @@ use std::io;
 
 use crate::sources::SourceId;
 
+/// Work performed by a source request. Cached matching does not emit these phases.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscoverySourcePhase {
+    Listing,
+    Lookup,
+}
+
+impl DiscoverySourcePhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Listing => "Reading listing",
+            Self::Lookup => "Looking up candidates",
+        }
+    }
+}
+
 /// How much of discovery was completed for a row without a chosen source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnresolvedDiscovery {
@@ -28,8 +44,8 @@ impl DiscoveryProblem {
         match self {
             Self::TimedOut => "Connection timed out",
             Self::CertificateValidation => "TLS certificate validation failed",
-            Self::RetryLater => "Provider asked to retry later",
-            Self::SearchLimit => "Search limit reached",
+            Self::RetryLater => "Rate limit or temporary outage — retry later",
+            Self::SearchLimit => "Batch request, time, or comparison limit reached",
             Self::IncompleteListing => "Incomplete or conflicting catalog listing",
             Self::Unavailable => "Source could not be checked",
         }

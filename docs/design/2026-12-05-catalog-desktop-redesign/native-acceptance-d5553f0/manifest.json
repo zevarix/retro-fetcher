@@ -1,0 +1,138 @@
+{
+    "schema":  "retro-fetcher-native-acceptance/v1",
+    "sourceCommit":  "d5553f033c7154f248fe80231fdfd05f39ceeace",
+    "sourceArchiveSha256":  "10f0d250126941002f6d84ec3f243c173b459cde2e643a6a6aba76189aaf76e7",
+    "sourceRegularFilesVerified":  220,
+    "binarySha256":  "5026ce993434d58e96381589df881c67c45f019dfcd25d5468eb8f9b507ed873",
+    "toolchain":  "Rust 1.100.1",
+    "platform":  "Ubuntu 26.04.1 LTS under WSL; X11/Xvfb; software Vulkan",
+    "sourceIssues":  [
+                         109,
+                         144,
+                         145
+                     ],
+    "fixtures":  [
+                     {
+                         "name":  "fixture.dat",
+                         "rows":  260,
+                         "sha256":  "5259d28ababb4a3c77298d6c35b6d34a0662db4ac38d8f3cff6ada5f1d6073c6"
+                     },
+                     {
+                         "name":  "progress.dat",
+                         "rows":  260,
+                         "sha256":  "6ec07b8abc7b8d4b89f219068e61d5c3e20f8f1e3ef59356e41aff4c14304b21"
+                     },
+                     {
+                         "name":  "manifest.json",
+                         "matchingRows":  64,
+                         "sha256":  "8b2173c0ecf59b5a8f815c68a854d7c7df05275018daa726ececda5b99f8c6ed"
+                     },
+                     {
+                         "name":  "hold_proxy.py",
+                         "sha256":  "2eb8cb8ee4a390892722c84ee04db6b53a983db49a3b01fe69bb130bced06d92"
+                     },
+                     {
+                         "name":  "destination-is-a-file",
+                         "unchangedBeforeAfter":  true,
+                         "sha256":  "a9e1cc5101e3bece1c7048b0485ff06f63d5d82f03aa6ae7f59c67d6981f6bef"
+                     }
+                 ],
+    "captures":  [
+                     {
+                         "file":  "1280-light-keyboard.png",
+                         "width":  1280,
+                         "height":  800,
+                         "capturedAtUtc":  "2026-12-06T02:06:07.5907143Z",
+                         "bytes":  75095,
+                         "sha256":  "1abc2baec4f86776bd4df656af7bcd8aceaf2d2db226cc28d13cd756772fda2b"
+                     },
+                     {
+                         "file":  "1280-dark-keyboard.png",
+                         "width":  1280,
+                         "height":  800,
+                         "capturedAtUtc":  "2026-12-06T02:06:07.9760383Z",
+                         "bytes":  74576,
+                         "sha256":  "f00bad5b0560fdecc280850d7652932cb60c20f04a4f5e70b9e177e211c4cc06"
+                     },
+                     {
+                         "file":  "1280-dark-reopened.png",
+                         "width":  1280,
+                         "height":  800,
+                         "capturedAtUtc":  "2026-12-06T02:14:00.9019232Z",
+                         "bytes":  73935,
+                         "sha256":  "bfdbf1a43d0b663d3516fd3f1217432e7c660dbfdae3ba6efcfbd2008511058e"
+                     },
+                     {
+                         "file":  "1000-light-source-wait.png",
+                         "width":  1000,
+                         "height":  680,
+                         "capturedAtUtc":  "2026-12-06T02:07:22.9051136Z",
+                         "bytes":  110376,
+                         "sha256":  "87753799923826ac557f316a8e6360340ec6266fdf3d9d56352675bbb6ef7784"
+                     },
+                     {
+                         "file":  "1000-dark-source-wait.png",
+                         "width":  1000,
+                         "height":  680,
+                         "capturedAtUtc":  "2026-12-06T02:07:23.3919288Z",
+                         "bytes":  109844,
+                         "sha256":  "d3cd34e12d8dda02429ae243b362fe7afbddcefa33b2c285f788f05e4470d012"
+                     },
+                     {
+                         "file":  "1000-dark-stopping.png",
+                         "width":  1000,
+                         "height":  680,
+                         "capturedAtUtc":  "2026-12-06T02:07:23.8055490Z",
+                         "bytes":  111797,
+                         "sha256":  "366ca3bc765ab24517c79cdc1c64b882a32568a2e71043b5a691515954b52430"
+                     },
+                     {
+                         "file":  "1000-dark-stopped.png",
+                         "width":  1000,
+                         "height":  680,
+                         "capturedAtUtc":  "2026-12-06T02:07:29.1696340Z",
+                         "bytes":  125828,
+                         "sha256":  "b418ee079803b16fab93fc86eeb558ad5b487c4958548cdd13139c74e06c0409"
+                     },
+                     {
+                         "file":  "1000-light-workspace-error.png",
+                         "width":  1000,
+                         "height":  680,
+                         "capturedAtUtc":  "2026-12-06T02:11:16.9605292Z",
+                         "bytes":  132965,
+                         "sha256":  "e562f0856a0b5bdcede7763e1cbf70dd110fe7425f79847292ac0884b684619a"
+                     },
+                     {
+                         "file":  "1000-light-selected-row.png",
+                         "width":  1000,
+                         "height":  680,
+                         "capturedAtUtc":  "2026-12-06T02:12:38.0826325Z",
+                         "bytes":  135911,
+                         "sha256":  "d4f59fcfa84b286690d0d2ebdae51b0a5f06fe643e27799ee6b225ab607ee6cc"
+                     },
+                     {
+                         "file":  "1000-dark-selected-row.png",
+                         "width":  1000,
+                         "height":  680,
+                         "capturedAtUtc":  "2026-12-06T02:12:38.5486124Z",
+                         "bytes":  135631,
+                         "sha256":  "ecf36015917f7bf75662fc8f9e762607e087562095dc83a08e923c77fa342ff4"
+                     },
+                     {
+                         "file":  "1000-light-selected-detail.png",
+                         "width":  1000,
+                         "height":  680,
+                         "capturedAtUtc":  "2026-12-06T02:13:06.0001725Z",
+                         "bytes":  151603,
+                         "sha256":  "d8266420b73281bf4bde21bcda55b5fc899cb775c757dffe70ed692e6d23bf07"
+                     },
+                     {
+                         "file":  "1000-dark-selected-detail.png",
+                         "width":  1000,
+                         "height":  680,
+                         "capturedAtUtc":  "2026-12-06T02:13:05.5298149Z",
+                         "bytes":  151189,
+                         "sha256":  "bff8f4e8259d3ff7554bf7761222e06af8177debd100fffed4c027fc399fafaf"
+                     }
+                 ]
+}
