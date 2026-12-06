@@ -141,6 +141,7 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         let red = color(0xe42d2c, 0xf0524f);
         let red_pressed = color(0xbc2322, 0xd63a38);
         let red_soft = color(0xfbeae9, 0x3d2322);
+        let button_red = color(0xdd2b2a, 0xd63a38);
         let green = color(0x1d7a38, 0x4caf6a);
         let green_pressed = color(0x155c2a, 0x3a8a52);
         let amber = color(0x8a5f00, 0xd2a24a);
@@ -171,9 +172,9 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.primary_foreground = white;
         theme.primary_hover = red_pressed;
         theme.primary_active = red_pressed;
-        // The dark accent remains bright for text and charts; its filled button
-        // uses the darker red so its light label remains readable.
-        theme.button_primary = if dark { red_pressed } else { red };
+        // Accents stay bright for text and charts; filled buttons use a darker red
+        // so small light labels have at least 4.5:1 contrast in either theme.
+        theme.button_primary = button_red;
         theme.button_primary_foreground = white;
         theme.button_primary_hover = red_pressed;
         theme.button_primary_active = red_pressed;
@@ -189,7 +190,7 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.danger_foreground = white;
         theme.danger_hover = red_pressed;
         theme.danger_active = red_pressed;
-        theme.button_danger = if dark { red_pressed } else { red };
+        theme.button_danger = button_red;
         theme.button_danger_foreground = white;
         theme.button_danger_hover = red_pressed;
         theme.button_danger_active = red_pressed;
