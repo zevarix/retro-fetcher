@@ -340,6 +340,29 @@ impl QueueSeed {
             states,
         })
     }
+    /// Limit queued presentation to the actual retry selection while retaining
+    /// every requested component and its last recorded outcome.
+    pub(crate) fn with_selection(mut self, rows: &[usize]) -> io::Result<Self> {
+        if rows.is_empty() || rows.iter().any(|&row| row == 0 || row > self.states.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose retry rows in the exact reviewed run",
+            ));
+        }
+        let selected: std::collections::HashSet<_> = rows.iter().copied().collect();
+        for (index, state) in self.states.iter_mut().enumerate() {
+            match state.recorded {
+                Some(RowOutcome::Pending | RowOutcome::Failed | RowOutcome::Stopped)
+                    if selected.contains(&(index + 1)) =>
+                {
+                    state.phase = QueuePhase::Queued;
+                }
+                Some(RowOutcome::Pending) => state.phase = QueuePhase::NotAttempted,
+                _ => {}
+            }
+        }
+        Ok(self)
+    }
 }
 
 fn display(text: &str) -> Arc<str> {
@@ -1284,5 +1307,28 @@ mod tests {
         let snapshot = writer.snapshot(0).unwrap();
         assert_eq!(snapshot.download.unwrap().history.bytes_received, 40);
         assert_eq!(snapshot.queue.unwrap().members.len(), 1);
+    }
+    #[test]
+    fn subset_retry_queues_only_selected_rows_and_keeps_other_pending_rows_unattempted() {
+        let mut initial = seed(5, 2);
+        initial.states[1].recorded = Some(RowOutcome::Failed);
+        initial.states[1].phase = QueuePhase::Failed;
+        initial.states[2].recorded = Some(RowOutcome::Unresolved);
+        initial.states[2].phase = QueuePhase::Unresolved;
+        initial.states[3].recorded = Some(RowOutcome::AlreadyVerified);
+        initial.states[3].phase = QueuePhase::AlreadyVerified;
+        assert!(initial.clone().with_selection(&[]).is_err());
+        assert!(initial.clone().with_selection(&[0]).is_err());
+        assert!(initial.clone().with_selection(&[6]).is_err());
+        let selected = initial.with_selection(&[2, 5]).unwrap();
+        let mut queue = ActivityQueue::default();
+        queue.replace(selected);
+        assert_eq!(queue.row(1).unwrap().phase, QueuePhase::NotAttempted);
+        assert_eq!(queue.row(2).unwrap().phase, QueuePhase::Queued);
+        assert_eq!(queue.row(3).unwrap().phase, QueuePhase::Unresolved);
+        assert_eq!(queue.row(4).unwrap().phase, QueuePhase::AlreadyVerified);
+        assert_eq!(queue.row(5).unwrap().phase, QueuePhase::Queued);
+        assert_eq!(queue.counts().queued, 2);
+        assert_eq!(queue.counts().not_attempted, 1);
     }
 }
