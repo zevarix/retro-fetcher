@@ -37,6 +37,7 @@ struct QueueDescriptor {
     source: Option<Arc<str>>,
     provider: Option<Arc<str>>,
     expected_digest: Option<(&'static str, Arc<str>)>,
+    expected_size: Option<u64>,
     search: String,
 }
 
@@ -316,6 +317,7 @@ impl QueueSeed {
                 source: row.file_path.map(display),
                 provider: row.provider.map(Arc::from),
                 expected_digest,
+                expected_size: row.size,
                 search,
             });
             states.push(QueueRowState {
@@ -600,11 +602,20 @@ impl ActivityQueue {
         let descriptor = metadata.rows.get(index)?;
         let state = self.states.get(index)?;
         let catalog = &metadata.catalogs[descriptor.catalog];
-        let bytes = state
-            .transfer
-            .and_then(|key| self.members.get(&key))
-            .map(|member| (member.received, member.total))
-            .or(state.bytes);
+        let bytes = if matches!(
+            state.phase,
+            QueuePhase::Verified | QueuePhase::AlreadyVerified
+        ) {
+            // Reusing a cached container may emit no component byte events.
+            // Completed component size is distinct from measured network bytes.
+            descriptor.expected_size.map(|size| (size, size))
+        } else {
+            state
+                .transfer
+                .and_then(|key| self.members.get(&key))
+                .map(|member| (member.received, member.total))
+                .or(state.bytes)
+        };
         Some(QueueRowView {
             row: ordinal,
             origin: descriptor.origin,
@@ -958,6 +969,7 @@ mod tests {
                     source: Some("shared.zip".into()),
                     provider: Some("BitTorrent".into()),
                     expected_digest: Some(("MD5", "900150983cd24fb0d6963f7d28e17f72".into())),
+                    expected_size: Some(3),
                     search: format!("component-{index:06}.bin owned set same catalog shared.zip"),
                 }
             })
@@ -1157,6 +1169,8 @@ mod tests {
         deliver(&mut reporter, &mut queue);
         assert_eq!(queue.row(1).unwrap().phase, QueuePhase::Verified);
         assert_eq!(queue.row(2).unwrap().phase, QueuePhase::Failed);
+        assert_eq!(queue.row(1).unwrap().bytes, Some((3, 3)));
+        assert_eq!(queue.row(2).unwrap().bytes, Some((40, 100)));
         assert_eq!(queue.counts().verified, 1);
         assert_eq!(queue.counts().failed, 1);
     }
@@ -1330,5 +1344,60 @@ mod tests {
         assert_eq!(queue.row(5).unwrap().phase, QueuePhase::Queued);
         assert_eq!(queue.counts().queued, 2);
         assert_eq!(queue.counts().not_attempted, 1);
+    }
+    #[test]
+    fn cached_verified_aliases_display_complete_component_bytes_without_network_events() {
+        let mut initial = seed(3, 1);
+        for state in &mut initial.states {
+            state.bytes = Some((0, 3));
+        }
+        let origins: Vec<_> = initial.metadata.rows.iter().map(|row| row.origin).collect();
+        let writer = super::super::ActivityWriter::default();
+        writer.seed_queue(initial);
+        writer.report_download(DownloadProgress::Started { rows: 3 });
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        let mut revision = 0;
+        for (index, outcome) in [
+            RowOutcome::Verified,
+            RowOutcome::Verified,
+            RowOutcome::AlreadyVerified,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            writer.report_download(DownloadProgress::RowStarted {
+                row: index + 1,
+                origin: Some(origins[index]),
+                name: "component.bin",
+                source: Some("shared.bin"),
+                expected_digest: None,
+            });
+            if index == 0 {
+                // Only the first requested component transfers the shared file.
+                for received in [0, 3] {
+                    writer.report_download(DownloadProgress::Transferring {
+                        received,
+                        total: 3,
+                        rate: None,
+                    });
+                }
+            }
+            writer.report_download(DownloadProgress::Verifying);
+            writer.report_download(DownloadProgress::RowFinished {
+                outcome,
+                detail: None,
+            });
+            let snapshot = writer.snapshot(revision).unwrap();
+            revision = snapshot.revision;
+            assert_eq!(snapshot.download.unwrap().history.bytes_received, 3);
+            assert!(queue.apply(snapshot.queue.unwrap()));
+            assert_eq!(
+                queue.row(index + 1).unwrap().bytes,
+                Some((3, 3)),
+                "Completion must be visible before terminal workspace reconciliation"
+            );
+        }
+        assert_eq!(queue.counts().verified, 3);
     }
 }
