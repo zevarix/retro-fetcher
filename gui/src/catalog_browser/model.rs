@@ -4,8 +4,8 @@ use retro_fetcher::catalog_feed::{CatalogFeedProgress, CatalogOffer};
 
 pub(super) const MAX_PICKS: usize = 256;
 
-/// A retained choice, not a row number. Removing and picking again creates a
-/// different token, so a late worker cannot satisfy the replacement choice.
+/// A retained choice/attempt, not a row number. Removing, replacing or retrying
+/// creates a fresh token, so a late worker cannot satisfy the new request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PickToken(u64);
 
@@ -214,9 +214,13 @@ mod tests {
         );
         assert!(queue.complete(replacement));
         assert!(queue.finish());
-        assert!(queue.start(vec![replacement]));
-        assert_eq!(queue.next(), Some(replacement));
-        assert!(!queue.complete(removed));
+        let retry = tokens.next().unwrap();
+        assert!(queue.start(vec![retry]));
+        assert_eq!(queue.next(), Some(retry));
+        assert!(
+            !queue.complete(replacement),
+            "previous attempt cannot complete retry"
+        );
     }
 
     #[test]

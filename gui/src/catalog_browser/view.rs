@@ -1,4 +1,4 @@
-use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt as _};
+use gpui_base::{Scrollbar, ScrollbarMode, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -48,7 +48,7 @@ impl CatalogBrowser {
         if let Some(error) = &self.index_error {
             return if let Some(age) = self.refreshed_at {
                 format!(
-                    "Refresh failed · cached {} ago · {error}",
+                    "{error} · cached index from {} ago",
                     age_label(age.elapsed().as_secs())
                 )
             } else {
@@ -137,7 +137,7 @@ impl CatalogBrowser {
                         .suffix(
                             Button::new("catalog-clear-query")
                                 .small()
-                                .icon(IconName::X)
+                                .icon(IconName::Close)
                                 .accessibility_label("Clear catalog search")
                                 .tooltip("Clear search")
                                 .disabled(self.query.is_empty())
@@ -329,6 +329,22 @@ impl CatalogBrowser {
                         }
                     })),
             );
+        if let Some(pick) = exact_pick {
+            content = content.child(
+                div()
+                    .text_sm()
+                    .whitespace_normal()
+                    .text_color(if matches!(pick.state, PickState::Failed(_)) {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(Text::new(
+                        "catalog-pick-detail".into(),
+                        pick.state.detail().into(),
+                    )),
+            );
+        }
         if !matches_offer(offer, &self.query, self.provider.as_deref()) {
             content = content
                 .child(
@@ -484,7 +500,7 @@ impl CatalogBrowser {
                     .child(
                         Button::new(("catalog-tray-remove", index))
                             .small()
-                            .icon(IconName::X)
+                            .icon(IconName::Close)
                             .accessibility_label(format!("Remove picked catalog {title}"))
                             .tooltip("Remove pick")
                             .disabled(matches!(pick.state, PickState::Admitting))
@@ -528,6 +544,29 @@ impl CatalogBrowser {
                         .min_w_0()
                         .gap_1()
                         .child(div().text_sm().font_semibold().truncate().child(summary))
+                        .when_some(
+                            self.imports.current().and_then(|token| {
+                                self.picks.iter().find(|pick| pick.token == token)
+                            }),
+                            |column, active| {
+                                let progress = format!(
+                                    "{} · {}",
+                                    offer_title(&active.offer),
+                                    active.state.detail()
+                                );
+                                column.child(
+                                    div()
+                                        .id("catalog-import-progress")
+                                        .text_xs()
+                                        .truncate()
+                                        .tooltip(tooltip(progress.clone()))
+                                        .child(Text::new(
+                                            "catalog-current-progress".into(),
+                                            progress.into(),
+                                        )),
+                                )
+                            },
+                        )
                         .when_some(self.notice.as_ref(), |column, notice| {
                             column.child(
                                 div()

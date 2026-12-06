@@ -176,6 +176,8 @@ impl CatalogBrowser {
             return;
         }
         let requested = self.requested_pick.take();
+        self.picks
+            .retain(|pick| !self.loaded.contains(pick.offer.sha256()));
         let mut attempt = Vec::new();
         for pick in &mut self.picks {
             if requested.is_some_and(|requested| requested != pick.token)
@@ -233,7 +235,7 @@ impl CatalogBrowser {
             }
             Err(reason) => {
                 if let Some(pick) = self.pick_mut(token) {
-                    pick.state = PickState::Failed(display_text(&reason));
+                    pick.state = PickState::Failed(display_text(&reason).to_string());
                 }
             }
         }
@@ -340,7 +342,7 @@ impl CatalogBrowser {
                         pick.state = if matches!(error, CatalogFeedError::Cancelled) {
                             PickState::Cancelled
                         } else {
-                            PickState::Failed(display_text(&error.to_string()))
+                            PickState::Failed(display_text(&error.to_string()).to_string())
                         };
                     }
                 }
@@ -482,8 +484,7 @@ impl CatalogBrowser {
                     .take()
                     .is_some_and(|operation| operation.stopped.load(Ordering::Relaxed));
                 if stopped {
-                    this.index_error =
-                        Some("Refresh cancelled. Previous results and picks are retained.".into());
+                    this.index_error = Some("Refresh cancelled. Picks are retained.".into());
                 } else {
                     match result {
                         Ok(index) => {
@@ -504,7 +505,9 @@ impl CatalogBrowser {
                             }
                             this.update_filter(cx);
                         }
-                        Err(error) => this.index_error = Some(display_text(&error.to_string())),
+                        Err(error) => {
+                            this.index_error = Some(display_text(&error.to_string()).to_string())
+                        }
                     }
                 }
                 cx.notify();
