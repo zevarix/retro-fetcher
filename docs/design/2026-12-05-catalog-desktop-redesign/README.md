@@ -71,7 +71,9 @@ The core intentionally retains separately qualified verified material for Retro 
 
 ### Product language and themes
 
-Keep the warm light palette, charcoal sidebar, restrained red accent, clear statuses and corresponding dark palette. Use the native app's shared styling rather than a second HTML implementation. Theme changes preserve plan/run state, selection, focus and scroll position; both themes must remain readable across all screens.
+Keep the warm light palette, charcoal sidebar, clear statuses and corresponding dark palette. The [December 6 acceptance decision in #166](https://github.com/zevarix/retro-fetcher/issues/166) supersedes the preserved mockup's red accent: ordinary actions, links, focus, selection and active progress use blue. Reserve red for failures and destructive actions, green for verified results, and amber for review or waiting states. Keep explicit labels so color is never the only indication of state.
+
+Use the native app's shared styling rather than a second HTML implementation. Action text, filled controls and selected rows need readable contrast in both themes, including hover and focus states. Theme changes preserve plan/run state, selection, focus and scroll position; both themes must remain readable across all screens.
 
 Labels such as F-01, historical commit/version labels, component-kit names and fixture test narratives are design annotations. They are not product-facing copy or evidence of current functionality. Keep relevant source, integrity and failure explanations available where users can act on them.
 

@@ -138,12 +138,18 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         let secondary_ink = color(0x55554f, 0xa9a9a1);
         let line = color(0xd3d3cb, 0x3a3a40);
         let strong_line = color(0xbcbcb2, 0x4a4a52);
-        let red = color(0xe42d2c, 0xf0524f);
-        let red_pressed = color(0xbc2322, 0xd63a38);
+        let action = color(0x2467ad, 0x76b5f3);
+        let action_hover = color(0x19558f, 0x9bcaff);
+        let action_soft = color(0xe4eef8, 0x20354a);
+        let button_action = color(0x2467ad, 0x3078bd);
+        let button_action_hover = color(0x19558f, 0x2467ad);
+        let red = color(0xbc2322, 0xff7b72);
+        let red_hover = color(0xa61b1b, 0xff9a92);
         let red_soft = color(0xfbeae9, 0x3d2322);
         let button_red = color(0xdd2b2a, 0xd63a38);
-        let green = color(0x1d7a38, 0x4caf6a);
-        let green_pressed = color(0x155c2a, 0x3a8a52);
+        let button_red_hover = rgb(0xbc2322).into();
+        let green = color(0x1b7736, 0x4caf6a);
+        let green_pressed = color(0x155c2a, 0x439c5d);
         let amber = color(0x8a5f00, 0xd2a24a);
         let white = rgb(0xfdfdfb).into();
 
@@ -168,16 +174,17 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.button_foreground = ink;
         theme.button_hover = panel;
         theme.button_active = ground;
-        theme.primary = red;
-        theme.primary_foreground = white;
-        theme.primary_hover = red_pressed;
-        theme.primary_active = red_pressed;
-        // Accents stay bright for text and charts; filled buttons use a darker red
-        // so small light labels have at least 4.5:1 contrast in either theme.
-        theme.button_primary = button_red;
+        // Normal actions and progress are blue; reserve red for errors and
+        // destructive actions. Dark text accents stay distinct from button fills
+        // so both small labels and the controls retain their contrast.
+        theme.primary = action;
+        theme.primary_foreground = if dark { ground } else { white };
+        theme.primary_hover = action_hover;
+        theme.primary_active = action_hover;
+        theme.button_primary = button_action;
         theme.button_primary_foreground = white;
-        theme.button_primary_hover = red_pressed;
-        theme.button_primary_active = red_pressed;
+        theme.button_primary_hover = button_action_hover;
+        theme.button_primary_active = button_action_hover;
         theme.secondary = panel;
         theme.secondary_foreground = ink;
         theme.secondary_hover = ground;
@@ -187,13 +194,13 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.button_secondary_hover = ground;
         theme.button_secondary_active = strong_line;
         theme.danger = red;
-        theme.danger_foreground = white;
-        theme.danger_hover = red_pressed;
-        theme.danger_active = red_pressed;
+        theme.danger_foreground = if dark { ground } else { white };
+        theme.danger_hover = red_hover;
+        theme.danger_active = red_hover;
         theme.button_danger = button_red;
         theme.button_danger_foreground = white;
-        theme.button_danger_hover = red_pressed;
-        theme.button_danger_active = red_pressed;
+        theme.button_danger_hover = button_red_hover;
+        theme.button_danger_active = button_red_hover;
         theme.success = green;
         theme.success_foreground = if dark { ground } else { white };
         theme.success_hover = green_pressed;
@@ -210,16 +217,16 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.button_warning_foreground = theme.warning_foreground;
         theme.button_warning_hover = amber;
         theme.button_warning_active = amber;
-        theme.link = color(0xbc2322, 0xf0524f);
-        theme.link_hover = red;
-        theme.link_active = red_pressed;
-        theme.ring = red;
+        theme.link = action;
+        theme.link_hover = action_hover;
+        theme.link_active = action_hover;
+        theme.ring = action;
         theme.focus_ring = true;
-        theme.selection = red_soft;
-        theme.drag_border = red;
-        theme.drop_target = red_soft;
-        theme.progress_bar = red;
-        theme.slider_bar = red;
+        theme.selection = action_soft;
+        theme.drag_border = action;
+        theme.drop_target = action_soft;
+        theme.progress_bar = action;
+        theme.slider_bar = action;
         theme.slider_thumb = card;
         theme.switch = strong_line;
         theme.switch_thumb = card;
@@ -229,8 +236,8 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.list_even = panel;
         theme.list_head = panel;
         theme.list_hover = panel;
-        theme.list_active = red_soft;
-        theme.list_active_border = red;
+        theme.list_active = action_soft;
+        theme.list_active_border = action;
         theme.list_highlight_foreground = theme.link;
         theme.table = card;
         theme.table_even = card;
@@ -239,8 +246,8 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.table_foot = panel;
         theme.table_foot_foreground = secondary_ink;
         theme.table_hover = panel;
-        theme.table_active = red_soft;
-        theme.table_active_border = red;
+        theme.table_active = action_soft;
+        theme.table_active_border = action;
         theme.table_row_border = line;
         theme.tab = panel;
         theme.tab_foreground = secondary_ink;
@@ -259,12 +266,12 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.sidebar_accent = color(0x33333a, 0x2a2a30);
         theme.sidebar_accent_foreground = white;
         theme.sidebar_border = rgb(0x3a3a41).into();
-        theme.sidebar_primary = rgb(0xff5a57).into();
-        theme.sidebar_primary_foreground = white;
+        theme.sidebar_primary = rgb(0x76b5f3).into();
+        theme.sidebar_primary_foreground = theme.sidebar;
         theme.scrollbar = ground;
         theme.scrollbar_thumb = strong_line;
         theme.scrollbar_thumb_hover = secondary_ink;
-        theme.chart_1 = red;
+        theme.chart_1 = action;
         theme.chart_2 = green;
         theme.chart_3 = amber;
         theme.chart_grid = line;
