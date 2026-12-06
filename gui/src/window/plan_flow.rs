@@ -176,7 +176,11 @@ impl FetcherWindow {
                     .on_click(cx.listener(|this, _, _, cx| this.browse_add_dat(cx))))
                 .child(Button::new("empty-open-plan").label("Open saved plan…")
                     .disabled(self.busy())
-                    .on_click(cx.listener(|this, _, _, cx| this.browse_saved_plan(cx)))))
+                    .on_click(cx.listener(|this, _, _, cx| this.browse_saved_plan(cx))))
+                .child(Button::new("empty-open-download").label("Open download folder…")
+                    .accessibility_label("Open an existing approved download folder")
+                    .disabled(self.busy())
+                    .on_click(cx.listener(|this, _, _, cx| this.browse_download_workspace(cx)))))
             .child(v_flex().gap_2().pt_3()
                 .child(div().text_sm().font_semibold().child("Or enter a local path"))
                 .child(h_flex().gap_2()
@@ -417,6 +421,8 @@ impl FetcherWindow {
             "Review and save Source settings before continuing.".to_owned()
         } else if self.is_archive_review(cx) {
             "Review the included files and choose a download folder.".to_owned()
+        } else if self.uses_single_download(cx) {
+            "Review the saved catalog and its download folder.".to_owned()
         } else {
             format!(
                 "Review all {} catalogs together before download.",
@@ -431,7 +437,7 @@ impl FetcherWindow {
                     .custom(plan_action(cx))
                     .disabled(self.busy() || !loaded || !self.preferences_ready())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if this.is_archive_review(cx) {
+                        if this.uses_single_download(cx) {
                             this.plan_stage = PlanStage::Download;
                             cx.notify();
                         } else {
@@ -442,8 +448,8 @@ impl FetcherWindow {
     }
 
     fn render_download_setup(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.is_archive_review(cx) {
-            return self.render_archive_setup(cx).into_any_element();
+        if self.uses_single_download(cx) {
+            return self.render_single_setup(cx).into_any_element();
         }
         let check = self.batch_flow.destination_check.as_ref().filter(|check| {
             Some(&check.folder) == input_path(&self.batch_destination, cx).as_ref()
@@ -471,6 +477,10 @@ impl FetcherWindow {
                         .accessibility_label("Browse for a batch download folder")
                         .disabled(self.busy())
                         .on_click(cx.listener(|this, _, _, cx| this.browse_batch_destination(cx))))
+                    .child(Button::new("open-download-workspace").label("Open download folder")
+                        .accessibility_label("Open the existing approved download folder")
+                        .disabled(self.busy() || input_path(&self.batch_destination, cx).is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.open_download_workspace(cx))))
                     .child(Button::new("check-batch-destination").label("Check folder")
                         .disabled(self.busy() || self.batch_flow.review.is_none()
                             || input_path(&self.batch_destination, cx).is_none())
@@ -764,11 +774,15 @@ impl FetcherWindow {
             )
     }
 
-    fn render_archive_setup(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_single_setup(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = input_path(&self.workspace, cx);
         let checked = self.current_workspace_review(cx).is_some();
         v_flex().p_4().pr_6().gap_3()
-            .child(setup_card(cx).child(div().font_semibold().child("Internet Archive selection"))
+            .child(setup_card(cx).child(div().font_semibold().child(if self.is_archive_review(cx) {
+                "Internet Archive selection"
+            } else {
+                "Saved catalog selection"
+            }))
                 .child(self.render_estimate(cx)))
             .child(setup_card(cx)
                 .child(div().font_semibold().child("Download folder"))
@@ -796,7 +810,7 @@ impl FetcherWindow {
                     self.busy(), cx)))
     }
 
-    fn archive_start_reason(&self, cx: &App) -> Option<String> {
+    fn single_start_reason(&self, cx: &App) -> Option<String> {
         if self.busy() {
             return Some("Finish or stop the current operation before starting.".into());
         }
@@ -804,7 +818,7 @@ impl FetcherWindow {
             return Some("Review and save Source settings before starting.".into());
         }
         let Some(session) = self.session.as_ref() else {
-            return Some("Open an Internet Archive listing before starting.".into());
+            return Some("Open the saved workspace or source listing before starting.".into());
         };
         if let Some(review) = session.saved_source_review(&self.preferences) {
             return Some(review.reason().into());
@@ -818,9 +832,9 @@ impl FetcherWindow {
     }
 
     fn render_download_action(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let archive = self.is_archive_review(cx);
-        let reason = if archive {
-            self.archive_start_reason(cx)
+        let single = self.uses_single_download(cx);
+        let reason = if single {
+            self.single_start_reason(cx)
         } else {
             self.batch_start_reason(cx)
         };
@@ -828,8 +842,10 @@ impl FetcherWindow {
             .resume_workspace
             .as_ref()
             .is_some_and(|folder| Some(folder) == input_path(&self.workspace, cx).as_ref());
-        let label = if !archive {
+        let label = if !single {
             self.batch_start_label(cx)
+        } else if self.sharing_enabled() && !self.reviewed_sharing.is_empty() {
+            "Download and share"
         } else if resume || self.current_workspace_review(cx).is_some() {
             "Resume download"
         } else {
@@ -849,7 +865,7 @@ impl FetcherWindow {
                     .custom(plan_action(cx))
                     .disabled(reason.is_some())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if archive {
+                        if single {
                             this.start_download(cx);
                         } else {
                             this.start_batch_download(cx);
