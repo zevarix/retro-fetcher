@@ -22,6 +22,7 @@ use super::seed::{
 };
 use super::seed_jobs::{SavedSeedApproval, SavedSeedJob, SeedJobStore};
 use crate::application::{CompletedTorrent, SavedRun, TorrentShareReview, VerifiedSeedRows};
+use crate::run_plan::BatchRowId;
 
 const COMMAND_CAPACITY: usize = 64;
 const APPROVAL_SETTLE_DELAY: Duration = Duration::from_millis(150);
@@ -88,6 +89,7 @@ struct PendingRegistration {
     approval: SavedSeedApproval,
     metainfo: Bytes,
     recent_row: usize,
+    recent_origin: Option<BatchRowId>,
 }
 
 #[derive(Clone)]
@@ -227,6 +229,7 @@ impl DesktopSharing {
             approval,
             metainfo: completion.metainfo,
             recent_row: completion.row,
+            recent_origin: completion.origin,
         });
         match self.registration.try_send(registration) {
             Ok(()) => Ok(()),
@@ -373,10 +376,9 @@ async fn run(
                         .map(|job| job.original.clone());
                     let store = store.clone();
                     checking = Some(tokio::task::spawn_blocking(move || {
-                        let session = SavedRun::open_plan(&registration.approval.plan_path)?;
-                        let Some(review) = session.verified_sharing_completion(
-                            &registration.approval, registration.recent_row,
-                        )? else { return Ok(None) };
+                        let Some(review) = verified_registration(&registration)? else {
+                            return Ok(None);
+                        };
                         let existing_indices = original
                             .map(|approval| saved_member_indices(approval, &store))
                             .transpose()?;
@@ -392,6 +394,27 @@ async fn run(
         worker.await?;
     }
     Ok(())
+}
+
+fn verified_registration(
+    registration: &PendingRegistration,
+) -> io::Result<Option<TorrentShareReview>> {
+    let saved = SavedRun::open_plan(&registration.approval.plan_path)?;
+    let Some(review) =
+        saved.verified_sharing_completion(&registration.approval, registration.recent_row)?
+    else {
+        return Ok(None);
+    };
+    // The event and its caller-supplied preview must still agree with the exact
+    // saved run after the worker reopens it, before any job is admitted.
+    if !review.members.iter().any(|member| {
+        member.row == registration.recent_row && member.origin == registration.recent_origin
+    }) {
+        return Err(io::Error::other(
+            "Torrent completion differs from its saved catalog row",
+        ));
+    }
+    Ok(Some(review))
 }
 
 fn take_workers(jobs: &mut BTreeMap<String, JobHandle>) -> Vec<JoinHandle<()>> {

@@ -116,6 +116,17 @@ fn saved_fixture(
     Ok(approval)
 }
 
+fn stored_job(approval: &SavedSeedApproval) -> SavedSeedJob {
+    SavedSeedJob {
+        info_hash: approval.info_hash.clone(),
+        plan_path: approval.plan_path.clone(),
+        plan_fingerprint: approval.plan_fingerprint.clone(),
+        workspace: approval.workspace.clone(),
+        rows: approval.rows.clone(),
+        metainfo: b"owned fixture metadata".to_vec(),
+    }
+}
+
 #[test]
 fn saved_batch_jobs_reload_original_catalog_rows_and_exact_receipts() -> io::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -125,14 +136,7 @@ fn saved_batch_jobs_reload_original_catalog_rows_and_exact_receipts() -> io::Res
         .map(|entry| entry.plan.catalog().sha256.parse())
         .collect::<io::Result<_>>()?;
     let approval = saved_fixture(directory.path(), "batch", BorrowedPlan::Batch(&catalogs))?;
-    let job = SavedSeedJob {
-        info_hash: approval.info_hash.clone(),
-        plan_path: approval.plan_path.clone(),
-        plan_fingerprint: approval.plan_fingerprint.clone(),
-        workspace: approval.workspace.clone(),
-        rows: approval.rows.clone(),
-        metainfo: b"owned fixture metadata".to_vec(),
-    };
+    let job = stored_job(&approval);
     let state = directory.path().join("sharing");
     let store = SeedJobStore::open(&state).map_err(io::Error::other)?;
     store.register(&job).map_err(io::Error::other)?;
@@ -181,6 +185,13 @@ fn saved_batch_sharing_rejects_reassigned_missing_or_changed_receipts() -> io::R
     let approval = saved_fixture(directory.path(), "batch", BorrowedPlan::Batch(&catalogs))?;
     let original = read_records(&approval)?;
     let store = SeedJobStore::open(&directory.path().join("sharing")).map_err(io::Error::other)?;
+    store
+        .register(&stored_job(&approval))
+        .map_err(io::Error::other)?;
+    assert_eq!(
+        prepare_job(approval.clone(), &store)?.review.members.len(),
+        2
+    );
     let mut cases = Vec::new();
     let mut changed = original.clone();
     changed[1]["origin"] = changed[0]["origin"].clone();
@@ -307,6 +318,9 @@ fn mixed_saved_jobs_keep_the_original_batch_origin_and_legacy_additions() -> io:
         Some(legacy_review[0].clone())
     );
     let store = SeedJobStore::open(&directory.path().join("sharing")).map_err(io::Error::other)?;
+    store
+        .register(&stored_job(&original))
+        .map_err(io::Error::other)?;
     store.register_addition(&legacy).map_err(io::Error::other)?;
     let prepared = prepare_job(original.clone(), &store)?;
     assert_eq!(prepared.original_member_indices, [1]);
@@ -339,7 +353,7 @@ fn mixed_saved_jobs_keep_the_original_batch_origin_and_legacy_additions() -> io:
 }
 
 #[test]
-fn sharing_registration_rejects_a_matching_ordinal_with_the_wrong_origin() -> io::Result<()> {
+fn sharing_registration_binds_the_claimed_origin_to_the_saved_run() -> io::Result<()> {
     let directory = tempfile::tempdir()?;
     let catalogs = batch_catalogs()?;
     let approval = saved_fixture(directory.path(), "batch", BorrowedPlan::Batch(&catalogs))?;
@@ -384,6 +398,17 @@ fn sharing_registration_rejects_a_matching_ordinal_with_the_wrong_origin() -> io
         pending.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
     ));
+    let mut wrong_review = review.clone();
+    wrong_review.members[1].origin = review.members[0].origin;
+    sharing.register_verified(
+        &approval.plan_path,
+        &approval.plan_fingerprint,
+        &approval.workspace,
+        &wrong_review,
+        completion(wrong_review.members[1].origin),
+    )?;
+    let contradictory = pending.try_recv().unwrap();
+    assert!(verified_registration(&contradictory).is_err());
     sharing.register_verified(
         &approval.plan_path,
         &approval.plan_fingerprint,
@@ -393,9 +418,11 @@ fn sharing_registration_rejects_a_matching_ordinal_with_the_wrong_origin() -> io
     )?;
     let admitted = pending.try_recv().unwrap();
     assert_eq!(admitted.recent_row, 2);
+    assert_eq!(admitted.recent_origin, review.members[1].origin);
     assert_eq!(
         admitted.approval.plan_fingerprint,
         approval.plan_fingerprint
     );
+    assert_eq!(verified_registration(&admitted)?, Some(review));
     Ok(())
 }
