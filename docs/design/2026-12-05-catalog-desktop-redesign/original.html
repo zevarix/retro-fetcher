@@ -1,0 +1,914 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
+<script>try{var _t=localStorage.getItem("rf-theme");if(_t==="dark"||_t==="light"){document.documentElement.setAttribute("data-theme",_t);}}catch(e){}</script>
+<link rel="icon" href="data:," />
+<title>Retro Fetcher — Redesign Mockups</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wght@0,400;0,500;0,600;0,700;0,800;1,700;1,800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+:root{
+  color-scheme: light;
+  --ground:#e9e9e5; --page:#d6d6cf; --card:#fdfdfb; --panel:#f2f2ed;
+  --ink:#232327; --ink-2:#55554f; --ink-3:#7a7a72;
+  --line:#d3d3cb; --line-2:#bcbcb2;
+  --red:#e42d2c; --red-dark:#bc2322; --red-soft:#fbeae9;
+  --green:#1d7a38; --green-dark:#155c2a; --green-bg:#e3f0e6;
+  --amber:#8a5f00; --amber-bg:#f8edd3; --amber-line:#c99b2e;
+  --sidebar:#232327; --sidebar-2:#33333a; --sidebar-text:#b3b3ab;
+  --track:#dbdbd3;
+  --on-ink:#fff; --on-ink-dim:#c9c9c1; --on-color:#fff;
+  --sel-bg:#f2f2ed; --sel-ink:#232327; --ink-hover:#34343b;
+  --knob:#fff; --switch-off-bg:#cfcfc6; --switch-off-knob:#fdfdfb;
+  --toast-bg:#232327; --toast-ink:#fff;
+  --seg-b:#a9a9a0; --cov-none:#c9c9c1; --seg-rem:#b9b9b0;
+  --empty-bg:rgba(253,253,251,.5); --window-line:#a9a9a0;
+  --side-ink:#e8e8e2; --side-strong:#fff; --side-red:#ff5a57; --side-dim:#9a9a92;
+  --side-faint:#8b8b83; --side-line:#3a3a41; --side-mono:#9a9aa1; --pulse:#5cb87f;
+  --bar-line:#45454c; --bar-ink:#e6e6ea;
+  --mono:'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --sans:'Archivo','Helvetica Neue', Arial, sans-serif;
+}
+:root[data-theme="dark"]{
+  color-scheme: dark;
+  --ground:#1c1c1f; --page:#121214; --card:#242428; --panel:#2b2b30;
+  --ink:#ecece8; --ink-2:#a9a9a1; --ink-3:#7d7d76;
+  --line:#3a3a40; --line-2:#4a4a52;
+  --red:#f0524f; --red-dark:#d63a38; --red-soft:#3d2322;
+  --green:#4caf6a; --green-dark:#3a8a52; --green-bg:#1e3324;
+  --amber:#d2a24a; --amber-bg:#3a2f14; --amber-line:#8a6d2a;
+  --sidebar:#17171a; --sidebar-2:#2a2a30; --sidebar-text:#9a9a92;
+  --track:#33333a;
+  --on-ink:#232327; --on-ink-dim:#55554f; --on-color:#fff;
+  --sel-bg:#121214; --sel-ink:#ecece8; --ink-hover:#d8d8cf;
+  --knob:#232327; --switch-off-bg:#45454c; --switch-off-knob:#ecece8;
+  --toast-bg:#ecece8; --toast-ink:#232327;
+  --seg-b:#6a6a72; --cov-none:#55555c; --seg-rem:#3f3f46;
+  --empty-bg:rgba(36,36,40,.5); --window-line:#3a3a40;
+  --side-ink:#e8e8e2; --side-strong:#fff; --side-red:#ff5a57; --side-dim:#9a9a92;
+  --side-faint:#8b8b83; --side-line:#3a3a41; --side-mono:#9a9aa1; --pulse:#5cb87f;
+  --bar-line:#45454c; --bar-ink:#e6e6ea;
+}
+*{box-sizing:border-box} html,body{margin:0;padding:0}
+body{font-family:var(--sans);background:var(--page);color:var(--ink);-webkit-font-smoothing:antialiased;font-size:14px;line-height:1.45}
+button{font-family:var(--sans);cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.mono{font-family:var(--mono)}
+.page{max-width:1220px;margin:0 auto;padding:26px 20px 44px}
+.page-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:14px 24px;margin-bottom:14px}
+.page-head h1{font-size:22px;font-weight:800;letter-spacing:-.01em;margin:0 0 4px}
+.page-head p{margin:0;font-size:13.5px;color:var(--ink-2);max-width:62ch}
+.switcher{display:flex;flex-wrap:wrap;gap:4px;background:var(--ink);border-radius:10px;padding:4px;max-width:100%}
+.switcher button{border:0;background:transparent;color:var(--on-ink-dim);font-size:12.5px;font-weight:600;line-height:1.2;padding:8px 11px;min-height:40px;border-radius:7px;display:inline-flex;align-items:center;gap:7px}
+.switcher button .num{font-family:var(--mono);font-size:11px;font-weight:600;border:1.5px solid currentColor;border-radius:4px;padding:1px 5px}
+.switcher button:hover{color:var(--on-ink)}
+.switcher button[aria-selected="true"]{background:var(--sel-bg);color:var(--sel-ink)}
+.caption{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:0 0 14px;font-size:13.5px;color:var(--ink-2)}
+.caption strong{color:var(--ink);font-size:14px}
+.window{background:var(--ground);border:1px solid var(--window-line);border-radius:14px;box-shadow:0 24px 60px rgba(35,35,39,.28),0 4px 14px rgba(35,35,39,.18);overflow:hidden}
+.titlebar{display:flex;align-items:center;gap:12px;background:var(--panel);border-bottom:1px solid var(--line-2);padding:9px 14px}
+.visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);border:0;white-space:nowrap}
+.theme-toggle{position:relative;flex:none;width:54px;height:28px;border-radius:999px;background:var(--track);border:1.5px solid var(--line-2);padding:0;color:var(--on-ink)}
+.theme-toggle .tt-knob{position:absolute;top:2px;left:2px;width:21px;height:21px;border-radius:50%;background:var(--ink);display:flex;align-items:center;justify-content:center;transition:left .18s ease}
+.theme-toggle .tt-knob svg{width:12px;height:12px;display:block}
+.theme-toggle .ic-moon{display:none}
+:root[data-theme="dark"] .theme-toggle .tt-knob{left:27px}
+:root[data-theme="dark"] .theme-toggle .ic-sun{display:none}
+:root[data-theme="dark"] .theme-toggle .ic-moon{display:block}
+.titlebar .win-title{font-size:12.5px;font-weight:600;color:var(--ink-2);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.titlebar .win-badge{margin-left:auto;font-size:11px;font-weight:700;color:var(--ink-2);border:1.5px solid var(--line-2);border-radius:4px;padding:2px 7px;flex:none}
+.app{display:flex;align-items:stretch;min-height:660px}
+.sidebar{width:212px;flex:none;background:var(--sidebar);color:var(--side-ink);display:flex;flex-direction:column;padding:18px 12px 14px}
+.brand{padding:2px 8px 18px}
+.brand .wordmark{font-size:19px;font-weight:800;font-style:italic;letter-spacing:-.01em;line-height:1.1}
+.brand .wordmark .w1{color:var(--side-strong)}.brand .wordmark .w2{color:var(--side-red)}
+.brand .tag{font-size:11px;color:var(--side-dim);margin-top:4px}
+.nav{display:flex;flex-direction:column;gap:3px}
+.nav button{display:flex;align-items:center;gap:10px;width:100%;background:transparent;border:0;border-radius:7px;color:var(--sidebar-text);font-size:13.5px;font-weight:600;padding:10px;min-height:40px;text-align:left;cursor:default}
+.nav button svg{flex:none;opacity:.85}
+.nav button.active{background:var(--sidebar-2);color:var(--side-strong)}
+.nav button.active svg{opacity:1}
+.nav button .badge{margin-left:auto;background:var(--red);color:var(--on-color);font-size:11px;font-weight:700;border-radius:20px;padding:1px 7px;font-family:var(--mono)}
+.sidebar .spacer{flex:1}
+.version{font-family:var(--mono);font-size:11px;color:var(--side-faint);padding:10px 8px 2px;border-top:1px solid var(--side-line)}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.screen{display:none;flex:1;flex-direction:column}
+.screen.on{display:flex;animation:fadein .18s ease-out}
+@keyframes fadein{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion: reduce){.screen.on{animation:none}.pulse-dot{animation:none!important}.theme-toggle .tt-knob{transition:none}}
+.content{padding:20px 22px 22px;display:flex;flex-direction:column;gap:16px;flex:1}
+.content h2{font-size:19px;font-weight:800;margin:0;letter-spacing:-.01em}
+.content .sub{font-size:13px;color:var(--ink-2);margin:3px 0 0;line-height:1.55}
+.statusbar{margin-top:auto;border-top:1px solid var(--line-2);background:var(--panel);padding:10px 22px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;font-weight:600}
+.statusbar .dot{width:9px;height:9px;border-radius:50%;background:var(--ink);flex:none}
+.statusbar .dot.green{background:var(--green)}.statusbar .dot.amber{background:var(--amber-line)}.statusbar .dot.red{background:var(--red)}
+.statusbar .right{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.statusbar .elapsed{font-family:var(--mono);font-weight:500;color:var(--ink-2)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:38px;padding:0 15px;border-radius:7px;font-size:13px;font-weight:700;line-height:1;border:1.5px solid var(--ink);background:var(--card);color:var(--ink);white-space:nowrap}
+.btn:hover{background:var(--panel)}
+.btn.solid{background:var(--ink);color:var(--on-ink)}.btn.solid:hover{background:var(--ink-hover)}
+.btn.primary{background:var(--red);border-color:var(--red);color:var(--on-color)}.btn.primary:hover{background:var(--red-dark);border-color:var(--red-dark)}
+.btn.ghost{border-color:var(--line-2)}.btn.ghost:hover{border-color:var(--ink-3)}
+.btn.small{min-height:36px;padding:0 12px;font-size:12.5px}
+.btn:disabled{opacity:.42;cursor:not-allowed}
+.field{font-family:var(--mono);font-size:12.5px;background:var(--card);border:1.5px solid var(--line-2);border-radius:7px;padding:9px 11px;color:var(--ink);min-height:38px;display:flex;align-items:center;overflow-wrap:anywhere}
+.field.placeholder{color:var(--ink-3);font-family:var(--sans);font-size:13px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.row .grow{flex:1;min-width:200px}
+.flabel{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-2);margin-bottom:5px}
+.caption-note{font-size:12px;color:var(--ink-2)} .caption-note b{color:var(--ink)}
+.chip{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;font-weight:700;line-height:1;padding:5px 10px;border-radius:999px;border:1.5px solid var(--ink);background:var(--card);color:var(--ink);white-space:nowrap}
+.chip .diamond{width:8px;height:8px;border:2px solid currentColor;transform:rotate(45deg);border-radius:1px;flex:none}
+.chip.verified{background:var(--green);border-color:var(--green-dark);color:var(--on-color)}
+.chip.downloading,.chip.selected{background:var(--ink);border-color:var(--ink);color:var(--on-ink)}
+.chip.review{background:var(--amber-bg);border-color:var(--amber-line);color:var(--amber)}
+.chip.nomatch{border-color:var(--line-2);color:var(--ink-2)}
+.chip.nomatch .x{font-weight:800;font-size:12px;line-height:1}
+.chip.pending{border-color:var(--line-2);color:var(--ink-2)}
+.chip.pending .ring{width:9px;height:9px;border:2px solid var(--ink-3);border-radius:50%;flex:none}
+.chip.muted{border-color:var(--line-2);color:var(--ink-2);background:var(--panel)}
+.chip.failed{background:var(--red);border-color:var(--red-dark);color:var(--on-color)}
+.pulse-dot{width:8px;height:8px;border-radius:50%;background:var(--on-ink);animation:pulse 1.2s ease-in-out infinite;flex:none}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.card-pad{padding:16px 18px}
+.card h3{font-size:14.5px;font-weight:800;margin:0}
+.card .hint{font-size:12.5px;color:var(--ink-2);margin:4px 0 0;line-height:1.5}
+.cardhead{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.kittag{font-family:var(--mono);font-size:10.5px;font-weight:600;color:var(--ink-2);border:1.5px dashed var(--ink-3);border-radius:5px;padding:3px 7px;white-space:nowrap}
+.fixflag{font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;background:var(--red);color:var(--on-color);border-radius:5px;padding:4px 8px;white-space:nowrap}
+.fixflag.soft{background:var(--card);color:var(--red);border:1.5px solid var(--red)}
+.ptable-wrap{overflow:hidden}
+table.ptable{width:100%;border-collapse:collapse;font-size:13px}
+table.ptable th{text-align:left;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-2);padding:10px 14px;border-bottom:1.5px solid var(--line-2);background:var(--panel)}
+table.ptable td{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:middle}
+table.ptable tr:last-child td{border-bottom:0}
+td .cell-label{display:none}
+.setname{font-weight:700;overflow-wrap:anywhere;line-height:1.35}
+.romname{font-family:var(--mono);font-size:12px;color:var(--ink-2);overflow-wrap:anywhere;line-height:1.45;margin-top:2px}
+.tablefoot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid var(--line);font-size:12.5px;color:var(--ink-2)}
+.tablefoot .spacer{flex:1}
+.copybtn{display:inline-flex;align-items:center;gap:5px;border:1.5px solid var(--line-2);background:var(--card);border-radius:6px;font-size:11px;font-weight:700;padding:4px 8px;min-height:28px;color:var(--ink-2)}
+.copybtn:hover{border-color:var(--ink-3);color:var(--ink)}
+.review{border:1.5px solid var(--ink)}
+.review .matchline{display:flex;align-items:flex-start;gap:9px;font-size:13.5px;font-weight:600;margin-top:10px}
+.review .matchline .diamond{width:9px;height:9px;border:2px solid var(--ink);transform:rotate(45deg);border-radius:1px;margin-top:4px;flex:none}
+.spec{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 28px;margin-top:14px}
+.spec .k{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-2);margin-bottom:3px}
+.spec .v{font-size:13.5px;font-weight:600}.spec .v.mono{font-size:12.5px;font-weight:500;overflow-wrap:anywhere;line-height:1.55}
+.summary{display:flex;flex-wrap:wrap;gap:8px 34px}
+.summary .item{font-size:13px}.summary .item b{font-weight:800}.summary .item .mono{font-size:12.5px}
+.bytebar-block{margin-top:14px;border-top:1px dashed var(--line-2);padding-top:12px}
+.bytebar-title{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-2);margin-bottom:7px}
+.bytebar{display:flex;height:20px;border-radius:5px;overflow:hidden;border:1px solid var(--line-2)}
+.bytebar .seg-a{background:var(--ink)}.bytebar .seg-b{background:var(--seg-b)}
+.bytebar-legend{display:flex;flex-wrap:wrap;gap:6px 26px;margin-top:7px;font-size:12px;color:var(--ink-2)}
+.bytebar-legend .sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.bytebar-legend .mono{font-size:11.5px;color:var(--ink)}
+.covbar2{display:flex;height:26px;border-radius:5px;overflow:hidden;border:1px solid var(--line-2);margin-top:12px}
+.covbar2 .csel{background:var(--ink)}.covbar2 .crev{background:var(--amber-line);min-width:4px}.covbar2 .cno{background:var(--cov-none)}.covbar2 .cun{background:var(--line-2)}
+.covlegend{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
+.hist{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.hist .hrow{display:grid;grid-template-columns:112px 1fr 118px;gap:12px;align-items:center;font-size:12.5px}
+.hist .hl{font-weight:700;color:var(--ink-2);font-family:var(--mono);font-size:12px}
+.hist .htrack{height:16px;background:var(--track);border:1px solid var(--line-2);border-radius:4px;overflow:hidden}
+.hist .hfill{height:100%;background:var(--ink)}
+.hist .hc{font-family:var(--mono);font-size:12px;text-align:right;color:var(--ink-2)}.hist .hc b{font-weight:600;color:var(--ink)}
+.fallback{margin-top:12px;background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:9px 11px;font-family:var(--mono);font-size:12px;line-height:1.7;overflow-wrap:anywhere}
+.fallback .fk{color:var(--ink-2);font-weight:600;margin-right:8px}
+.empty{border:1.5px dashed var(--line-2);border-radius:12px;background:var(--empty-bg);padding:38px 30px;text-align:center;display:flex;flex-direction:column;align-items:center}
+.empty .ring{width:64px;height:64px;border-radius:50%;border:1.5px dashed var(--ink-3);display:flex;align-items:center;justify-content:center;color:var(--ink-2);margin-bottom:16px}
+.empty h3{font-size:17px;font-weight:800;margin:0 0 8px}
+.empty p{font-size:13.5px;line-height:1.6;color:var(--ink-2);margin:0 auto 6px;max-width:56ch}
+.empty p.next{color:var(--ink);font-weight:600}
+.empty .actions{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:16px}
+.segctl{display:inline-flex;background:var(--panel);border:1.5px solid var(--line-2);border-radius:8px;padding:3px;gap:3px;flex-wrap:wrap}
+.segctl button{border:0;background:transparent;color:var(--ink-2);font-size:12.5px;font-weight:700;padding:7px 12px;border-radius:6px;min-height:36px}
+.segctl button[aria-pressed="true"]{background:var(--ink);color:var(--on-ink)}
+.segctl button .mono{font-size:11.5px;font-weight:500}
+.switch{width:42px;height:24px;border-radius:999px;background:var(--ink);position:relative;flex:none;border:1.5px solid var(--ink)}
+.switch::after{content:"";position:absolute;top:2px;right:2px;width:17px;height:17px;border-radius:50%;background:var(--knob)}
+.switch.off{background:var(--switch-off-bg);border-color:var(--line-2)}.switch.off::after{right:auto;left:2px;background:var(--switch-off-knob);border:1px solid var(--line-2)}
+.runbar{display:flex;height:16px;border-radius:5px;overflow:hidden;border:1px solid var(--line-2);background:var(--track)}
+.runbar .seg{height:100%}.runbar .seg.remaining{background:var(--seg-rem);flex:1}.runbar .seg.verified{background:var(--green)}
+.tiles{display:grid;grid-template-columns:repeat(5,1fr);gap:9px;margin-top:12px}
+.tile{border:1px solid var(--line);border-radius:9px;padding:10px 12px;background:var(--card)}
+.tile .n{font-size:21px;font-weight:800;line-height:1}.tile .l{font-size:11.5px;font-weight:700;color:var(--ink-2);margin-top:5px;display:flex;align-items:center;gap:6px}
+.tile .mk{width:9px;height:9px;border-radius:2px;flex:none}
+.mk.verified{background:var(--green);border-radius:50%}.mk.review{background:transparent;border:2px solid var(--amber-line);transform:rotate(45deg);border-radius:1px}
+.mk.failed{background:var(--ink);clip-path:polygon(50% 0,100% 100%,0 100%);border-radius:0}
+.mk.skipped{background:transparent;border:2px solid var(--ink-3);border-radius:50%}.mk.remaining{background:var(--seg-rem)}
+.filecard .filehead{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.filecard .fname{font-size:15.5px;font-weight:800;font-family:var(--mono);overflow-wrap:anywhere}
+.filecard .fmeta{font-size:12.5px;color:var(--ink-2);font-weight:600}
+.filecard .spacer{flex:1}
+.progress{height:11px;border-radius:6px;background:var(--track);border:1px solid var(--line-2);overflow:hidden;margin-top:14px}
+.progress .fill{height:100%;background:var(--ink)}.progress .fill.green{background:var(--green)}
+.progress-meta{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:7px;font-family:var(--mono);font-size:12px;color:var(--ink-2)}
+.progress-meta b{color:var(--ink);font-weight:600}
+.hashline{margin-top:12px;font-family:var(--mono);font-size:12px;line-height:1.6;overflow-wrap:anywhere;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:9px 11px}
+.hashline .hk{color:var(--ink-2);font-weight:600;margin-right:8px}
+.phases{display:flex;align-items:flex-start;gap:0;margin-top:16px}
+.phase{display:flex;align-items:center;gap:9px}
+.phase .pdot{width:26px;height:26px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;border:2px solid var(--line-2);color:var(--ink-3);background:var(--card)}
+.phase.doing .pdot{background:var(--ink);border-color:var(--ink);color:var(--on-ink)}
+.phase.done .pdot{background:var(--ink);border-color:var(--ink);color:var(--on-ink)}
+.phase.done-verified .pdot{background:var(--green);border-color:var(--green-dark);color:var(--on-color)}
+.phase .plabel{font-size:13px;font-weight:800;line-height:1.15}.phase .pstate{font-size:11.5px;font-weight:600;color:var(--ink-2)}
+.phase-link{flex:1;min-width:26px;height:2px;background:var(--line-2);margin:13px 12px 0}
+.sparkwrap{margin-top:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:12px 14px 8px}
+.sparkwrap svg{display:block;width:100%;height:auto}
+.sparkstats{display:flex;flex-wrap:wrap;gap:6px 26px;margin-top:9px;font-family:var(--mono);font-size:12px;color:var(--ink-2)}
+.sparkstats b{color:var(--ink);font-weight:600}
+.error-banner{border:1.5px solid var(--red);background:var(--red-soft);border-radius:10px;padding:14px 16px;display:flex;gap:14px;align-items:flex-start}
+.error-banner .eicon{flex:none;width:36px;height:36px;border-radius:8px;background:var(--red);color:var(--on-color);display:grid;place-items:center;font-weight:800;font-size:18px}
+.error-banner h3{margin:0;font-size:14.5px}.error-banner p{margin:4px 0 0;font-size:13px;color:var(--ink-2);line-height:1.55}.error-banner p b{color:var(--ink)}
+.notice{border:1px solid var(--amber-line);background:var(--amber-bg);border-radius:10px;padding:12px 16px;font-size:13px;line-height:1.55}
+.notice b{color:var(--ink)}
+.steps{display:flex;flex-direction:column;gap:0;margin-top:6px}
+.step{display:flex;gap:13px;padding:11px 0;border-top:1px solid var(--line)}
+.step:first-child{border-top:0}
+.step .snum{width:26px;height:26px;border-radius:50%;flex:none;background:var(--ink);color:var(--on-ink);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800}
+.step .st{font-size:13.5px;font-weight:800}.step .sd{font-size:12.5px;color:var(--ink-2);margin-top:2px;line-height:1.5}
+/* Picker */
+.mirror-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;background:var(--sidebar);color:var(--sidebar-text);font-size:12.5px;border-radius:8px}
+.mirror-bar .pulse{width:8px;height:8px;border-radius:50%;background:var(--pulse);flex:none}
+.mirror-bar strong{color:var(--side-strong)}.mirror-bar .mono{font-size:11.5px;color:var(--side-mono)}
+.searchbar{display:flex;gap:10px;flex-wrap:wrap;align-items:stretch}
+.searchbox{flex:1 1 280px;display:flex;align-items:center;gap:9px;background:var(--card);border:1.5px solid var(--line-2);border-radius:8px;padding:0 8px 0 13px;min-height:44px}
+.searchbox input{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);font-size:14.5px;padding:10px 0;outline:none;font-family:var(--sans)}
+.searchbox input::placeholder{color:var(--ink-3)}
+.searchbox .clear{border:0;background:transparent;color:var(--ink-3);width:36px;height:36px;border-radius:6px;font-size:16px;display:none}
+.searchbox .clear.show{display:block}
+.provchips{display:flex;gap:7px;flex-wrap:wrap}
+.fchip{border:1px solid var(--line-2);background:var(--card);color:var(--ink-2);border-radius:20px;padding:6px 13px;min-height:36px;font-size:13px;font-weight:600}
+.fchip[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--on-ink)}
+.fchip .n{font-family:var(--mono);font-size:11px;opacity:.7;margin-left:5px}
+.picker-grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:0;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--card)}
+.list-pane{display:flex;flex-direction:column;min-width:0}
+.list-scroll{overflow:auto;max-height:460px}
+.group-head{display:flex;align-items:center;gap:9px;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line);font-size:11.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-2)}
+.group-head .n{font-family:var(--mono);font-weight:400;letter-spacing:0;text-transform:none;color:var(--ink-3)}
+.dat-row{display:flex;align-items:center;gap:10px;width:100%;padding:6px 10px 6px 16px;min-height:53px;background:transparent;border-bottom:1px solid var(--line);color:var(--ink)}
+.dat-row:hover{background:var(--panel)}
+.dat-row.sel{background:var(--red-soft);box-shadow:inset 3px 0 var(--red)}
+.row-main{min-width:0;flex:1;display:block;background:transparent;border:0;padding:4px 0;min-height:44px;text-align:left;color:var(--ink);border-radius:6px}
+.dat-row .name{font-weight:700;font-size:14px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dat-row .sub{display:block;color:var(--ink-2);font-size:12px;margin-top:1px}
+.dat-row .sub .mono{font-size:11px}
+.dat-row .prov{font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--ink-2);border:1px solid var(--line-2);border-radius:4px;padding:2px 6px;white-space:nowrap}
+.pick{flex:none;min-width:74px;min-height:36px;border-radius:7px;border:1px solid var(--line-2);background:var(--card);color:var(--ink);font-weight:700;font-size:13px;padding:6px 12px}
+.pick:hover{border-color:var(--red);color:var(--red)}
+.pick[aria-pressed="true"]{background:var(--red);border-color:var(--red);color:var(--on-color)}
+.pick.inplan{background:var(--green-bg);border-color:transparent;color:var(--green);pointer-events:none}
+.inspector{border-left:1px solid var(--line);background:var(--panel);padding:18px;overflow:auto;max-height:460px}
+.insp-tag{display:inline-block;font-family:var(--mono);font-size:10.5px;font-weight:600;letter-spacing:.05em;color:var(--red);background:var(--red-soft);border-radius:4px;padding:2px 7px;margin-bottom:10px}
+.inspector h3{font-size:18px;font-weight:800;letter-spacing:-.02em;line-height:1.2;margin:0}
+.inspector .desc{color:var(--ink-2);font-size:13px;margin-top:6px;line-height:1.55}
+.spec-list{margin-top:14px;border-top:1px solid var(--line)}
+.spec-list>div{display:flex;justify-content:space-between;gap:14px;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
+.spec-list dt{color:var(--ink-3)}.spec-list dd{font-weight:600;text-align:right;margin:0}
+.spec-list dd.mono{font-family:var(--mono);font-size:11.5px;font-weight:400;word-break:break-all}
+.tray{border:1.5px solid var(--ink);border-radius:10px;background:var(--card);padding:12px 14px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.tray .tray-items{display:flex;gap:7px;flex-wrap:wrap;flex:1;min-width:200px}
+.tray-chip{display:inline-flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line-2);border-radius:20px;padding:4px 6px 4px 12px;font-size:12.5px;font-weight:600}
+.tray-chip button{border:0;background:var(--card);color:var(--ink-2);width:28px;height:28px;border-radius:50%;font-size:13px;line-height:1;display:grid;place-items:center}
+.tray-chip button:hover{background:var(--red-soft);color:var(--red)}
+.tray .totals{font-family:var(--mono);font-size:12px;color:var(--ink-2);white-space:nowrap}
+.tray .empty-note{color:var(--ink-3);font-size:13px}
+.toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,16px);background:var(--toast-bg);color:var(--toast-ink);font-size:13.5px;font-weight:600;padding:11px 18px;border-radius:9px;box-shadow:0 10px 30px rgba(0,0,0,.3);opacity:0;pointer-events:none;transition:opacity .18s ease,transform .18s ease;max-width:calc(100% - 32px);text-align:center;z-index:5}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.page-note{margin:14px 2px 0;font-size:12.5px;color:var(--ink-2);line-height:1.6}
+.page-note b{color:var(--ink)}
+.logbox{font-family:var(--mono);font-size:12px;line-height:1.7;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow-wrap:anywhere}
+.logbox .lt{color:var(--ink-3)}
+@media (max-width:900px){.sidebar{width:178px}.tiles{grid-template-columns:repeat(3,1fr)}.picker-grid{grid-template-columns:1fr}.inspector{border-left:0;border-top:1px solid var(--line);max-height:none}}
+@media (max-width:680px){
+  .page{padding:18px 10px 30px}.content{padding:16px 14px 18px}.statusbar{padding:10px 14px}.app{min-height:0}
+  .sidebar{width:60px;padding:14px 8px 10px;align-items:center}.brand{padding:0 0 14px;text-align:center}
+  .brand .wordmark{font-size:12px}.brand .wordmark .w1,.brand .wordmark .w2{display:block}.brand .tag{display:none}
+  .nav button{justify-content:center;padding:10px 0}.nav button .nav-label{display:none}.nav button .badge{display:none}
+  .version{font-size:9.5px;text-align:center;padding:8px 0 0;overflow-wrap:anywhere}
+  .spec{grid-template-columns:1fr}.hist .hrow{grid-template-columns:88px 1fr 100px;gap:9px}.tiles{grid-template-columns:repeat(2,1fr)}
+  .phases{flex-wrap:wrap;gap:10px}.phase-link{display:none}
+  table.ptable,table.ptable tbody,table.ptable tr,table.ptable td{display:block;width:100%}
+  table.ptable thead{display:none}table.ptable td{border-bottom:0;padding:7px 14px}
+  table.ptable td:first-child{padding-top:13px}table.ptable td:last-child{padding-bottom:13px}
+  table.ptable td .cell-label{display:block;font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-2);margin-bottom:2px;font-family:var(--sans)}
+  .switcher button{flex:1 1 30%;justify-content:center}
+  .list-scroll{max-height:380px}
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="page-head">
+    <div>
+      <h1>Retro Fetcher — redesign mockups</h1>
+      <p>The full spine, drawn to the flow plan and GPUI Kit 0.12.0 in Family Grey Box. Real numbers from the acceptance run and both live runs — Game Boy (N-01) and Sega 32X. Start with the Picker: the multi-DAT tray is live, try picking several.</p>
+    </div>
+    <nav class="switcher" role="tablist" aria-label="Mockup screens" id="switcher">
+      <button role="tab" aria-selected="true" data-screen="1"><span class="num">1</span>Picker · multi-DAT</button>
+      <button role="tab" aria-selected="false" data-screen="2"><span class="num">2</span>Plan · loaded</button>
+      <button role="tab" aria-selected="false" data-screen="3"><span class="num">3</span>Plan · empty</button>
+      <button role="tab" aria-selected="false" data-screen="4"><span class="num">4</span>Discover</button>
+      <button role="tab" aria-selected="false" data-screen="5"><span class="num">5</span>Download</button>
+      <button role="tab" aria-selected="false" data-screen="6"><span class="num">6</span>Activity · live</button>
+      <button role="tab" aria-selected="false" data-screen="7"><span class="num">7</span>Activity · failed</button>
+      <button role="tab" aria-selected="false" data-screen="8"><span class="num">8</span>Activity · done</button>
+      <button role="tab" aria-selected="false" data-screen="9"><span class="num">9</span>Handoff</button>
+    </nav>
+  </div>
+  <p class="caption" id="caption"><strong>Screen 1 of 9 — Picker, multi-DAT tray.</strong><span>Pick several systems while browsing; the tray totals them and adds them all to Plan as one multi-DAT plan (§6 #4, settled).</span></p>
+
+  <div class="window">
+    <div class="titlebar">
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false" aria-label="Switch to dark mode" title="Switch to dark mode"><span class="visually-hidden" id="theme-toggle-label">Switch to dark mode</span><span class="tt-knob" aria-hidden="true"><svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="ic-moon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></span></button>
+      <div class="win-title" id="win-title">Retro Fetcher — Browse catalogs</div>
+      <div class="win-badge">MOCKUP · GPUI Kit 0.12.0</div>
+    </div>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand"><div class="wordmark"><span class="w1">Retro</span> <span class="w2">Fetcher</span></div><div class="tag">Find · verify · hand off</div></div>
+        <nav class="nav" aria-label="App sections" id="side-nav">
+          <button data-nav="picker" class="active"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><span class="nav-label">Browse catalogs</span></button>
+          <button data-nav="plan"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.5" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.5" cy="18" r="1.3" fill="currentColor" stroke="none"/></svg><span class="nav-label">Plan</span><span class="badge" id="plan-badge" hidden>0</span></button>
+          <button data-nav="activity"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-7 4.5 14 2.5-7H21"/></svg><span class="nav-label">Activity</span></button>
+          <button data-nav="handoff"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M8 7l4-3 4 3"/><path d="M4 15v4a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-4"/></svg><span class="nav-label">Handoff</span></button>
+          <button data-nav="archive"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.9 5.7 3.9 9S14.5 18.4 12 21c-2.5-2.6-3.9-5.7-3.9-9S9.5 5.6 12 3z"/></svg><span class="nav-label">Internet Archive</span></button>
+          <button data-nav="settings"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg><span class="nav-label">Settings</span></button>
+        </nav>
+        <div class="spacer"></div>
+        <div class="version">0.1.0-dev · e5bbc68</div>
+      </aside>
+      <div class="main" id="screens">
+<!-- ============ 1 · PICKER ============ -->
+<section class="screen on" id="screen-1" role="tabpanel">
+  <div class="content">
+    <div class="mirror-bar"><span class="pulse" aria-hidden="true"></span><span><strong>Catalog mirror</strong> · updated Dec 5, 2026, 18:17 UTC · checked every 6 hours</span><span class="mono">1,202 DATs · /v1/dat/&lt;sha256&gt;</span><span style="flex:1"></span><button class="btn small ghost" style="border-color:var(--bar-line);color:var(--bar-ink);background:transparent" type="button" id="refresh-btn">Refresh</button></div>
+    <div><h2>Browse catalogs</h2><p class="sub">Choose the DATs this run is about. Latest version only — no history to dig through. Pick as many systems as you like; they run together as one plan. <a href="#" id="back-plan-link" style="color:var(--red);font-weight:700">← Back to Plan</a></p></div>
+    <div class="searchbar">
+      <div class="searchbox">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.2" stroke="currentColor" stroke-width="1.7"/><path d="M11 11l3.4 3.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <input id="q" type="text" placeholder="Search systems — try “game boy”, “32x”, “playstation”…" aria-label="Search systems" autocomplete="off" />
+        <button class="clear" id="q-clear" type="button" aria-label="Clear search">×</button>
+      </div>
+    </div>
+    <div class="provchips" id="prov-chips" role="group" aria-label="Filter by provider">
+      <button class="fchip" data-prov="all" aria-pressed="true">All<span class="n">1,202</span></button>
+      <button class="fchip" data-prov="MAME software lists" aria-pressed="false">MAME software lists<span class="n">777</span></button>
+      <button class="fchip" data-prov="No-Intro" aria-pressed="false">No-Intro<span class="n">246</span></button>
+      <button class="fchip" data-prov="Redump" aria-pressed="false">Redump<span class="n">107</span></button>
+      <button class="fchip" data-prov="Libretro" aria-pressed="false">Libretro<span class="n">71</span></button>
+      <button class="fchip" data-prov="MAME list XML" aria-pressed="false">MAME list XML<span class="n">1</span></button>
+    </div>
+    <div class="caption-note" id="result-count" role="status">Showing sample of the 1,202-catalog index — search and filters work across the sample below.</div>
+    <div class="picker-grid">
+      <div class="list-pane"><div class="list-scroll" id="cat-list" role="listbox" aria-label="DATs in the mirror"></div></div>
+      <aside class="inspector" id="inspector" aria-label="DAT preview"></aside>
+    </div>
+    <div class="tray" id="tray" aria-label="Picking tray">
+      <div class="tray-items" id="tray-items"><span class="empty-note">Nothing picked yet — use <strong>Pick</strong> on any row. Picks stay in the tray while you keep browsing.</span></div>
+      <span class="totals" id="tray-totals"></span>
+      <button class="btn primary" id="add-plan" type="button" disabled>Add to Plan</button>
+    </div>
+    <p class="caption-note">Local files stay on Plan — <b>Open local DAT…</b> joins the same plan. Switching DATs before a download starts clears the plan and the handoff review.</p>
+  </div>
+  <div class="statusbar"><span class="dot green"></span><span id="picker-status">Mirror ready · 1,202 DATs</span><span class="right"><span class="elapsed" id="picker-tray-status">Tray: 0 picked</span></span></div>
+</section>
+
+<!-- ============ 2 · PLAN LOADED (multi-DAT) ============ -->
+<section class="screen" id="screen-2" role="tabpanel">
+  <div class="content">
+    <div><h2>Plan</h2><p class="sub" id="plan-sub">Three DATs queued as one multi-DAT plan. Review coverage per DAT, then Discover finds candidates for all of them together. Nothing approved here is re-asked later.</p></div>
+    <div class="card ptable-wrap">
+      <div class="cardhead" style="padding:14px 14px 0"><h3>DATs in this plan</h3><span class="kittag">table · always mounted</span></div>
+      <table class="ptable" style="margin-top:10px">
+        <thead><tr><th>System / DAT</th><th>Source</th><th>Version</th><th>ROMs</th><th>Status</th><th></th></tr></thead>
+        <tbody id="plan-dat-rows">
+          <tr><td><span class="cell-label">System</span><div class="setname">Nintendo - Game Boy</div><div class="romname">Nintendo - Game Boy (20261202-074803).dat</div></td><td><span class="cell-label">Source</span>No-Intro · mirror</td><td><span class="cell-label">Version</span><span class="mono">20261202-074803</span></td><td><span class="cell-label">ROMs</span><span class="mono">2,006</span></td><td><span class="cell-label">Status</span><span class="chip selected">✓ Ready</span></td><td><button class="btn small ghost" type="button">Remove</button></td></tr>
+          <tr><td><span class="cell-label">System</span><div class="setname">Sega - 32X</div><div class="romname">Sega - 32X (20261010-152927).dat · 108,798 bytes</div></td><td><span class="cell-label">Source</span>No-Intro · mirror</td><td><span class="cell-label">Version</span><span class="mono">20261010-152927</span></td><td><span class="cell-label">ROMs</span><span class="mono">213</span></td><td><span class="cell-label">Status</span><span class="chip pending"><span class="ring"></span>Queued for Discover</span></td><td><button class="btn small ghost" type="button">Remove</button></td></tr>
+          <tr><td><span class="cell-label">System</span><div class="setname">Atari - Atari Jaguar (ROM)</div><div class="romname">Atari - Atari Jaguar (ROM) (20261112-031251).dat · 37,753 bytes</div></td><td><span class="cell-label">Source</span>No-Intro · mirror</td><td><span class="cell-label">Version</span><span class="mono">20261112-031251</span></td><td><span class="cell-label">ROMs</span><span class="mono">—</span></td><td><span class="cell-label">Status</span><span class="chip pending"><span class="ring"></span>Queued for Discover</span></td><td><button class="btn small ghost" type="button">Remove</button></td></tr>
+        </tbody>
+      </table>
+      <div class="tablefoot"><span id="plan-count"><b style="color:var(--ink)">3 DATs</b> · combined totals update after Discover · <b style="color:var(--ink)">Browse catalogs…</b> adds more at any time before download</span><span class="spacer"></span><button class="btn small" type="button" data-goto="1">Browse catalogs…</button><button class="btn small ghost" type="button">Open local DAT…</button></div>
+    </div>
+    <div id="lead-block">
+      <div class="flabel">Lead DAT summary — Nintendo - Game Boy</div>
+      <div class="summary" aria-label="Loaded DAT summary"><span class="item"><b>Nintendo - Game Boy</b> · No-Intro</span><span class="item">Version <span class="mono">20261202-074803</span></span><span class="item"><b>2,006</b> rows · <b>468.0 MiB</b> total</span><span class="item">SHA-256 on <b>1,937</b> of 2,006 rows</span></div>
+    </div>
+    <div class="card card-pad" id="cov-card">
+      <div class="cardhead"><h3>Row coverage — Game Boy</h3><span class="kittag">hand-rolled stacked strip</span></div>
+      <div class="covbar2" role="img" aria-label="Coverage: 1,945 source selected, 4 needs review, 57 no match, 0 unchecked, 0 skipped."><div class="csel" style="flex-grow:1945"></div><div class="crev" style="flex-grow:4"></div><div class="cno" style="flex-grow:57"></div></div>
+      <div class="covlegend"><span class="chip selected">✓ Source selected · 1,945</span><span class="chip review"><span class="diamond"></span>Needs review · 4</span><span class="chip nomatch"><span class="x">×</span>No match · 57</span><span class="chip pending"><span class="ring"></span>Unchecked · 0</span><span class="chip muted">Skipped · 0</span></div>
+      <p class="hint">One term everywhere: <b>No match</b> — in this bar, in the table, and in Activity.</p>
+    </div>
+    <div class="card card-pad" id="hist-card">
+      <div class="cardhead"><h3>Size distribution — Game Boy</h3><span class="kittag">chart::BarChart</span></div>
+      <div class="hist" aria-label="Size histogram">
+        <div class="hrow"><span class="hl">≤32 KiB</span><span class="htrack"><span class="hfill" style="display:block;width:15%"></span></span><span class="hc"><b>152</b> ROMs</span></div>
+        <div class="hrow"><span class="hl">33–128 KiB</span><span class="htrack"><span class="hfill" style="display:block;width:100%"></span></span><span class="hc"><b>1,039</b> ROMs</span></div>
+        <div class="hrow"><span class="hl">129–512 KiB</span><span class="htrack"><span class="hfill" style="display:block;width:70%"></span></span><span class="hc"><b>724</b> ROMs</span></div>
+        <div class="hrow"><span class="hl">513 KiB–1 MiB</span><span class="htrack"><span class="hfill" style="display:block;width:8%"></span></span><span class="hc"><b>77</b> ROMs</span></div>
+        <div class="hrow"><span class="hl">1–4 MiB</span><span class="htrack"><span class="hfill" style="display:block;width:2%"></span></span><span class="hc"><b>14</b> ROMs</span></div>
+      </div>
+    </div>
+    <div class="card ptable-wrap" id="rows-card">
+      <div class="cardhead" style="padding:14px 14px 0"><h3>Plan rows — Game Boy</h3><span class="fixflag">Fix F-01 · table never unmounts</span></div>
+      <table class="ptable" style="margin-top:10px">
+        <thead><tr><th>Row</th><th>Set / ROM</th><th>Size</th><th>Digests in DAT</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td><span class="cell-label">Row</span><span class="mono">47</span></td><td><span class="cell-label">Set / ROM</span><div class="setname">Alfred Chicken (Europe)</div><div class="romname">Alfred Chicken (Europe).gb</div></td><td><span class="cell-label">Size</span><span class="mono">131072 bytes</span></td><td><span class="cell-label">Digests</span><span class="mono" style="font-size:12px">SHA-256 · MD5 · SHA-1 · CRC</span></td><td><span class="cell-label">Status</span><span class="chip selected">✓ Source selected</span></td></tr>
+          <tr><td><span class="cell-label">Row</span><span class="mono">49</span></td><td><span class="cell-label">Set / ROM</span><div class="setname">Alfred Chicken (USA)</div><div class="romname">Alfred Chicken (USA).gb</div></td><td><span class="cell-label">Size</span><span class="mono">131072 bytes</span></td><td><span class="cell-label">Digests</span><span class="mono" style="font-size:12px">SHA-256 · MD5 · SHA-1 · CRC</span></td><td><span class="cell-label">Status</span><span class="chip review"><span class="diamond"></span>Needs review</span></td></tr>
+          <tr><td><span class="cell-label">Row</span><span class="mono">50</span></td><td><span class="cell-label">Set / ROM</span><div class="setname">Alfred Chicken (Europe) (Beta)</div><div class="romname">Alfred Chicken (Europe) (Beta).gb</div></td><td><span class="cell-label">Size</span><span class="mono">131072 bytes</span></td><td><span class="cell-label">Digests</span><span class="mono" style="font-size:12px">MD5 · SHA-1 · CRC · <b>no SHA-256</b></span></td><td><span class="cell-label">Status</span><span class="chip nomatch"><span class="x">×</span>No match</span></td></tr>
+        </tbody>
+      </table>
+      <div class="tablefoot"><span>Showing <b style="color:var(--ink)">3 sample rows</b> · 2,006 rows in full · 200 / page</span><span class="spacer"></span><button class="btn small ghost" disabled type="button">Previous</button><button class="btn small" type="button">Next</button></div>
+    </div>
+    <div class="card card-pad review" id="review-card">
+      <div class="cardhead"><h3>Row review — Alfred Chicken (Europe).gb</h3><span class="fixflag soft">Fix F-03 · always mounted</span></div>
+      <p class="hint" style="margin-top:6px">Row 47 of 2,006 · Provider and source scope live here — they never truncate in the table.</p>
+      <div class="matchline"><span class="diamond" aria-hidden="true"></span><span><span class="chip" style="margin-right:8px"><span class="diamond"></span>Candidate</span>MiNERVA batch <em style="font-style:normal;color:var(--ink-2)">· matched by SHA-256 · torrent index 47</em></span></div>
+      <div class="spec">
+        <div><div class="k">Provider · scope</div><div class="v">MiNERVA · Minerva_Myrient</div></div>
+        <div><div class="k">Expected size</div><div class="v mono">131072 bytes</div></div>
+        <div><div class="k">SHA-256 (primary)</div><div class="v mono">a3f9c1… (full hash in DAT)</div></div>
+        <div><div class="k">Source path</div><div class="v mono">Minerva_Myrient / Alfred Chicken (Europe).gb <button class="copybtn" type="button">Copy exact source path</button></div></div>
+      </div>
+      <div class="fallback"><span class="fk">MD5</span>… <span class="fk">SHA-1</span>… <span class="fk">CRC32</span>… — fallback digests shown when SHA-256 is absent.</div>
+      <div class="row" style="margin-top:14px"><button class="btn small" type="button">Check again</button><span class="caption-note">Hint when nothing is selected: “Select a ROM to review its source and expected hashes.”</span></div>
+    </div>
+    <div class="row"><button class="btn" type="button">Suggest items</button><button class="btn solid" type="button" data-goto="4">Find and check torrents →</button><button class="btn ghost" type="button">Export review CSV…</button><button class="btn ghost" type="button">Export plan…</button></div>
+  </div>
+  <div class="statusbar"><span class="dot green"></span><span id="plan-status">Plan ready · 3 DATs · Game Boy coverage complete</span><span class="right"><span class="elapsed">Workspace not checked yet</span></span></div>
+</section>
+
+<!-- ============ 3 · PLAN EMPTY ============ -->
+<section class="screen" id="screen-3" role="tabpanel">
+  <div class="content">
+    <div><h2>Plan</h2><p class="sub">First run — no DAT loaded yet. The empty state is the entry point: one explanation, two ways in.</p></div>
+    <div class="empty">
+      <div class="ring"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.5" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.5" cy="18" r="1.3" fill="currentColor" stroke="none"/></svg></div>
+      <h3>Open a DAT, FixDAT, or saved plan</h3>
+      <p>A DAT lists every ROM a complete set should contain. Retro Fetcher checks what you have, finds candidates for what’s missing, and builds a reviewable plan before anything downloads. A ZIP containing one DAT is accepted.</p>
+      <p class="next">Returning with a saved plan? It loads straight into Plan — no picker detour.</p>
+      <div class="actions"><button class="btn primary" type="button" data-goto="1">Browse catalogs…</button><button class="btn" type="button">Open local DAT…</button><button class="btn ghost" type="button">Open plan…</button></div>
+    </div>
+    <div class="card card-pad"><h3>What happens next</h3><div class="steps">
+      <div class="step"><span class="snum">1</span><div><div class="st">Plan</div><div class="sd">Review coverage and per-row sources. The table stays mounted in every state.</div></div></div>
+      <div class="step"><span class="snum">2</span><div><div class="st">Discover → Download → Verify</div><div class="sd">Find candidates, start the transfer in a workspace, hashes checked as files land.</div></div></div>
+      <div class="step"><span class="snum">3</span><div><div class="st">Handoff</div><div class="sd">The verified folder populates automatically on finish — ready for Retro Distro.</div></div></div>
+    </div></div>
+  </div>
+  <div class="statusbar"><span class="dot"></span><span>No DAT loaded</span><span class="right"><span class="elapsed">First run</span></span></div>
+</section>
+
+<!-- ============ 4 · DISCOVER / REVIEW ============ -->
+<section class="screen" id="screen-4" role="tabpanel">
+  <div class="content">
+    <div><h2>Discover / review</h2><p class="sub">A mode of Plan, stacked below the table — never in place of it. Find candidates for every DAT target, review the batch, then download.</p></div>
+    <div class="row"><button class="btn" type="button">Suggest items</button><button class="btn solid" type="button">Find candidates</button><button class="btn solid" type="button">Find and check torrents</button><span class="caption-note">Discovery: <b>2,006 of 2,006 checked</b> · Game Boy shown; 32X: 210 selected · 1 no match · 2 unchecked</span></div>
+    <div class="card card-pad">
+      <div class="cardhead"><h3>MiNERVA batch review</h3><span class="kittag">byte bar · hand-rolled</span></div>
+      <div class="summary" style="margin-top:10px"><span class="item"><b>1,945</b> DAT targets ready</span><span class="item"><b>356</b> companion-only files</span><span class="item">Transfer estimate <span class="mono">468.9 MiB</span></span><span class="item">Verified output estimate <span class="mono">435.6 MiB</span></span></div>
+      <div class="bytebar-block"><div class="bytebar-title">Workspace estimate — where the bytes go</div><div class="bytebar" role="img" aria-label="Workspace about 904.5 MiB: 468.9 MiB transfers and 435.6 MiB verified output."><div class="seg-a" style="flex-grow:4689"></div><div class="seg-b" style="flex-grow:4356"></div></div><div class="bytebar-legend"><span><span class="sw" style="background:var(--ink)"></span>Transfers <span class="mono">468.9 MiB</span></span><span><span class="sw" style="background:var(--seg-b)"></span>Verified output <span class="mono">435.6 MiB</span></span><span>Total <span class="mono">≈ 904.5 MiB</span></span></div></div>
+      <p class="hint">Companion bytes stay in transfer staging. Handoff includes only verified DAT files.</p>
+    </div>
+    <div class="card ptable-wrap">
+      <div class="cardhead" style="padding:14px 14px 0"><h3>Torrent files</h3><span class="fixflag">Fix F-02 · rows render · 50 / page</span></div>
+      <div style="padding:12px 14px 0"><div class="segctl" role="group" aria-label="Torrent file filter" id="torrent-filter"><button aria-pressed="true" type="button" data-tfilter="target">DAT targets <span class="mono">1,945</span></button><button aria-pressed="false" type="button" data-tfilter="companion">Companion-only <span class="mono">356</span></button></div><p class="hint" style="margin-top:9px">Defaults to DAT targets (F-14). Hash truncated to 12 chars — Copy gives the full hash.</p></div>
+      <table class="ptable" style="margin-top:8px">
+        <thead><tr><th>File</th><th>Kind</th><th>Size</th><th>Torrent</th><th>Index</th></tr></thead>
+        <tbody>
+          <tr data-kind="target"><td><span class="cell-label">File</span><span class="mono" style="font-size:12.5px;overflow-wrap:anywhere">Alfred Chicken (Europe).gb</span></td><td><span class="cell-label">Kind</span><span class="chip selected">DAT target</span></td><td><span class="cell-label">Size</span><span class="mono">131072 bytes</span></td><td><span class="cell-label">Torrent</span><span class="mono" style="font-size:12px">5407ec50c81f…</span> <button class="copybtn" type="button">Copy hash</button></td><td><span class="cell-label">Index</span><span class="mono">47</span></td></tr>
+          <tr data-kind="target"><td><span class="cell-label">File</span><span class="mono" style="font-size:12.5px;overflow-wrap:anywhere">Alfred Chicken (Japan) (En) (SGB Enhanced).gb</span></td><td><span class="cell-label">Kind</span><span class="chip selected">DAT target</span></td><td><span class="cell-label">Size</span><span class="mono">262144 bytes</span></td><td><span class="cell-label">Torrent</span><span class="mono" style="font-size:12px">9d31a7c04be2…</span> <button class="copybtn" type="button">Copy hash</button></td><td><span class="cell-label">Index</span><span class="mono">48</span></td></tr>
+          <tr data-kind="companion" style="display:none"><td><span class="cell-label">File</span><span class="mono" style="font-size:12.5px;overflow-wrap:anywhere">cover-front.jpg</span></td><td><span class="cell-label">Kind</span><span class="chip muted">Companion-only</span></td><td><span class="cell-label">Size</span><span class="mono">48210 bytes</span></td><td><span class="cell-label">Torrent</span><span class="mono" style="font-size:12px">c58f1b902d77…</span> <button class="copybtn" type="button">Copy hash</button></td><td><span class="cell-label">Index</span><span class="mono">—</span></td></tr>
+        </tbody>
+      </table>
+      <div class="tablefoot"><span id="torrent-foot-note">Showing <b style="color:var(--ink)">2 sample rows</b> · 1,945 DAT targets in full · 50 / page</span><span class="spacer"></span><button class="btn small ghost" type="button">Hide torrent files</button><button class="btn small ghost" disabled type="button">Previous files</button><button class="btn small" type="button">Next files</button></div>
+    </div>
+    <div class="card card-pad">
+      <div class="cardhead"><h3>BitTorrent sharing review</h3><span class="fixflag soft">Below the list · never over it (F-05)</span></div>
+      <div class="summary" style="margin-top:10px"><span class="item">Torrent <span class="mono">nintendo-game-boy-minerva</span></span><span class="item"><b>2,301</b> files</span><span class="item">Transfer <span class="mono">468.9 MiB</span></span></div>
+      <div class="row" style="margin-top:14px"><span class="switch off" role="img" aria-label="Download only: off"></span><span style="font-size:13px;font-weight:700">Download only</span><span class="caption-note">Off — this batch will also seed after download.</span></div>
+      <div class="row" style="margin-top:14px"><button class="btn primary" type="button" data-goto="5">Download and share →</button></div>
+    </div>
+  </div>
+  <div class="statusbar"><span class="dot green"></span><span>Batch ready · 1,945 targets · Plan table still mounted above</span><span class="right"><span class="elapsed">Discovery complete</span></span></div>
+</section>
+
+<!-- ============ 5 · DOWNLOAD ============ -->
+<section class="screen" id="screen-5" role="tabpanel">
+  <div class="content">
+    <div><h2>Download</h2><p class="sub">One primary action — in the Ready state it reads Start download, and no second start button ever sits beside it. On the first download report the app switches to Activity on its own.</p></div>
+    <div class="card card-pad">
+      <h3>Workspace</h3>
+      <p class="hint">For a new run, choose an empty folder. To resume, choose the previous folder — verified files are not re-downloaded.</p>
+      <div style="margin-top:12px"><div class="flabel">Workspace folder</div><div class="row"><div class="field grow">~/retro-fetcher-runs/game-boy-20261202/</div><button class="btn ghost" type="button">Open workspace</button><button class="btn" type="button">Check workspace</button></div></div>
+      <div class="summary" style="margin-top:14px"><span class="item">Staging needed <span class="mono">468.9 MiB</span></span><span class="item">Files selected <b>1,945</b> DAT targets · 356 companion-only files</span><span class="item">Sharing <b>On</b> (Download only off)</span></div>
+      <p class="hint" style="margin-top:10px">The 468.9 MiB staging figure is the Game Boy transfer estimate for this batch. The full three-DAT plan — Game Boy, 32X, and Jaguar together — totals <b>1.2 GiB</b>.</p>
+    </div>
+    <div class="card card-pad">
+      <h3>Start — Ready state</h3>
+      <div class="row" style="margin-top:12px"><button class="btn primary" type="button" data-goto="6">Start download</button><span class="caption-note"><b>Fresh workspace, sharing off.</b> The one primary action in the Ready state. Its label follows the state — Resume download or Download and share appear only in their own states, never alongside this one. Click to jump to Activity live.</span></div>
+    </div>
+    <div class="card card-pad"><h3>Before you start</h3><p class="hint" style="margin-top:6px;line-height:1.6">Downloads land in staging, each file is hash-checked against the DAT as it arrives, and only verified files move to the verified folder for Handoff. If the run hits a system error, Activity names it and offers <b>Retry failed</b> for just the failed + unresolved files — see screens 7–8.</p></div>
+  </div>
+  <div class="statusbar"><span class="dot"></span><span>Ready to download · workspace checked</span></div>
+</section>
+<!-- ============ 6 · ACTIVITY LIVE ============ -->
+<section class="screen" id="screen-6" role="tabpanel">
+  <div class="content">
+    <div><h2>Activity — downloading</h2><p class="sub">Summary first while running. One list whose rows update in place — queued → downloading → verifying → verified. Per-file rows stay collapsed behind the filter until you ask for them.</p></div>
+    <div class="card card-pad filecard">
+      <div class="filehead"><span class="fname">Knuckles' Chaotix (Japan, USA) (En).32x</span><span class="chip downloading"><span class="pulse-dot"></span>Downloading</span><span class="spacer"></span><span class="fmeta">Row 42 · Sega - 32X · No-Intro</span></div>
+      <div class="progress" role="progressbar" aria-valuenow="72" aria-valuemin="0" aria-valuemax="100" aria-label="Current file progress"><div class="fill" style="width:72%"></div></div>
+      <div class="progress-meta"><span><b>2,264,924</b> of 3,145,728 bytes</span><span>Rate <b>22.6 MiB/s</b> peak · now <b>12.4 MiB/s</b></span><span>ETA <b>~0:01</b> this file</span></div>
+      <div class="hashline"><span class="hk">SHA-256 expected</span>70e1a9… · <span class="hk">State</span>identity + hash kept through Downloading → Verifying → Verified</div>
+      <div class="phases" aria-label="File phases">
+        <div class="phase done"><span class="pdot">✓</span><span><span class="plabel">Queued</span><br /><span class="pstate">Done</span></span></div><span class="phase-link"></span>
+        <div class="phase doing"><span class="pdot">↓</span><span><span class="plabel">Downloading</span><br /><span class="pstate">72%</span></span></div><span class="phase-link"></span>
+        <div class="phase"><span class="pdot">2</span><span><span class="plabel">Verifying</span><br /><span class="pstate">Waiting</span></span></div><span class="phase-link"></span>
+        <div class="phase"><span class="pdot">3</span><span><span class="plabel">Verified</span><br /><span class="pstate">Waiting</span></span></div>
+      </div>
+      <div class="sparkwrap">
+        <div class="bytebar-title">Transfer rate — live samples (32X run, peak 22.6 MiB/s)</div>
+        <svg viewBox="0 0 640 110" role="img" aria-label="Speed history line chart peaking at 22.6 MiB per second"><polyline points="0,95 60,92 120,70 180,78 240,45 300,55 360,30 420,38 480,22 540,28 600,18 640,24" fill="none" stroke="var(--ink)" stroke-width="2.5" stroke-linejoin="round"/><line x1="0" y1="95" x2="640" y2="95" stroke="var(--line-2)" stroke-width="1"/></svg>
+        <div class="sparkstats"><span>Received <b>135.6 MiB</b> of 319.2 MiB</span><span>Peak <b>22.6 MiB/s</b> at <b>0:57</b></span><span>Catalog <b>Sega - 32X</b> · <span class="mono">20261010-152927</span> · checking → downloading</span></div>
+      </div>
+    </div>
+    <div class="card card-pad">
+      <div class="cardhead"><h3>Run progress — 41 verified so far (32X live snapshot)</h3><span class="kittag">chart::LineChart + progress</span></div>
+      <div class="runbar" role="img" aria-label="Run progress bar" style="margin-top:12px"><div class="seg verified" style="width:19%"></div><div class="seg remaining"></div></div>
+      <div class="tiles">
+        <div class="tile"><div class="n">41</div><div class="l"><span class="mk verified"></span>Verified</div></div>
+        <div class="tile"><div class="n">0</div><div class="l"><span class="mk review"></span>Needs review</div></div>
+        <div class="tile"><div class="n">0</div><div class="l"><span class="mk failed"></span>Failed</div></div>
+        <div class="tile"><div class="n">0</div><div class="l"><span class="mk skipped"></span>Skipped</div></div>
+        <div class="tile"><div class="n">172</div><div class="l"><span class="mk remaining"></span>Remaining</div></div>
+      </div>
+      <p class="hint" style="margin-top:10px">No error banner. At 57s: 135.6 MiB received — the healthy-run shape the 32X finish (screen 8) completes.</p>
+    </div>
+    <div class="card card-pad">
+      <div class="cardhead"><h3>All files — one list</h3><span class="caption-note">200 / page · search</span></div>
+      <div class="row" style="margin-top:10px"><div class="segctl" role="group" aria-label="Outcome filter"><button aria-pressed="true" type="button">All outcomes <span class="mono">213</span></button><button aria-pressed="false" type="button">Verified <span class="mono">41</span></button><button aria-pressed="false" type="button">Failed <span class="mono">0</span></button></div><div class="field grow placeholder">Search files…</div></div>
+      <div class="logbox" style="margin-top:12px"><span class="lt">Row 42 · +0:55</span> Knuckles' Chaotix (Japan, USA) (En).32x — <b>Downloading</b> · 72%<br /><span class="lt">Row 41 · +0:53</span> After Burner Complete (Japan, USA) (En).32x — <b>Verified</b> · SHA-256 matched<br /><span class="lt">Row 40 · +0:51</span> After Burner Complete (Europe).32x — <b>Verified</b> · SHA-256 matched</div>
+      <div class="row" style="margin-top:12px"><button class="btn small ghost" type="button">Show diagnostics</button><span class="caption-note">Raw text log lives behind this toggle — structured log is the default.</span></div>
+    </div>
+  </div>
+  <div class="statusbar"><span class="dot green"></span><span>Downloading and verifying · 41 verified · 0 failed</span><span class="right"><span class="elapsed">0:57 elapsed · 12.4 MiB/s</span><button class="btn small" type="button">Pause</button></span></div>
+</section>
+
+<!-- ============ 7 · ACTIVITY FINISHED — FAILURE (N-01) ============ -->
+<section class="screen" id="screen-7" role="tabpanel">
+  <div class="content">
+    <div><h2>Activity — finished with failures</h2><p class="sub">The N-01 Game Boy run, build 0f694e8: 2,006 processed in ~3m12s. Live chrome has collapsed away — what’s left is the outcome, the named error, and the next step. Filter defaults to Failed.</p></div>
+    <div class="error-banner" role="alert">
+      <span class="eicon" aria-hidden="true">!</span>
+      <div style="flex:1;min-width:200px"><h3>Too many open files (os error 24)</h3><p>The app opened too many files at once; most downloads failed. <b>What to do:</b> retry — verified files are kept, only the failed and unresolved files run again, in the same workspace.</p></div>
+      <button class="btn primary" type="button">Retry failed (1,624 files)</button>
+    </div>
+    <div class="notice"><b>Some files could not be verified. Check the results before retrying.</b> Peak rate was real — 18.5 MiB/s, 46.8 MiB received against the 468.9 MiB estimate — the failure was file descriptors, not the network.</div>
+    <div class="card card-pad">
+      <div class="cardhead"><h3>Final counts — Nintendo - Game Boy</h3><span class="kittag">N-01 · 2026-12-05</span></div>
+      <div class="runbar" role="img" aria-label="Final run bar: 380 verified of 2,006" style="margin-top:12px"><div class="seg verified" style="width:19%"></div><div class="seg remaining"></div></div>
+      <div class="tiles">
+        <div class="tile"><div class="n">380</div><div class="l"><span class="mk verified"></span>Verified</div></div>
+        <div class="tile"><div class="n">2</div><div class="l"><span class="mk review"></span>Needs review</div></div>
+        <div class="tile"><div class="n">1,522</div><div class="l"><span class="mk failed"></span>Failed</div></div>
+        <div class="tile"><div class="n">102</div><div class="l"><span class="mk skipped"></span>Unresolved</div></div>
+        <div class="tile"><div class="n">2,006</div><div class="l"><span class="mk remaining"></span>Processed</div></div>
+      </div>
+    </div>
+    <div class="card ptable-wrap">
+      <div class="cardhead" style="padding:14px 14px 0"><h3>Results — one list, filtered to Failed</h3><span class="caption-note">200 / page · was about 64 pages at 24 / page</span></div>
+      <div style="padding:12px 14px 0"><div class="segctl" role="group" aria-label="Outcome filter"><button aria-pressed="false" type="button">All <span class="mono">2,006</span></button><button aria-pressed="false" type="button">Unresolved <span class="mono">102</span></button><button aria-pressed="false" type="button">Needs review <span class="mono">2</span></button><button aria-pressed="false" type="button">Verified <span class="mono">380</span></button><button aria-pressed="true" type="button">Failed <span class="mono">1,522</span></button></div></div>
+      <table class="ptable" style="margin-top:8px">
+        <thead><tr><th>Row</th><th>File</th><th>Outcome</th><th>Detail</th></tr></thead>
+        <tbody>
+          <tr><td><span class="cell-label">Row</span><span class="mono">112</span></td><td><span class="cell-label">File</span><div class="setname">Battletoads (USA).gb</div></td><td><span class="cell-label">Outcome</span><span class="chip failed">▲ Failed</span></td><td><span class="cell-label">Detail</span><span class="mono" style="font-size:12px">os error 24 · +1:04</span></td></tr>
+          <tr><td><span class="cell-label">Row</span><span class="mono">113</span></td><td><span class="cell-label">File</span><div class="setname">Battletoads in Ragnarok’s World (USA).gb</div></td><td><span class="cell-label">Outcome</span><span class="chip failed">▲ Failed</span></td><td><span class="cell-label">Detail</span><span class="mono" style="font-size:12px">os error 24 · +1:04</span></td></tr>
+          <tr><td><span class="cell-label">Row</span><span class="mono">88</span></td><td><span class="cell-label">File</span><div class="setname">Bases Loaded (USA).gb</div></td><td><span class="cell-label">Outcome</span><span class="chip pending"><span class="ring"></span>Unresolved</span></td><td><span class="cell-label">Detail</span><span class="mono" style="font-size:12px">No match · included in Retry failed</span></td></tr>
+        </tbody>
+      </table>
+      <div class="tablefoot"><span>Showing <b style="color:var(--ink)">3 sample rows</b> · 1,522 failed in full · 200 / page</span><span class="spacer"></span><button class="btn small ghost" type="button">Show diagnostics</button><button class="btn small" type="button" data-goto="9">Handoff ready — view folder →</button></div>
+    </div>
+  </div>
+  <div class="statusbar"><span class="dot red"></span><span>Finished with failures · 380 verified · 1,522 failed</span><span class="right"><span class="elapsed">3m12s · peak 18.5 MiB/s</span><button class="btn small primary" type="button">Retry failed</button></span></div>
+</section>
+
+<!-- ============ 8 · ACTIVITY FINISHED — SUCCESS (32X) ============ -->
+<section class="screen" id="screen-8" role="tabpanel">
+  <div class="content">
+    <div><h2>Activity — finished clean</h2><p class="sub">The Sega 32X success run, build e5bbc68: the os error 24 fix holds. No banner, nothing to retry — the finish links straight to Handoff, which is already populated.</p></div>
+    <div class="card card-pad">
+      <div class="cardhead"><h3>Final counts — Sega - 32X · 20261010-152927</h3><span class="chip verified">✓ No error banner</span></div>
+      <div class="runbar" role="img" aria-label="Final run bar: 210 verified of 213" style="margin-top:12px"><div class="seg verified" style="width:99%"></div><div class="seg remaining"></div></div>
+      <div class="tiles">
+        <div class="tile"><div class="n">210</div><div class="l"><span class="mk verified"></span>Verified</div></div>
+        <div class="tile"><div class="n">3</div><div class="l"><span class="mk review"></span>Needs review</div></div>
+        <div class="tile"><div class="n">0</div><div class="l"><span class="mk failed"></span>Failed</div></div>
+        <div class="tile"><div class="n">0</div><div class="l"><span class="mk skipped"></span>Skipped</div></div>
+        <div class="tile"><div class="n">213</div><div class="l"><span class="mk remaining"></span>Processed</div></div>
+      </div>
+      <div class="sparkstats" style="margin-top:12px"><span>Received <b>319.2 MiB</b></span><span>Recent peak <b>166.3 MiB/s</b> at finish</span><span>Active elapsed <b>3m49s</b></span><span>Discovery <b>210 selected · 1 no match · 2 unchecked</b></span></div>
+      <p class="hint" style="margin-top:10px">The 3 needs-review rows are the discovery rows that never had a source (1 no match, 2 unchecked) — nothing downloadable failed.</p>
+    </div>
+    <div class="card ptable-wrap">
+      <div class="cardhead" style="padding:14px 14px 0"><h3>Results — one list</h3><span class="caption-note">Filter defaults to All when there are no failures</span></div>
+      <div style="padding:12px 14px 0"><div class="segctl" role="group" aria-label="Outcome filter"><button aria-pressed="true" type="button">All <span class="mono">213</span></button><button aria-pressed="false" type="button">Needs review <span class="mono">3</span></button><button aria-pressed="false" type="button">Verified <span class="mono">210</span></button><button aria-pressed="false" type="button">Failed <span class="mono">0</span></button></div></div>
+      <table class="ptable" style="margin-top:8px">
+        <thead><tr><th>Row</th><th>File</th><th>Outcome</th><th>Hash</th></tr></thead>
+        <tbody>
+          <tr><td><span class="cell-label">Row</span><span class="mono">1</span></td><td><span class="cell-label">File</span><div class="setname">36 Great Holes Starring Fred Couples (World).32x</div></td><td><span class="cell-label">Outcome</span><span class="chip verified">✓ Verified</span></td><td><span class="cell-label">Hash</span><span class="mono" style="font-size:12px">SHA-256 matched</span></td></tr>
+          <tr><td><span class="cell-label">Row</span><span class="mono">2</span></td><td><span class="cell-label">File</span><div class="setname">After Burner Complete (World).32x</div></td><td><span class="cell-label">Outcome</span><span class="chip verified">✓ Verified</span></td><td><span class="cell-label">Hash</span><span class="mono" style="font-size:12px">SHA-256 matched</span></td></tr>
+        </tbody>
+      </table>
+      <div class="tablefoot"><span>Showing <b style="color:var(--ink)">2 sample rows</b> · 213 rows in full · 200 / page</span><span class="spacer"></span><button class="btn small" type="button" data-goto="9">Handoff ready — view folder →</button></div>
+    </div>
+    <div class="card card-pad filecard">
+      <div class="filehead"><span class="fname">After Burner Complete (World).32x</span><span class="chip verified">✓ Verified</span><span class="spacer"></span><span class="fmeta">File evidence is kept after finish — the card does not vanish</span></div>
+      <div class="progress" role="progressbar" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100"><div class="fill green" style="width:100%"></div></div>
+      <div class="phases"><div class="phase done"><span class="pdot">✓</span><span><span class="plabel">Queued</span><br /><span class="pstate">Done</span></span></div><span class="phase-link"></span><div class="phase done"><span class="pdot">✓</span><span><span class="plabel">Downloading</span><br /><span class="pstate">Done</span></span></div><span class="phase-link"></span><div class="phase done"><span class="pdot">✓</span><span><span class="plabel">Verifying</span><br /><span class="pstate">Done</span></span></div><span class="phase-link"></span><div class="phase done-verified"><span class="pdot">✓</span><span><span class="plabel">Verified</span><br /><span class="pstate">Hash matched</span></span></div></div>
+    </div>
+  </div>
+  <div class="statusbar"><span class="dot green"></span><span>Finished · 210 verified · 0 failed · Handoff auto-populated</span><span class="right"><span class="elapsed">3m49s active · 319.2 MiB</span><button class="btn small solid" type="button" data-goto="9">View Handoff</button></span></div>
+</section>
+
+<!-- ============ 9 · HANDOFF ============ -->
+<section class="screen" id="screen-9" role="tabpanel">
+  <div class="content">
+    <div><h2>Handoff — Retro Distro</h2><p class="sub">Auto-populates when a download finishes (decision 3a) — no manual Recheck. Use the toggle to compare the ready states with the empty state.</p></div>
+    <div class="segctl" role="group" aria-label="Handoff state" id="handoff-toggle">
+      <button aria-pressed="true" type="button" data-hstate="partial">Partial — Game Boy (N-01)</button>
+      <button aria-pressed="false" type="button" data-hstate="full">Complete — Sega 32X</button>
+      <button aria-pressed="false" type="button" data-hstate="empty">Empty</button>
+    </div>
+
+    <div id="handoff-partial">
+      <div class="card card-pad">
+        <div class="cardhead"><h3>Verified folder ready for Retro Distro review</h3><span class="chip review"><span class="diamond"></span>Partial handoff</span></div>
+        <div class="summary" style="margin-top:10px"><span class="item"><b>380 verified · 1,626 remaining at last check</b></span><span class="item">Catalog <b>Nintendo - Game Boy</b> · <span class="mono">20261202-074803</span></span><span class="item">DAT SHA-256 <span class="mono">c4c40d50d296…</span></span></div>
+        <div class="row" style="margin-top:12px"><div class="field grow">~/retro-fetcher-runs/game-boy-20261202/verified/</div><button class="btn" type="button">Copy folder path</button><button class="btn ghost" type="button" data-goto="7">Retry remaining →</button></div>
+        <p class="hint" style="margin-top:10px">A partial run is still hand-off-able: the verified folder ships, and “Retry remaining” goes back to Activity for the rest — not a dead end.</p>
+      </div>
+      <div class="card card-pad" style="margin-top:16px"><h3>Hand off to Retro Distro — 3 steps</h3><div class="steps">
+        <div class="step"><span class="snum">1</span><div><div class="st">Copy the verified folder path</div><div class="sd">Use the button above — the path, not the staging folder. Companions never hand off.</div></div></div>
+        <div class="step"><span class="snum">2</span><div><div class="st">Open Retro Distro review</div><div class="sd">Paste the path where Retro Distro asks for a verified set.</div></div></div>
+        <div class="step"><span class="snum">3</span><div><div class="st">Confirm the counts</div><div class="sd">380 verified at last check — Retro Distro re-reads the folder, so the numbers must match.</div></div></div>
+      </div></div>
+      <div class="card ptable-wrap" style="margin-top:16px">
+        <div class="cardhead" style="padding:14px 14px 0"><h3>Outcomes</h3><span class="caption-note">40 / page</span></div>
+        <table class="ptable" style="margin-top:8px"><thead><tr><th>File</th><th>Outcome</th><th>Hash</th></tr></thead><tbody>
+          <tr><td><span class="cell-label">File</span><div class="setname">Alfred Chicken (Europe).gb</div></td><td><span class="cell-label">Outcome</span><span class="chip verified">✓ Verified</span></td><td><span class="cell-label">Hash</span><span class="mono" style="font-size:12px">SHA-256 matched</span></td></tr>
+          <tr><td><span class="cell-label">File</span><div class="setname">Battletoads (USA).gb</div></td><td><span class="cell-label">Outcome</span><span class="chip muted">Remaining</span></td><td><span class="cell-label">Hash</span><span class="mono" style="font-size:12px">Not yet verified</span></td></tr>
+        </tbody></table>
+        <div class="tablefoot"><span>Showing <b style="color:var(--ink)">2 sample rows</b> · 2,006 rows in full · 40 / page</span><span class="spacer"></span><button class="btn small ghost" disabled type="button">Previous</button><button class="btn small" type="button">Next</button></div>
+      </div>
+    </div>
+
+    <div id="handoff-full" hidden>
+      <div class="card card-pad">
+        <div class="cardhead"><h3>Verified folder ready for Retro Distro review</h3><span class="chip verified">✓ Complete</span></div>
+        <div class="summary" style="margin-top:10px"><span class="item"><b>210 verified · 3 remaining at last check</b></span><span class="item">Catalog <b>Sega - 32X</b> · <span class="mono">20261010-152927</span></span><span class="item">DAT <span class="mono">108,798 bytes</span> · SHA-256 <span class="mono">322e09dcd120…</span></span></div>
+        <div class="row" style="margin-top:12px"><div class="field grow">~/retro-fetcher-runs/sega-32x-20261010/verified/</div><button class="btn" type="button">Copy folder path</button></div>
+        <p class="hint" style="margin-top:10px">Populated automatically on finish in the redesign — in build e5bbc68 this screen still said “No verified folder…” until a manual Recheck. That gap is what 3a closes. The 3 remaining are the needs-review rows with no source.</p>
+      </div>
+      <div class="card card-pad" style="margin-top:16px"><h3>Hand off to Retro Distro — 3 steps</h3><div class="steps">
+        <div class="step"><span class="snum">1</span><div><div class="st">Copy the verified folder path</div><div class="sd">The verified folder only — 319.2 MiB received, 210 files verified.</div></div></div>
+        <div class="step"><span class="snum">2</span><div><div class="st">Open Retro Distro review</div><div class="sd">Paste the path where Retro Distro asks for a verified set.</div></div></div>
+        <div class="step"><span class="snum">3</span><div><div class="st">Confirm the counts</div><div class="sd">210 verified · 3 remaining — grammar fixed (“1 rows” is gone everywhere).</div></div></div>
+      </div></div>
+    </div>
+
+    <div id="handoff-empty" hidden>
+      <div class="empty">
+        <div class="ring"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M8 7l4-3 4 3"/><path d="M4 15v4a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-4"/></svg></div>
+        <h3>No verified folder to hand off yet</h3>
+        <p>When a download finishes and verification completes, the verified folder appears here automatically — with its path, the catalog it belongs to, and the Retro Distro steps. Starting a new operation clears this review.</p>
+        <p class="next">Nothing to recheck by hand — finish a run and this fills in.</p>
+        <div class="actions"><button class="btn primary" type="button" data-goto="2">Go to Plan</button></div>
+      </div>
+    </div>
+  </div>
+  <div class="statusbar"><span class="dot green"></span><span id="handoff-status">Handoff ready · 380 verified · 1,626 remaining</span><span class="right"><span class="elapsed">Auto-populated on finish · no Recheck button</span></span></div>
+</section>
+
+      </div>
+    </div>
+  </div>
+  <p class="page-note"><b>How to read this batch:</b> screens follow the flow plan §2.1–2.6 exactly — Picker with the multi-DAT tray (§6 #4 settled: several DATs run as one plan), Plan always mounted (F-01), torrent files at 50/page (F-02), Activity as one list with the N-01 error state and the 32X clean finish side by side, and Handoff auto-populated (3a) in both partial and complete forms. Settings and Internet Archive are reviewed but not rebuilt (decision 4a) and are not mocked here. Numbers are the real run numbers — Game Boy 2,006 rows / N-01 380·2·1,522·102, 32X 213 rows / 210 verified.</p>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script>
+"use strict";
+var CAPTIONS={
+ 1:["Screen 1 of 9 — Picker, multi-DAT tray.","Pick several systems while browsing; the tray totals them and adds them all to Plan as one multi-DAT plan (§6 #4, settled)."],
+ 2:["Screen 2 of 9 — Plan, loaded (multi-DAT).","Three DATs in one plan, coverage + histogram from the real Game Boy DAT, table always mounted."],
+ 3:["Screen 3 of 9 — Plan, empty.","First run: what the section is for, the single next actions, no void."],
+ 4:["Screen 4 of 9 — Discover / review.","MiNERVA batch + torrent files stacked below the table — 1,945 targets, 356 companions, 50/page."],
+ 5:["Screen 5 of 9 — Download.","Workspace + the Ready state's one primary action: Start download — no competing start buttons."],
+ 6:["Screen 6 of 9 — Activity, downloading.","Summary first, one list, per-file card keeps its identity and hash through every phase."],
+ 7:["Screen 7 of 9 — Activity, finished with failures (N-01).","Named error banner + Retry failed, filter defaults to Failed, live chrome collapsed."],
+ 8:["Screen 8 of 9 — Activity, finished clean (32X).","210 of 210 downloadable files verified, 0 failed — the os error 24 fix holds."],
+ 9:["Screen 9 of 9 — Handoff.","Auto-populated on finish: partial (380 · 1,626) and complete (210) ready states, plus empty."]
+};
+var TITLES={1:"Retro Fetcher — Browse catalogs",2:"Retro Fetcher — Plan · 3 DATs",3:"Retro Fetcher — Plan · empty",4:"Retro Fetcher — Plan · Discover / review",5:"Retro Fetcher — Download",6:"Retro Fetcher — Activity · downloading",7:"Retro Fetcher — Activity · finished with failures",8:"Retro Fetcher — Activity · finished",9:"Retro Fetcher — Handoff"};
+var NAVMAP={1:"picker",2:"plan",3:"plan",4:"plan",5:"plan",6:"activity",7:"activity",8:"activity",9:"handoff"};
+function showScreen(n){
+  document.querySelectorAll(".screen").forEach(function(s){s.classList.remove("on")});
+  var el=document.getElementById("screen-"+n); if(el) el.classList.add("on");
+  document.querySelectorAll("#switcher button").forEach(function(b){b.setAttribute("aria-selected", b.getAttribute("data-screen")==String(n)?"true":"false")});
+  var c=CAPTIONS[n]; if(c) document.getElementById("caption").innerHTML="<strong>"+c[0]+"</strong><span>"+c[1]+"</span>";
+  document.getElementById("win-title").textContent=TITLES[n]||"Retro Fetcher";
+  document.querySelectorAll("#side-nav button").forEach(function(b){b.classList.toggle("active", b.getAttribute("data-nav")===NAVMAP[n])});
+  window.scrollTo({top:0,behavior:"smooth"});
+}
+document.getElementById("switcher").addEventListener("click",function(e){var b=e.target.closest("button[data-screen]"); if(b) showScreen(+b.getAttribute("data-screen"));});
+document.addEventListener("click",function(e){var b=e.target.closest("[data-goto]"); if(b){showScreen(+b.getAttribute("data-goto"));}});
+var toastTimer=null;
+function toast(msg){var t=document.getElementById("toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(toastTimer); toastTimer=setTimeout(function(){t.classList.remove("show")},2600);}
+
+/* ---- Picker data: sample verified row-by-row against the real 1,202-catalog index
+        (/v2/catalogs, published 2026-12-05 18:17 UTC — name, version, bytes, SHA-256) ---- */
+var CATS=[
+ {name:"Nintendo - Game Boy",prov:"No-Intro",ver:"20261202-074803",bytes:823358,sha:"c4c40d50d2965c79bd7d87d2eae96c42bdcb5e3222e92d21e3ea0326a2ec53c0",group:"Nintendo",roms:2006},
+ {name:"Nintendo - Game Boy Color",prov:"No-Intro",ver:"20261203-103847",bytes:823073,sha:"aea700295a7a1a45ba40768f497ca386a6596b48eaa8ac09dcc6ee91e453bd12",group:"Nintendo",roms:null},
+ {name:"Nintendo - Game Boy Advance",prov:"No-Intro",ver:"20261201-230726",bytes:1381960,sha:"09f04be47ac3c8d6e43fddab6f3d6b7f71017c28a1246f7c42818587505a982d",group:"Nintendo",roms:null},
+ {name:"Nintendo - Nintendo Entertainment System (Headered)",prov:"No-Intro",ver:"20261121-045604",bytes:2215646,sha:"486a94c357e08e992316055b8b87470bbf8446998f2103a6d04d1566921ae6aa",group:"Nintendo",roms:null},
+ {name:"Nintendo - Super Nintendo Entertainment System",prov:"No-Intro",ver:"20261203-122047",bytes:1812225,sha:"92c61699e14122bb74d1c7e9ead108f453681e27cac98c63cda84a9165bab494",group:"Nintendo",roms:null},
+ {name:"Sega - 32X",prov:"No-Intro",ver:"20261010-152927",bytes:108798,sha:"322e09dcd1207293f0cf34578eef234e67b6b4244903eb78bb75d51f1ec78cd0",group:"Sega",roms:213},
+ {name:"Sega - Mega Drive - Genesis",prov:"No-Intro",ver:"20261201-204827",bytes:1346117,sha:"e0b61cb9feb5bb6f1c43853d9fc209484a6dbacecdf4b9a5f195dd08dc932bc6",group:"Sega",roms:null},
+ {name:"Sega - Master System - Mark III",prov:"No-Intro",ver:"20261121-041132",bytes:315238,sha:"70ca5c6f95108efb132155de44f29b9901b19fd2552a520325956162a9f5ff4f",group:"Sega",roms:null},
+ {name:"Sony - PlayStation",prov:"Redump",ver:"2026-12-04 15-21-35",bytes:13200199,sha:"93a4a39245880d2d62323bd2600beeb72962a080e439b3e008a63fca35bde69e",group:"Sony",roms:null},
+ {name:"Sony - PlayStation 2",prov:"Redump",ver:"2026-12-05 00-22-05",bytes:5536493,sha:"fd1925f1ecf833fecf1bf4e6913f02c685ab851e4c48a83613795bd13eca022d",group:"Sony",roms:null},
+ {name:"Atari - Atari Jaguar (ROM)",prov:"No-Intro",ver:"20261112-031251",bytes:37753,sha:"5ff03d1eb61adcc7733c92fc55582537ae959946b26aba65eba05d2734c50e1c",group:"Atari",roms:null},
+ {name:"Atari - Atari 2600",prov:"No-Intro",ver:"20261201-133712",bytes:272186,sha:"984e20fc625b7a6781d21951eb9b681eb31e5cc71282ed4d9ef1fb895a8b1877",group:"Atari",roms:null},
+ {name:"gameboy",prov:"MAME software lists",ver:"0.289",bytes:1136450,sha:"f1df424ac31abb9595f3bca9228e0c8cd8ed9991c963c20ac8d7663adb4c528c",group:"MAME",roms:null},
+ {name:"snes",prov:"MAME software lists",ver:"0.289",bytes:2841229,sha:"b890a4514a66a3699fbd3b7998d7ce41656d932e32ef5a4aef8748dda3a0ed9f",group:"MAME",roms:null},
+ {name:"Nintendo - Game Boy",prov:"Libretro",ver:"2020.10.5",bytes:14700,sha:"597983ce0e842920a5512a007771433f4d4fd18f5d3e7a8840ac535d37db6ef1",group:"Nintendo",roms:null},
+ {name:"Sega - 32x",prov:"Libretro",ver:"unversioned",bytes:456,sha:"2cb86360000696e8f391350cb61217dcff5944f53b27436f566337550bd339c6",group:"Sega",roms:null}
+];
+var picked={}; var inPlan={}; var selectedIdx=0; var provFilter="all"; var query="";
+function fmtBytes(b){if(b>=1048576) return (b/1048576).toFixed(1)+" MiB"; if(b>=1024) return Math.round(b/1024)+" KiB"; return b+" bytes";}
+function filtered(){return CATS.filter(function(c){var okP=provFilter==="all"||c.prov===provFilter; var okQ=!query||(c.name+" "+c.prov).toLowerCase().indexOf(query)>=0; return okP&&okQ;});}
+function renderList(){
+  var list=document.getElementById("cat-list"); var rows=filtered(); var html=""; var lastGroup=null;
+  if(!rows.length){list.innerHTML='<div style="padding:38px 20px;text-align:center;color:var(--ink-2)"><strong style="display:block;color:var(--ink);font-size:15px;margin-bottom:4px">No matching DATs</strong>Try a different search or provider — or clear the search.</div>'; document.getElementById("inspector").innerHTML='<span class="insp-tag">NO SELECTION</span><h3>No matching DATs</h3><p class="desc">Clear the search to see the mirror again.</p>'; return;}
+  rows.forEach(function(c){var i=CATS.indexOf(c);
+    if(c.group!==lastGroup){html+='<div class="group-head">'+c.group+'<span class="n">'+rows.filter(function(r){return r.group===c.group}).length+' in view</span></div>'; lastGroup=c.group;}
+    var key=c.name+"|"+c.prov; var isPicked=!!picked[key]; var isInPlan=!!inPlan[key];
+    html+='<div class="dat-row'+(i===selectedIdx?" sel":"")+'" role="option" aria-selected="'+(i===selectedIdx)+'">'
+      +'<button class="row-main" type="button" data-sel="'+i+'"><span class="name">'+c.name+'</span><span class="sub">'+c.ver+' · '+fmtBytes(c.bytes)+' · <span class="mono">SHA-256 '+c.sha.slice(0,12)+'…</span></span></button>'
+      +'<span class="prov">'+c.prov+'</span>'
+      +(isInPlan?'<span class="pick inplan">✓ In plan</span>':'<button class="pick" type="button" data-pick="'+i+'" aria-pressed="'+isPicked+'">'+(isPicked?"Picked ✓":"Pick")+'</button>')
+      +'</div>';
+  });
+  list.innerHTML=html;
+  document.getElementById("result-count").textContent=rows.length+" of "+CATS.length+" sample rows shown · full index: 1,202 catalogs";
+  renderInspector();
+}
+function renderInspector(){
+  var c=CATS[selectedIdx]; if(!c) return; var key=c.name+"|"+c.prov;
+  document.getElementById("inspector").innerHTML='<span class="insp-tag">SELECTED DAT</span><h3>'+c.name+'</h3><p class="desc">'+c.prov+' · latest version only. Downloaded from the mirror at <span class="mono">/v1/dat/&lt;sha256&gt;</span> and verified against this SHA-256 before it loads into Plan.</p>'
+   +'<dl class="spec-list"><div><dt>Version</dt><dd class="mono">'+c.ver+'</dd></div><div><dt>DAT size</dt><dd>'+c.bytes.toLocaleString()+' bytes</dd></div>'+(c.roms?'<div><dt>ROMs in DAT</dt><dd>'+c.roms.toLocaleString()+'</dd></div>':'')+'<div><dt>SHA-256</dt><dd class="mono">'+c.sha+'</dd></div><div><dt>Source</dt><dd>Retro Distro mirror</dd></div></dl>'
+   +'<div style="margin-top:18px;display:flex;flex-direction:column;gap:9px"><button class="btn primary" type="button" id="insp-pick" style="width:100%">'+(inPlan[key]?"✓ Already in plan":(picked[key]?"Picked — in the tray below ✓":"Pick this DAT"))+'</button><span style="font-size:12px;color:var(--ink-3);text-align:center">Picking adds it to the tray — add the whole tray to Plan in one action.</span></div>';
+  var b=document.getElementById("insp-pick"); if(b) b.addEventListener("click",function(){togglePick(selectedIdx);});
+}
+function togglePick(i){var c=CATS[i]; var key=c.name+"|"+c.prov; if(inPlan[key]) return; if(picked[key]) delete picked[key]; else picked[key]=c; renderList(); renderTray();}
+function renderTray(){
+  var keys=Object.keys(picked); var tray=document.getElementById("tray-items"); var totals=document.getElementById("tray-totals"); var btn=document.getElementById("add-plan");
+  if(!keys.length){tray.innerHTML='<span class="empty-note">Nothing picked yet — use <strong>Pick</strong> on any row. Picks stay in the tray while you keep browsing.</span>'; totals.textContent=""; btn.disabled=true; btn.textContent="Add to Plan"; document.getElementById("picker-tray-status").textContent="Tray: 0 picked"; return;}
+  var totalBytes=0; tray.innerHTML=keys.map(function(k){var c=picked[k]; totalBytes+=c.bytes; return '<span class="tray-chip">'+c.name+' · '+c.prov+'<button type="button" data-unpick="'+k+'" aria-label="Remove '+c.name+'">×</button></span>';}).join("");
+  totals.textContent=keys.length+" DAT"+(keys.length>1?"s":"")+" · "+fmtBytes(totalBytes)+" of DATs";
+  btn.disabled=false; btn.textContent="Add "+keys.length+" DAT"+(keys.length>1?"s":"")+" to Plan";
+  document.getElementById("picker-tray-status").textContent="Tray: "+keys.length+" picked";
+  tray.querySelectorAll("[data-unpick]").forEach(function(b){b.addEventListener("click",function(){delete picked[b.getAttribute("data-unpick")]; renderList(); renderTray();});});
+}
+document.getElementById("cat-list").addEventListener("click",function(e){
+  var p=e.target.closest("[data-pick]"); if(p){togglePick(+p.getAttribute("data-pick")); return;}
+  var s=e.target.closest("[data-sel]"); if(s){selectedIdx=+s.getAttribute("data-sel"); renderList();}
+});
+document.getElementById("q").addEventListener("input",function(e){query=e.target.value.trim().toLowerCase(); document.getElementById("q-clear").classList.toggle("show",!!query); renderList();});
+document.getElementById("q-clear").addEventListener("click",function(){document.getElementById("q").value=""; query=""; this.classList.remove("show"); renderList();});
+document.getElementById("prov-chips").addEventListener("click",function(e){var b=e.target.closest("[data-prov]"); if(!b) return; provFilter=b.getAttribute("data-prov"); this.querySelectorAll(".fchip").forEach(function(c){c.setAttribute("aria-pressed",c===b?"true":"false")}); renderList();});
+document.getElementById("add-plan").addEventListener("click",function(){
+  var keys=Object.keys(picked); if(!keys.length) return;
+  keys.forEach(function(k){if(!inPlan[k]) planOrder.push(k); inPlan[k]=picked[k];}); var n=keys.length; picked={};
+  var total=Object.keys(inPlan).length;
+  document.getElementById("picker-status").textContent="Mirror ready · "+total+" DAT"+(total>1?"s":"")+" in plan";
+  renderList(); renderTray(); renderPlan(); toast(n+" DAT"+(n>1?"s":"")+" added to Plan — queued for Discover as one multi-DAT plan."); showScreen(2);
+});
+
+/* ---- Plan renders from the picking tray state (inPlan / planOrder) ---- */
+var planOrder=[];
+function catByKey(k){for(var i=0;i<CATS.length;i++){if(CATS[i].name+"|"+CATS[i].prov===k) return CATS[i];} return null;}
+function shortName(n){return n.replace(/^(Nintendo|Sega|Sony|Atari) - /,"");}
+var COVERAGE={"Sega - 32X|No-Intro":{sel:210,rev:0,no:1,unc:2,skip:0}};
+var GB_KEY="Nintendo - Game Boy|No-Intro";
+var gbBlocks=null;
+function captureGB(){ if(gbBlocks) return; gbBlocks={}; ["lead-block","cov-card","hist-card","rows-card","review-card"].forEach(function(id){var el=document.getElementById(id); if(el) gbBlocks[id]=el.innerHTML;}); }
+function restoreGB(){ if(!gbBlocks) return; Object.keys(gbBlocks).forEach(function(id){var el=document.getElementById(id); if(el){el.innerHTML=gbBlocks[id]; el.style.display="";}}); }
+function renderLead(lead){
+  captureGB();
+  var leadBlock=document.getElementById("lead-block"), cov=document.getElementById("cov-card"),
+      hist=document.getElementById("hist-card"), rows=document.getElementById("rows-card"), rev=document.getElementById("review-card");
+  if(!lead){
+    leadBlock.innerHTML='<div class="flabel">Lead DAT summary</div><div class="summary" aria-label="Loaded DAT summary"><span class="item">Nothing in the plan yet — the first DAT you add becomes the lead DAT.</span></div>';
+    cov.style.display="none"; hist.style.display="none"; rows.style.display="none"; rev.style.display="none"; return;
+  }
+  var key=lead.name+"|"+lead.prov;
+  if(key===GB_KEY){ restoreGB(); return; }
+  leadBlock.innerHTML='<div class="flabel">Lead DAT summary — '+lead.name+'</div><div class="summary" aria-label="Loaded DAT summary"><span class="item"><b>'+lead.name+'</b> · '+lead.prov+'</span><span class="item">Version <span class="mono">'+lead.ver+'</span></span>'+(lead.roms?'<span class="item"><b>'+lead.roms.toLocaleString()+'</b> rows</span>':'<span class="item">DAT <b>'+lead.bytes.toLocaleString()+'</b> bytes</span>')+'<span class="item">SHA-256 <span class="mono">'+lead.sha.slice(0,12)+'…</span></span></div>';
+  cov.style.display="";
+  var cv=COVERAGE[key];
+  if(cv){
+    cov.innerHTML='<div class="cardhead"><h3>Row coverage — '+shortName(lead.name)+'</h3><span class="kittag">hand-rolled stacked strip</span></div>'
+     +'<div class="covbar2" role="img" aria-label="Coverage: '+cv.sel+' source selected, '+cv.rev+' needs review, '+cv.no+' no match, '+cv.unc+' unchecked, '+cv.skip+' skipped.">'
+     +(cv.sel?'<div class="csel" style="flex-grow:'+cv.sel+'"></div>':'')+(cv.rev?'<div class="crev" style="flex-grow:'+cv.rev+'"></div>':'')+(cv.no?'<div class="cno" style="flex-grow:'+cv.no+'"></div>':'')+(cv.unc?'<div class="cun" style="flex-grow:'+cv.unc+'"></div>':'')+'</div>'
+     +'<div class="covlegend"><span class="chip selected">✓ Source selected · '+cv.sel+'</span><span class="chip review"><span class="diamond"></span>Needs review · '+cv.rev+'</span><span class="chip nomatch"><span class="x">×</span>No match · '+cv.no+'</span><span class="chip pending"><span class="ring"></span>Unchecked · '+cv.unc+'</span><span class="chip muted">Skipped · '+cv.skip+'</span></div>'
+     +'<p class="hint">One term everywhere: <b>No match</b> — in this bar, in the table, and in Activity.</p>';
+  } else {
+    cov.innerHTML='<div class="cardhead"><h3>Row coverage — '+shortName(lead.name)+'</h3><span class="kittag">hand-rolled stacked strip</span></div>'
+     +(lead.roms?'<div class="covbar2" role="img" aria-label="Coverage: not checked yet — '+lead.roms.toLocaleString()+' rows unchecked."><div class="cun" style="flex-grow:1"></div></div><div class="covlegend"><span class="chip pending"><span class="ring"></span>Unchecked · '+lead.roms.toLocaleString()+'</span></div>':'<p class="hint" style="margin-top:8px">This DAT’s row count is read when it loads into Plan.</p>')
+     +'<p class="hint">Coverage fills in when Discover checks this DAT — until then every row counts as unchecked.</p>';
+  }
+  hist.style.display="none"; rows.style.display="none"; rev.style.display="none";
+}
+function renderPlan(){
+  var keys=planOrder.filter(function(k){return inPlan[k];});
+  var tbody=document.getElementById("plan-dat-rows");
+  if(!keys.length){
+    tbody.innerHTML='<tr><td colspan="6" style="padding:18px 14px;color:var(--ink-2)">No DATs in this plan yet — <b style="color:var(--ink)">Browse catalogs…</b> or <b style="color:var(--ink)">Open local DAT…</b> to add one.</td></tr>';
+  } else {
+    tbody.innerHTML=keys.map(function(k,idx){var c=inPlan[k];
+      var status=idx===0?'<span class="chip selected">✓ Ready</span>':'<span class="chip pending"><span class="ring"></span>Queued for Discover</span>';
+      return '<tr><td><span class="cell-label">System</span><div class="setname">'+c.name+'</div><div class="romname">'+c.name+' ('+c.ver+').dat · '+c.bytes.toLocaleString()+' bytes</div></td>'
+      +'<td><span class="cell-label">Source</span>'+c.prov+' · mirror</td>'
+      +'<td><span class="cell-label">Version</span><span class="mono">'+c.ver+'</span></td>'
+      +'<td><span class="cell-label">ROMs</span><span class="mono">'+(c.roms?c.roms.toLocaleString():"—")+'</span></td>'
+      +'<td><span class="cell-label">Status</span>'+status+'</td>'
+      +'<td><button class="btn small ghost" type="button" data-remove-plan="'+k+'">Remove</button></td></tr>';
+    }).join("");
+  }
+  var n=keys.length, lead=n?inPlan[keys[0]]:null, s=n===1?"":"s";
+  document.getElementById("plan-sub").textContent=n?(n+" DAT"+s+" queued as one multi-DAT plan. Review coverage per DAT, then Discover finds candidates for all of them together. Nothing approved here is re-asked later."):"No DATs queued yet. Browse the catalog mirror or open a local DAT — everything you add runs as one multi-DAT plan.";
+  document.getElementById("plan-count").innerHTML='<b style="color:var(--ink)">'+n+' DAT'+s+'</b> · combined totals update after Discover · <b style="color:var(--ink)">Browse catalogs…</b> adds more at any time before download';
+  var leadCov=lead&&(keys[0]===GB_KEY||COVERAGE[keys[0]]);
+  document.getElementById("plan-status").textContent=n?("Plan ready · "+n+" DAT"+s+(leadCov?" · "+shortName(lead.name)+" coverage complete":"")):"No DAT loaded";
+  TITLES[2]="Retro Fetcher — Plan · "+(n?n+" DAT"+s:"empty");
+  CAPTIONS[2]=["Screen 2 of 9 — Plan, loaded (multi-DAT).", n?(n+" DAT"+s+" in one plan, rendered from the picking tray; lead DAT "+lead.name+" below."):"Plan is empty — add DATs from the Picker tray and they render here."];
+  if(document.getElementById("screen-2").classList.contains("on")){
+    document.getElementById("win-title").textContent=TITLES[2];
+    document.getElementById("caption").innerHTML="<strong>"+CAPTIONS[2][0]+"</strong><span>"+CAPTIONS[2][1]+"</span>";
+  }
+  var badge=document.getElementById("plan-badge"); badge.hidden=n===0; badge.textContent=n;
+  renderLead(lead);
+}
+document.addEventListener("click",function(e){
+  var b=e.target.closest("[data-remove-plan]"); if(!b) return;
+  var k=b.getAttribute("data-remove-plan"); var c=inPlan[k];
+  delete inPlan[k]; planOrder=planOrder.filter(function(x){return x!==k;});
+  renderPlan(); renderList();
+  var total=Object.keys(inPlan).length;
+  document.getElementById("picker-status").textContent=total?("Mirror ready · "+total+" DAT"+(total>1?"s":"")+" in plan"):"Mirror ready · 1,202 DATs";
+  toast("Removed from plan — "+(c?c.name:k)+".");
+});
+function seedPlan(){
+  [GB_KEY,"Sega - 32X|No-Intro","Atari - Atari Jaguar (ROM)|No-Intro"].forEach(function(k){
+    var c=catByKey(k); if(c&&!inPlan[k]){inPlan[k]=c; planOrder.push(k);}
+  });
+}
+document.getElementById("refresh-btn").addEventListener("click",function(){toast("Mirror checked — still 1,202 DATs, showing last published inventory if a refresh fails.");});
+document.getElementById("back-plan-link").addEventListener("click",function(e){e.preventDefault(); showScreen(2);});
+/* Handoff toggle */
+document.getElementById("handoff-toggle").addEventListener("click",function(e){var b=e.target.closest("[data-hstate]"); if(!b) return;
+  this.querySelectorAll("button").forEach(function(x){x.setAttribute("aria-pressed",x===b?"true":"false")});
+  var s=b.getAttribute("data-hstate");
+  document.getElementById("handoff-partial").hidden=s!=="partial";
+  document.getElementById("handoff-full").hidden=s!=="full";
+  document.getElementById("handoff-empty").hidden=s!=="empty";
+  document.getElementById("handoff-status").textContent=s==="partial"?"Handoff ready · 380 verified · 1,626 remaining":(s==="full"?"Handoff ready · 210 verified · 3 remaining":"No verified folder yet");
+});
+/* Torrent file filter (screen 4): DAT-target rows vs companion-only rows */
+document.getElementById("torrent-filter").addEventListener("click",function(e){var b=e.target.closest("[data-tfilter]"); if(!b) return;
+  this.querySelectorAll("button").forEach(function(x){x.setAttribute("aria-pressed",x===b?"true":"false")});
+  var mode=b.getAttribute("data-tfilter");
+  document.querySelectorAll("#screen-4 table.ptable tbody tr").forEach(function(r){r.style.display=r.getAttribute("data-kind")===mode?"":"none";});
+  document.getElementById("torrent-foot-note").innerHTML=mode==="target"
+    ?'Showing <b style="color:var(--ink)">2 sample rows</b> · 1,945 DAT targets in full · 50 / page'
+    :'Showing <b style="color:var(--ink)">1 sample row</b> · 356 companion-only files in full · 50 / page';
+});
+/* ---- Theme toggle: global light/dark state on <html data-theme>, persisted across reloads and screen switches ---- */
+var themeToggle=document.getElementById("theme-toggle");
+function syncThemeToggle(){var dark=document.documentElement.getAttribute("data-theme")==="dark"; var label=dark?"Switch to light mode":"Switch to dark mode"; themeToggle.setAttribute("aria-pressed",dark?"true":"false"); themeToggle.setAttribute("aria-label",label); themeToggle.setAttribute("title",label); var lt=document.getElementById("theme-toggle-label"); if(lt) lt.textContent=label;}
+themeToggle.addEventListener("click",function(){var next=document.documentElement.getAttribute("data-theme")==="dark"?"light":"dark"; document.documentElement.setAttribute("data-theme",next); try{localStorage.setItem("rf-theme",next);}catch(e){} syncThemeToggle();});
+syncThemeToggle();
+seedPlan(); renderPlan(); renderList(); renderTray();
+</script>
+</body>
+</html>
