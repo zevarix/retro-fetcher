@@ -1,5 +1,6 @@
 //! Publish only verified data into the user-visible download folder.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -8,6 +9,8 @@ use std::sync::atomic::AtomicBool;
 use sha2::{Digest, Sha256};
 
 use crate::directory::DirectoryAnchor;
+use crate::plan::{Hashes, ProviderLocator, Rom};
+use crate::run_plan::{RunRow, RunView};
 use crate::torrent::TorrentFile;
 use crate::verification::check_stopped;
 
@@ -16,6 +19,89 @@ use super::{anchored_parents, ensure_directory, portable_relative_path, recovery
 pub(super) struct Publication {
     root: DirectoryAnchor,
     records: DirectoryAnchor,
+}
+
+/// Reject conflicting portable output names before creating a destination.
+/// The case-folded keys are a conservative portability policy, not physical
+/// filesystem identity. Publication still qualifies native parents and bytes.
+pub(crate) fn preflight(run: &RunView<'_>) -> io::Result<()> {
+    let mut paths = BTreeMap::<String, RunRow<'_>>::new();
+    for row in run.rows() {
+        let rom = row.rom;
+        if rom.skipped || row.plan.kind().review_reason(rom).is_some() {
+            continue;
+        }
+        let Some(source) = rom.source.as_ref() else {
+            continue;
+        };
+        let name = match source {
+            ProviderLocator::BitTorrent(file) => file.path.as_str(),
+            _ => rom.name.as_str(),
+        };
+        output_path(name)?;
+        let key = name.to_lowercase();
+        if let Some(previous) = paths.get(&key) {
+            if !same_output(previous.rom, rom) {
+                return Err(conflict(previous, &row, name));
+            }
+        } else {
+            paths.insert(key, row);
+        }
+    }
+    for (name, row) in &paths {
+        for (separator, _) in name.match_indices('/') {
+            if let Some(parent) = paths.get(&name[..separator]) {
+                return Err(conflict(parent, row, name));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn conflict(first: &RunRow<'_>, second: &RunRow<'_>, name: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "Download path {name:?} conflicts between catalog {} row {} and catalog {} row {}. Review the output selection before starting.",
+            first.origin.catalog,
+            first.origin.row + 1,
+            second.origin.catalog,
+            second.origin.row + 1,
+        ),
+    )
+}
+
+fn same_output(first: &Rom, second: &Rom) -> bool {
+    match (&first.source, &second.source) {
+        (Some(ProviderLocator::BitTorrent(first)), Some(ProviderLocator::BitTorrent(second))) => {
+            first == second
+        }
+        (Some(ProviderLocator::BitTorrent(_)), _) | (_, Some(ProviderLocator::BitTorrent(_))) => {
+            false
+        }
+        _ => first.size == second.size && same_content(&first.hashes, &second.hashes),
+    }
+}
+
+fn same_content(first: &Hashes, second: &Hashes) -> bool {
+    let mut shared_strong_digest = false;
+    for (first, second) in [
+        (&first.md5, &second.md5),
+        (&first.sha1, &second.sha1),
+        (&first.sha256, &second.sha256),
+    ] {
+        if let (Some(first), Some(second)) = (first, second) {
+            if !first.eq_ignore_ascii_case(second) {
+                return false;
+            }
+            shared_strong_digest = true;
+        }
+    }
+    shared_strong_digest
+        && match (&first.crc32, &second.crc32) {
+            (Some(first), Some(second)) => first.eq_ignore_ascii_case(second),
+            _ => true,
+        }
 }
 
 impl Publication {

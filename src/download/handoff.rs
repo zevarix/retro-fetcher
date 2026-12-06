@@ -7,9 +7,10 @@ use std::path::{self, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::recovery::verify_plan;
-use super::{MAX_FILE_BYTES, portable_relative_path, set_directory};
+use super::{MAX_FILE_BYTES, run_relative};
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::plan::{Plan, PlanKind, Rom};
+use crate::run_plan::{BatchRowId, BorrowedPlan, RunView};
 use crate::verification;
 
 const MAX_HANDOFF_ENTRIES: usize = 1_000_000;
@@ -27,13 +28,40 @@ pub struct VerifiedHandoff {
     pub verified_row_indices: Vec<usize>,
 }
 
+/// Current verified components from the original catalogs in one frozen run.
+/// Catalog summaries use the same global ordinals as transfer and recovery;
+/// origins preserve each zero-based local row and its exact catalog identity.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BatchVerifiedHandoff {
+    pub folder: PathBuf,
+    pub plan_sha256: String,
+    pub catalogs: Vec<VerifiedHandoff>,
+    pub verified_rows: usize,
+    pub remaining_rows: usize,
+    pub verified_origins: Vec<BatchRowId>,
+}
+
 pub(crate) fn inspect(
     plan: &Plan,
     fingerprint: &str,
     folder: &Path,
-    mut progress: impl FnMut(&Path) -> io::Result<()>,
+    progress: impl FnMut(&Path) -> io::Result<()>,
 ) -> io::Result<VerifiedHandoff> {
-    if plan.kind() != PlanKind::Dat {
+    let run = RunView::new(BorrowedPlan::Single(plan))?;
+    inspect_run(&run, fingerprint, folder, progress)?
+        .catalogs
+        .into_iter()
+        .next()
+        .ok_or_else(|| io::Error::other("The reviewed run has no catalog"))
+}
+
+pub(crate) fn inspect_run(
+    run: &RunView<'_>,
+    fingerprint: &str,
+    folder: &Path,
+    mut progress: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<BatchVerifiedHandoff> {
+    if run.kind() != PlanKind::Dat {
         return Err(io::Error::other(
             "Retro Distro handoff requires a DAT or FixDAT plan",
         ));
@@ -47,58 +75,59 @@ pub(crate) fn inspect(
     let verified_root = verified.path().canonicalize()?;
 
     let mut expected = HashMap::new();
-    let mut total_rows = 0;
-    for (index, set) in plan.sets().iter().enumerate() {
-        let directory = PathBuf::from(set_directory(index, &set.name));
-        let mut filenames = HashSet::new();
-        for rom in &set.roms {
-            total_rows += 1;
-            let Some(source) = rom.source.as_ref() else {
-                continue;
+    let mut current_set = None;
+    let mut filenames = HashSet::new();
+    for row in run.rows() {
+        if current_set != Some(row.global_set_index) {
+            current_set = Some(row.global_set_index);
+            filenames.clear();
+        }
+        let rom = row.rom;
+        let Some(source) = rom.source.as_ref() else {
+            continue;
+        };
+        if rom.skipped || rom.review_reason().is_some() {
+            continue;
+        }
+        if let Some(relative) = run_relative(&row)
+            && filenames.insert(rom.name.to_lowercase())
+            && rom.size.is_some_and(|size| size <= MAX_FILE_BYTES)
+            && source.file_size().is_none_or(|size| size <= MAX_FILE_BYTES)
+        {
+            // Resolve the same native path used by transfer, including on
+            // case-insensitive filesystems. Policy keys cannot replace this.
+            let destination = verified.path().join(relative);
+            let current = match destination.canonicalize() {
+                Ok(current) => current,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
-            if rom.review_reason().is_some() {
-                continue;
+            if !current.starts_with(&verified_root) {
+                return Err(io::Error::other(format!(
+                    "The output path {destination:?} resolves outside the verified folder"
+                )));
             }
-            if let Some(file) = portable_relative_path(&rom.name)
-                && filenames.insert(rom.name.to_lowercase())
-                && rom.size.is_some_and(|size| size <= MAX_FILE_BYTES)
-                && source.file_size().is_none_or(|size| size <= MAX_FILE_BYTES)
-            {
-                // Use the same native pathname resolution as the download
-                // runner, including case-insensitive workspace filesystems.
-                let destination = verified.path().join(&directory).join(file);
-                let current = match destination.canonicalize() {
-                    Ok(current) => current,
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                        ) =>
-                    {
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                };
-                if !current.starts_with(&verified_root) {
-                    return Err(io::Error::other(format!(
-                        "The output path {destination:?} resolves outside the verified folder"
-                    )));
-                }
-                if expected.insert(current, (total_rows, rom)).is_some() {
-                    return Err(io::Error::other(format!(
-                        "Multiple plan rows resolve to the output path {destination:?}"
-                    )));
-                }
+            if expected.insert(current, row).is_some() {
+                return Err(io::Error::other(format!(
+                    "Multiple plan rows resolve to the output path {destination:?}"
+                )));
             }
         }
     }
 
-    let mut verified_row_indices = Vec::new();
+    let mut verified_components = Vec::new();
     let verified_rows = check_files(&verified, &AtomicBool::new(false), |relative, path| {
-        if let Some((row, rom)) = expected.remove(&path.canonicalize()?) {
+        if let Some(row) = expected.remove(&path.canonicalize()?) {
             progress(relative)?;
-            verified_row_indices.push(row);
-            Ok(Some(rom))
+            verified_components.push((row.ordinal, row.origin));
+            Ok(Some(row.rom))
         } else {
             Ok(None)
         }
@@ -110,16 +139,41 @@ pub(crate) fn inspect(
             "There are no DAT-verified files to hand off. Check the workspace results.",
         ));
     }
-    verified_row_indices.sort_unstable();
-    let catalog = plan.catalog();
-    Ok(VerifiedHandoff {
+    verified_components.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+    let verified_origins = verified_components
+        .iter()
+        .map(|(_, origin)| *origin)
+        .collect();
+    let mut by_catalog = HashMap::<_, Vec<usize>>::new();
+    for (ordinal, origin) in verified_components {
+        by_catalog.entry(origin.catalog).or_default().push(ordinal);
+    }
+    let catalogs = run
+        .catalogs()
+        .iter()
+        .map(|entry| {
+            let catalog = entry.plan.catalog();
+            let verified_row_indices = by_catalog.remove(&entry.id).unwrap_or_default();
+            let verified_rows = verified_row_indices.len();
+            let total: usize = entry.plan.sets().iter().map(|set| set.roms.len()).sum();
+            VerifiedHandoff {
+                folder: verified.path().to_owned(),
+                catalog_sha256: catalog.sha256.clone(),
+                catalog_name: catalog.header.name.clone(),
+                catalog_version: catalog.header.version.clone(),
+                verified_rows,
+                remaining_rows: total - verified_rows,
+                verified_row_indices,
+            }
+        })
+        .collect();
+    Ok(BatchVerifiedHandoff {
         folder: verified.path().to_owned(),
-        catalog_sha256: catalog.sha256.clone(),
-        catalog_name: catalog.header.name.clone(),
-        catalog_version: catalog.header.version.clone(),
+        plan_sha256: fingerprint.to_owned(),
+        catalogs,
         verified_rows,
-        remaining_rows: total_rows - verified_rows,
-        verified_row_indices,
+        remaining_rows: run.len() - verified_rows,
+        verified_origins,
     })
 }
 

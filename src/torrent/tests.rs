@@ -834,6 +834,7 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
             &reviewed,
             CompletedTorrent {
                 row: 1,
+                origin: None,
                 info_hash: hash.clone(),
                 metainfo: metainfo.clone(),
             },
@@ -876,6 +877,7 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
             &reviewed,
             CompletedTorrent {
                 row: 1,
+                origin: None,
                 info_hash: hash.clone(),
                 metainfo: metainfo.clone(),
             },

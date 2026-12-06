@@ -1,0 +1,326 @@
+//! Synthetic batch acceptance: original origins, shared transport, and recovery.
+
+use super::*;
+use crate::github_releases::GithubReleaseAsset;
+use crate::run_plan::{BatchPlan, ReviewedPlan};
+use sha2::{Digest, Sha256};
+
+fn catalog(
+    folder: &Path,
+    index: usize,
+    name: &str,
+    expected: &[u8],
+    source: ProviderLocator,
+) -> io::Result<BatchPlan> {
+    let path = folder.join(format!("catalog-{index}.dat"));
+    let digest = hex::encode(Sha256::digest(expected));
+    fs::write(
+        &path,
+        format!(
+            "<datafile><header><name>Catalog {index}</name></header><game name='Repeated'><rom name='{name}' size='{}' sha256='{digest}'/></game></datafile>",
+            expected.len(),
+        ),
+    )?;
+    let mut plan = Plan::open_dat(&path)?;
+    plan.sets_mut()[0].roms[0].source = Some(source);
+    plan.upgrade();
+    Ok(BatchPlan { plan, region: None })
+}
+
+fn source(index: u64) -> io::Result<ProviderLocator> {
+    Ok(ProviderLocator::GithubRelease(GithubReleaseAsset {
+        scope: GithubReleaseScope::parse("example/repository@v1")?,
+        release_id: 1,
+        asset_id: index,
+        name: format!("source-{index}.bin"),
+        size: 3,
+        sha256: None,
+    }))
+}
+
+#[test]
+fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_results()
+-> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let plans = [
+        catalog(temporary.path(), 1, "first.bin", b"abc", source(1)?)?,
+        catalog(temporary.path(), 2, "second.bin", b"xyz", source(2)?)?,
+        // Same complete raw locator as row 1; this catalog expects other bytes.
+        catalog(temporary.path(), 3, "third.bin", b"xyz", source(1)?)?,
+    ];
+    let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+    let estimate = batch::estimate_run(&run);
+    assert_eq!((estimate.selected, estimate.transfer_files), (3, 2));
+    assert_eq!((estimate.transfer_bytes, estimate.output_bytes), (6, 9));
+    assert_eq!(
+        (estimate.unknown_transfers, estimate.unknown_outputs),
+        (0, 0)
+    );
+
+    let folder = temporary.path().join("workspace");
+    let saved = approve_workspace_run(&folder, BorrowedPlan::Batch(&plans), None)?
+        .expect("A new batch has a durable definition");
+    let definition = fs::read(&saved.path)?;
+    let fingerprint = &saved.fingerprint;
+    let workspace = Workspace::open(&folder, fingerprint)?;
+    transfer::checkpoint_fixture(&source(1)?, &workspace.cache, b"abc")?;
+    transfer::checkpoint_fixture(&source(2)?, &workspace.cache, b"xyz")?;
+    drop(workspace);
+
+    let stopped = AtomicBool::new(false);
+    let mut visited = Vec::new();
+    let mut transferring = HashSet::new();
+    let mut current = 0;
+    let error = run_selection_view_at(
+        &run,
+        fingerprint,
+        DownloadPaths {
+            workspace: &folder,
+            output: None,
+        },
+        RunSelection::All,
+        &[],
+        &stopped,
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |event| match event {
+                DownloadProgress::RowStarted { row, origin, .. } => {
+                    // Check grouping before a regression could request an already
+                    // consumed disposable fixture from an external provider.
+                    assert_eq!(row, [1, 3][visited.len()]);
+                    assert_eq!(origin, Some(run.row(row).unwrap().origin));
+                    visited.push(row);
+                    current = row;
+                }
+                DownloadProgress::Transferring { .. } => {
+                    transferring.insert(current);
+                }
+                DownloadProgress::RowFinished {
+                    outcome: RowOutcome::Failed,
+                    detail,
+                } => {
+                    assert_eq!(current, 3);
+                    assert!(detail.unwrap().contains("SHA-256 mismatch"));
+                    stopped.store(true, Ordering::Relaxed);
+                }
+                _ => {}
+            }),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(visited, [1, 3]);
+    assert_eq!(transferring, HashSet::from([1]));
+
+    let reopened = open_workspace_run(&folder)?;
+    assert_eq!(reopened.fingerprint, *fingerprint);
+    assert!(matches!(&reopened.plan, ReviewedPlan::Batch(entries) if entries.len() == 3));
+    let reopened_run = RunView::new(reopened.plan.as_borrowed())?;
+    let status = workspace_status_view(&reopened_run, fingerprint, &folder)?;
+    assert_eq!(
+        status
+            .rows
+            .iter()
+            .map(|row| row.outcome)
+            .collect::<Vec<_>>(),
+        [
+            RowOutcome::Verified,
+            RowOutcome::Pending,
+            RowOutcome::Failed
+        ]
+    );
+    for (status, row) in status.rows.iter().zip(reopened_run.rows()) {
+        assert_eq!((status.row, status.origin), (row.ordinal, Some(row.origin)));
+    }
+    let handoff = verified_batch_handoff(&reopened_run, fingerprint, &folder, |_| Ok(()))?;
+    assert_eq!((handoff.verified_rows, handoff.remaining_rows), (1, 2));
+    assert_eq!(handoff.plan_sha256, *fingerprint);
+    assert_eq!(handoff.catalogs.len(), 3);
+    assert_eq!(handoff.catalogs[0].verified_row_indices, [1]);
+    assert!(handoff.catalogs[1].verified_row_indices.is_empty());
+    assert_eq!(handoff.verified_origins, [run.row(1).unwrap().origin]);
+
+    stopped.store(false, Ordering::Relaxed);
+    run_selection_view_at(
+        &reopened_run,
+        fingerprint,
+        DownloadPaths {
+            workspace: &folder,
+            output: None,
+        },
+        RunSelection::Row {
+            number: 2,
+            restart: None,
+        },
+        &[],
+        &stopped,
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: None,
+        },
+    )?;
+    let status = workspace_status_view(&reopened_run, fingerprint, &folder)?;
+    assert_eq!(
+        status
+            .rows
+            .iter()
+            .map(|row| row.outcome)
+            .collect::<Vec<_>>(),
+        [
+            RowOutcome::Verified,
+            RowOutcome::Verified,
+            RowOutcome::Failed
+        ]
+    );
+    let handoff = verified_batch_handoff(&reopened_run, fingerprint, &folder, |_| Ok(()))?;
+    assert_eq!((handoff.verified_rows, handoff.remaining_rows), (2, 1));
+    assert_eq!(handoff.catalogs[1].verified_row_indices, [2]);
+    assert_eq!(
+        handoff.verified_origins,
+        [run.row(1).unwrap().origin, run.row(2).unwrap().origin]
+    );
+    assert_eq!(
+        fs::read_dir(folder.join("downloads"))?.count(),
+        0,
+        "Digestless transports are shared in memory, not silently made trusted cache entries"
+    );
+    assert_eq!(fs::read(&saved.path)?, definition);
+
+    let export = temporary.path().join("batch.csv");
+    batch::export_run_workspace_csv(&reopened_run, status.clone(), &export)?;
+    let csv = fs::read_to_string(&export)?;
+    assert!(csv.starts_with("\"run_row\",\"catalog_row\",\"catalog_sha256\""));
+    for row in reopened_run.rows() {
+        assert!(csv.contains(&format!(
+            "\"{}\",\"0\",\"{}\"",
+            row.ordinal, row.origin.catalog
+        )));
+    }
+    let mut wrong = status;
+    wrong.rows[1].origin = wrong.rows[0].origin;
+    let rejected = temporary.path().join("wrong.csv");
+    assert!(batch::export_run_workspace_csv(&reopened_run, wrong, &rejected).is_err());
+    assert!(!rejected.exists());
+
+    let first = folder
+        .join("verified")
+        .join(run_relative(&run.row(1).unwrap()).unwrap());
+    fs::write(&first, b"bad")?;
+    assert!(verified_batch_handoff(&reopened_run, fingerprint, &folder, |_| Ok(())).is_err());
+    assert_eq!(
+        fs::read(&first)?,
+        b"bad",
+        "Handoff never repairs source bytes"
+    );
+    Ok(())
+}
+
+#[test]
+fn publication_conflicts_fail_before_workspace_creation() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    for names in [
+        ["same.bin", "same.bin", "unrelated.bin"],
+        ["a", "a/b", "a-b"],
+    ] {
+        let plans = [
+            catalog(temporary.path(), 1, names[0], b"abc", source(1)?)?,
+            catalog(temporary.path(), 2, names[1], b"xyz", source(2)?)?,
+            catalog(temporary.path(), 3, names[2], b"abc", source(1)?)?,
+        ];
+        let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+        let folder = temporary.path().join("must-not-exist");
+        let result = run_selection_view_at(
+            &run,
+            &"a".repeat(64),
+            DownloadPaths {
+                workspace: &folder,
+                output: None,
+            },
+            RunSelection::All,
+            &[],
+            &AtomicBool::new(false),
+            DownloadReporter {
+                output: &mut io::sink(),
+                on_progress: None,
+                on_torrent_completed: None,
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert!(!folder.exists());
+    }
+    let plans = [
+        catalog(temporary.path(), 1, "same.bin", b"abc", source(1)?)?,
+        catalog(temporary.path(), 2, "same.bin", b"abc", source(1)?)?,
+    ];
+    validate_publication(&RunView::new(BorrowedPlan::Batch(&plans))?)?;
+    Ok(())
+}
+
+#[test]
+fn torrent_publication_uses_the_raw_member_path() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let torrent = ProviderLocator::BitTorrent(TorrentFile {
+        info_hash: "a".repeat(40),
+        index: 0,
+        path: "same.zip".into(),
+        size: 3,
+    });
+    let plans = [
+        catalog(
+            temporary.path(),
+            1,
+            "different-component.bin",
+            b"abc",
+            torrent.clone(),
+        )?,
+        catalog(temporary.path(), 2, "same.zip", b"abc", source(1)?)?,
+    ];
+    assert!(validate_publication(&RunView::new(BorrowedPlan::Batch(&plans))?).is_err());
+    let plans = [
+        catalog(
+            temporary.path(),
+            3,
+            "component-a.bin",
+            b"abc",
+            torrent.clone(),
+        )?,
+        catalog(temporary.path(), 4, "component-b.bin", b"xyz", torrent)?,
+    ];
+    // Distinct DAT members can come from the exact same raw torrent archive.
+    validate_publication(&RunView::new(BorrowedPlan::Batch(&plans))?)?;
+    let mut plans = plans;
+    let Some(ProviderLocator::BitTorrent(file)) = &mut plans[1].plan.sets_mut()[0].roms[0].source
+    else {
+        unreachable!("Synthetic torrent source");
+    };
+    file.path = "conflicting.zip".into();
+    let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+    let folder = temporary.path().join("conflicting-parent");
+    let error = run_selection_view_at(
+        &run,
+        &"a".repeat(64),
+        DownloadPaths {
+            workspace: &folder,
+            output: None,
+        },
+        RunSelection::All,
+        &[],
+        &AtomicBool::new(false),
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_progress: None,
+            on_torrent_completed: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(
+        error
+            .to_string()
+            .contains("conflicting reviewed torrent member identities")
+    );
+    assert!(!folder.exists());
+    Ok(())
+}

@@ -16,7 +16,9 @@ use crate::github_releases::{GithubReleaseListing, GithubReleaseScope};
 use crate::internet_archive::ItemListing;
 use crate::minerva;
 use crate::plan::{Catalog, Plan, PlanKind, ProviderLocator, Rom};
+use crate::run_plan::RunView;
 use crate::sources::{SourceDefinition, SourceId, SourcePreferences};
+use crate::torrent::TorrentFile;
 
 /// New workspace payload estimates, before reuse of existing files.
 #[derive(Default)]
@@ -40,18 +42,41 @@ pub(crate) fn estimate_with(
     included_set: impl Fn(usize) -> bool,
     checked_piece_bytes: impl Fn(usize) -> Option<u64>,
 ) -> BatchEstimate {
-    let mut result = BatchEstimate::default();
-    let mut transfers = HashSet::new();
     let strict: HashSet<_> = plan.torrent_piece_targets().iter().collect();
     let rows = plan
         .sets()
         .iter()
         .enumerate()
-        .flat_map(|(set_index, set)| set.roms.iter().map(move |rom| (set_index, rom)));
-    for (row, (set_index, rom)) in rows.enumerate() {
-        if !included_set(set_index) {
-            continue;
-        }
+        .flat_map(|(set_index, set)| set.roms.iter().map(move |rom| (set_index, rom)))
+        .enumerate()
+        .filter(|(_, (set_index, _))| included_set(*set_index))
+        .map(|(row, (_, rom))| (row, rom));
+    estimate_rows(rows, &strict, checked_piece_bytes)
+}
+
+/// Aggregate original components while counting complete source locators once.
+/// Torrent boundary overhead stays unknown until actual piece coverage is checked.
+pub(crate) fn estimate_run(run: &RunView<'_>) -> BatchEstimate {
+    let strict = run
+        .catalogs()
+        .iter()
+        .flat_map(|catalog| catalog.plan.torrent_piece_targets())
+        .collect();
+    estimate_rows(
+        run.rows().map(|row| (row.ordinal - 1, row.rom)),
+        &strict,
+        |_| None,
+    )
+}
+
+fn estimate_rows<'a>(
+    rows: impl Iterator<Item = (usize, &'a Rom)>,
+    strict: &HashSet<&TorrentFile>,
+    checked_piece_bytes: impl Fn(usize) -> Option<u64>,
+) -> BatchEstimate {
+    let mut result = BatchEstimate::default();
+    let mut transfers = HashSet::new();
+    for (row, rom) in rows {
         if rom.skipped {
             result.skipped += 1;
         } else if let Some(source) = &rom.source {
@@ -272,9 +297,54 @@ pub(crate) fn export_workspace_csv(
     })
 }
 
+/// Export the frozen global row alongside the original catalog-local identity.
+pub(crate) fn export_run_workspace_csv(
+    run: &RunView<'_>,
+    status: WorkspaceStatus,
+    path: &Path,
+) -> io::Result<()> {
+    if status.rows.len() != run.len()
+        || run.rows().zip(&status.rows).any(|(row, status)| {
+            status.row != row.ordinal || status.origin != run.is_batch().then_some(row.origin)
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Workspace outcomes do not match the reviewed run origins",
+        ));
+    }
+    publish_csv_document(path, |writer| {
+        writer.write_all(b"\"run_row\",\"catalog_row\",")?;
+        csv_header(writer)?;
+        for (row, status) in run.rows().zip(status.rows) {
+            write!(writer, "\"{}\",\"{}\",", row.ordinal, row.origin.row)?;
+            csv_rom(
+                writer,
+                row.plan.catalog(),
+                &row.set.name,
+                row.rom,
+                status.outcome.label(),
+                status.detail.as_deref(),
+                row.plan.kind(),
+            )?;
+        }
+        Ok(())
+    })
+}
+
 fn publish_csv(
     path: &Path,
     write_rows: impl FnOnce(&mut CsvWriter<BufWriter<&mut File>>) -> io::Result<()>,
+) -> io::Result<()> {
+    publish_csv_document(path, |writer| {
+        csv_header(writer)?;
+        write_rows(writer)
+    })
+}
+
+fn publish_csv_document(
+    path: &Path,
+    write_document: impl FnOnce(&mut CsvWriter<BufWriter<&mut File>>) -> io::Result<()>,
 ) -> io::Result<()> {
     let directory = path
         .parent()
@@ -283,8 +353,7 @@ fn publish_csv(
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
     {
         let mut writer = csv_writer(BufWriter::new(temporary.as_file_mut()));
-        csv_header(&mut writer)?;
-        write_rows(&mut writer)?;
+        write_document(&mut writer)?;
         writer.flush()?;
     }
     temporary.as_file().sync_all()?;

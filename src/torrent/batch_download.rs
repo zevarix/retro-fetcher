@@ -1,6 +1,6 @@
 //! Bounded BitTorrent jobs, one selected file list per approved parent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
@@ -310,13 +310,8 @@ impl GroupJob<'_> {
         self.send(Event::Transfer(self.id, *stats))?;
         let mut storage = storage::batch::BatchStaging::new(cache, listing)?;
         let review = piece_review::PieceReview::new(listing)?;
-        let approved = review.approved(
-            group
-                .members
-                .iter()
-                .find_map(|member| member.reviewed_members)
-                .unwrap_or_default(),
-        );
+        let reviewed = reviewed_union(group)?;
+        let approved = review.approved(&reviewed);
         let coverage = review.cover(&approved);
         for member in &group.members {
             check_stopped(self.cancel)?;
@@ -487,5 +482,146 @@ impl GroupJob<'_> {
             }
             tokio::time::sleep(POLL_INTERVAL).await;
         }
+    }
+}
+
+/// Combine only files explicitly reviewed for this parent. Multiple selected
+/// targets may carry disjoint approved companions; none may expand the union
+/// from metadata discovered after approval.
+fn reviewed_union<'a>(group: &Group<'a>) -> io::Result<Vec<&'a TorrentFile>> {
+    let mut members = BTreeMap::new();
+    let mut seen_slices = HashSet::new();
+    for member in &group.members {
+        let Some(reviewed) = member.reviewed_members else {
+            continue;
+        };
+        // The shared run projection reuses one immutable slice for many targets.
+        // Skip repeated traversal of that same slice; file equality below remains
+        // authoritative when separate catalog slices contain the same member.
+        if !seen_slices.insert((reviewed.as_ptr(), reviewed.len())) {
+            continue;
+        }
+        for &file in reviewed {
+            if file.info_hash != member.file.info_hash {
+                return Err(invalid("Reviewed torrent member belongs to another parent"));
+            }
+            if let Some(previous) = members.insert(file.index, file)
+                && previous != file
+            {
+                return Err(invalid("Reviewed torrent member identity is inconsistent"));
+            }
+            if members.len() > crate::plan::MAX_TORRENT_REVIEW_MEMBERS {
+                return Err(invalid("Combined torrent review member limit exceeded"));
+            }
+        }
+    }
+    Ok(members.into_values().collect())
+}
+
+#[cfg(test)]
+mod union_tests {
+    use super::*;
+
+    #[test]
+    fn distinct_reviewed_slices_cover_only_their_approved_pieces() -> io::Result<()> {
+        let listing = piece_review::tests::listing(&[
+            ("first.bin", 4, ""),
+            ("first-companion.bin", 4, ""),
+            ("second.bin", 4, ""),
+            ("second-companion.bin", 4, ""),
+            ("excluded.bin", 4, ""),
+            ("unapproved-boundary.bin", 4, ""),
+        ]);
+        let files: Vec<_> = [
+            "first.bin",
+            "first-companion.bin",
+            "second.bin",
+            "second-companion.bin",
+            "excluded.bin",
+            "unapproved-boundary.bin",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, path)| TorrentFile {
+            info_hash: listing.info_hash.as_string(),
+            index,
+            path: path.into(),
+            size: 4,
+        })
+        .collect();
+        let first = [&files[0], &files[1]];
+        let second = [&files[2], &files[3]];
+        let excluded = [&files[4]];
+        let group = Group {
+            members: vec![
+                DownloadMember {
+                    file: &files[0],
+                    reviewed_members: Some(&first),
+                },
+                DownloadMember {
+                    file: &files[2],
+                    reviewed_members: Some(&second),
+                },
+                DownloadMember {
+                    file: &files[4],
+                    reviewed_members: Some(&excluded),
+                },
+                DownloadMember {
+                    file: &files[1],
+                    reviewed_members: Some(&first),
+                },
+            ],
+        };
+        let union = reviewed_union(&group)?;
+        assert_eq!(
+            union.iter().map(|file| file.index).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4]
+        );
+        let review = piece_review::PieceReview::new(&listing)?;
+        let approved = review.approved(&union);
+        let coverage = review
+            .cover(&approved)
+            .expect("Valid reviewed member order");
+        assert_eq!(coverage.covering(0).map(|(range, _)| range), Some(0..8));
+        assert_eq!(coverage.covering(2).map(|(range, _)| range), Some(8..16));
+        assert!(
+            coverage.covering(4).is_none(),
+            "Unapproved boundary must remain unavailable"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_conflicting_reviewed_metadata_without_widening_approval() {
+        let first = TorrentFile {
+            info_hash: "a".repeat(40),
+            index: 0,
+            path: "first.bin".into(),
+            size: 4,
+        };
+        let wrong = TorrentFile {
+            path: "other.bin".into(),
+            ..first.clone()
+        };
+        let a = [&first];
+        let b = [&wrong];
+        let group = Group {
+            members: vec![
+                DownloadMember {
+                    file: &first,
+                    reviewed_members: Some(&a),
+                },
+                DownloadMember {
+                    file: &first,
+                    reviewed_members: Some(&b),
+                },
+            ],
+        };
+        assert!(
+            reviewed_union(&group)
+                .unwrap_err()
+                .to_string()
+                .contains("inconsistent")
+        );
     }
 }
