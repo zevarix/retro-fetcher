@@ -306,10 +306,9 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
         }
         RunSelection::Row { number, restart } => (Some(vec![number]), restart, false),
     };
-    if selected_rows
-        .as_ref()
-        .is_some_and(|rows| rows.is_empty() || rows.iter().any(|&number| run.row(number).is_none()))
-    {
+    if selected_rows.as_ref().is_some_and(|rows| {
+        rows.is_empty() || rows.iter().any(|&number| number == 0 || number > run.len())
+    }) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Choose at least one row in the reviewed run",

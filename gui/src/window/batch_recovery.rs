@@ -388,15 +388,26 @@ fn execute_recovery(
         check_stopped(stopped)?;
         let status = run.workspace_status(&review.folder)?;
         let current = review_recovery(&run, &review.folder, &status, preferences, review.kind)?;
-        output.seed_queue(QueueSeed::from_run(
+        let scope_changed =
+            current.runnable != review.runnable || current.preferences != review.preferences;
+        let seed = QueueSeed::from_run(
             &run,
             &review.folder,
             attempt.operation,
             Some(&status),
-            DownloadPhase::Preparing,
-        )?);
+            if scope_changed {
+                DownloadPhase::Finished
+            } else {
+                DownloadPhase::Preparing
+            },
+        )?;
+        output.seed_queue(if scope_changed {
+            seed
+        } else {
+            seed.with_selection(&current.runnable)?
+        });
         // Do not expand or silently change the accepted scope after its review.
-        if current.runnable != review.runnable || current.preferences != review.preferences {
+        if scope_changed {
             changed_review = Some(current);
             return Err(io::Error::other(
                 "The runnable rows changed after review. Check the updated counts before retrying.",
