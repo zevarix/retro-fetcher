@@ -440,7 +440,7 @@ impl FetcherWindow {
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(
-                            "Recorded outcomes. View Handoff rechecks the files currently present.",
+                            "Recorded outcomes. Handoff checks current files automatically after this run.",
                         ),
                 )
                 },
@@ -1006,10 +1006,10 @@ impl FetcherWindow {
                             Button::new("activity-view-handoff")
                                 .small()
                                 .label("View Handoff")
-                                .disabled(self.busy() || self.batch_flow.last_run.is_none())
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.check_batch_handoff(cx)),
-                                ),
+                                .disabled(self.batch_flow.last_run.is_none())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_current_batch_handoff(cx)
+                                })),
                         )
                     })
                 },

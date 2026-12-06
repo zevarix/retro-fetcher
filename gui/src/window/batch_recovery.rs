@@ -321,6 +321,7 @@ impl FetcherWindow {
                 let _ = this.finish(&output);
                 this.batch_flow.finish_operation(operation);
                 let phase = phase_for_result(&execution.result);
+                let refresh_handoff = execution.saved.is_some();
                 if let Some(saved) = execution.saved {
                     this.batch_flow.last_run = Some(saved);
                 }
@@ -344,6 +345,9 @@ impl FetcherWindow {
                     }
                 }
                 this.refresh_activity_page(cx);
+                if refresh_handoff {
+                    this.qualify_batch_handoff(None, cx);
+                }
                 cx.notify();
             });
         }));

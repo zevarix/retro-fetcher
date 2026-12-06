@@ -44,6 +44,8 @@ mod catalog_picker;
 mod document;
 mod download_activity;
 mod handoff;
+mod handoff_state;
+mod handoff_view;
 mod plan_flow;
 mod plan_overview;
 mod recovery;
@@ -53,7 +55,8 @@ mod torrent_review;
 
 use batch::ReviewExport;
 use document::{full_text_tooltip, remember_recent_dat};
-use handoff::{BatchHandoffReview, HandoffReview};
+use handoff::HandoffReview;
+use handoff_state::{BatchHandoffReview, HandoffCheck};
 use plan_overview::{PlanOverview, plan_action, plan_background};
 use recovery::{DownloadAction, WorkspaceReview};
 use sharing::{SharingControl, SharingMember, SharingPayload, SharingState, SharingTorrent};
@@ -111,6 +114,7 @@ enum Work {
     CheckBatchDestination,
     CheckWorkspace(PathBuf),
     VerifyHandoff,
+    VerifyBatchHandoff(Arc<HandoffCheck>),
     Download {
         folder: PathBuf,
         stop: Arc<AtomicBool>,
@@ -153,6 +157,10 @@ impl Work {
             Self::CheckBatchDestination => "Checking download folder",
             Self::CheckWorkspace(_) => "Reading workspace outcomes",
             Self::VerifyHandoff => "Rechecking verified files",
+            Self::VerifyBatchHandoff(check) if check.stopped.load(Ordering::Relaxed) => {
+                "Stopping Handoff check"
+            }
+            Self::VerifyBatchHandoff(_) => "Checking verified files",
             Self::Download { action, .. } => action.running_label(),
         }
     }
@@ -163,6 +171,7 @@ impl Work {
             | Self::CheckTorrent(stop)
             | Self::Search(stop)
             | Self::SearchAndCheckTorrents(stop) => Some(stop),
+            Self::VerifyBatchHandoff(check) => Some(&check.stopped),
             _ => None,
         }
     }
@@ -735,6 +744,9 @@ impl FetcherWindow {
                         this.show_batch_activity = opened_batch;
                         this.show_batch_handoff = opened_batch;
                         this.status = "Approved download folder opened".into();
+                        if opened_batch {
+                            this.qualify_batch_handoff(None, cx);
+                        }
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -1426,7 +1438,7 @@ impl FetcherWindow {
             self.download_activity = None;
             self.torrent_activity_selection = torrent_activity::Selection::default();
         }
-        if !matches!(work, Work::SelectCatalog) {
+        if !matches!(work, Work::SelectCatalog | Work::VerifyBatchHandoff(_)) {
             self.error = None;
             self.workspace_error = None;
             self.restart_review = None;

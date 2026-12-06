@@ -531,6 +531,7 @@ impl FetcherWindow {
                     }
                     Err(_) => DownloadPhase::Failed,
                 };
+                let refresh_handoff = execution.saved.is_some();
                 if let Some(saved) = execution.saved {
                     if this.batch_flow.activity.is_none() {
                         let mut activity = DownloadActivity::default();
@@ -559,6 +560,9 @@ impl FetcherWindow {
                 this.update_review_rows(cx);
                 this.sync_catalog_browser(cx);
                 this.refresh_activity_page(cx);
+                if refresh_handoff {
+                    this.qualify_batch_handoff(None, cx);
+                }
                 cx.notify();
             });
         }));

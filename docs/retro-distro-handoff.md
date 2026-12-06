@@ -4,7 +4,7 @@
 
 1. In Retro Distro, open **Catalogs → Overview → Collection completeness** for the catalog and scope you want to complete. Use **Preview FixDAT → Save FixDAT…** to save the missing ROM list. Keep the original full DAT that produced the catalog.
 2. In Retro Fetcher, open the FixDAT and review exact sources. If you already have a saved plan from this FixDAT, open it and review its catalog identity and file selections. Choose a workspace and start the reviewed download.
-3. Finish or stop the download before checking the handoff. The desktop app records the approved plan in the workspace when you start a new run. Keep the workspace intact so you can recheck it later.
+3. The desktop app records the approved batch when you start a new run. After the download finishes or stops, Handoff automatically checks the current output against that saved batch. Keep the download folder intact so you can reopen and recheck it later.
 
 You can also prepare and review the plan from a terminal. Replace `ITEM_ID` with an authorized Internet Archive item ID and `PLAN_SHA256` with the digest from `preview`.
 
@@ -16,7 +16,13 @@ retro-fetcher download "reviewed.json" --workspace "fetch-workspace" --approve P
 
 ## Check the handoff
 
-In Retro Fetcher, enter the workspace path in **Retro Distro handoff**. Use **Open workspace** to restore its plan if needed, then return to **Retro Distro handoff** and select **Recheck verified folder**. For an older workspace, open the original saved plan first. From a terminal, run the following commands.
+In the desktop app, choose **View Handoff** in Activity or open **Retro Distro handoff**. The result is populated automatically after a batch finishes, stops, or is reopened with **Open download folder**. Activity keeps the run's recorded results; Handoff checks the files currently present. Selecting another catalog or editing a draft does not change the saved run being checked.
+
+Handoff shows **Checking**, a verified partial or full result, an empty result, or the reason qualification failed. The combined and per-catalog counts describe the exact reviewed batch. A full result means all requested components were verified; a completed FixDAT batch does not establish completeness of a larger original catalog. A partial result can still supply a useful verified folder. Empty, failed, and stopped checks offer no folder to copy or open.
+
+Use **Copy folder path** or **Open folder** for the qualified source folder. These actions check the current files again before using the returned path. This folder can differ from the clean visible download destination. The check is read-only; **Stop** cancels checking without removing verified output. Use **Recheck verified folder** after external changes or a stopped check. Nothing is imported into Retro Distro automatically.
+
+For a legacy single-catalog workspace, enter its path in **Retro Distro handoff**, use **Open workspace** to restore the plan if needed, then select **Recheck verified folder**. For an older workspace without a saved plan, open the original saved plan first. The terminal workflow remains explicit:
 
 ```sh
 retro-fetcher handoff "reviewed.json" --workspace "fetch-workspace"
