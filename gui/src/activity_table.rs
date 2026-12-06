@@ -56,6 +56,27 @@ impl ActivityTable {
     pub(crate) fn update_page(&mut self, queue: &ActivityQueue, page: usize) -> bool {
         let visible =
             queue.visible_rows(page.saturating_mul(ACTIVITY_PAGE_SIZE), ACTIVITY_PAGE_SIZE);
+        self.update_rows(visible)
+    }
+
+    /// Recovery review presents the exact approved subset, independently of
+    /// ordinary search/outcome filters, without cloning the full ordinal list.
+    pub(crate) fn update_scope(
+        &mut self,
+        queue: &ActivityQueue,
+        ordinals: &[usize],
+        page: usize,
+    ) -> bool {
+        let visible = ordinals
+            .iter()
+            .skip(page.saturating_mul(ACTIVITY_PAGE_SIZE))
+            .take(ACTIVITY_PAGE_SIZE)
+            .filter_map(|ordinal| queue.row(*ordinal))
+            .collect();
+        self.update_rows(visible)
+    }
+
+    fn update_rows(&mut self, visible: Vec<QueueRowView<'_>>) -> bool {
         if self.rows.len() != visible.len()
             || !self
                 .rows
