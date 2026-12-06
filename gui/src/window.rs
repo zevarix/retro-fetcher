@@ -284,6 +284,7 @@ pub(crate) struct FetcherWindow {
     show_batch_handoff: bool,
     activity: Vec<String>,
     activity_revision: u64,
+    active_activity_writer: Option<ActivityWriter>,
     discovery_progress: DiscoveryProgress,
     download_activity: Option<DownloadActivity>,
     torrent_activity_selection: torrent_activity::Selection,
@@ -353,6 +354,8 @@ impl FetcherWindow {
                 this.batch_flow.queue.set_query(query.as_ref());
                 this.activity_page = 0;
                 this.refresh_activity_page(cx);
+                this.activity_table
+                    .update(cx, |table, cx| table.scroll_to_row(0, cx));
                 cx.notify();
             }
         });
@@ -530,6 +533,7 @@ impl FetcherWindow {
             show_batch_handoff: false,
             activity: Vec::new(),
             activity_revision: 0,
+            active_activity_writer: None,
             discovery_progress: DiscoveryProgress::LoadingSources,
             download_activity: None,
             torrent_activity_selection: torrent_activity::Selection::default(),
@@ -1402,6 +1406,7 @@ impl FetcherWindow {
             self.show_batch_activity = false;
         }
         let output = ActivityWriter::default();
+        self.active_activity_writer = Some(output.clone());
         if reports_activity {
             self.activity.clear();
             self.activity_revision = 0;
@@ -1431,10 +1436,18 @@ impl FetcherWindow {
     }
 
     fn finish(&mut self, output: &ActivityWriter) -> Option<Work> {
+        if !self
+            .active_activity_writer
+            .as_ref()
+            .is_some_and(|current| current.same_stream(output))
+        {
+            return None;
+        }
         self.started = None;
         if self.work.as_ref().is_some_and(Work::reports_activity) {
             self.update_activity(output);
         }
+        self.active_activity_writer = None;
         self.work.take()
     }
 
@@ -1742,6 +1755,13 @@ impl FetcherWindow {
     }
 
     fn update_activity(&mut self, output: &ActivityWriter) -> bool {
+        if !self
+            .active_activity_writer
+            .as_ref()
+            .is_some_and(|current| current.same_stream(output))
+        {
+            return false;
+        }
         if self.batch_flow.is_downloading() {
             let Some(snapshot) = output.snapshot(self.batch_flow.activity_revision) else {
                 return false;
