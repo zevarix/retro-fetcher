@@ -5,7 +5,7 @@
 
 use std::sync::atomic::Ordering;
 
-use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
+use gpui_base::{ElementExt as _, InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
