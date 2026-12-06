@@ -426,7 +426,8 @@ pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
                     div()
                         .text_color(cx.theme().muted_foreground)
                         .child(if done {
-                            "Measured transfer bytes; verified totals are shown above.".to_owned()
+                            "Recorded outcomes. View Handoff rechecks the files currently present."
+                                .to_owned()
                         } else {
                             eta.map_or_else(
                                 || "File ETA unknown".to_owned(),

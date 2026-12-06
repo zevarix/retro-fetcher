@@ -295,51 +295,160 @@ impl FetcherWindow {
                     .as_ref()
                     .and_then(|run| run.status.as_ref().err().map(ToString::to_string))
             });
-        v_flex().flex_shrink_0().min_w_0().gap_2().px_3().py_2()
-            .border_1().border_color(cx.theme().border).rounded(cx.theme().radius).bg(plan_card(cx))
-            .child(h_flex().min_w_0().gap_2()
-                .child(div().font_semibold().child(Text::new("activity-run-state".into(), status.into())))
-                .child(div().flex_1())
-                .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child(format!("{final_count} final outcomes / {} components", counts.total))))
-            .child(Progress::new("activity-run-progress").with_size(px(5.))
-                .accessibility_label("Components with final outcomes")
-                .value(percent(final_count as u64, counts.total as u64)))
-            .child(h_flex().flex_wrap().gap_3().text_xs()
-                .child(total("Verified", counts.verified, cx.theme().success))
-                .child(total("Failed", counts.failed, cx.theme().danger))
-                .child(total("Unresolved", counts.unresolved, cx.theme().muted_foreground))
-                .child(total("Needs review", counts.needs_review, cx.theme().muted_foreground))
-                .child(total("Skipped", counts.skipped, cx.theme().muted_foreground))
-                .child(total("Pending", remaining, cx.theme().foreground))
-                .child(total("Stopped", counts.stopped, cx.theme().muted_foreground)))
-            .when_some(self.batch_flow.activity.as_ref(), |view, activity| view
-                .when_some(activity.current.as_ref().filter(|row| !self.batch_flow.is_downloading() || row.outcome.is_none()), |view, row| view.child(
-                    h_flex().min_w_0().gap_2().text_xs()
-                        .child(div().flex_1().min_w_0().truncate().child(format!(
-                            "{} · {} · {}",
-                            if self.batch_flow.is_downloading() { "Current" } else { "Last component" },
-                            self.batch_flow.queue.row(row.index).and_then(|entry| entry.provider)
-                                .map_or("Source unknown", |provider| provider.as_ref()),
-                            display_text(&row.name))))
-                        .when(self.batch_flow.is_downloading(), |line| line.child(
-                            div().flex_shrink_0().text_color(cx.theme().muted_foreground)
-                                .child(match activity.phase {
-                                    DownloadPhase::Verifying => "Verifying",
-                                    DownloadPhase::Finalizing => "Finalizing",
-                                    _ => download_activity::transfer_status(row, activity.phase),
-                                })))))
-                .when(self.batch_flow.is_downloading() && activity.current.as_ref().is_none_or(|row| row.outcome.is_some()), |view| view.child(
-                    div().text_xs().text_color(cx.theme().muted_foreground).child(
-                        if counts.active + counts.verifying > 0 {
-                            format!("Shared transfers · {} active components · {} verifying", counts.active, counts.verifying)
-                        } else { "Preparing approved transfers".to_owned() })))
-                .child(download_activity::render_compact(activity, cx)))
-            .when(self.batch_flow.activity.is_none(), |view| view.child(
-                div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child("Saved run outcomes. No transfer-rate history is available for this session.")))
-            .when_some(error, |view, error| view.child(
-                div().text_xs().truncate().text_color(cx.theme().danger).child(display_text(&error))))
+        v_flex()
+            .flex_shrink_0()
+            .min_w_0()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .bg(plan_card(cx))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_semibold()
+                            .child(Text::new("activity-run-state".into(), status.into())),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{final_count} final outcomes / {} components",
+                                counts.total
+                            )),
+                    ),
+            )
+            .child(
+                Progress::new("activity-run-progress")
+                    .with_size(px(5.))
+                    .accessibility_label("Components with final outcomes")
+                    .value(percent(final_count as u64, counts.total as u64)),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .text_xs()
+                    .child(total("Verified", counts.verified, cx.theme().success))
+                    .child(total("Failed", counts.failed, cx.theme().danger))
+                    .child(total(
+                        "Unresolved",
+                        counts.unresolved,
+                        cx.theme().muted_foreground,
+                    ))
+                    .child(total(
+                        "Needs review",
+                        counts.needs_review,
+                        cx.theme().muted_foreground,
+                    ))
+                    .child(total(
+                        "Skipped",
+                        counts.skipped,
+                        cx.theme().muted_foreground,
+                    ))
+                    .child(total("Pending", remaining, cx.theme().foreground))
+                    .child(total(
+                        "Stopped",
+                        counts.stopped,
+                        cx.theme().muted_foreground,
+                    )),
+            )
+            .when_some(self.batch_flow.activity.as_ref(), |view, activity| {
+                view.when_some(
+                    activity
+                        .current
+                        .as_ref()
+                        .filter(|row| !self.batch_flow.is_downloading() || row.outcome.is_none()),
+                    |view, row| {
+                        view.child(
+                            h_flex()
+                                .min_w_0()
+                                .gap_2()
+                                .text_xs()
+                                .child(
+                                    div().flex_1().min_w_0().truncate().child(format!(
+                                        "{} · {} · {}",
+                                        if self.batch_flow.is_downloading() {
+                                            "Current"
+                                        } else {
+                                            "Last component"
+                                        },
+                                        self.batch_flow
+                                            .queue
+                                            .row(row.index)
+                                            .and_then(|entry| entry.provider)
+                                            .map_or("Source unknown", |provider| provider.as_ref()),
+                                        display_text(&row.name)
+                                    )),
+                                )
+                                .when(self.batch_flow.is_downloading(), |line| {
+                                    line.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(match activity.phase {
+                                                DownloadPhase::Verifying => "Verifying",
+                                                DownloadPhase::Finalizing => "Finalizing",
+                                                _ => download_activity::transfer_status(
+                                                    row,
+                                                    activity.phase,
+                                                ),
+                                            }),
+                                    )
+                                }),
+                        )
+                    },
+                )
+                .when(
+                    self.batch_flow.is_downloading()
+                        && activity
+                            .current
+                            .as_ref()
+                            .is_none_or(|row| row.outcome.is_some()),
+                    |view| {
+                        view.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(if counts.active + counts.verifying > 0 {
+                                    format!(
+                                        "Shared transfers · {} active components · {} verifying",
+                                        counts.active, counts.verifying
+                                    )
+                                } else {
+                                    "Preparing approved transfers".to_owned()
+                                }),
+                        )
+                    },
+                )
+                .child(download_activity::render_compact(activity, cx))
+            })
+            .when(self.batch_flow.activity.is_none(), |view| {
+                view.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            "Recorded outcomes. View Handoff rechecks the files currently present.",
+                        ),
+                )
+            })
+            .when_some(error, |view, error| {
+                view.child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(cx.theme().danger)
+                        .child(display_text(&error)),
+                )
+            })
     }
 
     fn render_activity_filters(&self, cx: &mut Context<Self>) -> Div {
@@ -920,7 +1029,7 @@ fn run_label(counts: QueueCounts, phase: Option<DownloadPhase>, running: bool) -
     } else if counts.failed > 0 {
         "Finished with failures"
     } else if counts.verified == counts.total {
-        "All components verified"
+        "All components recorded as verified"
     } else if counts.unresolved + counts.needs_review > 0 {
         "Finished · needs attention"
     } else {
