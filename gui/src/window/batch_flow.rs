@@ -1094,7 +1094,7 @@ mod tests {
         assert_eq!(stopped.kind(), io::ErrorKind::Interrupted);
         fs::write(
             workspace.join("results-00000000000000000001-owned.jsonl"),
-            b"not a valid receipt",
+            b"not a valid receipt\n",
         )?;
         let mut writer = ActivityWriter::default();
         let execution = execute_batch(
