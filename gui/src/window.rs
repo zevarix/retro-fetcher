@@ -683,10 +683,6 @@ impl FetcherWindow {
                                 .is_some_and(Session::is_archive_download);
                         this.batch_sharing_page = None;
                         if let Some(batch) = opened.batch {
-                            this.batch_flow.queue.replace(batch.queue);
-                            this.refresh_activity_page(cx);
-                            this.batch_handoff = None;
-                            this.show_batch_handoff = true;
                             let last_run = batch_flow::BatchRunResult::opened(
                                 folder.clone(),
                                 batch.fingerprint,
@@ -696,6 +692,14 @@ impl FetcherWindow {
                             this.restore_batch_approval(Some(batch.approval), batch.check);
                             this.set_reviewed_batch_preferences(preferences);
                             this.batch_flow.last_run = Some(last_run);
+                            // A recovery preview belongs to the previous workspace
+                            // snapshot, even when its ordinals also exist in this run.
+                            this.batch_flow.recovery = None;
+                            this.batch_flow.recovery_error = None;
+                            this.batch_flow.queue.replace(batch.queue);
+                            this.batch_handoff = None;
+                            this.show_batch_handoff = true;
+                            this.refresh_activity_page(cx);
                             this.batch_flow.activity = None;
                             this.batch_flow.activity_lines.clear();
                             this.batch_flow.activity_folder = Some(folder.clone());
