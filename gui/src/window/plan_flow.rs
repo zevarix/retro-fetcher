@@ -60,7 +60,7 @@ impl FetcherWindow {
                 scroll_area(
                     "download-setup-scroll",
                     "Download review",
-                    &self.plan_scroll,
+                    &self.download_setup_scroll,
                     self.render_download_setup(cx),
                     cx,
                 )
