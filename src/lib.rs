@@ -1,6 +1,7 @@
 pub mod application;
 mod archive_url;
 mod batch;
+pub mod catalog_feed;
 mod cli;
 mod dat;
 mod directory;

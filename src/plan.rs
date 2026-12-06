@@ -31,7 +31,7 @@ const EDGE_EMU_PLAN_VERSION: u32 = 5;
 const HTTPS_MANIFEST_PLAN_VERSION: u32 = 6;
 const TORRENT_PIECE_PLAN_VERSION: u32 = 7;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
-const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DAT_ZIP_ENTRIES: usize = 256;
 pub(crate) const MAX_TORRENT_REVIEW_MEMBERS: usize = 8_192;
 
@@ -189,7 +189,10 @@ impl Plan {
         Self::from_dat(&bytes)
     }
 
-    fn from_dat(bytes: &[u8]) -> io::Result<Self> {
+    pub(crate) fn from_dat(bytes: &[u8]) -> io::Result<Self> {
+        if bytes.len() > MAX_METADATA_BYTES {
+            return Err(metadata_too_large());
+        }
         let xml = std::str::from_utf8(bytes)
             .map_err(|error| invalid_data(format!("DAT must be UTF-8 XML. {error}")))?;
         let parsed = dat::parse(xml)?;
