@@ -51,21 +51,27 @@ pub(crate) fn check_download_destination(
     let state = destination.join(STATE);
     if super::metadata_if_present(&state)?.is_some() {
         let internal = DirectoryAnchor::open(&state)?;
-        if fs::read_dir(internal.path())?.next().transpose()?.is_none() {
-            for entry in fs::read_dir(root.path())? {
-                if entry?.file_name() != STATE {
-                    return Err(io::Error::other(
-                        "Choose an empty download folder for a new run",
-                    ));
-                }
-            }
-        }
+        check_new_state_output(&root, &internal)?;
         super::workspace_plan::check_workspace_run(&internal, current, previous_fingerprint)?;
     } else {
         // A legacy workspace uses its original root. The same exact-match
         // reader used by approval rejects unrelated nonempty destinations.
         super::workspace_plan::check_workspace_run(&root, current, previous_fingerprint)?;
     }
+    root.verify_current()
+}
+
+fn check_new_state_output(root: &DirectoryAnchor, internal: &DirectoryAnchor) -> io::Result<()> {
+    if fs::read_dir(internal.path())?.next().transpose()?.is_none() {
+        for entry in fs::read_dir(root.path())? {
+            if entry?.file_name() != STATE {
+                return Err(io::Error::other(
+                    "Choose an empty download folder for a new run",
+                ));
+            }
+        }
+    }
+    internal.verify_current()?;
     root.verify_current()
 }
 
@@ -130,6 +136,7 @@ impl DesktopDestination {
         let internal = DirectoryAnchor::open(&state)?;
         root.verify_current()?;
         if create {
+            check_new_state_output(&root, &internal)?;
             hide(&internal)?;
         }
         Ok(Self {
@@ -263,17 +270,25 @@ mod tests {
     #[test]
     fn destination_approval_rechecks_changes_after_a_successful_preview() -> io::Result<()> {
         let owned = tempfile::tempdir()?;
-        let destination = owned.path().join("download");
-        fs::create_dir(&destination)?;
         let plans = batch("Reviewed");
-        check_download_destination(&destination, BorrowedPlan::Batch(&plans), None)?;
-        fs::write(destination.join("sentinel"), b"arrived after review")?;
-        assert!(DesktopDestination::prepare(&destination).is_err());
-        assert_eq!(
-            fs::read(destination.join("sentinel"))?,
-            b"arrived after review"
-        );
-        assert!(!destination.join(STATE).exists());
+        for existing_state in [false, true] {
+            let destination = owned.path().join(format!("download-{existing_state}"));
+            fs::create_dir(&destination)?;
+            if existing_state {
+                fs::create_dir(destination.join(STATE))?;
+            }
+            check_download_destination(&destination, BorrowedPlan::Batch(&plans), None)?;
+            fs::write(destination.join("sentinel"), b"arrived after review")?;
+            assert!(DesktopDestination::prepare(&destination).is_err());
+            assert_eq!(
+                fs::read(destination.join("sentinel"))?,
+                b"arrived after review"
+            );
+            assert_eq!(destination.join(STATE).exists(), existing_state);
+            if existing_state {
+                assert_eq!(fs::read_dir(destination.join(STATE))?.count(), 0);
+            }
+        }
         Ok(())
     }
 
