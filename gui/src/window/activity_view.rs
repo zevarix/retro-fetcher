@@ -237,14 +237,18 @@ impl FetcherWindow {
                                     .min_w_0()
                                     .min_h_0()
                                     .on_prepaint(move |bounds, _, cx| {
-                                        table.update(cx, |table, cx| {
-                                            if table
-                                                .delegate_mut()
-                                                .set_viewport_width(bounds.size.width)
-                                            {
-                                                table.refresh(cx);
-                                                cx.notify();
-                                            }
+                                        let width = bounds.size.width;
+                                        let table = table.clone();
+                                        // Header layout is already built for this frame.
+                                        // Refresh after prepaint so the next frame uses
+                                        // the same column widths for headers and rows.
+                                        cx.defer(move |cx| {
+                                            table.update(cx, |table, cx| {
+                                                if table.delegate_mut().set_viewport_width(width) {
+                                                    table.refresh(cx);
+                                                    cx.notify();
+                                                }
+                                            });
                                         });
                                     })
                                     .when_else(
@@ -428,8 +432,10 @@ impl FetcherWindow {
                 )
                 .child(download_activity::render_compact(activity, cx))
             })
-            .when(self.batch_flow.activity.is_none(), |view| {
-                view.child(
+            .when(
+                self.batch_flow.activity.is_none() && counts.total > 0,
+                |view| {
+                    view.child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
@@ -437,7 +443,8 @@ impl FetcherWindow {
                             "Recorded outcomes. View Handoff rechecks the files currently present.",
                         ),
                 )
-            })
+                },
+            )
             .when_some(error, |view, error| {
                 view.child(
                     div()
@@ -867,7 +874,7 @@ impl FetcherWindow {
         v_flex().min_w_0().p_3().gap_3().text_sm()
             .child(div().font_semibold().child(review.kind.label()))
             .child(div().child(format!("{} components will run in the same approved download folder.", review.runnable.len())))
-            .child(detail("Verified output kept", format!("{} components", review.verified).into(), cx))
+            .child(detail("Recorded verified results preserved", format!("{} components", review.verified).into(), cx))
             .child(detail("Excluded from this retry", format!("{} blocked or unresolved components", review.blocked).into(), cx))
             .when(review.no_source > 0, |view| view.child(div().text_xs().child(
                 format!("{} components have no selected source.", review.no_source))))
@@ -914,7 +921,7 @@ impl FetcherWindow {
                 |bar| {
                     let review = review.expect("recovery review checked");
                     bar.child(div().flex_1().min_w_0().text_xs().child(format!(
-                        "{} eligible · {} verified kept",
+                        "{} eligible · {} recorded verified",
                         review.runnable.len(),
                         review.verified
                     )))
@@ -946,12 +953,14 @@ impl FetcherWindow {
                             .min_w_0()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(if running {
+                            .child(if counts.total == 0 {
+                                "Review a download in Plan to start a run."
+                            } else if running {
                                 "Stop keeps this approved run and its verified output."
                             } else if counts.unresolved + counts.needs_review > 0 {
                                 "Finished work may still need source or verification review."
                             } else {
-                                "Verified output stays associated with this run."
+                                "This run retains its recorded component outcomes."
                             }),
                     )
                     .when(
