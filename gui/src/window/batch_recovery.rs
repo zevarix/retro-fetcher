@@ -242,6 +242,7 @@ impl FetcherWindow {
         else {
             self.batch_flow.recovery_error =
                 Some("The batch shown in Activity changed. Review recovery again.".into());
+            self.refresh_activity_page(cx);
             cx.notify();
             return;
         };
