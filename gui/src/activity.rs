@@ -258,6 +258,7 @@ impl DownloadActivity {
                 name,
                 source,
                 expected_digest,
+                ..
             } => {
                 self.phase = DownloadPhase::Preparing;
                 self.current = Some(DownloadRow {

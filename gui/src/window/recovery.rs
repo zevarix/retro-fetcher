@@ -427,6 +427,7 @@ mod tests {
     fn row(row: usize, outcome: RowOutcome, failure_kind: Option<RecoveryFailure>) -> WorkspaceRow {
         WorkspaceRow {
             row,
+            origin: None,
             outcome,
             bytes_downloaded: None,
             total_bytes: None,

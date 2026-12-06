@@ -20,7 +20,7 @@ pub struct TorrentBatchReview<'a> {
     pub output_bytes: Option<u128>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct MinervaReview {
     pub(super) checked: BTreeMap<usize, CheckedMember>,
     frozen: BTreeMap<usize, TorrentFile>,

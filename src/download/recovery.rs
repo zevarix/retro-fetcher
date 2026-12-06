@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::require_regular;
 use crate::directory::DirectoryAnchor;
 use crate::plan::{MAX_PLAN_RECORDS, Plan, PlanKind, ProviderLocator, Rom};
+use crate::run_plan::{BatchRowId, BorrowedPlan, RunRow, RunView};
 use crate::torrent::TorrentMemberVerification;
 
 // A line can contain the plan's full 64 MiB of metadata plus result fields.
@@ -73,6 +74,8 @@ impl RowOutcome {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct WorkspaceRow {
     pub row: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<BatchRowId>,
     pub outcome: RowOutcome,
     pub bytes_downloaded: Option<u64>,
     pub total_bytes: Option<u64>,
@@ -90,6 +93,7 @@ pub struct WorkspaceStatus {
 #[derive(Deserialize)]
 struct RecordedRow {
     row_index: Option<usize>,
+    origin: Option<BatchRowId>,
     plan_sha256: Option<String>,
     set_index: usize,
     rom: String,
@@ -115,11 +119,20 @@ pub(super) fn inspect(
     fingerprint: &str,
     folder: &Path,
 ) -> io::Result<WorkspaceStatus> {
-    inspect_with_receipts(plan, fingerprint, folder, &[], |_, _, _| {})
+    let run = RunView::new(BorrowedPlan::Single(plan))?;
+    inspect_view(&run, fingerprint, folder)
 }
 
-pub(super) fn inspect_with_receipts(
-    plan: &Plan,
+pub(super) fn inspect_view(
+    run: &RunView<'_>,
+    fingerprint: &str,
+    folder: &Path,
+) -> io::Result<WorkspaceStatus> {
+    inspect_view_with_receipts(run, fingerprint, folder, &[], |_, _, _| {})
+}
+
+pub(super) fn inspect_view_with_receipts(
+    run: &RunView<'_>,
     fingerprint: &str,
     folder: &Path,
     receipt_rows: &[usize],
@@ -129,16 +142,17 @@ pub(super) fn inspect_with_receipts(
     let folder: PathBuf = folder.components().collect();
     let root = DirectoryAnchor::open(&folder)?;
     verify_plan(&root, fingerprint)?;
-    let targets: Vec<_> = plan
-        .sets()
-        .iter()
-        .enumerate()
-        .flat_map(|(index, set)| set.roms.iter().map(move |rom| (index + 1, rom)))
-        .collect();
+    let targets: Vec<_> = run.rows().collect();
     let mut rows: Vec<_> = targets
         .iter()
-        .enumerate()
-        .map(|(index, (_, rom))| initial_row(index + 1, plan.kind(), rom))
+        .map(|row| {
+            initial_row(
+                row.ordinal,
+                run.is_batch().then_some(row.origin),
+                run.kind(),
+                row.rom,
+            )
+        })
         .collect();
     let mut pending = rows
         .iter()
@@ -179,13 +193,18 @@ pub(super) fn inspect_with_receipts(
                 Some(digest) if digest != fingerprint => {
                     return Err(invalid_data("Result belongs to a different reviewed plan"));
                 }
-                None if record.row_index.is_some() => {
+                None if run.is_batch() || record.row_index.is_some() => {
                     return Err(invalid_data("Result is missing its reviewed plan identity"));
                 }
                 _ => {}
             }
             let row = match record.row_index {
                 Some(row) => row,
+                None if run.is_batch() => {
+                    return Err(invalid_data(
+                        "Batch result is missing its global row identity",
+                    ));
+                }
                 None => {
                     let legacy = legacy_rows.get_or_insert_with(|| legacy_index(&targets));
                     match legacy.get(&(record.set_index, record.rom.as_str())) {
@@ -204,8 +223,16 @@ pub(super) fn inspect_with_receipts(
                     "Result row does not exist in the reviewed plan",
                 ));
             };
-            let (set_index, rom) = targets[index];
-            if record.set_index != set_index
+            let target = targets[index];
+            let rom = target.rom;
+            if (run.is_batch() && record.origin.is_none())
+                || record.origin.is_some_and(|origin| origin != target.origin)
+            {
+                return Err(invalid_data(
+                    "Result origin does not match the reviewed catalog row",
+                ));
+            }
+            if record.set_index != target.global_set_index + 1
                 || record.rom != rom.name
                 || record.source != rom.source
             {
@@ -252,6 +279,7 @@ pub(super) fn inspect_with_receipts(
             }
             rows[index] = WorkspaceRow {
                 row,
+                origin: run.is_batch().then_some(target.origin),
                 outcome: record.outcome,
                 bytes_downloaded: record.bytes_downloaded,
                 total_bytes: record.total_bytes.or_else(|| source_size(rom)),
@@ -448,13 +476,13 @@ pub(super) fn open_regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn legacy_index<'a>(targets: &[(usize, &'a Rom)]) -> HashMap<(usize, &'a str), Option<usize>> {
+fn legacy_index<'a>(targets: &[RunRow<'a>]) -> HashMap<(usize, &'a str), Option<usize>> {
     let mut legacy = HashMap::with_capacity(targets.len());
-    for (index, (set, rom)) in targets.iter().enumerate() {
+    for row in targets {
         legacy
-            .entry((*set, rom.name.as_str()))
+            .entry((row.global_set_index + 1, row.rom.name.as_str()))
             .and_modify(|row| *row = None)
-            .or_insert(Some(index + 1));
+            .or_insert(Some(row.ordinal));
     }
     legacy
 }
@@ -463,7 +491,7 @@ fn source_size(rom: &Rom) -> Option<u64> {
     rom.source.as_ref().and_then(ProviderLocator::file_size)
 }
 
-fn initial_row(row: usize, kind: PlanKind, rom: &Rom) -> WorkspaceRow {
+fn initial_row(row: usize, origin: Option<BatchRowId>, kind: PlanKind, rom: &Rom) -> WorkspaceRow {
     let (outcome, detail) = match kind.review_reason(rom) {
         _ if rom.skipped => (RowOutcome::Skipped, Some("Skipped by review")),
         Some(reason) => (RowOutcome::NeedsReview, Some(reason)),
@@ -474,6 +502,7 @@ fn initial_row(row: usize, kind: PlanKind, rom: &Rom) -> WorkspaceRow {
     };
     WorkspaceRow {
         row,
+        origin,
         outcome,
         bytes_downloaded: None,
         total_bytes: source_size(rom),
@@ -669,6 +698,84 @@ mod tests {
         symlink(&raw, folder.join("results-linked.jsonl"))?;
         assert!(inspect(&plan, FINGERPRINT, folder).is_err());
         assert_eq!(fs::read_to_string(raw)?, FINGERPRINT);
+        Ok(())
+    }
+
+    #[test]
+    fn batch_receipts_bind_global_and_catalog_local_rows() -> io::Result<()> {
+        use crate::run_plan::BatchPlan;
+
+        let (workspace, first) = fixture()?;
+        let path = workspace.path().join("queue.dat");
+        fs::write(
+            &path,
+            fs::read_to_string(&path)?.replace("Fixture", "Second"),
+        )?;
+        let mut second = Plan::open_dat(&path)?;
+        for (row, original) in second.sets_mut()[0]
+            .roms
+            .iter_mut()
+            .zip(&first.sets()[0].roms)
+        {
+            row.source = original.source.clone();
+            row.skipped = original.skipped;
+        }
+        let plans = [
+            BatchPlan {
+                plan: first,
+                region: None,
+            },
+            BatchPlan {
+                plan: second,
+                region: None,
+            },
+        ];
+        let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+        let first = run.row(1).unwrap();
+        let second = run.row(7).unwrap();
+        let mut record = result(Some(7), "first.gb", "verified");
+        record["set_index"] = serde_json::json!(2);
+        record["origin"] = serde_json::to_value(second.origin)?;
+        report(workspace.path(), "batch", &[record.clone()], 10)?;
+        let rows = inspect_view(&run, FINGERPRINT, workspace.path())?.rows;
+        assert_eq!(rows[0].outcome, RowOutcome::Pending);
+        assert_eq!(rows[0].origin, Some(first.origin));
+        assert_eq!(rows[6].outcome, RowOutcome::Verified);
+        assert_eq!(rows[6].origin, Some(second.origin));
+        assert_eq!(rows[6].origin.unwrap().row, 0);
+        let original = fs::read(workspace.path().join("reviewed-plan.sha256"))?;
+        for (field, value) in [
+            ("origin", serde_json::Value::Null),
+            ("origin", serde_json::to_value(first.origin)?),
+            (
+                "origin",
+                serde_json::json!({ "catalog": second.origin.catalog, "row": 1 }),
+            ),
+            ("row_index", serde_json::Value::Null),
+            ("row_index", serde_json::json!(1)),
+            ("set_index", serde_json::json!(1)),
+            ("plan_sha256", serde_json::Value::Null),
+            ("plan_sha256", serde_json::json!(OTHER_PLAN)),
+            ("source", serde_json::Value::Null),
+            ("rom", serde_json::json!("second.gb")),
+        ] {
+            let mut wrong = record.clone();
+            wrong[field] = value;
+            let path = report(workspace.path(), "batch", &[wrong], 10)?;
+            let before = fs::read(&path)?;
+            assert_eq!(
+                inspect_view(&run, FINGERPRINT, workspace.path())
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData,
+                "{field}"
+            );
+            assert_eq!(fs::read(&path)?, before, "recovery is read-only");
+            assert_eq!(
+                fs::read(workspace.path().join("reviewed-plan.sha256"))?,
+                original
+            );
+        }
         Ok(())
     }
 

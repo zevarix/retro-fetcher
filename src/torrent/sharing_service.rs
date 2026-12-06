@@ -21,7 +21,8 @@ use super::seed::{
     VerifiedSeed,
 };
 use super::seed_jobs::{SavedSeedApproval, SavedSeedJob, SeedJobStore};
-use crate::application::{CompletedTorrent, Session, TorrentShareReview, VerifiedSeedRows};
+use crate::application::{CompletedTorrent, SavedRun, TorrentShareReview, VerifiedSeedRows};
+use crate::run_plan::BatchRowId;
 
 const COMMAND_CAPACITY: usize = 64;
 const APPROVAL_SETTLE_DELAY: Duration = Duration::from_millis(150);
@@ -88,6 +89,7 @@ struct PendingRegistration {
     approval: SavedSeedApproval,
     metainfo: Bytes,
     recent_row: usize,
+    recent_origin: Option<BatchRowId>,
 }
 
 #[derive(Clone)]
@@ -210,7 +212,7 @@ impl DesktopSharing {
             || !review
                 .members
                 .iter()
-                .any(|member| member.row == completion.row)
+                .any(|member| member.row == completion.row && member.origin == completion.origin)
         {
             return Err(io::Error::other(
                 "Torrent completion differs from its sharing approval",
@@ -227,6 +229,7 @@ impl DesktopSharing {
             approval,
             metainfo: completion.metainfo,
             recent_row: completion.row,
+            recent_origin: completion.origin,
         });
         match self.registration.try_send(registration) {
             Ok(()) => Ok(()),
@@ -373,10 +376,9 @@ async fn run(
                         .map(|job| job.original.clone());
                     let store = store.clone();
                     checking = Some(tokio::task::spawn_blocking(move || {
-                        let session = Session::open_plan(&registration.approval.plan_path)?;
-                        let Some(review) = session.verified_sharing_completion(
-                            &registration.approval, registration.recent_row,
-                        )? else { return Ok(None) };
+                        let Some(review) = verified_registration(&registration)? else {
+                            return Ok(None);
+                        };
                         let existing_indices = original
                             .map(|approval| saved_member_indices(approval, &store))
                             .transpose()?;
@@ -392,6 +394,27 @@ async fn run(
         worker.await?;
     }
     Ok(())
+}
+
+fn verified_registration(
+    registration: &PendingRegistration,
+) -> io::Result<Option<TorrentShareReview>> {
+    let saved = SavedRun::open_plan(&registration.approval.plan_path)?;
+    let Some(review) =
+        saved.verified_sharing_completion(&registration.approval, registration.recent_row)?
+    else {
+        return Ok(None);
+    };
+    // The event and its caller-supplied preview must still agree with the exact
+    // saved run after the worker reopens it, before any job is admitted.
+    if !review.members.iter().any(|member| {
+        member.row == registration.recent_row && member.origin == registration.recent_origin
+    }) {
+        return Err(io::Error::other(
+            "Torrent completion differs from its saved catalog row",
+        ));
+    }
+    Ok(Some(review))
 }
 
 fn take_workers(jobs: &mut BTreeMap<String, JobHandle>) -> Vec<JoinHandle<()>> {
@@ -411,7 +434,7 @@ fn saved_member_indices(
 ) -> io::Result<BTreeSet<usize>> {
     let mut indices = BTreeSet::new();
     for saved in grouped_approvals(original, store)? {
-        let session = Session::open_plan(&saved.plan_path)?;
+        let session = SavedRun::open_plan(&saved.plan_path)?;
         let review = session.saved_seed_addition(&saved)?;
         indices.extend(review.members.into_iter().map(|member| member.index));
     }
@@ -853,7 +876,7 @@ fn approval_key(approval: &SavedSeedApproval) -> (PathBuf, PathBuf, String, Stri
 }
 
 fn prepare_job(original: SavedSeedApproval, store: &SeedJobStore) -> io::Result<PreparedJob> {
-    let original_session = Session::open_plan(&original.plan_path)?;
+    let original_session = SavedRun::open_plan(&original.plan_path)?;
     let mut review = original_session.saved_seed_addition(&original)?;
     let original_member_indices = review
         .members
@@ -873,7 +896,7 @@ fn prepare_job(original: SavedSeedApproval, store: &SeedJobStore) -> io::Result<
     merge_reviews(&mut review, original_session.saved_seed_addition(&first)?);
     rows.push(original_session.prepare_verified_seed_rows(&first.workspace, &first.rows)?);
     for approval in groups {
-        let session = Session::open_plan(&approval.plan_path)?;
+        let session = SavedRun::open_plan(&approval.plan_path)?;
         merge_reviews(&mut review, session.saved_seed_addition(&approval)?);
         rows.push(session.prepare_verified_seed_rows(&approval.workspace, &approval.rows)?);
     }
@@ -969,3 +992,6 @@ fn safe_message(error: impl std::fmt::Display) -> String {
         .take(480)
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,7 @@
 //! Shared plan and source operations for the desktop presentation.
 
 mod batch_review;
+mod batch_run;
 mod catalog_batch;
 mod minerva_batch;
 mod minerva_review;
@@ -9,13 +10,16 @@ mod region_tests;
 mod regions;
 mod sharing;
 
+pub use crate::download::BatchVerifiedHandoff;
 pub use crate::torrent::sharing_service::{
     DesktopSharing, DesktopSharingSettings, DesktopSharingView, TorrentShareAction,
     TorrentShareState, TorrentShareStatus,
 };
+pub use batch_run::BatchRun;
+pub(crate) use batch_run::SavedRun;
 pub use catalog_batch::{
     BatchCatalog, BatchFingerprint, BatchReviewRow, BatchRowId, BatchSelection, BatchSession,
-    BatchSnapshot, BatchSummary, CatalogId,
+    BatchSnapshot, BatchSummary, CatalogId, CatalogWorkToken,
 };
 pub use minerva_review::TorrentBatchReview;
 pub use regions::Region;
@@ -89,6 +93,25 @@ pub struct Session {
 }
 
 impl Session {
+    /// Copy review metadata for a catalog worker while the visible draft stays intact.
+    pub(crate) fn worker_copy(&self) -> Self {
+        Self {
+            plan: self.plan.clone(),
+            regions: self.regions.clone(),
+            region_selection: self.region_selection.clone(),
+            fingerprint: self.fingerprint.clone(),
+            saved_sources: self.saved_sources.clone(),
+            saved_source_ids: self.saved_source_ids.clone(),
+            checked_sources: self.checked_sources.clone(),
+            evidence: self.evidence.clone(),
+            discovery_diagnostics: self.discovery_diagnostics.clone(),
+            suggestions: self.suggestions.clone(),
+            comparison: self.comparison.clone(),
+            last_items: self.last_items.clone(),
+            minerva_review: self.minerva_review.clone(),
+        }
+    }
+
     pub fn open_dat(path: &Path) -> io::Result<Self> {
         Ok(Self::new(Plan::open_dat(path)?, None))
     }
@@ -404,6 +427,10 @@ impl Session {
                 "Choose at least one file with a reviewed source before downloading",
             ));
         }
+        self.check_sources_for_approval(preferences)
+    }
+
+    fn check_sources_for_approval(&self, preferences: &SourcePreferences) -> io::Result<()> {
         if let Some(review) = self
             .effective_plan()
             .sets()

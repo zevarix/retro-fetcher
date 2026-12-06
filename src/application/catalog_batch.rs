@@ -3,58 +3,18 @@
 //! Selection is presentation state. A snapshot freezes the exact reviewed
 //! metadata, but does not approve a destination or authorize a transfer.
 
-use std::collections::HashSet;
-use std::fmt;
 use std::fs::File;
-use std::io::{self, BufWriter, Cursor, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
-use std::str::FromStr;
+use std::sync::Arc;
 
-use serde::de::{Error as _, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 
 use super::{Region, ReviewRow, Session, SourcePreferences};
-use crate::plan::{
-    MAX_PLAN_RECORDS, MAX_TORRENT_REVIEW_MEMBERS, MetadataWriter, Plan, PlanRecordCheck,
-    read_metadata_bytes,
+use crate::run_plan::{
+    BatchPlan, MAX_CATALOGS, ReviewedPlan, check_plans, save_batch, write_batch,
 };
-
-const BATCH_FORMAT: &str = "retro-fetcher-batch";
-const BATCH_VERSION: u32 = 1;
-// Keep a desktop batch bounded independently of each catalog's record budget.
-const MAX_CATALOGS: usize = 256;
-
-/// Identity of the exact DAT bytes; display names and row positions are not IDs.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct CatalogId([u8; 32]);
-
-impl fmt::Display for CatalogId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
-impl FromStr for CatalogId {
-    type Err = io::Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let mut bytes = [0; 32];
-        hex::decode_to_slice(value, &mut bytes)
-            .map_err(|_| invalid("Catalog identity must be a complete SHA-256 digest"))?;
-        Ok(Self(bytes))
-    }
-}
-
-/// A requested component within one immutable catalog, not a physical transfer.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct BatchRowId {
-    pub catalog: CatalogId,
-    pub row: usize,
-}
+pub use crate::run_plan::{BatchRowId, CatalogId};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum BatchSelection {
@@ -67,6 +27,7 @@ pub enum BatchSelection {
 pub struct BatchCatalog {
     id: CatalogId,
     session: Session,
+    revision: u64,
 }
 
 impl BatchCatalog {
@@ -106,10 +67,28 @@ pub struct BatchSummary {
     pub warnings: usize,
 }
 
+/// One catalog operation on one in-memory draft. Its fields are deliberately
+/// private: content identity alone cannot distinguish a removed/re-added catalog
+/// or a separate document containing the same DAT.
+#[derive(Clone, Debug)]
+pub struct CatalogWorkToken {
+    owner: Arc<()>,
+    catalog: CatalogId,
+    revision: u64,
+}
+
+impl CatalogWorkToken {
+    pub fn catalog(&self) -> CatalogId {
+        self.catalog
+    }
+}
+
 #[derive(Default)]
 pub struct BatchSession {
     catalogs: Vec<BatchCatalog>,
     selection: BatchSelection,
+    identity: Arc<()>,
+    next_revision: u64,
 }
 
 impl BatchSession {
@@ -160,7 +139,11 @@ impl BatchSession {
         for session in sessions {
             session.require_dat()?;
             let id = session.plan.catalog().sha256.parse()?;
-            additions.push(BatchCatalog { id, session });
+            additions.push(BatchCatalog {
+                id,
+                session,
+                revision: 0,
+            });
         }
         check_plans(
             self.catalogs
@@ -179,6 +162,17 @@ impl BatchSession {
             }),
             io::sink(),
         )?;
+        // Reserve the complete revision range before changing the draft. A
+        // removed catalog never gets the revision of an earlier incarnation.
+        let count =
+            u64::try_from(additions.len()).map_err(|_| invalid("Too many catalog revisions"))?;
+        self.next_revision
+            .checked_add(count)
+            .ok_or_else(revisions_exhausted)?;
+        for catalog in &mut additions {
+            self.next_revision += 1;
+            catalog.revision = self.next_revision;
+        }
         let identities = additions.iter().map(|catalog| catalog.id).collect();
         self.catalogs.extend(additions);
         Ok(identities)
@@ -199,12 +193,101 @@ impl BatchSession {
     }
 
     pub fn set_region(&mut self, id: CatalogId, region: Option<Region>) -> io::Result<()> {
+        let index = self
+            .catalogs
+            .iter()
+            .position(|catalog| catalog.id == id)
+            .ok_or_else(missing_catalog)?;
+        if self.catalogs[index].session.region() == region {
+            return Ok(());
+        }
+        let revision = self.following_revision()?;
+        self.catalogs[index].session.set_region(region)?;
+        self.catalogs[index].revision = revision;
+        self.next_revision = revision;
+        Ok(())
+    }
+
+    /// Copy one catalog's metadata for background work without removing the
+    /// visible draft. Starting another operation supersedes its earlier token.
+    /// This does not approve a destination or authorize a separate download run.
+    pub fn begin_catalog_work(&mut self, id: CatalogId) -> io::Result<(CatalogWorkToken, Session)> {
+        let index = self
+            .catalogs
+            .iter()
+            .position(|catalog| catalog.id == id)
+            .ok_or_else(missing_catalog)?;
+        let revision = self.following_revision()?;
+        let session = self.catalogs[index].session.worker_copy();
+        self.catalogs[index].revision = revision;
+        self.next_revision = revision;
+        let token = CatalogWorkToken {
+            owner: Arc::clone(&self.identity),
+            catalog: id,
+            revision,
+        };
+        Ok((token, session))
+    }
+
+    /// A progress event is current only for the catalog operation that emitted
+    /// it. Switching the inspected catalog has no effect on this identity.
+    pub fn is_current_work(&self, token: &CatalogWorkToken) -> bool {
+        self.work_index(token).is_some()
+    }
+
+    /// Accept a completed metadata operation only into its original draft and
+    /// catalog revision. A stale result returns false without changing anything;
+    /// invalid returned metadata is an error and preserves the previous state.
+    pub fn complete_catalog_work(
+        &mut self,
+        token: CatalogWorkToken,
+        session: Session,
+    ) -> io::Result<bool> {
+        let Some(index) = self.work_index(&token) else {
+            return Ok(false);
+        };
+        session.require_dat()?;
+        if session.plan.catalog() != self.catalogs[index].session.plan.catalog() {
+            return Err(invalid("The worker returned a different catalog"));
+        }
+        check_plans(self.catalogs.iter().enumerate().map(|(position, catalog)| {
+            if position == index {
+                &session.plan
+            } else {
+                &catalog.session.plan
+            }
+        }))?;
+        write_batch(
+            self.catalogs.iter().enumerate().map(|(position, catalog)| {
+                let candidate = if position == index {
+                    &session
+                } else {
+                    &catalog.session
+                };
+                (&candidate.plan, candidate.region().map(Region::label))
+            }),
+            io::sink(),
+        )?;
+        let revision = self.following_revision()?;
+        self.catalogs[index].session = session;
+        self.catalogs[index].revision = revision;
+        self.next_revision = revision;
+        Ok(true)
+    }
+
+    fn work_index(&self, token: &CatalogWorkToken) -> Option<usize> {
+        if !Arc::ptr_eq(&self.identity, &token.owner) {
+            return None;
+        }
         self.catalogs
-            .iter_mut()
-            .find(|catalog| catalog.id == id)
-            .ok_or_else(missing_catalog)?
-            .session
-            .set_region(region)
+            .iter()
+            .position(|catalog| catalog.id == token.catalog && catalog.revision == token.revision)
+    }
+
+    fn following_revision(&self) -> io::Result<u64> {
+        self.next_revision
+            .checked_add(1)
+            .ok_or_else(revisions_exhausted)
     }
 
     /// Rows retain their catalog identity even when names and local indices match.
@@ -331,51 +414,39 @@ impl BatchSession {
     }
 
     fn read_plan(input: impl Read) -> io::Result<Self> {
-        let bytes = read_metadata_bytes(input)?;
-        #[derive(Deserialize)]
-        struct Kind {
-            #[serde(default)]
-            format: Option<String>,
-        }
-        let kind: Kind = serde_json::from_slice(&bytes).map_err(json_error)?;
+        let (definition, fingerprint) = ReviewedPlan::read_with_fingerprint(input)?;
         let mut batch = Self::new();
-        if kind.format.is_none() {
-            let (plan, fingerprint) = Plan::read_with_fingerprint(Cursor::new(bytes))?;
-            batch.add_session(Session::new(plan, Some(fingerprint)))?;
-            return Ok(batch);
-        }
-        if kind.format.as_deref() != Some(BATCH_FORMAT) {
-            return Err(invalid("Unsupported portable batch format"));
-        }
-        // Count records before allocating the authoritative plans. Budgets apply
-        // to the entire batch, not independently to every nested catalog.
-        serde_json::from_slice::<BatchRecordCheck>(&bytes).map_err(json_error)?;
-        let document: BatchDocument = serde_json::from_slice(&bytes).map_err(json_error)?;
-        if document.format != BATCH_FORMAT || document.schema_version != BATCH_VERSION {
-            return Err(invalid("Unsupported portable batch version"));
-        }
-        if document.catalogs.is_empty() {
-            return Err(invalid(
-                "A portable batch must contain at least one catalog",
-            ));
-        }
-        // Importing metadata does not silently approve a machine-local run.
-        // Validate the whole set once rather than rescanning an expanding batch.
-        check_plans(document.catalogs.iter().map(|entry| &entry.plan))?;
-        for entry in document.catalogs {
-            let mut session = Session::new(entry.plan, None);
-            session.require_dat()?;
-            let id = session.plan.catalog().sha256.parse()?;
-            if let Some(label) = entry.region {
-                let region = session
-                    .regions()
-                    .iter()
-                    .copied()
-                    .find(|region| region.label() == label)
-                    .ok_or_else(|| invalid("The saved region is not available in this catalog"))?;
-                session.set_region(Some(region))?;
+        match definition {
+            ReviewedPlan::Single(plan) => {
+                batch.add_session(Session::new(plan, Some(fingerprint)))?;
             }
-            batch.catalogs.push(BatchCatalog { id, session });
+            ReviewedPlan::Batch(catalogs) => {
+                // The shared reader already checked the complete batch's
+                // identity and resource limits. Region labels are application
+                // state and must still match the original catalog's set names.
+                for entry in catalogs {
+                    let mut session = Session::new(entry.plan, None);
+                    let id = session.plan.catalog().sha256.parse()?;
+                    if let Some(label) = entry.region {
+                        let region = session
+                            .regions()
+                            .iter()
+                            .copied()
+                            .find(|region| region.label() == label)
+                            .ok_or_else(|| {
+                                invalid("The saved region is not available in this catalog")
+                            })?;
+                        session.set_region(Some(region))?;
+                    }
+                    let revision = batch.following_revision()?;
+                    batch.catalogs.push(BatchCatalog {
+                        id,
+                        session,
+                        revision,
+                    });
+                    batch.next_revision = revision;
+                }
+            }
         }
         Ok(batch)
     }
@@ -405,6 +476,10 @@ impl BatchSnapshot {
         self.plans.len()
     }
 
+    pub(crate) fn into_catalogs(self) -> Vec<BatchPlan> {
+        self.plans
+    }
+
     pub fn export_plan(&self, path: &Path) -> io::Result<()> {
         save_batch(
             self.plans
@@ -413,141 +488,6 @@ impl BatchSnapshot {
             path,
         )
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BatchDocument {
-    format: String,
-    schema_version: u32,
-    catalogs: Vec<BatchPlan>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BatchPlan {
-    plan: Plan,
-    region: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct BatchRecordCheck {
-    #[serde(rename = "catalogs", deserialize_with = "count_catalogs")]
-    _catalogs: (),
-}
-
-fn count_catalogs<'de, D: Deserializer<'de>>(input: D) -> Result<(), D::Error> {
-    struct CatalogCounter;
-    impl<'de> Visitor<'de> for CatalogCounter {
-        type Value = ();
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("a bounded array of catalog plans")
-        }
-
-        fn visit_seq<S: SeqAccess<'de>>(self, mut sequence: S) -> Result<(), S::Error> {
-            let mut catalogs = MAX_CATALOGS;
-            let mut records = MAX_PLAN_RECORDS;
-            let mut members = MAX_TORRENT_REVIEW_MEMBERS;
-            #[derive(Deserialize)]
-            struct CatalogRecords {
-                plan: PlanRecordCheck,
-            }
-            while let Some(entry) = sequence.next_element::<CatalogRecords>()? {
-                let plan = entry.plan;
-                catalogs = catalogs
-                    .checked_sub(1)
-                    .ok_or_else(|| S::Error::custom("Too many catalogs in this batch"))?;
-                records = records
-                    .checked_sub(plan.records())
-                    .ok_or_else(|| S::Error::custom("Combined batch record limit exceeded"))?;
-                members = members
-                    .checked_sub(plan.reviewed_members())
-                    .ok_or_else(|| {
-                        S::Error::custom("Combined torrent review member limit exceeded")
-                    })?;
-            }
-            Ok(())
-        }
-    }
-    input.deserialize_seq(CatalogCounter)
-}
-
-fn check_plans<'a>(plans: impl Iterator<Item = &'a Plan>) -> io::Result<()> {
-    let mut catalogs = MAX_CATALOGS;
-    let mut records = MAX_PLAN_RECORDS;
-    let mut members = MAX_TORRENT_REVIEW_MEMBERS;
-    let mut identities = HashSet::new();
-    for plan in plans {
-        plan.validate()?;
-        catalogs = catalogs
-            .checked_sub(1)
-            .ok_or_else(|| invalid("A batch supports at most 256 catalogs"))?;
-        if !identities.insert(plan.catalog().sha256.to_ascii_lowercase()) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "This exact catalog is already in the batch",
-            ));
-        }
-        for set in plan.sets() {
-            let count = 1_usize
-                .checked_add(set.roms.len())
-                .and_then(|count| count.checked_add(set.unsupported.len()))
-                .ok_or_else(|| invalid("Combined batch record limit exceeded"))?;
-            records = records
-                .checked_sub(count)
-                .ok_or_else(|| invalid("Combined batch record limit exceeded"))?;
-        }
-        let count = plan
-            .torrent_piece_targets()
-            .len()
-            .checked_add(plan.torrent_piece_companions().len())
-            .ok_or_else(|| invalid("Combined torrent review member limit exceeded"))?;
-        members = members
-            .checked_sub(count)
-            .ok_or_else(|| invalid("Combined torrent review member limit exceeded"))?;
-    }
-    Ok(())
-}
-
-fn write_batch<'a>(
-    plans: impl Iterator<Item = (&'a Plan, Option<&'a str>)>,
-    output: impl Write,
-) -> io::Result<()> {
-    let mut output = MetadataWriter::new(output);
-    write!(
-        output,
-        "{{\"format\":\"{BATCH_FORMAT}\",\"schema_version\":{BATCH_VERSION},\"catalogs\":["
-    )?;
-    for (index, (plan, region)) in plans.enumerate() {
-        if index > 0 {
-            output.write_all(b",")?;
-        }
-        output.write_all(b"{\"region\":")?;
-        serde_json::to_writer(&mut output, &region).map_err(io::Error::other)?;
-        output.write_all(b",\"plan\":")?;
-        plan.write_json(&mut output)?;
-        output.write_all(b"}")?;
-    }
-    output.write_all(b"]}\n")?;
-    output.flush()
-}
-
-fn save_batch<'a>(
-    plans: impl Iterator<Item = (&'a Plan, Option<&'a str>)>,
-    path: &Path,
-) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    write_batch(plans, BufWriter::new(temporary.as_file_mut()))?;
-    temporary.as_file().sync_all()?;
-    temporary
-        .persist_noclobber(path)
-        .map_err(|error| error.error)?;
-    Ok(())
 }
 
 struct DigestWriter(Sha256);
@@ -567,11 +507,8 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn json_error(error: serde_json::Error) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("Invalid portable batch. {error}"),
-    )
+fn revisions_exhausted() -> io::Error {
+    io::Error::other("This draft cannot accept another catalog revision")
 }
 
 fn missing_catalog() -> io::Error {

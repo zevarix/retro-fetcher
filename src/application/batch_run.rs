@@ -1,0 +1,480 @@
+//! Frozen multi-catalog runs, separate from the editable catalog tray.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use super::source_checks::local_locator_review;
+use super::{
+    BatchEstimate, BatchSession, DownloadReporter, DownloadSelection, PartialRestartReview,
+    Session, SourcePreferences, WorkspaceStatus,
+};
+use crate::download::{self, BatchVerifiedHandoff, DesktopDestination, DownloadPaths};
+use crate::plan::ProviderLocator;
+use crate::run_plan::{ReviewedPlan, RunView, save_batch};
+
+/// A frozen catalog selection. Preparing or importing metadata does not create
+/// a workspace; approval binds the exact saved run before transfers begin.
+pub struct BatchRun {
+    definition: ReviewedPlan,
+    fingerprint: Option<String>,
+}
+
+impl BatchSession {
+    pub fn prepare_run(&self, preferences: &SourcePreferences) -> io::Result<BatchRun> {
+        for catalog in self.catalogs() {
+            catalog.session().check_sources_for_approval(preferences)?;
+        }
+        let run =
+            BatchRun::from_definition(ReviewedPlan::Batch(self.snapshot()?.into_catalogs()), None)?;
+        run.check_start(preferences)?;
+        Ok(run)
+    }
+}
+
+impl BatchRun {
+    fn from_definition(definition: ReviewedPlan, fingerprint: Option<String>) -> io::Result<Self> {
+        let ReviewedPlan::Batch(catalogs) = &definition else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Open a single-catalog plan through its existing workflow",
+            ));
+        };
+        definition.as_borrowed().validate()?;
+        for catalog in catalogs {
+            if let Some(region) = &catalog.region {
+                super::regions::validate_frozen_region(&catalog.plan, region)?;
+            }
+        }
+        Ok(Self {
+            definition,
+            fingerprint,
+        })
+    }
+
+    /// Read exact portable bytes. A destination still needs explicit approval.
+    pub fn open_plan(path: &Path) -> io::Result<Self> {
+        let (definition, fingerprint) = ReviewedPlan::open_with_fingerprint(path)?;
+        Self::from_definition(definition, Some(fingerprint))
+    }
+
+    pub fn open_workspace(destination: &Path) -> io::Result<(Self, PathBuf)> {
+        let layout = DesktopDestination::open(destination)?;
+        let saved = download::open_workspace_run(&layout.workspace)?;
+        Ok((
+            Self::from_definition(saved.plan, Some(saved.fingerprint))?,
+            saved.path,
+        ))
+    }
+
+    pub fn catalog_count(&self) -> usize {
+        match &self.definition {
+            ReviewedPlan::Batch(catalogs) => catalogs.len(),
+            ReviewedPlan::Single(_) => 0,
+        }
+    }
+
+    pub fn saved_plan_sha256(&self) -> Option<&str> {
+        self.fingerprint.as_deref()
+    }
+
+    pub fn estimate(&self) -> io::Result<BatchEstimate> {
+        Ok(crate::batch::estimate_run(&self.view()?))
+    }
+
+    pub fn export_plan(&self, path: &Path) -> io::Result<()> {
+        let ReviewedPlan::Batch(catalogs) = &self.definition else {
+            return Err(io::Error::other("The run is not a catalog batch"));
+        };
+        save_batch(
+            catalogs
+                .iter()
+                .map(|catalog| (&catalog.plan, catalog.region.as_deref())),
+            path,
+        )
+    }
+
+    pub fn approve_workspace(
+        &mut self,
+        workspace: &Path,
+        preferences: &SourcePreferences,
+    ) -> io::Result<PathBuf> {
+        self.check_start(preferences)?;
+        self.bind_workspace(workspace)
+    }
+
+    pub fn approve_download_destination(
+        &mut self,
+        destination: &Path,
+        preferences: &SourcePreferences,
+    ) -> io::Result<(PathBuf, PathBuf)> {
+        // Preflight publication before preparing any visible folder or workspace.
+        self.check_start(preferences)?;
+        let layout = DesktopDestination::prepare(destination)?;
+        let saved = self.bind_workspace(&layout.workspace)?;
+        Ok((layout.workspace, saved))
+    }
+
+    fn bind_workspace(&mut self, workspace: &Path) -> io::Result<PathBuf> {
+        let saved = download::approve_workspace_run(
+            workspace,
+            self.definition.as_borrowed(),
+            self.fingerprint.as_deref(),
+        )?
+        .ok_or_else(|| {
+            io::Error::other("A batch workspace requires its reviewed run definition")
+        })?;
+        // Keep identity bound to the bytes actually retained by the workspace.
+        let restored = Self::from_definition(saved.plan, Some(saved.fingerprint))?;
+        *self = restored;
+        Ok(saved.path)
+    }
+
+    pub fn approved_workspace_plan_path(&self, destination: &Path) -> io::Result<PathBuf> {
+        let layout = self.bound_workspace(destination)?;
+        download::workspace_plan_path(&layout.workspace, self.reviewed_fingerprint()?)?
+            .ok_or_else(|| io::Error::other("The batch workspace has no reviewed run definition"))
+    }
+
+    pub(super) fn bound_workspace(&self, destination: &Path) -> io::Result<DesktopDestination> {
+        let layout = DesktopDestination::open(destination)?;
+        let saved = download::open_workspace_run(&layout.workspace)?;
+        if saved.fingerprint != self.reviewed_fingerprint()? || saved.plan != self.definition {
+            return Err(io::Error::other(
+                "This workspace is not approved for the exact reviewed batch",
+            ));
+        }
+        Ok(layout)
+    }
+
+    fn check_sources(&self, preferences: &SourcePreferences) -> io::Result<()> {
+        for row in self.view()?.rows() {
+            if let Some(source) = &row.rom.source
+                && let Some(review) = local_locator_review(source, preferences)
+            {
+                return Err(io::Error::other(review.reason()));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_start(&self, preferences: &SourcePreferences) -> io::Result<()> {
+        let view = self.view()?;
+        if !view.rows().any(|row| {
+            !row.rom.skipped
+                && row.rom.source.is_some()
+                && row.plan.kind().review_reason(row.rom).is_none()
+                && download::portable_relative_path(&row.rom.name).is_some()
+        }) {
+            return Err(io::Error::other(
+                "Choose at least one file with a reviewed source before downloading",
+            ));
+        }
+        self.check_sources(preferences)?;
+        download::validate_publication(&view)
+    }
+
+    pub fn download(
+        &self,
+        destination: &Path,
+        preferences: &SourcePreferences,
+        stopped: &AtomicBool,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        self.download_observed(
+            destination,
+            preferences,
+            DownloadSelection::All,
+            stopped,
+            DownloadReporter {
+                output,
+                on_torrent_completed: None,
+                on_progress: None,
+            },
+        )
+    }
+
+    pub fn download_observed(
+        &self,
+        destination: &Path,
+        preferences: &SourcePreferences,
+        selection: DownloadSelection,
+        stopped: &AtomicBool,
+        reporter: DownloadReporter<'_, impl Write>,
+    ) -> io::Result<()> {
+        let fingerprint = self.reviewed_fingerprint()?;
+        let view = self.view()?;
+        let selection = match selection {
+            DownloadSelection::All => {
+                self.check_sources(preferences)?;
+                download::RunSelection::All
+            }
+            DownloadSelection::RetryRow(number) => {
+                self.check_retry_source(number, preferences)?;
+                download::RunSelection::Row {
+                    number,
+                    restart: None,
+                }
+            }
+            DownloadSelection::RestartPartial(review) => {
+                self.check_retry_source(review.row, preferences)?;
+                download::RunSelection::Row {
+                    number: review.row,
+                    restart: Some(review),
+                }
+            }
+        };
+        let layout = self.bound_workspace(destination)?;
+        download::run_selection_view_at(
+            &view,
+            fingerprint,
+            DownloadPaths {
+                workspace: &layout.workspace,
+                output: layout.output.as_deref(),
+            },
+            selection,
+            preferences.https_manifests(),
+            stopped,
+            reporter,
+        )
+    }
+
+    fn check_retry_source(&self, row: usize, preferences: &SourcePreferences) -> io::Result<()> {
+        if let Some(review) = local_locator_review(self.reviewed_source(row)?, preferences) {
+            return Err(io::Error::other(review.reason()));
+        }
+        Ok(())
+    }
+
+    fn reviewed_source(&self, ordinal: usize) -> io::Result<&ProviderLocator> {
+        let row = self.view()?.row(ordinal).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose a row in the reviewed batch",
+            )
+        })?;
+        if let Some(reason) = row.plan.kind().review_reason(row.rom) {
+            return Err(io::Error::other(reason));
+        }
+        row.rom
+            .source
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Choose and approve a source for this row"))
+    }
+
+    pub fn review_partial_restart(
+        &self,
+        destination: &Path,
+        row: usize,
+    ) -> io::Result<PartialRestartReview> {
+        download::review_partial_restart(
+            &self.bound_workspace(destination)?.workspace,
+            self.reviewed_fingerprint()?,
+            row,
+            self.reviewed_source(row)?,
+        )
+    }
+
+    pub fn retry_row(
+        &self,
+        destination: &Path,
+        preferences: &SourcePreferences,
+        row: usize,
+        restart_partial: bool,
+        stopped: &AtomicBool,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        let selection = if restart_partial {
+            DownloadSelection::RestartPartial(Box::new(
+                self.review_partial_restart(destination, row)?,
+            ))
+        } else {
+            DownloadSelection::RetryRow(row)
+        };
+        self.download_observed(
+            destination,
+            preferences,
+            selection,
+            stopped,
+            DownloadReporter {
+                output,
+                on_torrent_completed: None,
+                on_progress: None,
+            },
+        )
+    }
+
+    pub fn workspace_status(&self, destination: &Path) -> io::Result<WorkspaceStatus> {
+        download::workspace_status_view(
+            &self.view()?,
+            self.reviewed_fingerprint()?,
+            &self.bound_workspace(destination)?.workspace,
+        )
+    }
+
+    pub fn export_workspace_csv(&self, destination: &Path, path: &Path) -> io::Result<()> {
+        crate::batch::export_run_workspace_csv(
+            &self.view()?,
+            self.workspace_status(destination)?,
+            path,
+        )
+    }
+
+    pub fn verified_handoff(&self, destination: &Path) -> io::Result<BatchVerifiedHandoff> {
+        download::verified_batch_handoff(
+            &self.view()?,
+            self.reviewed_fingerprint()?,
+            &self.bound_workspace(destination)?.workspace,
+            |_| Ok(()),
+        )
+    }
+
+    pub(crate) fn view(&self) -> io::Result<RunView<'_>> {
+        RunView::new(self.definition.as_borrowed())
+    }
+
+    pub(crate) fn reviewed_fingerprint(&self) -> io::Result<&str> {
+        self.fingerprint.as_deref().ok_or_else(|| {
+            io::Error::other("Approve the batch destination before using a download workspace")
+        })
+    }
+}
+
+/// Internal reader for callers that accept either saved representation.
+pub(crate) enum SavedRun {
+    Single(Box<Session>),
+    Batch(Box<BatchRun>),
+}
+
+impl SavedRun {
+    pub(crate) fn open_plan(path: &Path) -> io::Result<Self> {
+        let (definition, fingerprint) = ReviewedPlan::open_with_fingerprint(path)?;
+        match definition {
+            ReviewedPlan::Single(plan) => Ok(Self::Single(Box::new(Session::new(
+                plan,
+                Some(fingerprint),
+            )))),
+            batch => Ok(Self::Batch(Box::new(BatchRun::from_definition(
+                batch,
+                Some(fingerprint),
+            )?))),
+        }
+    }
+
+    /// Read-only reconciliation of portable metadata with its frozen workspace.
+    /// Equivalent formatting may differ; component/source/scope edits may not.
+    pub(crate) fn open_for_workspace(path: &Path, workspace: &Path) -> io::Result<Self> {
+        Self::open_plan(path)?.reconcile_workspace(workspace)
+    }
+
+    /// Reconcile the already-read, approved input without rereading its path.
+    pub(crate) fn reconcile_workspace(self, workspace: &Path) -> io::Result<Self> {
+        match self {
+            Self::Single(session) => Ok(Self::Single(session)),
+            Self::Batch(requested) => {
+                let (saved, _) = BatchRun::open_workspace(workspace)?;
+                if requested.definition != saved.definition {
+                    return Err(io::Error::other(
+                        "This workspace belongs to a different reviewed batch",
+                    ));
+                }
+                Ok(Self::Batch(Box::new(saved)))
+            }
+        }
+    }
+
+    pub(crate) fn plan_fingerprint(&self) -> Option<&str> {
+        match self {
+            Self::Single(session) => session.plan_fingerprint(),
+            Self::Batch(run) => run.saved_plan_sha256(),
+        }
+    }
+
+    pub(crate) fn reviewed_fingerprint(&self) -> io::Result<&str> {
+        match self {
+            Self::Single(session) => session.reviewed_fingerprint(),
+            Self::Batch(run) => run.reviewed_fingerprint(),
+        }
+    }
+
+    pub(crate) fn view(&self) -> io::Result<RunView<'_>> {
+        match self {
+            Self::Single(session) => RunView::new(crate::run_plan::BorrowedPlan::Single(
+                session.effective_plan(),
+            )),
+            Self::Batch(run) => run.view(),
+        }
+    }
+
+    pub(crate) fn approve_batch_workspace(
+        &mut self,
+        workspace: &Path,
+        preferences: &SourcePreferences,
+    ) -> io::Result<Option<PathBuf>> {
+        match self {
+            Self::Single(_) => Ok(None),
+            Self::Batch(run) => run
+                .approve_workspace(&DesktopDestination::open(workspace)?.workspace, preferences)
+                .map(Some),
+        }
+    }
+
+    pub(crate) fn download(
+        &self,
+        workspace: &Path,
+        preferences: &SourcePreferences,
+        stopped: &AtomicBool,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        match self {
+            Self::Single(session) => session.download(workspace, preferences, stopped, output),
+            Self::Batch(run) => run.download(workspace, preferences, stopped, output),
+        }
+    }
+
+    pub(crate) fn retry_row(
+        &self,
+        workspace: &Path,
+        preferences: &SourcePreferences,
+        row: usize,
+        restart_partial: bool,
+        stopped: &AtomicBool,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        match self {
+            Self::Single(session) => session.retry_row(
+                workspace,
+                preferences,
+                row,
+                restart_partial,
+                stopped,
+                output,
+            ),
+            Self::Batch(run) => run.retry_row(
+                workspace,
+                preferences,
+                row,
+                restart_partial,
+                stopped,
+                output,
+            ),
+        }
+    }
+
+    pub(crate) fn workspace_status(&self, workspace: &Path) -> io::Result<WorkspaceStatus> {
+        match self {
+            Self::Single(session) => session.workspace_status(workspace),
+            Self::Batch(run) => run.workspace_status(workspace),
+        }
+    }
+
+    pub(crate) fn export_workspace_csv(&self, workspace: &Path, path: &Path) -> io::Result<()> {
+        match self {
+            Self::Single(session) => session.export_workspace_csv(workspace, path),
+            Self::Batch(run) => run.export_workspace_csv(workspace, path),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

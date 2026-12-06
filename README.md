@@ -189,6 +189,18 @@ cargo run --locked -- preview-zip reviewed.json 1
 
 Retro Fetcher reads up to 1 MiB in HTTPS ranges over 30 seconds. It checks the listed file size and requires one file resource with a strong ETag and an explicit length on each range response. The preview reports listed, missing, and ambiguous names and flags size differences. Run `preview` for the regular download review when a server ignores ranges or the ZIP directory cannot be read within the preview limits. DAT digests are checked during the approved transfer before any verified files are handed off.
 
+## Run multiple catalogs together
+
+Combine separately reviewed DAT or FixDAT plans with `plan-batch`, then preview and approve one recoverable run. The batch preserves each catalog's identity, verification evidence, and outcomes while sharing identical physical transfers. [Catalog batch guide](docs/catalog-batches.md)
+
+```sh
+retro-fetcher plan-batch collection-batch.json first-reviewed.json middle-reviewed.json last-reviewed.json
+retro-fetcher preview collection-batch.json
+retro-fetcher download collection-batch.json --workspace collection-workspace --approve PLAN_SHA256
+```
+
+The native catalog tray and redesigned workflow screens are tracked separately from this shared-core and CLI implementation.
+
 ## Download a reviewed plan
 
 Run `preview` on the saved candidate plan and review the item and file shown for each ROM. Copy the plan SHA-256 printed at the end into the download command.

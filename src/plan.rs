@@ -282,6 +282,7 @@ impl Plan {
         Ok((plan, hex::encode(Sha256::digest(bytes))))
     }
 
+    #[cfg(test)]
     pub(crate) fn read_with_fingerprint(input: impl Read) -> io::Result<(Self, String)> {
         let bytes = read_metadata_bytes(input)?;
         let plan = Self::from_json(&bytes)?;
@@ -306,7 +307,7 @@ impl Plan {
         Ok(hex::encode(digest.finalize()))
     }
 
-    fn from_json(input: &[u8]) -> io::Result<Self> {
+    pub(crate) fn from_json(input: &[u8]) -> io::Result<Self> {
         // Check the cumulative record budget before allocating sets and ROMs.
         let plan: Self = serde_json::from_slice::<PlanRecordCheck>(input)
             .and_then(|_| serde_json::from_slice(input))

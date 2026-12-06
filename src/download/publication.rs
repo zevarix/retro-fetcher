@@ -1,5 +1,6 @@
 //! Publish only verified data into the user-visible download folder.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -8,6 +9,8 @@ use std::sync::atomic::AtomicBool;
 use sha2::{Digest, Sha256};
 
 use crate::directory::DirectoryAnchor;
+use crate::plan::{Hashes, ProviderLocator};
+use crate::run_plan::{RunRow, RunView};
 use crate::torrent::TorrentFile;
 use crate::verification::check_stopped;
 
@@ -16,6 +19,118 @@ use super::{anchored_parents, ensure_directory, portable_relative_path, recovery
 pub(super) struct Publication {
     root: DirectoryAnchor,
     records: DirectoryAnchor,
+}
+
+/// Reject conflicting portable output names before creating a destination.
+/// The case-folded keys are a conservative portability policy, not physical
+/// filesystem identity. Publication still qualifies native parents and bytes.
+pub(crate) fn preflight(run: &RunView<'_>) -> io::Result<()> {
+    let mut paths = BTreeMap::<String, OutputClaim<'_>>::new();
+    for row in run.rows() {
+        let rom = row.rom;
+        if rom.skipped || row.plan.kind().review_reason(rom).is_some() {
+            continue;
+        }
+        let Some(source) = rom.source.as_ref() else {
+            continue;
+        };
+        let name = match source {
+            ProviderLocator::BitTorrent(file) => file.path.as_str(),
+            _ => rom.name.as_str(),
+        };
+        output_path(name)?;
+        let key = name.to_lowercase();
+        if let Some(previous) = paths.get_mut(&key) {
+            if !previous.include(row) {
+                return Err(conflict(&previous.first, &row, name));
+            }
+        } else {
+            paths.insert(
+                key,
+                OutputClaim {
+                    first: row,
+                    digests: digest_values(&rom.hashes),
+                },
+            );
+        }
+    }
+    for (name, row) in &paths {
+        for (separator, _) in name.match_indices('/') {
+            if let Some(parent) = paths.get(&name[..separator]) {
+                return Err(conflict(&parent.first, &row.first, name));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn conflict(first: &RunRow<'_>, second: &RunRow<'_>, name: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "Download path {name:?} conflicts between catalog {} row {} and catalog {} row {}. Review the output selection before starting.",
+            first.origin.catalog,
+            first.origin.row + 1,
+            second.origin.catalog,
+            second.origin.row + 1,
+        ),
+    )
+}
+
+/// Retain every known constraint for a shared ordinary output. Pairwise
+/// comparison with only the first row is insufficient when digest sets overlap.
+struct OutputClaim<'a> {
+    first: RunRow<'a>,
+    digests: [Option<&'a str>; 4],
+}
+
+impl<'a> OutputClaim<'a> {
+    fn include(&mut self, row: RunRow<'a>) -> bool {
+        match (&self.first.rom.source, &row.rom.source) {
+            (
+                Some(ProviderLocator::BitTorrent(first)),
+                Some(ProviderLocator::BitTorrent(second)),
+            ) => {
+                return first == second;
+            }
+            (Some(ProviderLocator::BitTorrent(_)), _)
+            | (_, Some(ProviderLocator::BitTorrent(_))) => {
+                return false;
+            }
+            _ => {}
+        }
+        if self.first.rom.size != row.rom.size {
+            return false;
+        }
+        let incoming = digest_values(&row.rom.hashes);
+        let mut shared_strong_digest = false;
+        for (index, (known, candidate)) in self.digests.iter().zip(incoming).enumerate() {
+            if let (Some(known), Some(candidate)) = (known, candidate) {
+                if !known.eq_ignore_ascii_case(candidate) {
+                    return false;
+                }
+                shared_strong_digest |= index < 3;
+            }
+        }
+        if !shared_strong_digest {
+            return false;
+        }
+        for (known, candidate) in self.digests.iter_mut().zip(incoming) {
+            if known.is_none() {
+                *known = candidate;
+            }
+        }
+        true
+    }
+}
+
+fn digest_values(hashes: &Hashes) -> [Option<&str>; 4] {
+    [
+        hashes.md5.as_deref(),
+        hashes.sha1.as_deref(),
+        hashes.sha256.as_deref(),
+        hashes.crc32.as_deref(),
+    ]
 }
 
 impl Publication {

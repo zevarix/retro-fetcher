@@ -30,6 +30,7 @@ pub(crate) struct CatalogMember {
 pub(crate) type CatalogGroups = BTreeMap<String, Vec<CatalogMember>>;
 pub(crate) type MemberChecks = BTreeMap<usize, Result<CheckedMember, &'static str>>;
 
+#[derive(Clone)]
 pub(crate) struct CheckedMember {
     pub(crate) file: TorrentFile,
     pub(crate) companions: Vec<TorrentFile>,

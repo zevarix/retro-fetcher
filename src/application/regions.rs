@@ -100,6 +100,7 @@ fn available_regions(plan: &Plan) -> Vec<Region> {
         .collect()
 }
 
+#[derive(Clone)]
 pub(super) struct RegionSelection {
     region: Region,
     included_sets: Vec<bool>,
@@ -107,6 +108,7 @@ pub(super) struct RegionSelection {
     full_plan_fingerprint: Option<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct RegionalPlan {
     pub(super) plan: Plan,
     pub(super) source_ids: HashSet<SourceId>,
@@ -206,4 +208,43 @@ impl Session {
     pub(super) fn effective_plan(&self) -> &Plan {
         self.regional_plan().map_or(&self.plan, |scope| &scope.plan)
     }
+}
+
+/// Saved run bytes must already contain the effective region projection.
+pub(super) fn validate_frozen_region(plan: &Plan, label: &str) -> io::Result<()> {
+    let region = available_regions(plan)
+        .into_iter()
+        .find(|region| region.label() == label)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The saved region is not available in this catalog",
+            )
+        })?;
+    for set in plan.sets() {
+        if !regions_in_name(&set.name).any(|tag| tag == region)
+            && set
+                .roms
+                .iter()
+                .any(|rom| !rom.skipped || rom.source.is_some() || rom.evidence.is_some())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The saved batch does not match its approved region scope",
+            ));
+        }
+    }
+    // Validate the same piece-member narrowing used by region selection without
+    // changing either the imported definition or its exact-byte fingerprint.
+    // A companion can otherwise retain an explicitly excluded DAT component.
+    let mut projected = plan.clone();
+    super::minerva_review::MinervaReview::opened(plan).narrow_piece_review(&mut projected);
+    projected.upgrade();
+    if projected != *plan {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The saved batch torrent review does not match its approved region scope",
+        ));
+    }
+    Ok(())
 }
