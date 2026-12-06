@@ -525,9 +525,9 @@ fn torrent_queue_identifies_every_requested_component_alias() -> io::Result<()> 
         })
     };
     let plans = [
-        catalog(temporary.path(), 1, "first.bin", b"abc", source(0))?,
-        catalog(temporary.path(), 2, "second.bin", b"abc", source(0))?,
-        catalog(temporary.path(), 3, "third.bin", b"xyz", source(1))?,
+        catalog(temporary.path(), 1, "member-0.bin", b"abc", source(0))?,
+        catalog(temporary.path(), 2, "member-0.bin", b"abc", source(0))?,
+        catalog(temporary.path(), 3, "member-1.bin", b"xyz", source(1))?,
     ];
     let run = RunView::new(BorrowedPlan::Batch(&plans))?;
     let mut queued = QueuedTorrents::default();
