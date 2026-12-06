@@ -48,7 +48,11 @@ async function main() {
       for (const state of ['partial', 'full', 'empty']) {
         await page.locator(`[data-hstate="${state}"]`).click();
         const filename = `screen-09-${state}-${theme}.png`;
-        await page.screenshot({ path: path.join(outputDirectory, filename), fullPage: true });
+        await page.screenshot({
+          path: path.join(outputDirectory, filename),
+          fullPage: true,
+          animations: 'disabled',
+        });
         captures.push({
           filename,
           state,
@@ -67,6 +71,7 @@ async function main() {
       deviceScaleFactor: 1,
       fullPage: true,
       renderer: 'Headless Chromium / Playwright',
+      animations: 'Settled for still captures',
       fonts: 'Offline fallback; external requests blocked',
       referenceOnly: true,
       notes: [
