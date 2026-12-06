@@ -1,0 +1,57 @@
+{
+  "source": "docs/design/2026-12-05-catalog-desktop-redesign/original.html",
+  "sourceRef": "78a6611d4363eb670abad40ccf0ae7365d8265a3",
+  "sourceSha256": "e6235a32c6a3a3813129d8a2a0dffe273a68970b9cf9743e3d2f15bd4e4c8a17",
+  "sourceBytes": 104586,
+  "viewport": "1280x800",
+  "deviceScaleFactor": 1,
+  "fullPage": true,
+  "renderer": "Headless Chromium / Playwright",
+  "animations": "Settled for still captures",
+  "fonts": "Offline fallback; external requests blocked",
+  "referenceOnly": true,
+  "notes": [
+    "Original HTML is unchanged; theme and state are selected through prototype controls.",
+    "The prototype complete fixture still has three remaining rows. Native full readiness requires no remaining requested components.",
+    "Native theme control belongs at bottom left and native Recheck remains available, as required by issue #150 and the reference README."
+  ],
+  "pageErrors": [],
+  "captures": [
+    {
+      "filename": "screen-09-partial-light.png",
+      "state": "partial",
+      "theme": "light",
+      "displayedStatus": "Handoff ready · 380 verified · 1,626 remaining"
+    },
+    {
+      "filename": "screen-09-full-light.png",
+      "state": "full",
+      "theme": "light",
+      "displayedStatus": "Handoff ready · 210 verified · 3 remaining"
+    },
+    {
+      "filename": "screen-09-empty-light.png",
+      "state": "empty",
+      "theme": "light",
+      "displayedStatus": "No verified folder yet"
+    },
+    {
+      "filename": "screen-09-partial-dark.png",
+      "state": "partial",
+      "theme": "dark",
+      "displayedStatus": "Handoff ready · 380 verified · 1,626 remaining"
+    },
+    {
+      "filename": "screen-09-full-dark.png",
+      "state": "full",
+      "theme": "dark",
+      "displayedStatus": "Handoff ready · 210 verified · 3 remaining"
+    },
+    {
+      "filename": "screen-09-empty-dark.png",
+      "state": "empty",
+      "theme": "dark",
+      "displayedStatus": "No verified folder yet"
+    }
+  ]
+}

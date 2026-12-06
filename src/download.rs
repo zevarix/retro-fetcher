@@ -22,7 +22,10 @@ use tokio_util::bytes::Bytes;
 
 pub(crate) use desktop_destination::{DesktopDestination, check_download_destination};
 pub use handoff::{BatchVerifiedHandoff, VerifiedHandoff};
-pub(crate) use handoff::{inspect as verified_handoff, inspect_run as verified_batch_handoff};
+pub(crate) use handoff::{
+    inspect as verified_handoff, inspect_run as verified_batch_handoff,
+    inspect_run_observed as verified_batch_handoff_observed,
+};
 use publication::Publication;
 use rate::RateMeter;
 pub use rate::TransferRate;

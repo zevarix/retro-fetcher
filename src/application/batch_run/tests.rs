@@ -5,6 +5,212 @@ use crate::run_plan::BatchPlan;
 use crate::sources::SourceId;
 use crate::torrent::TorrentFile;
 use std::fs;
+use std::sync::atomic::Ordering;
+
+struct HandoffFixture {
+    _root: tempfile::TempDir,
+    run: BatchRun,
+    destination: PathBuf,
+    workspace: PathBuf,
+    saved: PathBuf,
+    outputs: Vec<PathBuf>,
+}
+
+impl HandoffFixture {
+    fn new() -> io::Result<Self> {
+        let root = tempfile::tempdir()?;
+        let (batch, _) = draft()?;
+        let mut run = batch.prepare_run(&preferences())?;
+        let destination = root.path().join("visible-downloads");
+        let (workspace, saved) = run.approve_download_destination(&destination, &preferences())?;
+        fs::write(
+            workspace.join("reviewed-plan.sha256"),
+            run.reviewed_fingerprint()?,
+        )?;
+        let verified = workspace.join("verified");
+        fs::create_dir(&verified)?;
+        let outputs = run
+            .view()?
+            .rows()
+            .map(|row| verified.join(download::run_relative(&row).unwrap()))
+            .collect();
+        Ok(Self {
+            _root: root,
+            run,
+            destination,
+            workspace,
+            saved,
+            outputs,
+        })
+    }
+
+    fn write_outputs(&self, count: usize) -> io::Result<()> {
+        for path in self.outputs.iter().take(count) {
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, b"abc")?;
+        }
+        Ok(())
+    }
+
+    fn inspect(&self) -> io::Result<BatchVerifiedHandoff> {
+        self.run
+            .verified_handoff_observed(&self.destination, &AtomicBool::new(false), |_| Ok(()))
+    }
+}
+
+#[test]
+fn observed_handoff_tracks_empty_partial_full_changed_and_missing_output() -> io::Result<()> {
+    let fixture = HandoffFixture::new()?;
+    let saved = fs::read(&fixture.saved)?;
+    let view = fixture.run.view()?;
+    let origins: Vec<_> = view.rows().map(|row| row.origin).collect();
+    let empty = fixture.inspect()?;
+    assert_eq!(empty.folder, fixture.workspace.join("verified"));
+    assert_ne!(empty.folder, fixture.destination);
+    assert_eq!(empty.plan_sha256, fixture.run.reviewed_fingerprint()?);
+    assert_eq!((empty.verified_rows, empty.remaining_rows), (0, 6));
+    assert!(empty.verified_origins.is_empty());
+    assert_eq!(empty.catalogs.len(), 3);
+    for (actual, expected) in empty.catalogs.iter().zip(view.catalogs()) {
+        assert_eq!(actual.catalog_sha256, expected.plan.catalog().sha256);
+        assert_eq!(actual.catalog_name, expected.plan.catalog().header.name);
+        assert_eq!(
+            actual.catalog_version,
+            expected.plan.catalog().header.version
+        );
+        assert_eq!((actual.verified_rows, actual.remaining_rows), (0, 2));
+        assert!(actual.verified_row_indices.is_empty());
+    }
+    assert!(
+        fixture
+            .run
+            .verified_handoff(&fixture.destination)
+            .unwrap_err()
+            .to_string()
+            .contains("no DAT-verified files")
+    );
+
+    fixture.write_outputs(1)?;
+    let partial = fixture.inspect()?;
+    assert_eq!((partial.verified_rows, partial.remaining_rows), (1, 5));
+    assert_eq!(partial.verified_origins, origins[..1]);
+    assert_eq!(partial.catalogs[0].verified_row_indices, [1]);
+    assert_eq!(partial.catalogs[0].remaining_rows, 1);
+    for catalog in &partial.catalogs[1..] {
+        assert_eq!((catalog.verified_rows, catalog.remaining_rows), (0, 2));
+    }
+
+    fixture.write_outputs(6)?;
+    let full = fixture.inspect()?;
+    assert_eq!((full.verified_rows, full.remaining_rows), (6, 0));
+    assert_eq!(full.verified_origins, origins);
+    for catalog in &full.catalogs {
+        assert_eq!((catalog.verified_rows, catalog.remaining_rows), (2, 0));
+    }
+
+    fs::write(&fixture.outputs[0], b"bad")?;
+    assert!(
+        fixture
+            .inspect()
+            .unwrap_err()
+            .to_string()
+            .contains("failed import qualification")
+    );
+    assert_eq!(fs::read(&fixture.outputs[0])?, b"bad");
+    fs::remove_file(&fixture.outputs[0])?;
+    let missing = fixture.inspect()?;
+    assert_eq!((missing.verified_rows, missing.remaining_rows), (5, 1));
+    assert_eq!(missing.verified_origins, origins[1..]);
+    for path in &fixture.outputs[1..] {
+        assert_eq!(fs::read(path)?, b"abc");
+        fs::remove_file(path)?;
+    }
+    assert_eq!(fixture.inspect()?, empty);
+    assert_eq!(fs::read(&fixture.saved)?, saved);
+    assert!(!fixture.workspace.join("run.lock").exists());
+    Ok(())
+}
+
+#[test]
+fn observed_handoff_stops_before_empty_scan_and_during_file_inspection() -> io::Result<()> {
+    let fixture = HandoffFixture::new()?;
+    let saved = fs::read(&fixture.saved)?;
+    let stopped = AtomicBool::new(true);
+    let mut visited = Vec::new();
+    let error = fixture
+        .run
+        .verified_handoff_observed(&fixture.destination, &stopped, |path| {
+            visited.push(path.to_owned());
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert!(visited.is_empty());
+
+    fixture.write_outputs(6)?;
+    stopped.store(false, Ordering::Relaxed);
+    let error = fixture
+        .run
+        .verified_handoff_observed(&fixture.destination, &stopped, |path| {
+            visited.push(path.to_owned());
+            stopped.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(visited.len(), 1);
+    let current = fixture.workspace.join("verified").join(&visited[0]);
+    assert!(fixture.outputs.contains(&current));
+    for path in &fixture.outputs {
+        assert_eq!(fs::read(path)?, b"abc");
+    }
+    assert_eq!(fixture.inspect()?.verified_rows, 6);
+    assert_eq!(fs::read(&fixture.saved)?, saved);
+    assert!(!fixture.workspace.join("run.lock").exists());
+    Ok(())
+}
+
+#[test]
+fn observed_handoff_rejects_changed_approval_and_unqualified_entries() -> io::Result<()> {
+    let fixture = HandoffFixture::new()?;
+    fixture.write_outputs(1)?;
+    let original = fixture.inspect()?;
+    let mut definition = fixture.run.definition.clone();
+    let ReviewedPlan::Batch(catalogs) = &mut definition else {
+        panic!("The fixture is a batch");
+    };
+    catalogs.swap(0, 1);
+    let changed = BatchRun::from_definition(definition, fixture.run.fingerprint.clone())?;
+    assert!(
+        changed
+            .verified_handoff_observed(&fixture.destination, &AtomicBool::new(false), |_| {
+                Ok(())
+            })
+            .unwrap_err()
+            .to_string()
+            .contains("exact reviewed batch")
+    );
+
+    let marker = fixture.workspace.join("reviewed-plan.sha256");
+    let original_marker = fs::read(&marker)?;
+    fs::write(&marker, "0".repeat(64))?;
+    assert!(fixture.inspect().is_err());
+    assert_eq!(fs::read(&marker)?, "0".repeat(64).as_bytes());
+    fs::write(&marker, original_marker)?;
+    let extra = original.folder.join("unapproved.bin");
+    fs::write(&extra, b"abc")?;
+    assert!(
+        fixture
+            .inspect()
+            .unwrap_err()
+            .to_string()
+            .contains("unqualified entry")
+    );
+    assert_eq!(fs::read(&extra)?, b"abc");
+    fs::remove_file(extra)?;
+    assert_eq!(fixture.inspect()?, original);
+    Ok(())
+}
 
 fn preferences() -> SourcePreferences {
     SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems])
