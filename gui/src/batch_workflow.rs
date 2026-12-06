@@ -48,6 +48,23 @@ impl BatchApproval {
         preferences: &SourcePreferences,
     ) -> io::Result<Self> {
         let run = draft.prepare_run(preferences)?;
+        Self::with_reviewed_run(run, draft)
+    }
+
+    /// Restore an already reviewed run without replacing its exact saved
+    /// identity. Reading an approved workspace does not require its sources to
+    /// be currently enabled; the caller checks readiness separately before Start.
+    pub(crate) fn restore(run: BatchRun, draft: &BatchSession) -> io::Result<Self> {
+        if !run.matches_draft(draft) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The opened workspace does not match the complete catalog draft",
+            ));
+        }
+        Self::with_reviewed_run(run, draft)
+    }
+
+    fn with_reviewed_run(run: BatchRun, draft: &BatchSession) -> io::Result<Self> {
         let estimate = run.estimate()?;
         let sharing = run.proposed_torrent_sharing(None)?;
         let catalogs = draft
@@ -240,6 +257,65 @@ mod tests {
         assert!(approval.run().matches_draft(&draft));
         assert!(Arc::ptr_eq(&displayed, &approval.review()));
         assert_eq!(displayed.estimate.selected, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn restoring_a_workspace_keeps_saved_identity_and_requires_the_complete_draft() -> io::Result<()>
+    {
+        let folder = tempfile::tempdir()?;
+        let (mut draft, mut preferences) = draft(folder.path())?;
+        let regional = draft.catalogs()[1].id();
+        let usa = draft
+            .catalog(regional)
+            .unwrap()
+            .session()
+            .regions()
+            .iter()
+            .copied()
+            .find(|region| region.label() == "USA")
+            .unwrap();
+        draft.set_region(regional, Some(usa))?;
+        let mut approval = BatchApproval::prepare(&draft, &preferences)?;
+        let destination = folder.path().join("downloads");
+        let (_, snapshot) = approval
+            .run_mut()
+            .approve_download_destination(&destination, &preferences)?;
+        let original_bytes = fs::read(&snapshot)?;
+        let fingerprint = approval.run().saved_plan_sha256().unwrap().to_owned();
+
+        let (run, opened_snapshot) = BatchRun::open_workspace(&destination)?;
+        let mut reopened_draft = BatchSession::open_plan(&opened_snapshot)?;
+        let inspected = reopened_draft.catalogs()[2].id();
+        reopened_draft.select(BatchSelection::Catalog(inspected))?;
+        preferences.set_enabled(SourceId::InternetArchiveItems, false);
+        let reopened = BatchApproval::restore(run, &reopened_draft)?;
+        assert_eq!(
+            reopened.run().saved_plan_sha256(),
+            Some(fingerprint.as_str())
+        );
+        assert_eq!(reopened.review().summary, approval.review().summary);
+        assert_eq!(reopened.review().catalogs[1].region, Some(usa));
+        assert_eq!(reopened.review().catalogs.len(), 3);
+        assert_eq!(reopened.review().estimate.selected, 3);
+        assert_eq!(reopened.review().estimate.transfer_files, 1);
+        assert!(
+            reopened
+                .run()
+                .check_draft(&reopened_draft, &preferences)
+                .is_err()
+        );
+        assert_eq!(fs::read(&snapshot)?, original_bytes);
+
+        let (wrong_run, _) = BatchRun::open_workspace(&destination)?;
+        let (token, mut edited) = reopened_draft.begin_catalog_work(inspected)?;
+        edited.set_skipped(0, true)?;
+        assert!(reopened_draft.complete_catalog_work(token, edited)?);
+        let error = BatchApproval::restore(wrong_run, &reopened_draft)
+            .err()
+            .expect("a workspace must not be attached to a different draft");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read(&snapshot)?, original_bytes);
         Ok(())
     }
 }
