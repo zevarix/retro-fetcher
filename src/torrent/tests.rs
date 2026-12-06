@@ -157,6 +157,84 @@ fn reuses_parent_metadata_for_later_reviewed_members() -> anyhow::Result<()> {
 }
 
 #[test]
+fn rejected_handshake_does_not_stall_an_accepted_peer() -> anyhow::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let input = temporary.path().join("seed");
+    fs::create_dir(&input)?;
+    fs::write(input.join("owned.bin"), b"Owned handshake fixture")?;
+    let seed_runtime = runtime()?;
+    let (seed, address, hash) = seed_runtime.block_on(async {
+        let torrent = create_torrent(
+            &input,
+            CreateTorrentOptions {
+                piece_length: Some(16 * 1024),
+                ..Default::default()
+            },
+            &BlockingSpawner::new(1),
+        )
+        .await?;
+        let hash: [u8; 20] = hex::decode(torrent.info_hash().as_string())?
+            .try_into()
+            .unwrap();
+        let (seed, address) = start_fixture_seeder(&input, torrent.as_bytes()?).await?;
+        Ok::<_, anyhow::Error>((seed, address, hash))
+    })?;
+
+    let result = (|| -> anyhow::Result<()> {
+        let mut handshake = [0; 68];
+        handshake[0] = 19;
+        handshake[1..20].copy_from_slice(b"BitTorrent protocol");
+        handshake[28..48].copy_from_slice(&hash);
+        handshake[48..68].copy_from_slice(b"-RF0001-012345678901");
+
+        let mut accepted = TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+        accepted.set_read_timeout(Some(Duration::from_secs(5)))?;
+        accepted.set_write_timeout(Some(Duration::from_secs(3)))?;
+        // Leave this accepted connection waiting for the rest of its handshake.
+        accepted.write_all(&handshake[..20])?;
+
+        let mut rejected = TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+        rejected.set_read_timeout(Some(Duration::from_secs(5)))?;
+        rejected.set_write_timeout(Some(Duration::from_secs(3)))?;
+        let mut wrong_hash = handshake;
+        wrong_hash[28] ^= 1;
+        wrong_hash[67] = b'2';
+        rejected.write_all(&wrong_hash)?;
+        // A close proves rejection completed before the valid handshake becomes
+        // ready. No third connection may wake the listener's accept branch.
+        match rejected.read(&mut [0; 1]) {
+            Ok(0) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                ) => {}
+            result => anyhow::bail!("The wrong-info-hash peer was not rejected: {result:?}"),
+        }
+
+        accepted.write_all(&handshake[20..])?;
+        let mut reply = [0; 68];
+        accepted.read_exact(&mut reply).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("The accepted peer stalled after another handshake was rejected: {error}"),
+            )
+        })?;
+        anyhow::ensure!(
+            reply[0] == 19 && &reply[1..20] == b"BitTorrent protocol",
+            "The accepted peer did not receive a BitTorrent handshake",
+        );
+        anyhow::ensure!(
+            reply[28..48] == hash,
+            "The accepted peer received a different torrent identity",
+        );
+        Ok(())
+    })();
+    seed_runtime.block_on(seed.stop());
+    result
+}
+
+#[test]
 fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
     let temporary = tempfile::tempdir()?;
     let input = temporary.path().join("torrent");

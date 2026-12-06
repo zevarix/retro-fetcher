@@ -15,6 +15,12 @@ The writer applies the torrent and session rate limits before reading the piece.
 A full queue closes the peer connection and discards its pending work. Sessions
 without a hook and sessions with upload disabled keep the upstream queues.
 
+The listener consumes rejected incoming handshake results inside its select
+branch. This keeps other accepted handshakes progressing when no new connection
+arrives; the upstream success-only pattern could stop polling them after a
+rejection. An owned loopback regression in the repository's
+`src/torrent/tests.rs` exercises that ordering.
+
 This copy includes the library Rust source and registry manifest. The manifest
 omits the optional web UI build and examples. The upstream metadata round-trip
 test uses a synthetic tracker and torrent in place of the distributed torrent
