@@ -1,0 +1,473 @@
+//! Current-run Handoff presentation. Qualification and folder effects stay in
+//! the Handoff coordinator; rendering never promotes recorded transfer counts.
+
+use gpui_base::StyledExt;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use retro_fetcher::application::BatchVerifiedHandoff;
+
+use crate::review::display_text;
+
+use super::handoff::HandoffAction;
+use super::handoff_state::{BatchHandoffReview, BatchHandoffStatus};
+use super::plan_overview::{plan_background, plan_card};
+use super::{FetcherWindow, Section};
+
+const CATALOG_PAGE_SIZE: usize = 40;
+
+impl FetcherWindow {
+    pub(super) fn render_batch_handoff(&self, cx: &mut Context<Self>) -> AnyElement {
+        let review = self.current_batch_handoff();
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .p_4()
+            .gap_2()
+            .bg(plan_background(cx))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xl()
+                            .font_bold()
+                            .child("Retro Distro handoff"),
+                    )
+                    .child(
+                        Button::new("batch-handoff-back-activity")
+                            .label("Back to Activity")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_batch_activity = true;
+                                this.section = Section::Activity;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("batch-handoff-recheck")
+                            .label("Recheck verified folder")
+                            .disabled(self.busy())
+                            .on_click(cx.listener(|this, _, _, cx| this.check_batch_handoff(cx))),
+                    ),
+            )
+            .when_some(self.batch_flow.last_run.as_ref(), |view, run| {
+                let folder = display_text(&run.folder.display().to_string());
+                view.child(
+                    div()
+                        .id("batch-handoff-run-context")
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .tooltip(move |window, cx| Tooltip::new(folder.clone()).build(window, cx))
+                        .child(format!(
+                            "Approved run · {} catalogs · {} components · {}",
+                            run.review.summary.catalogs,
+                            run.review.summary.components,
+                            display_text(&run.folder.display().to_string())
+                        )),
+                )
+            })
+            .child(self.render_batch_handoff_status(review, cx))
+            .map(|view| {
+                if let Some(review) = review
+                    && let BatchHandoffStatus::Checked(result) = &review.state
+                {
+                    view.when(result.verified_rows > 0, |view| {
+                        view.child(handoff_import_guidance(cx))
+                    })
+                    .child(self.render_batch_handoff_catalogs(review, result, cx))
+                } else {
+                    view.child(div().flex_1().min_h_0())
+                }
+            })
+            .into_any_element()
+    }
+
+    fn render_batch_handoff_status(
+        &self,
+        review: Option<&BatchHandoffReview>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let card = v_flex()
+            .flex_shrink_0()
+            .min_w_0()
+            .gap_2()
+            .p_3()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .bg(plan_card(cx));
+        match review.map(|review| &review.state) {
+            Some(BatchHandoffStatus::Checking) => card
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Spinner::new().small())
+                        .child(div().font_semibold().child("Checking this run’s verified files")),
+                )
+                .child(div().text_sm().child(
+                    "Checking current files against their original catalogs. Results appear when qualification finishes.",
+                ))
+                .when_some(review.and_then(BatchHandoffReview::current_path), |view, path| {
+                    let path = display_text(&path.display().to_string());
+                    view.child(
+                        div()
+                            .id("batch-handoff-checking-path")
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .tooltip({
+                                let path = path.clone();
+                                move |window, cx| Tooltip::new(path.clone()).build(window, cx)
+                            })
+                            .child(path),
+                    )
+                }),
+            Some(BatchHandoffStatus::Checked(result)) => {
+                let (title, badge, color) = if result.verified_rows == 0 {
+                    (
+                        "No verified files to hand off",
+                        "No qualified output",
+                        cx.theme().muted_foreground,
+                    )
+                } else if result.remaining_rows == 0 {
+                    (
+                        "All requested components are verified",
+                        "Ready",
+                        cx.theme().success,
+                    )
+                } else {
+                    (
+                        "Verified files are ready for review",
+                        "Partial handoff",
+                        cx.theme().warning,
+                    )
+                };
+                card.child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().font_semibold().child(title))
+                        .child(handoff_badge(badge, color)),
+                )
+                .child(
+                    div().text_sm().child(Text::new(
+                        "batch-handoff-qualified-counts".into(),
+                        format!(
+                            "{} verified · {} remaining at this check",
+                            result.verified_rows, result.remaining_rows
+                        )
+                        .into(),
+                    )),
+                )
+                .map(|card| {
+                    if let Some(folder) = review.and_then(BatchHandoffReview::ready_folder) {
+                        let folder_label = display_text(&folder.display().to_string());
+                        card.child(
+                            div()
+                                .id("batch-handoff-qualified-folder")
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .tooltip({
+                                    let folder = folder_label.clone();
+                                    move |window, cx| Tooltip::new(folder.clone()).build(window, cx)
+                                })
+                                .child(folder_label),
+                        )
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .gap_2()
+                                .child(
+                                    Button::new("copy-batch-verified-folder")
+                                        .label("Copy folder path")
+                                        .primary()
+                                        .disabled(self.busy() || folder.to_str().is_none())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.use_batch_handoff(HandoffAction::Copy, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("open-batch-verified-folder")
+                                        .label("Open folder")
+                                        .disabled(self.busy())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.use_batch_handoff(HandoffAction::Open, cx)
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("Copy and Open recheck the current files."),
+                                ),
+                        )
+                    } else {
+                        card.child(div().text_sm().child(
+                            "Review the remaining components in Activity and retry eligible downloads.",
+                        ))
+                    }
+                })
+            }
+            Some(BatchHandoffStatus::Failed(error)) => {
+                let message = display_text(error);
+                card.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().font_semibold().child("Verified folder could not be checked"))
+                        .child(handoff_badge("Check failed", cx.theme().danger)),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .max_h(px(96.))
+                        .overflow_y_scrollbar()
+                        .id("batch-handoff-error-detail")
+                        .child(message),
+                )
+                .child(div().text_sm().child(
+                    "Resolve the issue and recheck this run. Activity keeps its recorded outcomes.",
+                ))
+            }
+            Some(BatchHandoffStatus::Stopped) => card
+                .child(div().font_semibold().child("Verified-folder check stopped"))
+                .child(div().text_sm().child(
+                    "Recheck to qualify this run’s current files. Activity keeps its recorded outcomes.",
+                )),
+            None => card
+                .child(div().font_semibold().child("No current Handoff check"))
+                .child(div().text_sm().child(
+                    "Recheck this run’s files before handing them to Retro Distro.",
+                )),
+        }
+    }
+
+    fn render_batch_handoff_catalogs(
+        &self,
+        review: &BatchHandoffReview,
+        result: &BatchVerifiedHandoff,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let last_page = result.catalogs.len().saturating_sub(1) / CATALOG_PAGE_SIZE;
+        let page = review.page.min(last_page);
+        let start = page * CATALOG_PAGE_SIZE;
+        let end = start
+            .saturating_add(CATALOG_PAGE_SIZE)
+            .min(result.catalogs.len());
+        // The exact run and page own the scroll position. Theme changes keep
+        // that identity, while another run cannot inherit its scroll offset.
+        let scroll_id = format!(
+            "batch-handoff-catalogs-{:?}-{}-{page}",
+            review.key.workspace, review.key.fingerprint
+        );
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .bg(plan_card(cx))
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .min_w_0()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(div().flex_1().font_semibold().child("Catalog results"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Original catalog identities · current file check"),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .px_3()
+                    .children(
+                        result
+                            .catalogs
+                            .iter()
+                            .skip(start)
+                            .take(CATALOG_PAGE_SIZE)
+                            .enumerate()
+                            .map(|(offset, catalog)| {
+                                let name = display_text(
+                                    catalog
+                                        .catalog_name
+                                        .as_deref()
+                                        .unwrap_or("Original catalog"),
+                                );
+                                let version = catalog.catalog_version.as_deref().map(display_text);
+                                let identity: SharedString = format!(
+                                    "{}{}\nDAT SHA-256 {}",
+                                    name,
+                                    version
+                                        .as_ref()
+                                        .map(|version| format!(" · {version}"))
+                                        .unwrap_or_default(),
+                                    catalog.catalog_sha256
+                                )
+                                .into();
+                                v_flex()
+                                    .flex_shrink_0()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .py_2()
+                                    .when(offset > 0, |row| {
+                                        row.border_t_1().border_color(cx.theme().border)
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .gap_3()
+                                            .child(
+                                                div()
+                                                    .id((
+                                                        "batch-handoff-catalog-name",
+                                                        start + offset,
+                                                    ))
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .tooltip(move |window, cx| {
+                                                        Tooltip::new(identity.clone())
+                                                            .build(window, cx)
+                                                    })
+                                                    .child(name),
+                                            )
+                                            .child(div().flex_shrink_0().text_sm().child(format!(
+                                                "{} verified · {} remaining",
+                                                catalog.verified_rows, catalog.remaining_rows
+                                            ))),
+                                    )
+                                    .when_some(version, |row, version| {
+                                        row.child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(version),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .font_family(cx.theme().mono_font_family.clone())
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!(
+                                                "DAT SHA-256 {}",
+                                                catalog.catalog_sha256
+                                            )),
+                                    )
+                            }),
+                    )
+                    .overflow_y_scrollbar()
+                    .id(scroll_id),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .min_w_0()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(div().flex_1().text_xs().child(format!(
+                        "Catalogs {}–{end} of {} · {CATALOG_PAGE_SIZE} per page",
+                        start + usize::from(end > start),
+                        result.catalogs.len()
+                    )))
+                    .child(
+                        Button::new("batch-handoff-previous")
+                            .small()
+                            .label("Previous")
+                            .disabled(page == 0)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.current_batch_handoff().is_none() {
+                                    return;
+                                }
+                                if let Some(review) = &mut this.batch_handoff {
+                                    review.page = review.page.saturating_sub(1);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("batch-handoff-next")
+                            .small()
+                            .label("Next")
+                            .disabled(page >= last_page)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.current_batch_handoff().is_none() {
+                                    return;
+                                }
+                                if let Some(review) = &mut this.batch_handoff
+                                    && let BatchHandoffStatus::Checked(result) = &review.state
+                                {
+                                    let last_page =
+                                        result.catalogs.len().saturating_sub(1) / CATALOG_PAGE_SIZE;
+                                    review.page = review.page.saturating_add(1).min(last_page);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+}
+
+fn handoff_badge(label: &'static str, color: Hsla) -> Div {
+    div()
+        .flex_shrink_0()
+        .px_2()
+        .py(px(2.))
+        .rounded_full()
+        .border_1()
+        .border_color(color.opacity(0.4))
+        .bg(color.opacity(0.08))
+        .text_color(color)
+        .text_xs()
+        .font_semibold()
+        .child(label)
+}
+
+fn handoff_import_guidance(cx: &App) -> Div {
+    v_flex()
+        .flex_shrink_0()
+        .min_w_0()
+        .gap_1()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child("Retro Distro: open the original archive; add this folder in Setup. Library → Scan source → Queue hashing.")
+        .child("Plans → review an Archive Draft and copy; Catalogs → refresh Completeness. Keep the source files.")
+}
