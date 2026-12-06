@@ -37,7 +37,7 @@ use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubRel
 use crate::https_manifest::HttpsManifestScope;
 use crate::package::ArchiveFormat;
 use crate::plan::{Hashes, Plan, PlanKind, ProviderLocator, Rom};
-use crate::run_plan::{BatchRowId, BorrowedPlan, RunRow, RunView};
+use crate::run_plan::{BatchRowId, BorrowedPlan, ReviewedPlan, RunRow, RunView};
 use crate::sources::SourceReview;
 use crate::torrent::batch_download::{self, TorrentBatchProgress};
 use crate::torrent::{TorrentFile, TorrentMemberVerification, VerifiedTorrentMember};
@@ -325,6 +325,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
         publication::preflight(run)?;
     }
     let torrent_piece_reviews = TorrentPieceReviews::from_view(run)?;
+    require_approved_batch(run, fingerprint, folder)?;
     let mut workspace = Workspace::open_for(folder, fingerprint, kind)?;
     if let Some(output) = paths.output {
         workspace.verify_root()?;
@@ -780,6 +781,26 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
     Ok(())
 }
 
+fn require_approved_batch(run: &RunView<'_>, fingerprint: &str, folder: &Path) -> io::Result<()> {
+    if !run.is_batch() {
+        return Ok(());
+    }
+    let saved = open_workspace_run(folder)?;
+    if saved.fingerprint == fingerprint
+        && let ReviewedPlan::Batch(plans) = saved.plan
+        && plans.len() == run.catalogs().len()
+        && plans.iter().zip(run.catalogs()).all(|(saved, current)| {
+            &saved.plan == current.plan && saved.region.as_deref() == current.region
+        })
+    {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "The workspace does not contain this exact approved catalog batch",
+    ))
+}
+
 fn recovery_failure(error: &io::Error) -> RecoveryFailure {
     if transfer::needs_restart(error) {
         return RecoveryFailure::RestartPartial;
@@ -887,7 +908,8 @@ pub(crate) fn run_relative(row: &RunRow<'_>) -> Option<PathBuf> {
 /// Check portable publication conflicts before approving a batch destination.
 /// Native object checks and no-clobber publication remain required at execution.
 pub(crate) fn validate_publication(run: &RunView<'_>) -> io::Result<()> {
-    publication::preflight(run)
+    publication::preflight(run)?;
+    TorrentPieceReviews::from_view(run).map(|_| ())
 }
 
 fn planned_rows<'a>(run: &RunView<'a>) -> impl Iterator<Item = PlannedRow<'a>> {
