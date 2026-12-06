@@ -219,6 +219,7 @@ impl FetcherWindow {
                 "Find in EdgeEmu"
             };
         h_flex()
+            .flex_wrap()
             .gap_2()
             .when(!archive_download, |actions| {
                 actions
@@ -366,7 +367,7 @@ impl FetcherWindow {
             || "size unknown".to_owned(),
             |bytes| format!("{bytes} listed bytes"),
         );
-        h_flex()
+        v_flex()
             .flex_shrink_0()
             .gap_2()
             .py_1()
@@ -394,30 +395,35 @@ impl FetcherWindow {
                     }),
             )
             .child(
-                Button::new(("copy-candidate-path", index))
-                    .small()
-                    .label("Copy path")
-                    .accessibility_label(format!("Copy path for {file} in {scope}"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy_candidate_path(row, index, cx);
-                    })),
-            )
-            .child(
-                Button::new(("choose-candidate", index))
-                    .small()
-                    .primary()
-                    .label(choose_label)
-                    .accessibility_label(format!("{choose_label} for {file} in {scope}"))
-                    .disabled(choose_disabled)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if requires_peers {
-                            this.check_torrent(row, index, cx);
-                        } else if requires_zip_metadata {
-                            this.check_edge_emu_zip(row, index, cx);
-                        } else {
-                            this.choose_candidate(row, index, cx);
-                        }
-                    })),
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new(("copy-candidate-path", index))
+                            .small()
+                            .label("Copy path")
+                            .accessibility_label(format!("Copy path for {file} in {scope}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_candidate_path(row, index, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(("choose-candidate", index))
+                            .small()
+                            .primary()
+                            .label(choose_label)
+                            .accessibility_label(format!("{choose_label} for {file} in {scope}"))
+                            .disabled(choose_disabled)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if requires_peers {
+                                    this.check_torrent(row, index, cx);
+                                } else if requires_zip_metadata {
+                                    this.check_edge_emu_zip(row, index, cx);
+                                } else {
+                                    this.choose_candidate(row, index, cx);
+                                }
+                            })),
+                    ),
             )
             .into_any_element()
     }

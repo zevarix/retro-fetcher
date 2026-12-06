@@ -253,8 +253,7 @@ impl ReviewEntry {
         if archive_download {
             return match column {
                 0 => self.file_path.clone().unwrap_or_else(|| self.rom.clone()),
-                1 => self.item_id.clone().unwrap_or_default(),
-                2 => self
+                1 => self
                     .transfer_size
                     .map_or_else(|| "Unknown".into(), |bytes| format!("{bytes}").into()),
                 _ if self.reason.is_some() || self.file_path.is_none() => "Unavailable".into(),
@@ -263,40 +262,11 @@ impl ReviewEntry {
             };
         }
         match column {
-            0 => self
-                .index
-                .map_or_else(|| "—".into(), |index| (index + 1).to_string().into()),
-            1 => format!("{}\n{}", self.set, self.rom).into(),
-            2 => self
+            0 => format!("{}\n{}", self.set, self.rom).into(),
+            1 => self
                 .size
                 .map_or_else(|| "Unknown".into(), |bytes| format!("{bytes} bytes").into()),
-            3 => self.dat_digest_label(),
             _ => self.status.label().into(),
-        }
-    }
-
-    fn dat_digest_label(&self) -> SharedString {
-        let digests = [
-            (self.sha256.is_some(), "SHA-256"),
-            (self.md5.is_some(), "MD5"),
-            (self.sha1.is_some(), "SHA-1"),
-            (self.crc32.is_some(), "CRC32"),
-        ];
-        let mut labels: Vec<_> = digests
-            .into_iter()
-            .filter_map(|(available, label)| available.then_some(label))
-            .collect();
-        if labels.is_empty() {
-            return "None".into();
-        }
-        if self.sha256.is_none() {
-            labels.push("no SHA-256");
-        }
-        let (first, second) = labels.split_at(labels.len().min(2));
-        if second.is_empty() {
-            first.join(" · ").into()
-        } else {
-            format!("{}\n{}", first.join(" · "), second.join(" · ")).into()
         }
     }
 }
@@ -381,14 +351,14 @@ impl TableDelegate for ReviewTable {
         };
         let cell = v_flex().min_w_0().h_full().justify_center().text_xs();
         match column {
-            1 => cell
+            0 => cell
                 .child(name_cell(("plan-set-name", row), &entry.set).font_semibold())
                 .child(
                     name_cell(("plan-rom-name", row), &entry.rom)
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_color(cx.theme().muted_foreground),
                 ),
-            2 => cell.child(
+            1 => cell.child(
                 div()
                     .whitespace_normal()
                     .text_ellipsis_middle()
@@ -396,15 +366,7 @@ impl TableDelegate for ReviewTable {
                     .line_height(px(13.))
                     .child(entry.cell(column, false)),
             ),
-            3 => cell.child(
-                div()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_size(px(11.))
-                    .line_height(px(13.))
-                    .child(entry.dat_digest_label()),
-            ),
-            4 => cell.child(entry.status.badge(cx.theme().is_dark())),
+            2 => cell.child(entry.status.badge(cx.theme().is_dark())),
             _ => cell.child(
                 div()
                     .truncate()
@@ -431,17 +393,14 @@ impl ReviewTable {
     fn columns(&self) -> &'static [(&'static str, &'static str, f32)] {
         if self.archive_download {
             &[
-                ("file", "Source file", 340.),
-                ("item", "Source item", 160.),
-                ("bytes", "Transfer bytes", 120.),
-                ("status", "Status", 112.),
+                ("file", "Source file", 248.),
+                ("bytes", "Bytes", 88.),
+                ("status", "Status", 102.),
             ]
         } else {
             &[
-                ("row", "Row", 52.),
-                ("set-rom", "Set / ROM", 320.),
-                ("size", "Size", 96.),
-                ("dat-digests", "Digests in DAT", 120.),
+                ("set-rom", "Set / ROM", 228.),
+                ("size", "Size", 76.),
                 ("status", "Status", 134.),
             ]
         }

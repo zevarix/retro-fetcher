@@ -205,18 +205,7 @@ impl PlanOverview {
         cx: &mut Context<FetcherWindow>,
     ) -> impl IntoElement {
         let count = self.coverage.total();
-        let rom_count = format!("{count} {}", if count == 1 { "ROM" } else { "ROMs" });
         let dark = cx.theme().is_dark();
-        let announcement = format!(
-            "{}. {rom_count}. Selected sources {}. Needs review {}. No match {}. Unchecked {}. Skipped {}. Set notes {}.",
-            self.name.as_deref().unwrap_or("Plan coverage"),
-            self.coverage.selected,
-            self.coverage.needs_review,
-            self.coverage.no_match,
-            self.coverage.unchecked,
-            self.coverage.skipped,
-            self.coverage.warnings
-        );
         let segments = [
             (
                 CoverageFilter::Selected,
@@ -244,21 +233,15 @@ impl PlanOverview {
                 rgb(if dark { 0x777169 } else { 0xbdb4a9 }).into(),
             ),
         ];
-        let track = h_flex()
-            .w_full()
-            .h(px(6.))
-            .rounded_full()
-            .overflow_hidden()
-            .bg(cx.theme().muted)
-            .children(segments.iter().filter(|(_, count, _)| *count != 0).map(
-                |(_, segment_count, color)| {
-                    div()
-                        .h_full()
-                        .flex_shrink_0()
-                        .w(relative(*segment_count as f32 / count as f32))
-                        .bg(*color)
-                },
-            ));
+        let announcement = format!(
+            "{}. {count} ROMs. Selected sources {}. Needs review {}. No match {}. Unchecked {}. Skipped {}.",
+            self.name.as_deref().unwrap_or("Plan coverage"),
+            self.coverage.selected,
+            self.coverage.needs_review,
+            self.coverage.no_match,
+            self.coverage.unchecked,
+            self.coverage.skipped,
+        );
         v_flex()
             .id("plan-coverage")
             .role(Role::Group)
@@ -274,7 +257,7 @@ impl PlanOverview {
             .bg(plan_card(cx))
             .child(
                 h_flex()
-                    .gap_3()
+                    .gap_2()
                     .child(
                         div()
                             .min_w_0()
@@ -283,31 +266,45 @@ impl PlanOverview {
                             .font_semibold()
                             .child(self.name.clone().unwrap_or_else(|| "Row coverage".into())),
                     )
-                    .children(self.version.iter().map(|version| {
-                        div()
-                            .min_w_0()
-                            .max_w(px(220.))
-                            .truncate()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(version.clone())
-                    }))
                     .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "{rom_count} · {} · {}/{count} with SHA-256",
-                                estimated_bytes(self.size, self.unknown_sizes),
-                                self.sha256_count
-                            )),
+                            .child(format!("{count} ROMs")),
+                    )
+                    .child(
+                        Button::new("plan-size-distribution")
+                            .small()
+                            .label("Catalog info")
+                            .selected(show_size_distribution)
+                            .aria_expanded(show_size_distribution)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_size_distribution = !this.show_size_distribution;
+                                this.torrent_review_page = None;
+                                cx.notify();
+                            })),
                     ),
             )
-            .child(track)
             .child(
                 h_flex()
-                    .gap_2()
+                    .w_full()
+                    .h(px(6.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(cx.theme().muted)
+                    .children(segments.iter().filter(|(_, count, _)| *count != 0).map(
+                        |(_, segment_count, color)| {
+                            div()
+                                .h_full()
+                                .flex_shrink_0()
+                                .w(relative(*segment_count as f32 / count as f32))
+                                .bg(*color)
+                        },
+                    )),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
                     .flex_wrap()
                     .children(segments.into_iter().map(|(status, count, _)| {
                         Button::new(status.label())
@@ -323,119 +320,114 @@ impl PlanOverview {
                                 this.refresh_page(cx);
                             }))
                     }))
-                    .children(filter.map(|_| {
-                        Button::new("clear-plan-filter")
-                            .small()
-                            .label("Show all rows")
-                            .disabled(retry_disabled)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.plan_filter = None;
-                                this.page = 0;
-                                this.refresh_page(cx);
-                            }))
-                    }))
-                    .children((self.coverage.warnings > 0).then(|| {
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("Set notes {}", self.coverage.warnings))
-                    })),
-            )
-            .child(
-                h_flex().child(
-                    Button::new("plan-size-distribution")
-                        .small()
-                        .label(if show_size_distribution {
-                            "Hide ROM sizes"
-                        } else {
-                            "Show ROM sizes"
-                        })
-                        .aria_expanded(show_size_distribution)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_size_distribution = !this.show_size_distribution;
-                            cx.notify();
-                        })),
-                ),
-            )
-            .when(show_size_distribution, |overview| {
-                let data = SIZE_RANGES
-                    .into_iter()
-                    .zip(self.size_counts)
-                    .map(|((label, _), count)| (label, count));
-                let labels = data
-                    .clone()
-                    .map(|(range, count)| format!("{range}, {count}"))
-                    .collect::<Vec<_>>()
-                    .join(". ");
-                let accent = plan_accent(cx);
-                overview.child(
-                    v_flex()
-                        .gap_1()
-                        .when(count > self.unknown_sizes, |chart| {
-                            chart
-                                .child(div().text_sm().child("Expected ROM sizes"))
-                                .child(
-                                    div()
-                                        .id("rom-size-histogram")
-                                        .role(Role::Group)
-                                        .aria_label(format!(
-                                            "ROM counts by expected size. {labels}"
-                                        ))
-                                        .h(px(110.))
-                                        .child(
-                                            BarChart::new(data)
-                                                .band(|(range, _)| *range)
-                                                .value(|(_, count)| *count as f64)
-                                                .name("ROM count")
-                                                .label(|(_, count)| count.to_string())
-                                                .fill(move |_, _, _, _| accent)
-                                                .appear(false),
-                                        ),
-                                )
-                        })
-                        .when(self.unknown_sizes > 0, |chart| {
-                            let message = if self.unknown_sizes == 1 {
-                                "1 ROM size unavailable".to_owned()
-                            } else {
-                                format!("{} ROM sizes unavailable", self.unknown_sizes)
-                            };
-                            chart.child(Text::new("rom-size-unavailable".into(), message.into()))
-                        })
-                        .when(count == 0, |chart| chart.child("No ROM sizes to show")),
-                )
-            })
-            .when(!self.diagnostics.is_empty(), |overview| {
-                overview.child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            v_flex()
-                                .id("plan-discovery-diagnostics")
-                                .role(Role::Group)
-                                .aria_label("Last discovery source issues")
-                                .flex_1()
-                                .min_w_0()
-                                .max_h(px(64.))
-                                .overflow_y_scroll()
-                                .text_xs()
-                                .child("Unchecked rows still need source checks.")
-                                .children(self.diagnostics.iter().map(|diagnostic| {
-                                    let message = format!(
-                                        "{} · {}",
-                                        diagnostic.source.definition().name,
-                                        diagnostic.problem.label(),
-                                    );
-                                    Text::new(message.clone().into(), message.into())
+                    .when(filter.is_some(), |bar| {
+                        bar.child(
+                            Button::new("clear-plan-filter")
+                                .small()
+                                .label("Clear")
+                                .accessibility_label("Show all plan rows")
+                                .disabled(retry_disabled)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.plan_filter = None;
+                                    this.page = 0;
+                                    this.refresh_page(cx);
                                 })),
                         )
-                        .child(
-                            Button::new("retry-plan-discovery")
-                                .label("Retry discovery")
-                                .small()
-                                .disabled(retry_disabled)
-                                .on_click(cx.listener(|this, _, _, cx| this.retry_discovery(cx))),
-                        ),
+                    }),
+            )
+    }
+
+    /// Optional catalog evidence shares the inspector's bounded scroll area.
+    pub(super) fn render_metadata(
+        &self,
+        retry_disabled: bool,
+        cx: &mut Context<FetcherWindow>,
+    ) -> impl IntoElement {
+        let count = self.coverage.total();
+        let data = SIZE_RANGES
+            .into_iter()
+            .zip(self.size_counts)
+            .map(|((label, _), count)| (label, count));
+        let labels = data
+            .clone()
+            .map(|(range, count)| format!("{range}, {count}"))
+            .collect::<Vec<_>>()
+            .join(". ");
+        let accent = plan_accent(cx);
+        v_flex()
+            .gap_3()
+            .p_3()
+            .text_sm()
+            .child(div().font_semibold().child("Catalog information"))
+            .child(
+                div().child(
+                    self.name
+                        .clone()
+                        .unwrap_or_else(|| "Unnamed catalog".into()),
+                ),
+            )
+            .when_some(self.version.clone(), |view, version| {
+                view.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("Version {version}")),
                 )
+            })
+            .child(div().child(format!("{count} ROMs · {}", region_label(self.region))))
+            .child(div().child(format!(
+                "Expected output · {}",
+                estimated_bytes(self.size, self.unknown_sizes)
+            )))
+            .child(div().child(format!(
+                "{}/{count} ROMs include SHA-256 expectations",
+                self.sha256_count
+            )))
+            .when(self.coverage.warnings > 0, |view| {
+                view.child(div().child(format!(
+                    "{} set notes appear alongside the ROM rows.",
+                    self.coverage.warnings
+                )))
+            })
+            .when(count > self.unknown_sizes, |view| {
+                view.child(div().font_semibold().child("Expected ROM sizes"))
+                    .child(
+                        div()
+                            .id("rom-size-histogram")
+                            .role(Role::Group)
+                            .aria_label(format!("ROM counts by expected size. {labels}"))
+                            .h(px(130.))
+                            .child(
+                                BarChart::new(data)
+                                    .band(|(range, _)| *range)
+                                    .value(|(_, count)| *count as f64)
+                                    .name("ROM count")
+                                    .label(|(_, count)| count.to_string())
+                                    .fill(move |_, _, _, _| accent)
+                                    .appear(false),
+                            ),
+                    )
+            })
+            .when(self.unknown_sizes > 0, |view| {
+                view.child(div().child(format!("{} ROM sizes unavailable", self.unknown_sizes)))
+            })
+            .when(!self.diagnostics.is_empty(), |view| {
+                view.child(div().font_semibold().child("Discovery source issues"))
+                    .child(div().child("Unchecked rows still need source checks."))
+                    .children(self.diagnostics.iter().map(|diagnostic| {
+                        div().text_xs().child(format!(
+                            "{} · {}",
+                            diagnostic.source.definition().name,
+                            diagnostic.problem.label()
+                        ))
+                    }))
+                    .child(
+                        Button::new("retry-plan-discovery")
+                            .label("Retry discovery")
+                            .small()
+                            .disabled(retry_disabled)
+                            .on_click(cx.listener(|this, _, _, cx| this.retry_discovery(cx))),
+                    )
             })
     }
 }
