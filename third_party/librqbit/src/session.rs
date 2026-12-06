@@ -1016,7 +1016,12 @@ impl Session {
                         }
                     }
                 },
-                Some(Ok((live, checked))) = futs.next(), if !futs.is_empty() => {
+                Some(result) = futs.next(), if !futs.is_empty() => {
+                    // A rejection must return to this loop, not disable this
+                    // select branch while other accepted peers are waiting.
+                    let Ok((live, checked)) = result else {
+                        continue;
+                    };
                     let (addr, kind) = (checked.addr, checked.kind);
                     if let Err(e) = live.add_incoming_peer(checked) {
                         warn!(?addr, ?kind, "error handing over incoming connection: {e:#}");
