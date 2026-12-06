@@ -331,10 +331,7 @@ impl Plan {
 
     pub(crate) fn write_json(&self, output: impl Write) -> io::Result<()> {
         self.validate()?;
-        let mut writer = MetadataWriter {
-            output: BufWriter::new(output),
-            remaining: MAX_METADATA_BYTES,
-        };
+        let mut writer = MetadataWriter::new(BufWriter::new(output));
         serde_json::to_writer_pretty(&mut writer, self).map_err(io::Error::other)?;
         writer.write_all(b"\n")?;
         writer.flush()
@@ -428,7 +425,7 @@ impl Plan {
         self.upgrade();
     }
 
-    fn validate(&self) -> io::Result<()> {
+    pub(crate) fn validate(&self) -> io::Result<()> {
         if !matches!(
             (self.kind, self.schema_version),
             (
@@ -645,9 +642,18 @@ fn output_conflict(first: &str, second: &str) -> io::Error {
     ))
 }
 
-struct MetadataWriter<W> {
+pub(crate) struct MetadataWriter<W> {
     output: W,
     remaining: usize,
+}
+
+impl<W: Write> MetadataWriter<W> {
+    pub(crate) fn new(output: W) -> Self {
+        Self {
+            output,
+            remaining: MAX_METADATA_BYTES,
+        }
+    }
 }
 
 impl<W: Write> Write for MetadataWriter<W> {
@@ -666,7 +672,7 @@ impl<W: Write> Write for MetadataWriter<W> {
 }
 
 #[derive(Deserialize)]
-struct PlanRecordCheck {
+pub(crate) struct PlanRecordCheck {
     #[serde(rename = "sets", deserialize_with = "count_sets")]
     _records: usize,
     #[serde(
@@ -675,6 +681,16 @@ struct PlanRecordCheck {
         deserialize_with = "count_piece_review"
     )]
     _reviewed_members: usize,
+}
+
+impl PlanRecordCheck {
+    pub(crate) fn records(&self) -> usize {
+        self._records
+    }
+
+    pub(crate) fn reviewed_members(&self) -> usize {
+        self._reviewed_members
+    }
 }
 
 #[derive(Deserialize)]
@@ -1097,7 +1113,7 @@ fn read_metadata(path: &Path) -> io::Result<Vec<u8>> {
     read_metadata_bytes(File::open(path)?)
 }
 
-fn read_metadata_bytes(input: impl Read) -> io::Result<Vec<u8>> {
+pub(crate) fn read_metadata_bytes(input: impl Read) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     input
         .take(MAX_METADATA_BYTES as u64 + 1)
