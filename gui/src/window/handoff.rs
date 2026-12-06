@@ -193,6 +193,7 @@ impl FetcherWindow {
                     Ok(_) => {}
                     Err(error) => this.error = Some(error.to_string()),
                 }
+                this.sync_catalog_browser(cx);
                 cx.notify();
             });
         }));

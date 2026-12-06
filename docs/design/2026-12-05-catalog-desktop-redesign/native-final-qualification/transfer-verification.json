@@ -1,0 +1,1223 @@
+{
+  "format": "rf109-public-transfer-verification-v1",
+  "assembled_utc": "2026-12-06T19:20:34.871355+00:00",
+  "source_head": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+  "provenance_document": "fixture-provenance.json",
+  "summary": {
+    "catalogs": 3,
+    "components": 3,
+    "verified": 3,
+    "failed": 0,
+    "pending": 0,
+    "stopped": 0,
+    "published_raw_bytes": 5942712,
+    "all_visible_and_internal_files_match_original_dat": true,
+    "earlier_verified_files_unchanged": true,
+    "earlier_receipts_retained": true,
+    "plan_fingerprint_unchanged": true,
+    "manifest_changed_only_url": true,
+    "source_preferences_unchanged": true,
+    "proxy_pacing_unchanged": true,
+    "sentinel_unchanged": true,
+    "visible_folder_contains_only_three_original_rom_names": true,
+    "scope": "Three metadata-preserving one-record exports, not three complete catalog transfers. No payloads are included."
+  },
+  "scope": {
+    "workflow": "Native discovery/review, Start, Stop, normal close/reopen, Resume, failed-row review/retry, and current-byte Handoff.",
+    "fixture": "Three one-record metadata-preserving Logiqx exports from actual upstream records; full-catalog mirror intake is separate evidence.",
+    "providers": [
+      "Native EdgeEmu for GB/GBC",
+      "Custom HTTPS manifest for GBA"
+    ],
+    "transport": "Normal provider HTTPS paths through a paced TLS pass-through proxy; HTTP contents were not decrypted.",
+    "payloads_redistributed": false
+  },
+  "run_identity": {
+    "plan_sha256": "3dca1a7fea4b87565bbcf4e877c7f4006a3d03225e22554ccf0d1f932b72770a",
+    "saved_plan_bytes": 4143,
+    "catalogs": 3,
+    "components": 3,
+    "unchanged_across_boundaries": true
+  },
+  "boundaries": {
+    "stop": {
+      "format": "rf109-stop-snapshot-v1",
+      "captured_at_utc": "2026-12-06T18:51:44.901136+00:00",
+      "boundary": "After first native Stop; before Resume execution; app may have been normally closed and reopened.",
+      "application_build_revision": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "fixture_root": ".",
+      "run_relative_path": "run",
+      "frozen_run": {
+        "plan_path": "<owned-run>/.retro-fetcher/reviewed-plan.json",
+        "plan_bytes": 4143,
+        "plan_file_sha256": "3dca1a7fea4b87565bbcf4e877c7f4006a3d03225e22554ccf0d1f932b72770a",
+        "approved_plan_fingerprint": "3dca1a7fea4b87565bbcf4e877c7f4006a3d03225e22554ccf0d1f932b72770a",
+        "fingerprint_matches_plan_file": true,
+        "catalog_count": 3,
+        "component_count": 3
+      },
+      "catalog_export_provenance": {
+        "upstream_revision": "5be9953e8eeb78db39ae269e8db40aadb03843f0",
+        "records": [
+          {
+            "key": "gb",
+            "system": "Nintendo - Game Boy",
+            "game_name": "Tobu Tobu Girl (World)",
+            "rom_name": "Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+            "export_path": "gb.dat",
+            "export_sha256_expected": "fbbbf8690f3f23243adb174725cf8fa1ec765ba3ce4a3fdcbe0b54c0d8ce4e6c",
+            "export_sha256_current": "fbbbf8690f3f23243adb174725cf8fa1ec765ba3ce4a3fdcbe0b54c0d8ce4e6c",
+            "export_bytes": 618,
+            "upstream_file": "gb-libretro-upstream.dat",
+            "upstream_sha256_expected": "521bba4ab57c5beeb0f4d836c95235163d0651b1483dfd9e1814f19e2ea44118",
+            "upstream_sha256_current": "521bba4ab57c5beeb0f4d836c95235163d0651b1483dfd9e1814f19e2ea44118",
+            "upstream_bytes": 531037,
+            "catalog_sha256_in_saved_plan": "fbbbf8690f3f23243adb174725cf8fa1ec765ba3ce4a3fdcbe0b54c0d8ce4e6c"
+          },
+          {
+            "key": "gbc",
+            "system": "Nintendo - Game Boy Color",
+            "game_name": "Tobu Tobu Girl Deluxe (World) (GB Compatible)",
+            "rom_name": "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+            "export_path": "gbc.dat",
+            "export_sha256_expected": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+            "export_sha256_current": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+            "export_bytes": 700,
+            "upstream_file": "gbc-libretro-upstream.dat",
+            "upstream_sha256_expected": "b035e7daa626e392f6147b3765ca748c48ce8b5f32873768a8fdd3d331073b36",
+            "upstream_sha256_current": "b035e7daa626e392f6147b3765ca748c48ce8b5f32873768a8fdd3d331073b36",
+            "upstream_bytes": 676081,
+            "catalog_sha256_in_saved_plan": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921"
+          },
+          {
+            "key": "gba",
+            "system": "Nintendo - Game Boy Advance",
+            "game_name": "Celeste Classic",
+            "rom_name": "Celeste Classic (v1.2).gba",
+            "export_path": "gba.dat",
+            "export_sha256_expected": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f",
+            "export_sha256_current": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f",
+            "export_bytes": 668,
+            "upstream_file": "gba-homebrew-upstream.dat",
+            "upstream_sha256_expected": "7a60116c0b5e907b8bffe479c5ae1afddd168a9d1df35d94c274e12b2258cec9",
+            "upstream_sha256_current": "7a60116c0b5e907b8bffe479c5ae1afddd168a9d1df35d94c274e12b2258cec9",
+            "upstream_bytes": 15498,
+            "catalog_sha256_in_saved_plan": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f"
+          }
+        ]
+      },
+      "outcome_receipts": [
+        {
+          "path": ".retro-fetcher/results-00000000000000000001-8L63qF.jsonl",
+          "bytes": 1123,
+          "sha256": "8e2d59f23f7d3421d8391ed0b6e9d0c4b512705819a22171b4ecc95f3af0f2a4"
+        }
+      ],
+      "current_outcomes": [
+        {
+          "row_index": 1,
+          "catalog_sha256": "fbbbf8690f3f23243adb174725cf8fa1ec765ba3ce4a3fdcbe0b54c0d8ce4e6c",
+          "rom_name": "Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+          "provider": "edge_emu",
+          "outcome": "verified",
+          "receipt_present": true,
+          "bytes_downloaded": 59038,
+          "total_bytes": 59038,
+          "failure_kind": null
+        },
+        {
+          "row_index": 2,
+          "catalog_sha256": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+          "rom_name": "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+          "provider": "edge_emu",
+          "outcome": "stopped",
+          "receipt_present": true,
+          "bytes_downloaded": 81549,
+          "total_bytes": 94387,
+          "failure_kind": null
+        },
+        {
+          "row_index": 3,
+          "catalog_sha256": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f",
+          "rom_name": "Celeste Classic (v1.2).gba",
+          "provider": "https_manifest",
+          "outcome": "pending",
+          "receipt_present": false,
+          "qualification": "Pending inferred from frozen selected row and absence of any outcome receipt; not a recorded transfer outcome."
+        }
+      ],
+      "verified_gb": {
+        "verified": {
+          "path": "<owned-run>/.retro-fetcher/verified/000001-Tobu Tobu Girl (World)/Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+          "bytes": 262144,
+          "sha256": "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f"
+        },
+        "published": {
+          "path": "<owned-run>/Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+          "bytes": 262144,
+          "sha256": "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f"
+        },
+        "hashes": {
+          "sha256": "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f",
+          "sha1": "8a8f3c1f21f903ea5a7df8fc8b0a6aa5a602e150",
+          "md5": "48ea776eace6f2582b70dc965cf2df1f",
+          "crc32": "ed12be6c"
+        },
+        "matches_original_dat_size_and_all_digests": true,
+        "published_equals_verified": true
+      },
+      "partial_gbc": {
+        "partial": {
+          "path": "<owned-run>/.retro-fetcher/downloads/ce6eb92ea1ffc404b4be1c9ecb7bbec8e80cbf1212bf863341ecc404acf65575.part",
+          "bytes": 81549,
+          "sha256": "eb65f8df7d34e36ad4ac5626c724f2e031f9f0fe1168bdb413e85b4f057ef5a1"
+        },
+        "resume_record": {
+          "path": "<owned-run>/.retro-fetcher/downloads/ce6eb92ea1ffc404b4be1c9ecb7bbec8e80cbf1212bf863341ecc404acf65575.resume.json",
+          "bytes": 187,
+          "sha256": "d3eb662d833dbdc1469cc1fc1f3fe3dcf44c591a25d2e7afcc28e7e2e15215a5"
+        },
+        "cache_key": "ce6eb92ea1ffc404b4be1c9ecb7bbec8e80cbf1212bf863341ecc404acf65575",
+        "etag": "\"68d05491-170b3\"",
+        "resource_sha256": "1384cc79c99c7f791a6382b17b1bceac4ed2f3a4e02e4e58dc49a8545c61daeb",
+        "expected_archive_bytes": 94387,
+        "retained_bytes": 81549,
+        "remaining_archive_bytes": 12838,
+        "matches_prefix_of_original_archive": true,
+        "original_archive_sha256": "8498b028aa5709829c2038d5e96211d3ad436dfbb31c6dc23a50d79599de3ebb",
+        "published_output_exists": false
+      },
+      "pending_gba": {
+        "receipt_present": false,
+        "published_output_exists": false
+      },
+      "protected_sentinel": {
+        "path": "occupied-protection-check/keep-existing.txt",
+        "bytes": 48,
+        "sha256": "e2209cd9398f0285f815d0cf5c8a773cc8e10f64bfb3ffb10e827fb413c46ffc",
+        "sha256_before_destination_check": "e2209cd9398f0285f815d0cf5c8a773cc8e10f64bfb3ffb10e827fb413c46ffc",
+        "bytes_before_destination_check": 48,
+        "unchanged": true
+      },
+      "proxy_observation": {
+        "log_relative_path": "proxy-events.jsonl",
+        "prefix_bytes": 1855,
+        "prefix_sha256": "b56ae1bf59d4fdcdb57285dfe69c035969152081453ce33987ba36a0895c3946",
+        "events": 13,
+        "by_host": {
+          "edgeemu.net": {
+            "connected": 6,
+            "closed": 6,
+            "encrypted_up_bytes_on_closed_connections": 3478,
+            "encrypted_down_bytes_on_closed_connections": 175359
+          }
+        },
+        "pacing": {
+          "default_bytes_per_second": 0,
+          "rates": {
+            "edgeemu.net": 6144,
+            "release-assets.githubusercontent.com": 262144
+          }
+        },
+        "note": "Counts cover fixture traffic so far, including discovery. TLS byte counts include transport overhead; they are not downloaded payload counts."
+      },
+      "scope": "Metadata and hashes only. No payload bytes, credentials, signed URLs, headers, proxy session IDs, or machine secrets are included."
+    },
+    "mixed": {
+      "format": "rf109-mixed-snapshot-v1",
+      "captured_at_utc": "2026-12-06T18:55:00.932339+00:00",
+      "boundary": "After reopened native run resumed stopped/pending rows; before manifest URL repair or failed-row retry.",
+      "baseline": {
+        "path": "evidence/stop-snapshot.json",
+        "sha256": "f9bc3701bd88b0c5a8016838ee596c838d85443ec708b7a87bb26ef0dfd3f418"
+      },
+      "application_build_revision": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "fixture_root": ".",
+      "frozen_run": {
+        "plan_path": "<owned-run>/.retro-fetcher/reviewed-plan.json",
+        "plan_bytes": 4143,
+        "plan_file_sha256": "3dca1a7fea4b87565bbcf4e877c7f4006a3d03225e22554ccf0d1f932b72770a",
+        "approved_plan_fingerprint": "3dca1a7fea4b87565bbcf4e877c7f4006a3d03225e22554ccf0d1f932b72770a",
+        "unchanged_from_stop": true
+      },
+      "catalog_exports": [
+        {
+          "key": "gb",
+          "export_path": "gb.dat",
+          "export_sha256": "fbbbf8690f3f23243adb174725cf8fa1ec765ba3ce4a3fdcbe0b54c0d8ce4e6c",
+          "unchanged_from_stop": true,
+          "upstream_catalog_sha256": "521bba4ab57c5beeb0f4d836c95235163d0651b1483dfd9e1814f19e2ea44118"
+        },
+        {
+          "key": "gbc",
+          "export_path": "gbc.dat",
+          "export_sha256": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+          "unchanged_from_stop": true,
+          "upstream_catalog_sha256": "b035e7daa626e392f6147b3765ca748c48ce8b5f32873768a8fdd3d331073b36"
+        },
+        {
+          "key": "gba",
+          "export_path": "gba.dat",
+          "export_sha256": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f",
+          "unchanged_from_stop": true,
+          "upstream_catalog_sha256": "7a60116c0b5e907b8bffe479c5ae1afddd168a9d1df35d94c274e12b2258cec9"
+        }
+      ],
+      "outcome_receipts": [
+        {
+          "path": ".retro-fetcher/results-00000000000000000001-8L63qF.jsonl",
+          "bytes": 1123,
+          "sha256": "8e2d59f23f7d3421d8391ed0b6e9d0c4b512705819a22171b4ecc95f3af0f2a4",
+          "row_indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "path": ".retro-fetcher/results-00000000000000000002-zCcwea.jsonl",
+          "bytes": 1193,
+          "sha256": "6144364ddfb3103bfb7f7a05193a486dd2bcd0d1c1bfed9eb57189979266638f",
+          "row_indices": [
+            2,
+            3
+          ]
+        }
+      ],
+      "stop_receipts_retained": [
+        {
+          "path": ".retro-fetcher/results-00000000000000000001-8L63qF.jsonl",
+          "bytes": 1123,
+          "sha256": "8e2d59f23f7d3421d8391ed0b6e9d0c4b512705819a22171b4ecc95f3af0f2a4",
+          "matches_stop": true
+        }
+      ],
+      "current_outcomes": [
+        {
+          "row_index": 1,
+          "catalog_sha256": "fbbbf8690f3f23243adb174725cf8fa1ec765ba3ce4a3fdcbe0b54c0d8ce4e6c",
+          "rom_name": "Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+          "outcome": "verified",
+          "bytes_downloaded": 59038,
+          "total_bytes": 59038,
+          "failure_kind": null,
+          "detail": null,
+          "recorded_history": [
+            "verified"
+          ]
+        },
+        {
+          "row_index": 2,
+          "catalog_sha256": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+          "rom_name": "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+          "outcome": "verified",
+          "bytes_downloaded": 94387,
+          "total_bytes": 94387,
+          "failure_kind": null,
+          "detail": null,
+          "recorded_history": [
+            "stopped",
+            "verified"
+          ]
+        },
+        {
+          "row_index": 3,
+          "catalog_sha256": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f",
+          "rom_name": "Celeste Classic (v1.2).gba",
+          "outcome": "failed",
+          "bytes_downloaded": 0,
+          "total_bytes": 5418424,
+          "failure_kind": "unavailable",
+          "detail": "Custom HTTPS manifest returned HTTP 404 for the selected file",
+          "recorded_history": [
+            "failed"
+          ]
+        }
+      ],
+      "verified_outputs": [
+        {
+          "key": "gb",
+          "internal": {
+            "path": "<owned-run>/.retro-fetcher/verified/000001-Tobu Tobu Girl (World)/Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+            "bytes": 262144,
+            "sha256": "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f"
+          },
+          "published": {
+            "path": "<owned-run>/Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+            "bytes": 262144,
+            "sha256": "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f"
+          },
+          "hashes": {
+            "sha256": "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f",
+            "sha1": "8a8f3c1f21f903ea5a7df8fc8b0a6aa5a602e150",
+            "md5": "48ea776eace6f2582b70dc965cf2df1f",
+            "crc32": "ed12be6c"
+          },
+          "matches_original_dat_size_and_all_digests": true,
+          "published_equals_verified": true
+        },
+        {
+          "key": "gbc",
+          "internal": {
+            "path": "<owned-run>/.retro-fetcher/verified/000002-Tobu Tobu Girl Deluxe (World) (GB Compatible)/Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+            "bytes": 262144,
+            "sha256": "0a0e8018dbbc8d7f8cd99f05e7cdc7b4cc9e358ecfe9377ebfb2291a84c6e310"
+          },
+          "published": {
+            "path": "<owned-run>/Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+            "bytes": 262144,
+            "sha256": "0a0e8018dbbc8d7f8cd99f05e7cdc7b4cc9e358ecfe9377ebfb2291a84c6e310"
+          },
+          "hashes": {
+            "sha256": "0a0e8018dbbc8d7f8cd99f05e7cdc7b4cc9e358ecfe9377ebfb2291a84c6e310",
+            "sha1": "fe6eef70d48dda741f7ad3b6cc5e753e8cd13239",
+            "md5": "c48f26f5079ad1b411c78fbcb2738d67",
+            "crc32": "16650a8b"
+          },
+          "matches_original_dat_size_and_all_digests": true,
+          "published_equals_verified": true
+        }
+      ],
+      "gb_preservation_since_stop": {
+        "no_new_gb_receipt": true,
+        "file_comparisons": {
+          "internal": {
+            "path": true,
+            "bytes": true,
+            "sha256": true,
+            "mtime_ns": true,
+            "inode": true
+          },
+          "published": {
+            "path": true,
+            "bytes": true,
+            "sha256": true,
+            "mtime_ns": true,
+            "inode": true
+          }
+        }
+      },
+      "gbc_resume_evidence": {
+        "retained_archive_bytes_at_stop": 81549,
+        "completed_archive_bytes": 94387,
+        "remainder_bytes": 12838,
+        "partial_removed_after_success": true,
+        "resume_record_removed_after_success": true,
+        "current_cache_entries": [],
+        "new_edgeemu_encrypted_down_bytes": 17212,
+        "interpretation": "Cumulative receipt advanced by 12,838 bytes. One new EdgeEmu TLS connection returned fewer encrypted bytes than a complete 94,387-byte archive, independently supporting remainder-only resume. Proxy does not inspect HTTP Range headers."
+      },
+      "gba_failure": {
+        "outcome": "failed",
+        "failure_kind": "unavailable",
+        "detail": "Custom HTTPS manifest returned HTTP 404 for the selected file",
+        "bytes_downloaded": 0,
+        "total_bytes": 5418424,
+        "published_output_exists": false,
+        "csv_report_agrees": true
+      },
+      "csv_reports": [
+        {
+          "path": ".retro-fetcher/results-EmkPPr.csv",
+          "bytes": 788,
+          "sha256": "b7493a16306edc3c86ff8863d5e9f4155a7e7a5acdba9831bfa8aa5bb19caeb7",
+          "rows": [
+            {
+              "catalog_sha256": "fbbbf8690f3f23243adb174725cf8fa1ec765ba3ce4a3fdcbe0b54c0d8ce4e6c",
+              "component": "Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+              "status": "Verified",
+              "provider": "EdgeEmu",
+              "detail": ""
+            },
+            {
+              "catalog_sha256": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+              "component": "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+              "status": "Stopped",
+              "provider": "EdgeEmu",
+              "detail": "Transfer stopped"
+            }
+          ]
+        },
+        {
+          "path": ".retro-fetcher/results-i2H8WV.csv",
+          "bytes": 882,
+          "sha256": "aa22abf8cd8f62b1b4cbaa2ef9f119d9ca15379e4837ca604da44a6036a76ec8",
+          "rows": [
+            {
+              "catalog_sha256": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+              "component": "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+              "status": "Verified",
+              "provider": "EdgeEmu",
+              "detail": ""
+            },
+            {
+              "catalog_sha256": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f",
+              "component": "Celeste Classic (v1.2).gba",
+              "status": "Failed",
+              "provider": "Custom HTTPS",
+              "detail": "Custom HTTPS manifest returned HTTP 404 for the selected file"
+            }
+          ]
+        }
+      ],
+      "protected_sentinel": {
+        "path": "occupied-protection-check/keep-existing.txt",
+        "bytes": 48,
+        "sha256": "e2209cd9398f0285f815d0cf5c8a773cc8e10f64bfb3ffb10e827fb413c46ffc",
+        "unchanged_from_stop": true
+      },
+      "manifest_before_repair": {
+        "sha256": "daaa77613c89c3bf09aea3c773beb2c901c667075418b412096ecab730954066",
+        "asset_identity_without_urls": {
+          "schema_version": 1,
+          "id": "rf109-homebrew",
+          "files": [
+            {
+              "id": "gba",
+              "name": "Celeste Classic (v1.2).gba",
+              "size": 5418424,
+              "sha256": "4463620519f9c60a435ef0a6fa2cca123409380881fb0d00c63f2daed0c4f85b"
+            }
+          ]
+        },
+        "asset_identity_without_urls_sha256": "6c88d79c3919cffbfe4ce022999fbe9c3491659f19c05e04fcb903931b39d318",
+        "equals_prepared_mixed_manifest": true,
+        "source_preferences_sha256": "eb191429bf88b12e08f13f2d0d784eca7039a00298bffcc62ff92d9bde511e25"
+      },
+      "proxy_observation": {
+        "log_relative_path": "proxy-events.jsonl",
+        "prefix_bytes": 2430,
+        "prefix_sha256": "81d782cd32bc48cc93e21dc07f47f949e69b85a428b2b63e09787ca23c669cc4",
+        "stop_prefix_unchanged": true,
+        "new_events_since_stop": 4,
+        "new_connections_by_host": {
+          "edgeemu.net": {
+            "connected": 1,
+            "closed": 1,
+            "encrypted_up_bytes": 653,
+            "encrypted_down_bytes": 17212
+          },
+          "github.com": {
+            "connected": 1,
+            "closed": 1,
+            "encrypted_up_bytes": 517,
+            "encrypted_down_bytes": 4081
+          }
+        }
+      },
+      "scope": "Metadata and hashes only. No payload bytes, credentials, signed URLs, headers, proxy session IDs, or machine secrets."
+    },
+    "final": {
+      "format": "rf109-final-snapshot-v1",
+      "captured_at_utc": "2026-12-06T18:58:17.865421+00:00",
+      "boundary": "After native Retry failed completed the original saved run; Handoff Copy/Open/Recheck may be read-only in progress.",
+      "application_build_revision": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "fixture_root": ".",
+      "baselines": [
+        {
+          "path": "evidence/stop-snapshot.json",
+          "sha256": "f9bc3701bd88b0c5a8016838ee596c838d85443ec708b7a87bb26ef0dfd3f418"
+        },
+        {
+          "path": "evidence/mixed-snapshot.json",
+          "sha256": "0097e7ea233cf30324654c34f60c0c3d42030bd1d433968e5c07e160fb05c630"
+        }
+      ],
+      "frozen_run": {
+        "plan_path": "<owned-run>/.retro-fetcher/reviewed-plan.json",
+        "plan_bytes": 4143,
+        "plan_file_sha256": "3dca1a7fea4b87565bbcf4e877c7f4006a3d03225e22554ccf0d1f932b72770a",
+        "approved_plan_fingerprint": "3dca1a7fea4b87565bbcf4e877c7f4006a3d03225e22554ccf0d1f932b72770a",
+        "unchanged_from_stop_and_mixed": true
+      },
+      "catalog_provenance": {
+        "upstream_revision": "5be9953e8eeb78db39ae269e8db40aadb03843f0",
+        "records": [
+          {
+            "key": "gb",
+            "export_path": "gb.dat",
+            "export_sha256": "fbbbf8690f3f23243adb174725cf8fa1ec765ba3ce4a3fdcbe0b54c0d8ce4e6c",
+            "upstream_file": "gb-libretro-upstream.dat",
+            "upstream_sha256": "521bba4ab57c5beeb0f4d836c95235163d0651b1483dfd9e1814f19e2ea44118",
+            "unchanged_since_stop": true
+          },
+          {
+            "key": "gbc",
+            "export_path": "gbc.dat",
+            "export_sha256": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+            "upstream_file": "gbc-libretro-upstream.dat",
+            "upstream_sha256": "b035e7daa626e392f6147b3765ca748c48ce8b5f32873768a8fdd3d331073b36",
+            "unchanged_since_stop": true
+          },
+          {
+            "key": "gba",
+            "export_path": "gba.dat",
+            "export_sha256": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f",
+            "upstream_file": "gba-homebrew-upstream.dat",
+            "upstream_sha256": "7a60116c0b5e907b8bffe479c5ae1afddd168a9d1df35d94c274e12b2258cec9",
+            "unchanged_since_stop": true
+          }
+        ]
+      },
+      "outcome_receipts": [
+        {
+          "path": ".retro-fetcher/results-00000000000000000001-8L63qF.jsonl",
+          "bytes": 1123,
+          "sha256": "8e2d59f23f7d3421d8391ed0b6e9d0c4b512705819a22171b4ecc95f3af0f2a4",
+          "row_indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "path": ".retro-fetcher/results-00000000000000000002-zCcwea.jsonl",
+          "bytes": 1193,
+          "sha256": "6144364ddfb3103bfb7f7a05193a486dd2bcd0d1c1bfed9eb57189979266638f",
+          "row_indices": [
+            2,
+            3
+          ]
+        },
+        {
+          "path": ".retro-fetcher/results-00000000000000000003-rQp7eh.jsonl",
+          "bytes": 551,
+          "sha256": "c0a3a4a19a4a4dcc6dce617ff07756ac6dc2da144b4cf317fd8adb1b588a5f1a",
+          "row_indices": [
+            3
+          ]
+        }
+      ],
+      "retained_receipts": [
+        {
+          "path": ".retro-fetcher/results-00000000000000000001-8L63qF.jsonl",
+          "sha256": "8e2d59f23f7d3421d8391ed0b6e9d0c4b512705819a22171b4ecc95f3af0f2a4",
+          "bytes": 1123,
+          "unchanged_from_mixed": true
+        },
+        {
+          "path": ".retro-fetcher/results-00000000000000000002-zCcwea.jsonl",
+          "sha256": "6144364ddfb3103bfb7f7a05193a486dd2bcd0d1c1bfed9eb57189979266638f",
+          "bytes": 1193,
+          "unchanged_from_mixed": true
+        }
+      ],
+      "full_outcome_history": [
+        {
+          "attempt": 1,
+          "row_index": 1,
+          "catalog_sha256": "fbbbf8690f3f23243adb174725cf8fa1ec765ba3ce4a3fdcbe0b54c0d8ce4e6c",
+          "catalog_local_row": 0,
+          "rom_name": "Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+          "provider": "edge_emu",
+          "outcome": "verified",
+          "bytes_downloaded": 59038,
+          "total_bytes": 59038,
+          "failure_kind": null,
+          "detail": null
+        },
+        {
+          "attempt": 1,
+          "row_index": 2,
+          "catalog_sha256": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+          "catalog_local_row": 0,
+          "rom_name": "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+          "provider": "edge_emu",
+          "outcome": "stopped",
+          "bytes_downloaded": 81549,
+          "total_bytes": 94387,
+          "failure_kind": null,
+          "detail": "Transfer stopped"
+        },
+        {
+          "attempt": 2,
+          "row_index": 2,
+          "catalog_sha256": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+          "catalog_local_row": 0,
+          "rom_name": "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+          "provider": "edge_emu",
+          "outcome": "verified",
+          "bytes_downloaded": 94387,
+          "total_bytes": 94387,
+          "failure_kind": null,
+          "detail": null
+        },
+        {
+          "attempt": 2,
+          "row_index": 3,
+          "catalog_sha256": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f",
+          "catalog_local_row": 0,
+          "rom_name": "Celeste Classic (v1.2).gba",
+          "provider": "https_manifest",
+          "outcome": "failed",
+          "bytes_downloaded": 0,
+          "total_bytes": 5418424,
+          "failure_kind": "unavailable",
+          "detail": "Custom HTTPS manifest returned HTTP 404 for the selected file"
+        },
+        {
+          "attempt": 3,
+          "row_index": 3,
+          "catalog_sha256": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f",
+          "catalog_local_row": 0,
+          "rom_name": "Celeste Classic (v1.2).gba",
+          "provider": "https_manifest",
+          "outcome": "verified",
+          "bytes_downloaded": 5418424,
+          "total_bytes": 5418424,
+          "failure_kind": null,
+          "detail": null
+        }
+      ],
+      "verified_outputs": [
+        {
+          "key": "gb",
+          "system": "Nintendo - Game Boy",
+          "rom_name": "Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+          "dat_expected": {
+            "size": 262144,
+            "crc32": "ed12be6c",
+            "md5": "48ea776eace6f2582b70dc965cf2df1f",
+            "sha1": "8a8f3c1f21f903ea5a7df8fc8b0a6aa5a602e150"
+          },
+          "payload_sha256_from_provenance": "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f",
+          "internal": {
+            "path": "<owned-run>/.retro-fetcher/verified/000001-Tobu Tobu Girl (World)/Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+            "bytes": 262144,
+            "sha256": "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f"
+          },
+          "internal_hashes": {
+            "sha256": "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f",
+            "sha1": "8a8f3c1f21f903ea5a7df8fc8b0a6aa5a602e150",
+            "md5": "48ea776eace6f2582b70dc965cf2df1f",
+            "crc32": "ed12be6c"
+          },
+          "published": {
+            "path": "<owned-run>/Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+            "bytes": 262144,
+            "sha256": "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f"
+          },
+          "published_hashes": {
+            "sha256": "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f",
+            "sha1": "8a8f3c1f21f903ea5a7df8fc8b0a6aa5a602e150",
+            "md5": "48ea776eace6f2582b70dc965cf2df1f",
+            "crc32": "ed12be6c"
+          },
+          "both_match_original_dat": true,
+          "published_equals_internal": true
+        },
+        {
+          "key": "gbc",
+          "system": "Nintendo - Game Boy Color",
+          "rom_name": "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+          "dat_expected": {
+            "size": 262144,
+            "crc32": "16650a8b",
+            "md5": "c48f26f5079ad1b411c78fbcb2738d67",
+            "sha1": "fe6eef70d48dda741f7ad3b6cc5e753e8cd13239"
+          },
+          "payload_sha256_from_provenance": "0a0e8018dbbc8d7f8cd99f05e7cdc7b4cc9e358ecfe9377ebfb2291a84c6e310",
+          "internal": {
+            "path": "<owned-run>/.retro-fetcher/verified/000002-Tobu Tobu Girl Deluxe (World) (GB Compatible)/Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+            "bytes": 262144,
+            "sha256": "0a0e8018dbbc8d7f8cd99f05e7cdc7b4cc9e358ecfe9377ebfb2291a84c6e310"
+          },
+          "internal_hashes": {
+            "sha256": "0a0e8018dbbc8d7f8cd99f05e7cdc7b4cc9e358ecfe9377ebfb2291a84c6e310",
+            "sha1": "fe6eef70d48dda741f7ad3b6cc5e753e8cd13239",
+            "md5": "c48f26f5079ad1b411c78fbcb2738d67",
+            "crc32": "16650a8b"
+          },
+          "published": {
+            "path": "<owned-run>/Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+            "bytes": 262144,
+            "sha256": "0a0e8018dbbc8d7f8cd99f05e7cdc7b4cc9e358ecfe9377ebfb2291a84c6e310"
+          },
+          "published_hashes": {
+            "sha256": "0a0e8018dbbc8d7f8cd99f05e7cdc7b4cc9e358ecfe9377ebfb2291a84c6e310",
+            "sha1": "fe6eef70d48dda741f7ad3b6cc5e753e8cd13239",
+            "md5": "c48f26f5079ad1b411c78fbcb2738d67",
+            "crc32": "16650a8b"
+          },
+          "both_match_original_dat": true,
+          "published_equals_internal": true
+        },
+        {
+          "key": "gba",
+          "system": "Nintendo - Game Boy Advance",
+          "rom_name": "Celeste Classic (v1.2).gba",
+          "dat_expected": {
+            "size": 5418424,
+            "crc32": "ff0e8ada",
+            "md5": "9bcd687293600451abdd0f181b2427e8",
+            "sha1": "08512605e5c02e81a72e24c2c8d4959d8e84e1f4"
+          },
+          "payload_sha256_from_provenance": "4463620519f9c60a435ef0a6fa2cca123409380881fb0d00c63f2daed0c4f85b",
+          "internal": {
+            "path": "<owned-run>/.retro-fetcher/verified/000003-Celeste Classic/Celeste Classic (v1.2).gba",
+            "bytes": 5418424,
+            "sha256": "4463620519f9c60a435ef0a6fa2cca123409380881fb0d00c63f2daed0c4f85b"
+          },
+          "internal_hashes": {
+            "sha256": "4463620519f9c60a435ef0a6fa2cca123409380881fb0d00c63f2daed0c4f85b",
+            "sha1": "08512605e5c02e81a72e24c2c8d4959d8e84e1f4",
+            "md5": "9bcd687293600451abdd0f181b2427e8",
+            "crc32": "ff0e8ada"
+          },
+          "published": {
+            "path": "<owned-run>/Celeste Classic (v1.2).gba",
+            "bytes": 5418424,
+            "sha256": "4463620519f9c60a435ef0a6fa2cca123409380881fb0d00c63f2daed0c4f85b"
+          },
+          "published_hashes": {
+            "sha256": "4463620519f9c60a435ef0a6fa2cca123409380881fb0d00c63f2daed0c4f85b",
+            "sha1": "08512605e5c02e81a72e24c2c8d4959d8e84e1f4",
+            "md5": "9bcd687293600451abdd0f181b2427e8",
+            "crc32": "ff0e8ada"
+          },
+          "both_match_original_dat": true,
+          "published_equals_internal": true
+        }
+      ],
+      "earlier_output_preservation": {
+        "gb": {
+          "comparisons_since_mixed": {
+            "internal": {
+              "path": true,
+              "bytes": true,
+              "sha256": true,
+              "mtime_ns": true,
+              "inode": true
+            },
+            "published": {
+              "path": true,
+              "bytes": true,
+              "sha256": true,
+              "mtime_ns": true,
+              "inode": true
+            }
+          },
+          "no_receipt_in_failed_row_retry": true,
+          "unchanged_since_stop": true
+        },
+        "gbc": {
+          "comparisons_since_mixed": {
+            "internal": {
+              "path": true,
+              "bytes": true,
+              "sha256": true,
+              "mtime_ns": true,
+              "inode": true
+            },
+            "published": {
+              "path": true,
+              "bytes": true,
+              "sha256": true,
+              "mtime_ns": true,
+              "inode": true
+            }
+          },
+          "no_receipt_in_failed_row_retry": true
+        }
+      },
+      "protected_sentinel": {
+        "path": "occupied-protection-check/keep-existing.txt",
+        "bytes": 48,
+        "sha256": "e2209cd9398f0285f815d0cf5c8a773cc8e10f64bfb3ffb10e827fb413c46ffc",
+        "unchanged_since_stop": true
+      },
+      "folder_layout": {
+        "visible_entries": [
+          "Celeste Classic (v1.2).gba",
+          "Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+          "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc"
+        ],
+        "hidden_entries": [
+          ".retro-fetcher"
+        ],
+        "verified_files": [
+          "<owned-run>/.retro-fetcher/verified/000001-Tobu Tobu Girl (World)/Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+          "<owned-run>/.retro-fetcher/verified/000002-Tobu Tobu Girl Deluxe (World) (GB Compatible)/Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+          "<owned-run>/.retro-fetcher/verified/000003-Celeste Classic/Celeste Classic (v1.2).gba"
+        ],
+        "cache_entries": [
+          ".retro-fetcher/downloads/6e65627f23ffbba02fcd9c9232f81cc88c9cf9fa63e10a274bf97d0c25610dda.download"
+        ],
+        "visible_regular_file_count": 3,
+        "verified_regular_file_count": 3,
+        "qualified_handoff_root_relative": "<owned-run>/.retro-fetcher/verified"
+      },
+      "manifest_repair": {
+        "before_sha256": "daaa77613c89c3bf09aea3c773beb2c901c667075418b412096ecab730954066",
+        "after_sha256": "776f65c0eb94cbd478a9c06091eb498dcf384da2f87b4ff135a69f54f37125ef",
+        "changed_json_paths": [
+          "files[0].url"
+        ],
+        "unchanged_asset_identity_sha256": "6c88d79c3919cffbfe4ce022999fbe9c3491659f19c05e04fcb903931b39d318",
+        "url_host_before": "github.com",
+        "url_host_after": "github.com",
+        "source_preferences_sha256": "eb191429bf88b12e08f13f2d0d784eca7039a00298bffcc62ff92d9bde511e25",
+        "preferences_unchanged": true,
+        "pacing_unchanged": true
+      },
+      "csv_reports": [
+        {
+          "path": ".retro-fetcher/results-EmkPPr.csv",
+          "bytes": 788,
+          "sha256": "b7493a16306edc3c86ff8863d5e9f4155a7e7a5acdba9831bfa8aa5bb19caeb7",
+          "rows": [
+            {
+              "catalog_sha256": "fbbbf8690f3f23243adb174725cf8fa1ec765ba3ce4a3fdcbe0b54c0d8ce4e6c",
+              "component": "Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+              "status": "Verified",
+              "provider": "EdgeEmu",
+              "detail": ""
+            },
+            {
+              "catalog_sha256": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+              "component": "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+              "status": "Stopped",
+              "provider": "EdgeEmu",
+              "detail": "Transfer stopped"
+            }
+          ]
+        },
+        {
+          "path": ".retro-fetcher/results-NfiwYP.csv",
+          "bytes": 483,
+          "sha256": "65cc2fe035a2cd065117fcd7f17e5f228e887938ebda58102d820b3ae25971fe",
+          "rows": [
+            {
+              "catalog_sha256": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f",
+              "component": "Celeste Classic (v1.2).gba",
+              "status": "Verified",
+              "provider": "Custom HTTPS",
+              "detail": ""
+            }
+          ]
+        },
+        {
+          "path": ".retro-fetcher/results-i2H8WV.csv",
+          "bytes": 882,
+          "sha256": "aa22abf8cd8f62b1b4cbaa2ef9f119d9ca15379e4837ca604da44a6036a76ec8",
+          "rows": [
+            {
+              "catalog_sha256": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+              "component": "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+              "status": "Verified",
+              "provider": "EdgeEmu",
+              "detail": ""
+            },
+            {
+              "catalog_sha256": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f",
+              "component": "Celeste Classic (v1.2).gba",
+              "status": "Failed",
+              "provider": "Custom HTTPS",
+              "detail": "Custom HTTPS manifest returned HTTP 404 for the selected file"
+            }
+          ]
+        }
+      ],
+      "proxy_observation": {
+        "log_relative_path": "proxy-events.jsonl",
+        "prefix_bytes": 3060,
+        "prefix_sha256": "0a4a461a0e4f1c45fe01f1c57c0c7a7a41024b953e798ddbd18e9932553d9f7e",
+        "mixed_prefix_unchanged": true,
+        "new_events_since_mixed": 4,
+        "new_connections_by_host": {
+          "github.com": {
+            "connected": 1,
+            "closed": 1,
+            "encrypted_up_bytes": 521,
+            "encrypted_down_bytes": 9034
+          },
+          "release-assets.githubusercontent.com": {
+            "connected": 1,
+            "closed": 1,
+            "encrypted_up_bytes": 1387,
+            "encrypted_down_bytes": 5432019
+          }
+        },
+        "note": "TLS transport byte counts include protocol overhead; no URL, header or payload contents were logged by this proxy."
+      },
+      "public_summary": {
+        "catalogs": 3,
+        "components": 3,
+        "verified": 3,
+        "failed": 0,
+        "pending": 0,
+        "stopped": 0,
+        "published_raw_bytes": 5942712,
+        "all_visible_and_internal_files_match_original_dat": true,
+        "earlier_verified_files_unchanged": true,
+        "earlier_receipts_retained": true,
+        "plan_fingerprint_unchanged": true,
+        "manifest_changed_only_url": true,
+        "source_preferences_unchanged": true,
+        "proxy_pacing_unchanged": true,
+        "sentinel_unchanged": true,
+        "visible_folder_contains_only_three_original_rom_names": true,
+        "scope": "Three metadata-preserving one-record exports, not three complete catalog transfers. No payloads are included."
+      },
+      "scope": "Metadata and hashes only. No payload bytes, credentials, signed URLs, headers, proxy session IDs, or machine secrets. This snapshot does not claim to verify UI clicks or clipboard contents."
+    }
+  },
+  "range_continuation": {
+    "retained_at_stop_bytes": 81549,
+    "complete_archive_bytes": 94387,
+    "remaining_bytes": 12838,
+    "new_edgeemu_tls_connection": {
+      "connected": 1,
+      "closed": 1,
+      "encrypted_up_bytes": 653,
+      "encrypted_down_bytes": 17212
+    },
+    "evidence": "The saved partial exactly matched the original archive prefix. The receipt advanced by 12,838 bytes and one new EdgeEmu connection returned 17,212 encrypted bytes, less than a complete 94,387-byte archive.",
+    "limit": "These independent observations support remainder-only continuation. The TLS proxy did not inspect or independently record an HTTP Range header."
+  },
+  "url_only_repair": {
+    "changed_json_paths": [
+      "files[0].url"
+    ],
+    "details": {
+      "before_sha256": "daaa77613c89c3bf09aea3c773beb2c901c667075418b412096ecab730954066",
+      "after_sha256": "776f65c0eb94cbd478a9c06091eb498dcf384da2f87b4ff135a69f54f37125ef",
+      "changed_json_paths": [
+        "files[0].url"
+      ],
+      "unchanged_asset_identity_sha256": "6c88d79c3919cffbfe4ce022999fbe9c3491659f19c05e04fcb903931b39d318",
+      "url_host_before": "github.com",
+      "url_host_after": "github.com",
+      "source_preferences_sha256": "eb191429bf88b12e08f13f2d0d784eca7039a00298bffcc62ff92d9bde511e25",
+      "preferences_unchanged": true,
+      "pacing_unchanged": true
+    },
+    "boundary": "MIXED to FINAL retry. Fixture source preferences remained unchanged. Later shell-only qualification launched with a separate isolated preference file and without the transfer-specific override."
+  },
+  "protected_sentinel": {
+    "fixture_relative_path": "occupied-protection-check/keep-existing.txt",
+    "bytes": 48,
+    "sha256": "e2209cd9398f0285f815d0cf5c8a773cc8e10f64bfb3ffb10e827fb413c46ffc",
+    "unchanged_at_preflight_stop_mixed_final": true,
+    "mtime_and_inode_unchanged": true
+  },
+  "native_handoff_actions": {
+    "source_head": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+    "observed_utc": "2026-12-06T18:57:18.131520+00:00",
+    "clipboard": "<owned-run>/.retro-fetcher/verified",
+    "opener_last_request": "<owned-run>/.retro-fetcher/verified",
+    "opener_is_recording_shim": true,
+    "actual_file_manager_launched": false,
+    "clipboard_read_directly": true,
+    "limit": "Open proves dispatch of the qualified folder path to the system-open command. The harness recorded the request; no actual file manager was launched.",
+    "native_completed_result": {
+      "verified": 3,
+      "remaining": 0,
+      "observer": "Root operator observed automatic native Handoff qualification after final retry."
+    }
+  },
+  "empty_current_file_handoff": {
+    "workspace": "empty-handoff-copy",
+    "approved_plan_fingerprint": "3dca1a7fea4b87565bbcf4e877c7f4006a3d03225e22554ccf0d1f932b72770a",
+    "preflight_plan": {
+      "path": "evidence/empty-handoff-copy-plan.json",
+      "sha256": "fe03bc16ea61b470834c35dfe9c9b73c4076bf5bb9264ab72975073af36b77b3"
+    },
+    "target_was_absent_before_create": true,
+    "copied_files": [
+      {
+        "relative_path": ".retro-fetcher/results-00000000000000000001-8L63qF.jsonl",
+        "bytes": 1123,
+        "sha256": "8e2d59f23f7d3421d8391ed0b6e9d0c4b512705819a22171b4ecc95f3af0f2a4",
+        "exact_source_bytes": true
+      },
+      {
+        "relative_path": ".retro-fetcher/results-00000000000000000002-zCcwea.jsonl",
+        "bytes": 1193,
+        "sha256": "6144364ddfb3103bfb7f7a05193a486dd2bcd0d1c1bfed9eb57189979266638f",
+        "exact_source_bytes": true
+      },
+      {
+        "relative_path": ".retro-fetcher/results-00000000000000000003-rQp7eh.jsonl",
+        "bytes": 551,
+        "sha256": "c0a3a4a19a4a4dcc6dce617ff07756ac6dc2da144b4cf317fd8adb1b588a5f1a",
+        "exact_source_bytes": true
+      },
+      {
+        "relative_path": ".retro-fetcher/results-EmkPPr.csv",
+        "bytes": 788,
+        "sha256": "b7493a16306edc3c86ff8863d5e9f4155a7e7a5acdba9831bfa8aa5bb19caeb7",
+        "exact_source_bytes": true
+      },
+      {
+        "relative_path": ".retro-fetcher/results-NfiwYP.csv",
+        "bytes": 483,
+        "sha256": "65cc2fe035a2cd065117fcd7f17e5f228e887938ebda58102d820b3ae25971fe",
+        "exact_source_bytes": true
+      },
+      {
+        "relative_path": ".retro-fetcher/results-i2H8WV.csv",
+        "bytes": 882,
+        "sha256": "aa22abf8cd8f62b1b4cbaa2ef9f119d9ca15379e4837ca604da44a6036a76ec8",
+        "exact_source_bytes": true
+      },
+      {
+        "relative_path": ".retro-fetcher/reviewed-plan.json",
+        "bytes": 4143,
+        "sha256": "3dca1a7fea4b87565bbcf4e877c7f4006a3d03225e22554ccf0d1f932b72770a",
+        "exact_source_bytes": true
+      },
+      {
+        "relative_path": ".retro-fetcher/reviewed-plan.sha256",
+        "bytes": 64,
+        "sha256": "1b2c97d5f27bef0dca3b6dd52d6a083c645b4fe56c3b7ab3fe0420b314352c59",
+        "exact_source_bytes": true
+      }
+    ],
+    "copied_file_count": 8,
+    "copied_bytes": 9227,
+    "recorded_latest_outcomes": [
+      {
+        "row_index": 1,
+        "outcome": "verified"
+      },
+      {
+        "row_index": 2,
+        "outcome": "verified"
+      },
+      {
+        "row_index": 3,
+        "outcome": "verified"
+      }
+    ],
+    "preserved_receipt_history": [
+      {
+        "row_index": 1,
+        "outcome": "verified"
+      },
+      {
+        "row_index": 2,
+        "outcome": "stopped"
+      },
+      {
+        "row_index": 2,
+        "outcome": "verified"
+      },
+      {
+        "row_index": 3,
+        "outcome": "failed"
+      },
+      {
+        "row_index": 3,
+        "outcome": "verified"
+      }
+    ],
+    "current_verified_files": 0,
+    "current_visible_payload_files": 0,
+    "download_cache_present": false,
+    "original_run_unchanged": true,
+    "native_observation": {
+      "verified": 0,
+      "remaining": 3,
+      "copy_open_actions_available": false,
+      "themes": [
+        "dark",
+        "light"
+      ],
+      "observer": "Root operator through native UI at the exact source HEAD."
+    },
+    "evidence_images": [
+      "final-shell-18-no-current-verified-dark.png",
+      "final-shell-19-no-current-verified-light.png"
+    ],
+    "qualification_boundary": "Recorded Verified outcomes remain history. Current-byte qualification found no files, so no actionable Copy/Open folder was offered."
+  },
+  "native_saved_plan_export": {
+    "native_saved_plan_bytes": 4143,
+    "sha256": "3dca1a7fea4b87565bbcf4e877c7f4006a3d03225e22554ccf0d1f932b72770a",
+    "root_keys": [
+      "format",
+      "schema_version",
+      "catalogs"
+    ],
+    "catalog_count": 3,
+    "fixture_relative_path": "three-homebrew-plan.json",
+    "actual_export_bytes_sha256_rechecked": true,
+    "exact_bytes_equal_approved_workspace_plan": true,
+    "saved_through_native_ui": true
+  },
+  "runtime_closeout": {
+    "source_head": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+    "observed_utc": "2026-12-06T19:11:09.132489+00:00",
+    "desktop_sha256": "45958e8f1390767e21ce8436a6b995a6cc5632da1a6941bd6abd89663e54c5c2",
+    "cli_sha256": "dd9e9d7b3602c9ebfd712e82fc1d0503ffa7f1fda05b67cbc33711ae66c27555",
+    "native_app_exited_normally": true,
+    "task_proxy_stopped": true,
+    "last_app_stderr_bytes": 0,
+    "preserved_theme": "light"
+  },
+  "raw_source_integrity": [
+    {
+      "fixture_relative_path": "evidence/stop-snapshot.json",
+      "bytes": 8424,
+      "sha256": "f9bc3701bd88b0c5a8016838ee596c838d85443ec708b7a87bb26ef0dfd3f418"
+    },
+    {
+      "fixture_relative_path": "evidence/mixed-snapshot.json",
+      "bytes": 10427,
+      "sha256": "0097e7ea233cf30324654c34f60c0c3d42030bd1d433968e5c07e160fb05c630"
+    },
+    {
+      "fixture_relative_path": "evidence/final-snapshot.json",
+      "bytes": 17142,
+      "sha256": "df0c7a28108cca4c1d25be88387c5226194d220efa555ec9710d10a805b1eea4"
+    },
+    {
+      "fixture_relative_path": "evidence/empty-handoff-copy-plan.json",
+      "bytes": 5508,
+      "sha256": "fe03bc16ea61b470834c35dfe9c9b73c4076bf5bb9264ab72975073af36b77b3"
+    },
+    {
+      "fixture_relative_path": "evidence/empty-handoff-copy-snapshot.json",
+      "bytes": 5442,
+      "sha256": "642ae9bcd0c7703606b7dd5c1dac6e330ebe99378e5ce5a0dfa6bc17790a1c65"
+    },
+    {
+      "fixture_relative_path": "provenance.json",
+      "bytes": 7017,
+      "sha256": "bbd49329e665d90d2ebe388c884f271858b13905d2776fd27ca3aa9112e31834"
+    },
+    {
+      "fixture_relative_path": "rights-evidence.json",
+      "bytes": 1363,
+      "sha256": "1fda6fc5cbe8c336ec4b2d968a9bef513a628e95767ed93ebd4a7c950f934f0d"
+    },
+    {
+      "fixture_relative_path": "evidence/handoff-actions.json",
+      "bytes": 355,
+      "sha256": "d7eb95bfa92e7701dc7d1e9f3899291ab881b41fcaeb37302f7e0ad1c9cf0b7d"
+    },
+    {
+      "fixture_relative_path": "evidence/native-export.json",
+      "bytes": 213,
+      "sha256": "45823302cf2d77b5bf7e03af40581921832cd77c6877225629bf0f9dead69c49"
+    },
+    {
+      "fixture_relative_path": "evidence/runtime-closeout.json",
+      "bytes": 418,
+      "sha256": "f4bd064e943a8461ea29ceb4deb8ac0836cf50e198cff4a7cbdc871ad754691c"
+    }
+  ],
+  "sanitization": {
+    "paths": "Fixture-relative paths or <owned-run>.",
+    "omitted": [
+      "ROM bytes",
+      "Credentials",
+      "Signed URLs",
+      "HTTP headers",
+      "Proxy session IDs",
+      "Raw filesystem inode numbers",
+      "Raw filesystem modification timestamps"
+    ],
+    "raw_source_json_hashes_rechecked": true,
+    "preservation_comparisons": "Boolean inode/mtime equality results are retained; raw host-specific values remain in local source snapshots."
+  }
+}

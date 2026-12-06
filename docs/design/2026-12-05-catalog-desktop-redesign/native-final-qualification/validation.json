@@ -1,0 +1,100 @@
+{
+  "format": "retro-fetcher-native-qualification-validation-v1",
+  "base": "a9213d1625b8d32370b1009cf388737ce1d5bbbd",
+  "source_head": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+  "rcs_revision": "ad3eac4002dc3d512518582f5dd82dfeeae40b25",
+  "windows": {
+    "platform": "Windows 11 x64",
+    "rust_toolchain": "1.100.1",
+    "gates": {
+      "value": [
+        {
+          "exit": 0,
+          "source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+          "check": "fmt"
+        },
+        {
+          "exit": 0,
+          "source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+          "check": "test"
+        },
+        {
+          "exit": 0,
+          "source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+          "check": "clippy"
+        },
+        {
+          "exit": 0,
+          "source": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+          "check": "build"
+        }
+      ],
+      "Count": 4
+    },
+    "commands": [
+      "cargo +1.100.1 fmt --all -- --check",
+      "cargo +1.100.1 test --workspace --all-targets --locked --offline -j4 -- --test-threads=4",
+      "cargo +1.100.1 clippy --workspace --all-targets --locked --offline -j4 -- -D warnings",
+      "cargo +1.100.1 build --locked --offline -p retro-fetcher -p retro-fetcher-desktop -j4"
+    ],
+    "test_results": {
+      "passed": 399,
+      "failed": 0,
+      "ignored": 2,
+      "core": 338,
+      "integration": 6,
+      "gui": 55
+    },
+    "interactive_native_runtime_qualified": false
+  },
+  "linux": {
+    "platform": "Ubuntu 26.04 x64 under WSL; X11/Xvfb; software Vulkan",
+    "build_exit": 0,
+    "full_workspace_suite_rerun": false,
+    "runtime_closeout": {
+      "source_head": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+      "observed_utc": "2026-12-06T19:11:09.132489+00:00",
+      "desktop_sha256": "45958e8f1390767e21ce8436a6b995a6cc5632da1a6941bd6abd89663e54c5c2",
+      "cli_sha256": "dd9e9d7b3602c9ebfd712e82fc1d0503ffa7f1fda05b67cbc33711ae66c27555",
+      "native_app_exited_normally": true,
+      "task_proxy_stopped": true,
+      "last_app_stderr_bytes": 0,
+      "preserved_theme": "light"
+    }
+  },
+  "retained_local_logs": [
+    {
+      "file": "final-fmt.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "final-test.log",
+      "bytes": 40695,
+      "sha256": "b76b1e9b869c687c8b74afea38a94a668795bb4ec39b0a5f818a18f2d27e1944"
+    },
+    {
+      "file": "final-clippy.log",
+      "bytes": 170,
+      "sha256": "4bef69d8733a65074a253df4ac77d1cc5ecbf891862688d82595ee5896dac6a8"
+    },
+    {
+      "file": "final-build.log",
+      "bytes": 171,
+      "sha256": "eaefed6f815a09cebb946d5111f2484fd91044a6df5041164f4a2430e143e355"
+    },
+    {
+      "file": "linux-final-build.log",
+      "bytes": 460,
+      "sha256": "f93266059d9d7bb382010388c0764c73b65cbb7b868a39b0addde7774abbf7ab"
+    }
+  ],
+  "evidence_scope": "These are local build/test/native observations. GitHub CI and exact final documentation HEAD are reported separately in the pull request review.",
+  "review": {
+    "source_reviewed": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+    "rcs_revision": "ad3eac4002dc3d512518582f5dd82dfeeae40b25",
+    "author_self_review": true,
+    "independent_source_review": "PASS; no unresolved findings",
+    "final_documentation_review_record": "https://github.com/zevarix/retro-fetcher/pull/162"
+  }
+}

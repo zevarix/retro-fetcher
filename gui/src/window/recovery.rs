@@ -93,9 +93,11 @@ impl FetcherWindow {
                     Err(error) => this.set_workspace_error(error.to_string(), cx),
                     Ok(None) => {}
                 }
+                this.sync_catalog_browser(cx);
                 cx.notify();
             });
         }));
+        self.sync_catalog_browser(cx);
         cx.notify();
     }
 

@@ -1,0 +1,216 @@
+{
+  "format": "rf109-public-fixture-provenance-v1",
+  "source_head": "5a78b43967c3209acbc6d1dedfb1ea63bf910754",
+  "transfer_document": "transfer-verification.json",
+  "upstream_repository": "libretro/libretro-database",
+  "upstream_revision": "5be9953e8eeb78db39ae269e8db40aadb03843f0",
+  "scope": {
+    "systems": 3,
+    "catalog_exports": 3,
+    "records_per_export": 1,
+    "payload_bytes": 5942712,
+    "complete_catalog_transfers": false,
+    "preserved": [
+      "Original game and ROM names",
+      "Byte sizes",
+      "CRC32",
+      "MD5",
+      "SHA-1"
+    ],
+    "mirror_distinction": "GB and GBC use pinned upstream Libretro No-Intro catalogs because current mirror selections omit these aftermarket records. GBA uses the actual mirror homebrew catalog at the same upstream revision. Full three-catalog mirror intake is separate evidence.",
+    "payloads_redistributed": false
+  },
+  "records": [
+    {
+      "key": "gb",
+      "system": "Nintendo - Game Boy",
+      "upstream": {
+        "repository": "libretro/libretro-database",
+        "revision": "5be9953e8eeb78db39ae269e8db40aadb03843f0",
+        "path": "metadat/no-intro/Nintendo - Game Boy.dat",
+        "url": "https://raw.githubusercontent.com/libretro/libretro-database/5be9953e8eeb78db39ae269e8db40aadb03843f0/metadat/no-intro/Nintendo%20-%20Game%20Boy.dat",
+        "sha256": "521bba4ab57c5beeb0f4d836c95235163d0651b1483dfd9e1814f19e2ea44118",
+        "bytes": 531037
+      },
+      "game_name": "Tobu Tobu Girl (World)",
+      "rom_name": "Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+      "size": 262144,
+      "rights": {
+        "basis": "Tangram Games: source MIT, assets CC-BY 4.0; publisher pages link public free downloads/source. Package fetched from already-qualified EdgeEmu mirror; member verifies against independent current Libretro record.",
+        "public_sources": [
+          "https://tangramgames.dk/tobutobugirl/",
+          "https://github.com/SimonLarsen/tobutobugirl"
+        ],
+        "payload_redistributed": false,
+        "source_license": "MIT",
+        "asset_license": "CC-BY-4.0",
+        "pinned_publisher_evidence": [
+          {
+            "repo": "SimonLarsen/tobutobugirl",
+            "revision": "048a22c2d7ebbe25811322e8692803fa86bb643a",
+            "path": "README.md",
+            "url": "https://raw.githubusercontent.com/SimonLarsen/tobutobugirl/048a22c2d7ebbe25811322e8692803fa86bb643a/README.md",
+            "sha256": "955e9c84cc191728f186646a3cff250ba0136d7b2821f27c00766fe0bd6b0a10"
+          },
+          {
+            "repo": "SimonLarsen/tobutobugirl",
+            "revision": "048a22c2d7ebbe25811322e8692803fa86bb643a",
+            "path": "LICENSE",
+            "url": "https://raw.githubusercontent.com/SimonLarsen/tobutobugirl/048a22c2d7ebbe25811322e8692803fa86bb643a/LICENSE",
+            "sha256": "f5529c9982c7a8f966679d5772037c5ef0b25b00ba4daaff5a2ee35e891d8dda"
+          }
+        ]
+      },
+      "export": {
+        "fixture_relative_path": "gb.dat",
+        "sha256": "fbbbf8690f3f23243adb174725cf8fa1ec765ba3ce4a3fdcbe0b54c0d8ce4e6c",
+        "bytes": 618,
+        "selection": "One exact upstream game; Logiqx export of ClrMamePro metadata. Original game/ROM names, byte size, CRC32, MD5 and SHA-1 unchanged. Not full-catalog transfer."
+      },
+      "hashes": {
+        "crc32": "ed12be6c",
+        "md5": "48ea776eace6f2582b70dc965cf2df1f",
+        "sha1": "8a8f3c1f21f903ea5a7df8fc8b0a6aa5a602e150",
+        "sha256": "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f"
+      },
+      "sha256_scope": "Additional independently recorded payload digest; original DAT constraints are size, CRC32, MD5 and SHA-1.",
+      "public_payload_source": {
+        "source_url": "https://edgeemu.net/download/nintendo-gameboy/Tobu%20Tobu%20Girl%20%28World%29%20%28Aftermarket%29%20%28Homebrew%29.zip",
+        "package_sha256": "d97e4b96840883eba8324b98e7b86934788d4e908becfb78c3f0cb74a5edc510",
+        "package_bytes": 59038,
+        "member_name": "Tobu Tobu Girl (World) (Aftermarket) (Homebrew).gb"
+      }
+    },
+    {
+      "key": "gbc",
+      "system": "Nintendo - Game Boy Color",
+      "upstream": {
+        "repository": "libretro/libretro-database",
+        "revision": "5be9953e8eeb78db39ae269e8db40aadb03843f0",
+        "path": "metadat/no-intro/Nintendo - Game Boy Color.dat",
+        "url": "https://raw.githubusercontent.com/libretro/libretro-database/5be9953e8eeb78db39ae269e8db40aadb03843f0/metadat/no-intro/Nintendo%20-%20Game%20Boy%20Color.dat",
+        "sha256": "b035e7daa626e392f6147b3765ca748c48ce8b5f32873768a8fdd3d331073b36",
+        "bytes": 676081
+      },
+      "game_name": "Tobu Tobu Girl Deluxe (World) (GB Compatible)",
+      "rom_name": "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Unl).gbc",
+      "size": 262144,
+      "rights": {
+        "basis": "Tangram Games: source MIT, assets CC-BY 4.0; publisher pages link public free downloads/source. Package fetched from already-qualified EdgeEmu mirror; member verifies against independent current Libretro record.",
+        "public_sources": [
+          "https://tangramgames.dk/tobutobugirldx/",
+          "https://github.com/SimonLarsen/tobutobugirl-dx"
+        ],
+        "payload_redistributed": false,
+        "source_license": "MIT",
+        "asset_license": "CC-BY-4.0",
+        "pinned_publisher_evidence": [
+          {
+            "repo": "SimonLarsen/tobutobugirl-dx",
+            "revision": "4985d4d282aa43229f250ffa3b0d86998ebd55d3",
+            "path": "README.md",
+            "url": "https://raw.githubusercontent.com/SimonLarsen/tobutobugirl-dx/4985d4d282aa43229f250ffa3b0d86998ebd55d3/README.md",
+            "sha256": "88377a471e37604fa33bc0ef0295cbceca85a00543cc60f76664f53a4be70208"
+          },
+          {
+            "repo": "SimonLarsen/tobutobugirl-dx",
+            "revision": "4985d4d282aa43229f250ffa3b0d86998ebd55d3",
+            "path": "LICENSE",
+            "url": "https://raw.githubusercontent.com/SimonLarsen/tobutobugirl-dx/4985d4d282aa43229f250ffa3b0d86998ebd55d3/LICENSE",
+            "sha256": "f5529c9982c7a8f966679d5772037c5ef0b25b00ba4daaff5a2ee35e891d8dda"
+          }
+        ]
+      },
+      "export": {
+        "fixture_relative_path": "gbc.dat",
+        "sha256": "9dda9ca3994e4b229ce8878a7467e3c1e3525257f32a40cec4e21d34f9ae4921",
+        "bytes": 700,
+        "selection": "One exact upstream game; Logiqx export of ClrMamePro metadata. Original game/ROM names, byte size, CRC32, MD5 and SHA-1 unchanged. Not full-catalog transfer."
+      },
+      "hashes": {
+        "crc32": "16650a8b",
+        "md5": "c48f26f5079ad1b411c78fbcb2738d67",
+        "sha1": "fe6eef70d48dda741f7ad3b6cc5e753e8cd13239",
+        "sha256": "0a0e8018dbbc8d7f8cd99f05e7cdc7b4cc9e358ecfe9377ebfb2291a84c6e310"
+      },
+      "sha256_scope": "Additional independently recorded payload digest; original DAT constraints are size, CRC32, MD5 and SHA-1.",
+      "public_payload_source": {
+        "source_url": "https://edgeemu.net/download/nintendo-gameboy-color/Tobu%20Tobu%20Girl%20Deluxe%20%28World%29%20%28GB%20Compatible%29%20%28Aftermarket%29%20%28Homebrew%29.zip",
+        "package_sha256": "8498b028aa5709829c2038d5e96211d3ad436dfbb31c6dc23a50d79599de3ebb",
+        "package_bytes": 94387,
+        "member_name": "Tobu Tobu Girl Deluxe (World) (GB Compatible) (Aftermarket) (Homebrew).gbc"
+      }
+    },
+    {
+      "key": "gba",
+      "system": "Nintendo - Game Boy Advance",
+      "upstream": {
+        "provider": "libretro",
+        "system": "Nintendo - Game Boy Advance",
+        "series": "metadat/homebrew",
+        "version": "2026.11.13",
+        "sha256": "7a60116c0b5e907b8bffe479c5ae1afddd168a9d1df35d94c274e12b2258cec9",
+        "bytes": 15498,
+        "upstream": "https://github.com/libretro/libretro-database/blob/5be9953e8eeb78db39ae269e8db40aadb03843f0/metadat/homebrew/Nintendo%20-%20Game%20Boy%20Advance.dat",
+        "mirror_url": "https://catalogs.retrodistro.com/v1/dat/7a60116c0b5e907b8bffe479c5ae1afddd168a9d1df35d94c274e12b2258cec9",
+        "repository": "libretro/libretro-database",
+        "revision": "5be9953e8eeb78db39ae269e8db40aadb03843f0",
+        "path": "metadat/homebrew/Nintendo - Game Boy Advance.dat"
+      },
+      "game_name": "Celeste Classic",
+      "rom_name": "Celeste Classic (v1.2).gba",
+      "size": 5418424,
+      "rights": {
+        "basis": "Developer-published free public v1.2 release asset. No general redistribution license is claimed; payload remains local and is not committed or republished.",
+        "public_sources": [
+          "https://github.com/JeffRuLz/Celeste-Classic-GBA/releases/tag/v1.2"
+        ],
+        "payload_redistributed": false,
+        "general_redistribution_license_asserted": false,
+        "basis_detail": "Publisher-provided public v1.2 asset used locally. No generic redistribution license is asserted."
+      },
+      "export": {
+        "fixture_relative_path": "gba.dat",
+        "sha256": "a1ddaf5d76c1bd14919896c39d5f92c73610271f49d72c9c31dac9e06d879b2f",
+        "bytes": 668,
+        "selection": "One exact upstream game; Logiqx export of ClrMamePro metadata. Original game/ROM names, byte size, CRC32, MD5 and SHA-1 unchanged. Not full-catalog transfer."
+      },
+      "hashes": {
+        "crc32": "ff0e8ada",
+        "md5": "9bcd687293600451abdd0f181b2427e8",
+        "sha1": "08512605e5c02e81a72e24c2c8d4959d8e84e1f4",
+        "sha256": "4463620519f9c60a435ef0a6fa2cca123409380881fb0d00c63f2daed0c4f85b"
+      },
+      "sha256_scope": "Additional independently recorded payload digest; original DAT constraints are size, CRC32, MD5 and SHA-1.",
+      "public_payload_source": {
+        "source_url": "https://github.com/JeffRuLz/Celeste-Classic-GBA/releases/download/v1.2/Celeste.Classic.v1.2.Homebrew.gba",
+        "release_api": "https://api.github.com/repos/JeffRuLz/Celeste-Classic-GBA/releases/54183629",
+        "release_tag": "v1.2",
+        "asset_id": 50467748,
+        "final_host": "release-assets.githubusercontent.com"
+      }
+    }
+  ],
+  "rights_policy": "Only metadata, public source links and digests are published. No ROM, archive, asset or other payload is committed or redistributed by these evidence artifacts.",
+  "raw_source_integrity": [
+    {
+      "fixture_relative_path": "provenance.json",
+      "bytes": 7017,
+      "sha256": "bbd49329e665d90d2ebe388c884f271858b13905d2776fd27ca3aa9112e31834"
+    },
+    {
+      "fixture_relative_path": "rights-evidence.json",
+      "bytes": 1363,
+      "sha256": "1fda6fc5cbe8c336ec4b2d968a9bef513a628e95767ed93ebd4a7c950f934f0d"
+    }
+  ],
+  "validation": {
+    "original_catalog_file_digests_rechecked": true,
+    "export_file_digests_rechecked": true,
+    "export_names_sizes_crc32_md5_sha1_match_records": true,
+    "raw_payload_sha256_rechecked_locally": true,
+    "publisher_archive_digests_rechecked_locally": true,
+    "pinned_license_and_readme_digests_rechecked": true,
+    "method": "Independent checks completed before public artifact assembly; boundary source hashes revalidated during assembly."
+  }
+}
