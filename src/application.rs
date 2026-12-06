@@ -64,6 +64,7 @@ pub use crate::torrent::TorrentFile;
 pub use crate::torrent::batch_download::{
     TorrentBatchProgress, TorrentBatchState, TorrentBatchStats,
 };
+pub use crate::torrent::diagnostics::TorrentFailureDiagnostics;
 pub use crate::torrent::seed::{
     RatioLimit, SeedHold, SeedIntent, SeedOptions, SeedSnapshot, VerifiedSeed,
 };

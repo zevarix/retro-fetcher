@@ -498,6 +498,7 @@ fn bulk_retry_rejects_unrunnable_and_restart_only_rows_before_writing() -> io::R
         total_bytes: Some(3),
         torrent_member: None,
         failure_kind: Some(RecoveryFailure::RestartPartial),
+        torrent_diagnostics: None,
     };
     fs::write(
         workspace

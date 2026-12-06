@@ -376,6 +376,13 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
     assert_eq!(status.rows[0].outcome, RowOutcome::Failed);
     assert_eq!(status.rows[1].outcome, RowOutcome::Verified);
     assert_eq!(status.rows[2].outcome, RowOutcome::Verified);
+    let stalled_receipt = status.rows[0].clone();
+    let healthy_output = workspace
+        .join("verified")
+        .join("000001-Owned fixture")
+        .join("healthy.bin");
+    let healthy_before = fs::read(&healthy_output)?;
+    let healthy_modified = fs::metadata(&healthy_output)?.modified()?;
     let member_cache = workspace
         .join("downloads")
         .join(format!(
@@ -447,6 +454,43 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
         row.outcome,
         RowOutcome::Verified | RowOutcome::AlreadyVerified
     )));
+    let diagnostic = stalled_receipt
+        .torrent_diagnostics
+        .as_ref()
+        .expect("A shared stall must retain its group identity after receipt recovery");
+    assert_eq!(diagnostic.info_hash, missing_file.info_hash);
+    assert_eq!(
+        diagnostic.phase,
+        batch_download::TorrentBatchState::WaitingForPieces
+    );
+    assert_eq!(diagnostic.selected_members, 2);
+    assert_eq!(diagnostic.unfinished_members, 1);
+    assert_eq!(diagnostic.selected_member_bytes, 131_103);
+    assert!(diagnostic.verified_member_bytes > 65_567);
+    assert!(diagnostic.verified_member_bytes < diagnostic.selected_member_bytes);
+    assert!(diagnostic.received_bytes.is_some_and(|bytes| bytes > 0));
+    assert!(diagnostic.connected_peers.is_some());
+    assert!(diagnostic.seeders.is_some());
+    assert!(
+        diagnostic
+            .no_progress_ms
+            .is_some_and(|idle| idle >= 30_000 && idle <= diagnostic.elapsed_ms)
+    );
+    assert!(
+        stalled_receipt
+            .bytes_downloaded
+            .is_some_and(|bytes| bytes > 0 && bytes < missing_file.size)
+    );
+    assert_eq!(
+        stalled_receipt.failure_kind,
+        Some(RecoveryFailure::Retryable)
+    );
+    let detail = stalled_receipt.detail.as_deref().unwrap();
+    assert!(detail.contains("No additional verified progress"));
+    assert!(!detail.contains("peers are available"));
+    assert_eq!(healthy_before, healthy);
+    assert_eq!(fs::read(&healthy_output)?, healthy_before);
+    assert_eq!(fs::metadata(&healthy_output)?.modified()?, healthy_modified);
     Ok(())
 }
 

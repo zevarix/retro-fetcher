@@ -13,6 +13,7 @@ use crate::directory::DirectoryAnchor;
 use crate::plan::{MAX_PLAN_RECORDS, Plan, PlanKind, ProviderLocator, Rom};
 use crate::run_plan::{BatchRowId, BorrowedPlan, RunRow, RunView};
 use crate::torrent::TorrentMemberVerification;
+use crate::torrent::diagnostics::TorrentFailureDiagnostics;
 
 // A line can contain the plan's full 64 MiB of metadata plus result fields.
 const MAX_REPORT_LINE_BYTES: u64 = 64 * 1024 * 1024 + 4096;
@@ -81,6 +82,8 @@ pub struct WorkspaceRow {
     pub total_bytes: Option<u64>,
     pub failure_kind: Option<RecoveryFailure>,
     pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub torrent_diagnostics: Option<TorrentFailureDiagnostics>,
 }
 
 /// Most recent recorded outcome per plan row, in plan order. Before any reuse,
@@ -104,6 +107,8 @@ struct RecordedRow {
     failure_kind: Option<RecoveryFailure>,
     detail: Option<String>,
     torrent_member: Option<TorrentMemberVerification>,
+    #[serde(default)]
+    torrent_diagnostics: Option<TorrentFailureDiagnostics>,
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -238,6 +243,14 @@ pub(super) fn inspect_view_with_receipts(
             {
                 return Err(invalid_data("Result row does not match the reviewed plan"));
             }
+            if let Some(diagnostic) = &record.torrent_diagnostics
+                && !matches!(&rom.source, Some(ProviderLocator::BitTorrent(source))
+                    if diagnostic.info_hash == source.info_hash)
+            {
+                return Err(invalid_data(
+                    "Torrent diagnostics do not match the reviewed source",
+                ));
+            }
             match newest_report[index] {
                 Some(newer) if newer != report_index => {
                     if rows[index].outcome == RowOutcome::AlreadyVerified
@@ -285,6 +298,7 @@ pub(super) fn inspect_view_with_receipts(
                 total_bytes: record.total_bytes.or_else(|| source_size(rom)),
                 failure_kind: record.failure_kind,
                 detail: record.detail,
+                torrent_diagnostics: record.torrent_diagnostics,
             };
             Ok(())
         })?;
@@ -508,6 +522,7 @@ fn initial_row(row: usize, origin: Option<BatchRowId>, kind: PlanKind, rom: &Rom
         total_bytes: source_size(rom),
         failure_kind: None,
         detail: detail.map(str::to_owned),
+        torrent_diagnostics: None,
     }
 }
 
@@ -555,6 +570,10 @@ mod tests {
         assert_eq!(statuses[0].bytes_downloaded, Some(7));
         assert_eq!(statuses[0].total_bytes, Some(10));
         assert_eq!(statuses[0].failure_kind, Some(RecoveryFailure::Retryable));
+        assert!(
+            statuses.iter().all(|row| row.torrent_diagnostics.is_none()),
+            "Older receipts must not invent unavailable diagnostic observations"
+        );
         assert_eq!(
             statuses[0].detail.as_deref(),
             Some("Network connection dropped")
@@ -776,6 +795,49 @@ mod tests {
                 original
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn torrent_diagnostics_remain_bound_to_the_reviewed_source() -> io::Result<()> {
+        let (workspace, mut plan) = fixture()?;
+        let source = ProviderLocator::BitTorrent(crate::torrent::TorrentFile {
+            info_hash: "a".repeat(40),
+            index: 0,
+            path: "first.gb".into(),
+            size: 10,
+        });
+        plan.sets_mut()[0].roms[0].source = Some(source.clone());
+        plan.upgrade();
+        let mut record = result(Some(1), "first.gb", "failed");
+        record["source"] = serde_json::to_value(source)?;
+        record["torrent_diagnostics"] = serde_json::json!({
+            "info_hash": "b".repeat(40),
+            "phase": "waiting_for_pieces",
+            "elapsed_ms": 123000,
+            "no_progress_ms": 120000,
+            "connected_peers": null,
+            "seeders": null,
+            "received_bytes": null,
+            "verified_member_bytes": 4,
+            "selected_member_bytes": 10,
+            "selected_members": 1,
+            "unfinished_members": 1
+        });
+        let path = report(workspace.path(), "bound", &[record.clone()], 1)?;
+        assert!(
+            inspect(&plan, FINGERPRINT, workspace.path()).is_err(),
+            "Wrong diagnostic group must not be attributed to the reviewed source"
+        );
+        record["torrent_diagnostics"]["info_hash"] = serde_json::json!("a".repeat(40));
+        fs::write(&path, format!("{}\n", serde_json::to_string(&record)?))?;
+        let status = inspect(&plan, FINGERPRINT, workspace.path())?;
+        let diagnostic = status.rows[0]
+            .torrent_diagnostics
+            .as_ref()
+            .expect("matching observation");
+        assert_eq!(diagnostic.verified_member_bytes, 4);
+        assert_eq!(diagnostic.connected_peers, None);
         Ok(())
     }
 

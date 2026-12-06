@@ -462,6 +462,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
         let row_label = if ordinary { "File" } else { "ROM" };
         writeln!(reporter.output, "  {row_label} {:?}", rom.name)?;
         let mut failure = None;
+        let mut torrent_diagnostics = None;
         let received = staged.as_ref().map(|(received, _)| *received);
         active.queued_torrent = staged.map(|(_, result)| result);
         active.progress = TransferProgress {
@@ -512,6 +513,8 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
                             (Outcome::Stopped, Some(error.to_string()))
                         }
                         Err(error) => {
+                            torrent_diagnostics =
+                                torrent::diagnostics::failure_diagnostics(&error).cloned();
                             failure = Some(
                                 active
                                     .progress
@@ -550,6 +553,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
                 total_bytes: active.progress.total,
                 torrent_member: active.progress.torrent_member,
                 failure_kind: failure,
+                torrent_diagnostics: torrent_diagnostics.as_ref(),
             },
         )
         .map_err(io::Error::other)?;
@@ -712,9 +716,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
                                             metainfo: member.metainfo.clone(),
                                         })
                                     }
-                                    Err(error) => {
-                                        Err(io::Error::new(error.kind(), error.to_string()))
-                                    }
+                                    Err(error) => Err(torrent::diagnostics::copy_error(error)),
                                 };
                                 let outcome = process_row(
                                     row,
@@ -1311,7 +1313,7 @@ fn stage_rom<'a>(
         .ok_or_else(|| io::Error::other("No prepared download"))?;
     let package = transfer.package.as_mut().map_err(|error| {
         active.progress.failure = Some(recovery_failure(error));
-        io::Error::new(error.kind(), error.to_string())
+        torrent::diagnostics::copy_error(error)
     })?;
     if active.progress.downloaded.is_none() {
         active.progress.downloaded = active.progress.total;
@@ -1530,6 +1532,8 @@ struct RowResult<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     torrent_member: Option<TorrentMemberVerification>,
     failure_kind: Option<RecoveryFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    torrent_diagnostics: Option<&'a torrent::diagnostics::TorrentFailureDiagnostics>,
 }
 
 struct Workspace {
