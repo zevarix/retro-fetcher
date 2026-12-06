@@ -24,7 +24,9 @@ use retro_fetcher::sources::SourceId;
 
 mod sources;
 
+use crate::activity::queue::QueueSeed;
 use crate::activity::{ActivityWriter, DownloadActivity, DownloadPhase, RunLog};
+use crate::activity_table::ActivityTable;
 use crate::batch_workflow::BatchApproval;
 use crate::catalog_browser::CatalogBrowser;
 use crate::catalog_document::CatalogDocument;
@@ -33,8 +35,10 @@ use crate::review::{CoverageFilter, PAGE_SIZE, ReviewEntry, ReviewTable, display
 use crate::theme;
 
 mod activity_log;
+mod activity_view;
 mod batch;
 mod batch_flow;
+mod batch_recovery;
 mod catalog;
 mod catalog_picker;
 mod document;
@@ -49,7 +53,7 @@ mod torrent_review;
 
 use batch::ReviewExport;
 use document::{full_text_tooltip, remember_recent_dat};
-use handoff::HandoffReview;
+use handoff::{BatchHandoffReview, HandoffReview};
 use plan_overview::{PlanOverview, plan_action, plan_background};
 use recovery::{DownloadAction, WorkspaceReview};
 use sharing::{SharingControl, SharingMember, SharingPayload, SharingState, SharingTorrent};
@@ -182,6 +186,7 @@ struct OpenedBatch {
     approval: BatchApproval,
     fingerprint: String,
     check: io::Result<()>,
+    queue: QueueSeed,
 }
 
 struct OpenedDownload {
@@ -205,6 +210,13 @@ pub(crate) struct FetcherWindow {
     workspace: Entity<InputState>,
     batch_destination: Entity<InputState>,
     batch_flow: batch_flow::BatchFlowState,
+    activity_table: Entity<TableState<ActivityTable>>,
+    activity_search: Entity<InputState>,
+    activity_page: usize,
+    activity_selected_row: Option<usize>,
+    activity_details_scroll: ScrollHandle,
+    activity_inspector: activity_view::InspectorTab,
+    activity_run_key: Option<(PathBuf, String)>,
     new_source: Entity<InputState>,
     github_release: Entity<InputState>,
     minerva_scope: Entity<InputState>,
@@ -268,6 +280,8 @@ pub(crate) struct FetcherWindow {
     workspace_review: Option<WorkspaceReview>,
     restart_review: Option<retro_fetcher::application::PartialRestartReview>,
     handoff: Option<HandoffReview>,
+    batch_handoff: Option<BatchHandoffReview>,
+    show_batch_handoff: bool,
     activity: Vec<String>,
     activity_revision: u64,
     discovery_progress: DiscoveryProgress,
@@ -289,6 +303,8 @@ pub(crate) struct FetcherWindow {
     _document_subscription: Subscription,
     _workspace_subscription: Subscription,
     _batch_destination_subscription: Subscription,
+    _activity_table_subscription: Subscription,
+    _activity_search_subscription: Subscription,
     _task: Option<Task<()>>,
     _picker_task: Option<Task<()>>,
     _activity_task: Option<Task<()>>,
@@ -328,6 +344,35 @@ impl FetcherWindow {
         let workspace = cx.new(|cx| InputState::new(window, cx).placeholder("Download folder"));
         let batch_destination =
             cx.new(|cx| InputState::new(window, cx).placeholder("Choose a download folder"));
+        let activity_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search files, catalogs, or sources")
+        });
+        let activity_search_subscription = cx.subscribe(&activity_search, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = this.activity_search.read(cx).value();
+                this.batch_flow.queue.set_query(query.as_ref());
+                this.activity_page = 0;
+                this.refresh_activity_page(cx);
+                cx.notify();
+            }
+        });
+        let activity_table = cx.new(|cx| TableState::new(ActivityTable::default(), window, cx));
+        let activity_table_subscription = cx.subscribe(&activity_table, |this, _, event, cx| {
+            let selected = match event {
+                TableEvent::SelectRow(row) => {
+                    this.activity_table.read(cx).delegate().global_row(*row)
+                }
+                // A page/filter refresh may clear the table's local selection. The
+                // selected component remains identified by its global run ordinal.
+                TableEvent::ClearSelection => return,
+                _ => return,
+            };
+            if this.activity_selected_row != selected {
+                this.activity_selected_row = selected;
+                this.activity_details_scroll.set_offset(Point::default());
+            }
+            cx.notify();
+        });
         let batch_destination_subscription =
             cx.subscribe(&batch_destination, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -416,6 +461,13 @@ impl FetcherWindow {
             workspace,
             batch_destination,
             batch_flow: batch_flow::BatchFlowState::default(),
+            activity_table,
+            activity_search,
+            activity_page: 0,
+            activity_selected_row: None,
+            activity_details_scroll: ScrollHandle::new(),
+            activity_inspector: activity_view::InspectorTab::default(),
+            activity_run_key: None,
             new_source,
             github_release,
             minerva_scope,
@@ -474,6 +526,8 @@ impl FetcherWindow {
             workspace_review: None,
             restart_review: None,
             handoff: None,
+            batch_handoff: None,
+            show_batch_handoff: false,
             activity: Vec::new(),
             activity_revision: 0,
             discovery_progress: DiscoveryProgress::LoadingSources,
@@ -495,6 +549,8 @@ impl FetcherWindow {
             _document_subscription: document_subscription,
             _workspace_subscription: workspace_subscription,
             _batch_destination_subscription: batch_destination_subscription,
+            _activity_table_subscription: activity_table_subscription,
+            _activity_search_subscription: activity_search_subscription,
             _task: None,
             _picker_task: None,
             _activity_task: None,
@@ -622,6 +678,10 @@ impl FetcherWindow {
                                 .is_some_and(Session::is_archive_download);
                         this.batch_sharing_page = None;
                         if let Some(batch) = opened.batch {
+                            this.batch_flow.queue.replace(batch.queue);
+                            this.refresh_activity_page(cx);
+                            this.batch_handoff = None;
+                            this.show_batch_handoff = true;
                             let last_run = batch_flow::BatchRunResult::opened(
                                 folder.clone(),
                                 batch.fingerprint,
@@ -663,7 +723,7 @@ impl FetcherWindow {
                         this.refresh_page(cx);
                         this.section = Section::Plan;
                         this.plan_stage = plan_flow::PlanStage::Download;
-                        this.show_batch_activity = false;
+                        this.show_batch_activity = !this.legacy_workspace;
                         this.status = "Approved download folder opened".into();
                     }
                     Err(error) => this.error = Some(error.to_string()),
@@ -1666,6 +1726,7 @@ impl FetcherWindow {
                             || this.elapsed != elapsed;
                         this.elapsed = elapsed;
                         if changed {
+                            this.refresh_activity_page(cx);
                             cx.notify();
                         }
                         true
@@ -1685,6 +1746,9 @@ impl FetcherWindow {
             };
             self.batch_flow.activity_revision = snapshot.revision;
             self.batch_flow.activity_lines = snapshot.lines;
+            if let Some(update) = snapshot.queue {
+                self.batch_flow.queue.apply(update);
+            }
             if let Some(download) = snapshot.download {
                 if self.batch_flow.activity.is_none() {
                     self.section = Section::Activity;
@@ -1719,7 +1783,8 @@ impl FetcherWindow {
 
     fn batch_activity_visible(&self) -> bool {
         self.batch_flow.is_downloading()
-            || (self.show_batch_activity && self.batch_flow.activity.is_some())
+            || (self.show_batch_activity
+                && (self.batch_flow.activity.is_some() || self.batch_flow.last_run.is_some()))
     }
 
     fn set_activity_filter(&mut self, filter: Option<&'static str>) {
@@ -2110,7 +2175,10 @@ impl FetcherWindow {
             )
     }
 
-    fn render_activity(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_activity(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.batch_activity_visible() {
+            return self.render_unified_activity(cx).into_any_element();
+        }
         let batch_active = self.batch_activity_visible();
         let download = if batch_active {
             self.batch_flow.activity.as_ref()
@@ -2331,6 +2399,7 @@ impl FetcherWindow {
                     .overflow_y_scrollbar()
                     .id("activity-lines"),
             )
+            .into_any_element()
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2520,6 +2589,13 @@ fn read_download_workspace(
                         .check_download_destination(folder, preferences)
                 });
             let status = approval.run().workspace_status(folder);
+            let queue = QueueSeed::from_run(
+                approval.run(),
+                folder,
+                0,
+                status.as_ref().ok(),
+                DownloadPhase::Finished,
+            )?;
             let (document, session) = CatalogDocument::from_batch(draft)?;
             let context = catalog_picker::CatalogContext::from_document(&document);
             Ok(OpenedDownload {
@@ -2532,6 +2608,7 @@ fn read_download_workspace(
                     approval,
                     fingerprint,
                     check,
+                    queue,
                 }),
             })
         }
