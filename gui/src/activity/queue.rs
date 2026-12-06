@@ -393,6 +393,9 @@ impl QueueSeed {
                     if selected.contains(&(index + 1)) =>
                 {
                     state.phase = QueuePhase::Queued;
+                    state.torrent_diagnostics = None;
+                    state.detail = None;
+                    state.failure_kind = None;
                 }
                 Some(RowOutcome::Pending) => state.phase = QueuePhase::NotAttempted,
                 _ => {}
@@ -463,17 +466,14 @@ pub(crate) struct QueueUpdate {
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
 struct FailureKey {
-    info_hash: Option<Arc<str>>,
+    diagnostics: Option<Arc<TorrentFailureDiagnostics>>,
     detail: Arc<str>,
 }
 
 impl FailureKey {
     fn from_state(state: &QueueRowState) -> Option<Self> {
         (state.phase == QueuePhase::Failed).then(|| Self {
-            info_hash: state
-                .torrent_diagnostics
-                .as_ref()
-                .map(|diagnostic| Arc::from(diagnostic.info_hash.as_str())),
+            diagnostics: state.torrent_diagnostics.clone(),
             detail: state
                 .detail
                 .clone()
@@ -1267,6 +1267,9 @@ impl QueueReporter {
                         self.change(row, |state| {
                             state.transfer = Some(key);
                             state.phase = QueuePhase::Queued;
+                            state.torrent_diagnostics = None;
+                            state.detail = None;
+                            state.failure_kind = None;
                         });
                     }
                 }
@@ -1567,6 +1570,63 @@ mod tests {
         reporter.sequence += 1;
         deliver(&mut reporter, &mut queue);
         assert_eq!(queue.failure_groups().len(), 0);
+    }
+
+    #[test]
+    fn failure_groups_keep_retry_observations_and_their_representatives_separate() {
+        let diagnostic = |received| {
+            Arc::new(TorrentFailureDiagnostics {
+                info_hash: "aa".repeat(20),
+                phase: TorrentBatchState::WaitingForPieces,
+                elapsed_ms: 130_000,
+                no_progress_ms: Some(120_000),
+                connected_peers: Some(3),
+                seeders: Some(1),
+                received_bytes: Some(received),
+                verified_member_bytes: 20,
+                selected_member_bytes: 100,
+                selected_members: 2,
+                unfinished_members: 1,
+            })
+        };
+        let mut initial = seed(3, 1);
+        for (index, state) in initial.states.iter_mut().enumerate() {
+            state.phase = QueuePhase::Failed;
+            state.recorded = Some(RowOutcome::Failed);
+            state.detail = Some(Arc::from("No additional verified progress"));
+            state.torrent_diagnostics = Some(diagnostic(if index < 2 { 42 } else { 99 }));
+        }
+        let retry = initial.clone().with_selection(&[1]).unwrap();
+        assert_eq!(retry.states[0].phase, QueuePhase::Queued);
+        assert!(retry.states[0].torrent_diagnostics.is_none());
+        assert!(retry.states[0].detail.is_none());
+        assert_eq!(
+            retry.states[2]
+                .torrent_diagnostics
+                .as_ref()
+                .unwrap()
+                .received_bytes,
+            Some(99)
+        );
+
+        let mut reporter = QueueReporter::new(initial);
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.failure_groups().len(), 2);
+        reporter.change(0, |state| state.phase = QueuePhase::Verified);
+        reporter.sequence += 1;
+        deliver(&mut reporter, &mut queue);
+        assert!(queue.failure_groups().all(|group| group.count == 1));
+        reporter.change(1, |state| state.phase = QueuePhase::Verified);
+        reporter.sequence += 1;
+        deliver(&mut reporter, &mut queue);
+        let remaining = queue.failure_groups().next().unwrap();
+        assert_eq!(queue.failure_groups().len(), 1);
+        assert_eq!(
+            remaining.diagnostics.as_ref().unwrap().received_bytes,
+            Some(99)
+        );
     }
 
     #[test]

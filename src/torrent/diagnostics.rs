@@ -11,7 +11,7 @@ use super::batch_download::TorrentBatchState;
 /// Observations at one shared torrent failure. Counters do not authorize a retry
 /// or prove DAT verification. No paths, peer addresses or free-form engine data
 /// are included; the result row still binds the exact reviewed source.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TorrentFailureDiagnostics {
     #[serde(deserialize_with = "read_info_hash")]
