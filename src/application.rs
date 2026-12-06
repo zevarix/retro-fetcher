@@ -1,6 +1,7 @@
 //! Shared plan and source operations for the desktop presentation.
 
 mod batch_review;
+mod catalog_batch;
 mod minerva_batch;
 mod minerva_review;
 #[cfg(test)]
@@ -11,6 +12,10 @@ mod sharing;
 pub use crate::torrent::sharing_service::{
     DesktopSharing, DesktopSharingSettings, DesktopSharingView, TorrentShareAction,
     TorrentShareState, TorrentShareStatus,
+};
+pub use catalog_batch::{
+    BatchCatalog, BatchFingerprint, BatchReviewRow, BatchRowId, BatchSelection, BatchSession,
+    BatchSnapshot, BatchSummary, CatalogId,
 };
 pub use minerva_review::TorrentBatchReview;
 pub use regions::Region;
