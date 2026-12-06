@@ -284,6 +284,7 @@ impl FetcherWindow {
                 }
                 .into();
                 this.batch_flow.destination_check = Some(checked);
+                this.sync_catalog_browser(cx);
                 cx.notify();
             });
         }));
@@ -320,9 +321,11 @@ impl FetcherWindow {
                     Err(error) => this.error = Some(error.to_string()),
                     Ok(None) => {}
                 }
+                this.sync_catalog_browser(cx);
                 cx.notify();
             });
         }));
+        self.sync_catalog_browser(cx);
         cx.notify();
     }
 

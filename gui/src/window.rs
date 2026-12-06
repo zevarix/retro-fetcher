@@ -596,6 +596,7 @@ impl FetcherWindow {
     fn cancel_picker(&mut self, cx: &mut Context<Self>) {
         drop(self._picker_task.take());
         self.picker_open = false;
+        self.sync_catalog_browser(cx);
         cx.notify();
     }
 
@@ -641,9 +642,11 @@ impl FetcherWindow {
                     Ok(None) => {}
                     Err(error) => this.error = Some(error.to_string()),
                 }
+                this.sync_catalog_browser(cx);
                 cx.notify();
             });
         }));
+        self.sync_catalog_browser(cx);
         cx.notify();
     }
 
@@ -776,9 +779,11 @@ impl FetcherWindow {
                     Ok(None) => {}
                     Err(error) => this.error = Some(error.to_string()),
                 }
+                this.sync_catalog_browser(cx);
                 cx.notify();
             });
         }));
+        self.sync_catalog_browser(cx);
         cx.notify();
     }
 
@@ -931,9 +936,11 @@ impl FetcherWindow {
                     Ok(None) => {}
                     Err(error) => this.error = Some(error.to_string()),
                 }
+                this.sync_catalog_browser(cx);
                 cx.notify();
             });
         }));
+        self.sync_catalog_browser(cx);
         cx.notify();
     }
 
@@ -1072,7 +1079,6 @@ impl FetcherWindow {
                         );
                         this.plan_stage = plan_flow::PlanStage::Review;
                         this.batch_sharing_page = None;
-                        this.sync_catalog_browser(cx);
                         this.update_sharing_review();
                         this.estimate = Some(estimate);
                         this.catalog_selection.clear();
@@ -1099,6 +1105,7 @@ impl FetcherWindow {
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
+                this.sync_catalog_browser(cx);
                 cx.notify();
             });
         }));
@@ -2486,9 +2493,7 @@ impl FetcherWindow {
                                 .small()
                                 .label("Cancel picker")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    drop(this._picker_task.take());
-                                    this.picker_open = false;
-                                    cx.notify();
+                                    this.cancel_picker(cx);
                                 })),
                         )
                     })
