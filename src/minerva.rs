@@ -11,7 +11,8 @@ use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 
 use crate::discovery_diagnostics::{
-    DiscoveryProblem, certificate_error, copy_catalog_error, is_certificate_error,
+    DiscoveryProblem, DiscoverySourcePhase, certificate_error, copy_catalog_error,
+    is_certificate_error,
 };
 use crate::download::portable_relative_path;
 use crate::package::ArchiveFormat;
@@ -130,10 +131,43 @@ impl BatchSearch {
         set_name: &str,
         scope: &str,
     ) -> io::Result<Option<SearchResults>> {
-        match self.search_directory(rom_name, set_name, scope, directory::fetch) {
+        self.search_observed(rom_name, set_name, scope, &mut |_| Ok(()))
+    }
+
+    /// Observe actual requests while retaining the same per-batch cache and limits.
+    pub(crate) fn search_observed(
+        &mut self,
+        rom_name: &str,
+        set_name: &str,
+        scope: &str,
+        before_request: &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>,
+    ) -> io::Result<Option<SearchResults>> {
+        self.search_using(
+            rom_name,
+            set_name,
+            scope,
+            before_request,
+            directory::fetch,
+            search_page,
+        )
+    }
+
+    fn search_using(
+        &mut self,
+        rom_name: &str,
+        set_name: &str,
+        scope: &str,
+        before_request: &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>,
+        mut fetch_directory: impl FnMut(&ureq::Agent, &str, Duration) -> io::Result<DirectoryIndex>,
+        mut fetch_page: impl FnMut(&ureq::Agent, &str, &str, Duration) -> io::Result<CatalogPage>,
+    ) -> io::Result<Option<SearchResults>> {
+        match self.search_directory(rom_name, set_name, scope, |agent, path, timeout| {
+            before_request(DiscoverySourcePhase::Listing)?;
+            fetch_directory(agent, path, timeout)
+        }) {
             Ok(Some(results)) => return Ok(Some(results)),
             Err(error)
-                if error.kind() == ErrorKind::WouldBlock
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
                     || DiscoveryProblem::from_error(&error)
                         == DiscoveryProblem::CertificateValidation =>
             {
@@ -143,7 +177,10 @@ impl BatchSearch {
             // pages. Cache a failed directory attempt as well as a successful one.
             _ => {}
         }
-        self.search_with(rom_name, set_name, scope, search_page)
+        self.search_with(rom_name, set_name, scope, |agent, query, group, timeout| {
+            before_request(DiscoverySourcePhase::Lookup)?;
+            fetch_page(agent, query, group, timeout)
+        })
     }
 
     fn search_directory(
@@ -596,6 +633,76 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn observed_batch_reports_actual_listing_and_lookup_requests_but_not_cache_hits()
+    -> io::Result<()> {
+        use std::cell::RefCell;
+        let events = RefCell::new(Vec::new());
+        let mut batch = BatchSearch::new(None);
+        for _ in 0..2 {
+            let result = batch
+                .search_using(
+                    "Entry.bin",
+                    "Entry",
+                    "path:no-intro/Example",
+                    &mut |phase| {
+                        events.borrow_mut().push(match phase {
+                            DiscoverySourcePhase::Listing => "listing wait",
+                            DiscoverySourcePhase::Lookup => "lookup wait",
+                        });
+                        Ok(())
+                    },
+                    |_, _, _| {
+                        assert_eq!(events.borrow().last(), Some(&"listing wait"));
+                        events.borrow_mut().push("listing request");
+                        Err(io::ErrorKind::NotFound.into())
+                    },
+                    |_, _, _, _| {
+                        assert_eq!(events.borrow().last(), Some(&"lookup wait"));
+                        events.borrow_mut().push("lookup request");
+                        Ok(parse_page(&[candidate_fixture(
+                            41,
+                            "./No-Intro/Example/Entry.bin",
+                            0,
+                        )]))
+                    },
+                )?
+                .expect("the fixture supplies a complete cached lookup");
+            assert_eq!(result.candidates.len(), 1);
+        }
+        assert_eq!(
+            *events.borrow(),
+            [
+                "listing wait",
+                "listing request",
+                "lookup wait",
+                "lookup request"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_before_a_directory_request_does_not_start_a_fallback_lookup() {
+        let mut batch = BatchSearch::new(None);
+        let mut phases = Vec::new();
+        let error = batch
+            .search_using(
+                "Entry.bin",
+                "Entry",
+                "path:no-intro/Example",
+                &mut |phase| {
+                    phases.push(phase);
+                    Err(io::ErrorKind::Interrupted.into())
+                },
+                |_, _, _| panic!("stop must prevent the directory request"),
+                |_, _, _, _| panic!("stop must prevent the targeted fallback request"),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(phases, [DiscoverySourcePhase::Listing]);
     }
 
     #[test]

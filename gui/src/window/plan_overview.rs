@@ -47,37 +47,47 @@ pub(super) fn render_discovery(
     stopping: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let status = if stopping {
-        "Stopping"
-    } else {
-        "Finding candidates"
-    };
-    let (label, value) = match progress {
-        DiscoveryProgress::LoadingSources => (
+    let rows = progress.rows();
+    let label = match progress {
+        DiscoveryProgress::LoadingSources => {
             if stopping {
-                "Stopping after the current source check…".into()
+                "Stopping after the current source check…".to_owned()
             } else {
-                "Loading discovery sources…".into()
-            },
-            None,
-        ),
-        DiscoveryProgress::CheckingTorrentMetadata => (
+                "Loading discovery sources…".to_owned()
+            }
+        }
+        DiscoveryProgress::CheckingTorrentMetadata => {
             if stopping {
-                "Stopping the torrent metadata check…".into()
+                "Stopping the torrent metadata check…".to_owned()
             } else {
-                "Checking torrent metadata…".into()
-            },
-            None,
-        ),
-        DiscoveryProgress::MatchingRows { completed, total } => (
-            format!("{status} · {completed} of {total} rows processed"),
-            Some(if total == 0 {
-                0.
+                "Checking torrent metadata…".to_owned()
+            }
+        }
+        DiscoveryProgress::MatchingRows { rows } => {
+            if stopping {
+                "Stopping discovery…".to_owned()
+            } else if rows.completed == rows.total {
+                "Row pass finished".to_owned()
             } else {
-                (completed as f64 / total as f64 * 100.) as f32
-            }),
-        ),
+                "Matching catalog rows".to_owned()
+            }
+        }
+        DiscoveryProgress::WaitingForSource { source, phase, .. } => {
+            let waiting = format!("{} · {}", source.definition().name, phase.label());
+            if stopping {
+                format!("{waiting} · Stopping after this request…")
+            } else {
+                waiting
+            }
+        }
     };
+    let value = rows.map(|rows| {
+        if rows.total == 0 {
+            0.
+        } else {
+            (rows.completed as f64 / rows.total as f64 * 100.) as f32
+        }
+    });
     v_flex()
         .p_2()
         .gap_2()
@@ -90,6 +100,20 @@ pub(super) fn render_discovery(
                 .text_sm()
                 .child(Text::new("discovery-progress-label".into(), label.into())),
         )
+        .when_some(rows, |view, rows| {
+            view.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Text::new(
+                        "discovery-row-counts".into(),
+                        format!(
+                            "{} of {} rows processed · {} with candidates or retained selections · {} unchecked",
+                            rows.completed, rows.total, rows.candidates, rows.unchecked,
+                        ).into(),
+                    )),
+            )
+        })
         .child(
             Progress::new("discovery-progress")
                 .with_size(px(8.))
@@ -394,6 +418,7 @@ impl PlanOverview {
                                 .max_h(px(64.))
                                 .overflow_y_scroll()
                                 .text_xs()
+                                .child("Unchecked rows still need source checks.")
                                 .children(self.diagnostics.iter().map(|diagnostic| {
                                     let message = format!(
                                         "{} · {}",
