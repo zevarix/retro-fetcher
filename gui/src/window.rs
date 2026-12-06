@@ -5,26 +5,27 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
+use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::table::{DataTable, TableEvent, TableState};
+use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
-    BatchEstimate, DesktopSharing, DesktopSharingSettings, DesktopSharingView, DiscoveryControl,
-    DiscoveryProgress, Region, Session, SourcePreferences, SourceReview, TorrentShareAction,
-    TorrentShareReview, TorrentShareState,
+    BatchEstimate, BatchRun, BatchSession, DesktopSharing, DesktopSharingSettings,
+    DesktopSharingView, DiscoveryControl, DiscoveryProgress, Region, Session, SourcePreferences,
+    TorrentShareAction, TorrentShareReview, TorrentShareState, WorkspaceStatus,
 };
 use retro_fetcher::sources::SourceId;
 
 mod sources;
 
 use crate::activity::{ActivityWriter, DownloadActivity, DownloadPhase, RunLog};
+use crate::batch_workflow::BatchApproval;
 use crate::catalog_browser::CatalogBrowser;
 use crate::catalog_document::CatalogDocument;
 use crate::picker::{self, OpenKind};
@@ -33,11 +34,13 @@ use crate::theme;
 
 mod activity_log;
 mod batch;
+mod batch_flow;
 mod catalog;
 mod catalog_picker;
 mod document;
 mod download_activity;
 mod handoff;
+mod plan_flow;
 mod plan_overview;
 mod recovery;
 mod sharing;
@@ -45,9 +48,9 @@ mod torrent_activity;
 mod torrent_review;
 
 use batch::ReviewExport;
-use document::{full_text_tooltip, middle_elide_path, path_text, remember_recent_dat};
+use document::{full_text_tooltip, remember_recent_dat};
 use handoff::HandoffReview;
-use plan_overview::{PlanOverview, plan_accent, plan_action, plan_background, plan_card};
+use plan_overview::{PlanOverview, plan_action, plan_background};
 use recovery::{DownloadAction, WorkspaceReview};
 use sharing::{SharingControl, SharingMember, SharingPayload, SharingState, SharingTorrent};
 use torrent_review::TorrentReviewPage;
@@ -68,28 +71,7 @@ enum InputKind {
     Plan,
 }
 
-impl InputKind {
-    fn from_path(path: &Path) -> Self {
-        if path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-        {
-            Self::Plan
-        } else {
-            Self::Dat
-        }
-    }
-
-    fn open(self, path: &Path) -> io::Result<Session> {
-        match self {
-            Self::Dat => Session::open_dat(path),
-            Self::Plan => Session::open_plan(path),
-        }
-    }
-}
-
 enum OpenInput {
-    File(PathBuf, InputKind),
     Workspace(PathBuf),
     ArchiveUrl {
         url: String,
@@ -105,6 +87,7 @@ enum DiscoveryScope {
 
 enum Work {
     Open,
+    AddCatalog,
     OpenWorkspace,
     OpenArchiveUrl,
     Suggest,
@@ -120,6 +103,8 @@ enum Work {
     CheckSources,
     ExportPlan,
     ExportCsv,
+    PrepareBatch,
+    CheckBatchDestination,
     CheckWorkspace(PathBuf),
     VerifyHandoff,
     Download {
@@ -133,6 +118,7 @@ impl Work {
     fn label(&self, archive_review: bool) -> &'static str {
         match self {
             Self::Open => "Opening file",
+            Self::AddCatalog => "Adding catalog",
             Self::OpenWorkspace => "Opening approved workspace",
             Self::OpenArchiveUrl => "Reading Internet Archive listing",
             Self::Suggest => "Checking Internet Archive items",
@@ -159,6 +145,8 @@ impl Work {
             Self::CheckSources => "Checking saved sources",
             Self::ExportPlan => "Exporting plan",
             Self::ExportCsv => "Exporting review CSV",
+            Self::PrepareBatch => "Reviewing download batch",
+            Self::CheckBatchDestination => "Checking download folder",
             Self::CheckWorkspace(_) => "Reading workspace outcomes",
             Self::VerifyHandoff => "Rechecking verified files",
             Self::Download { action, .. } => action.running_label(),
@@ -190,6 +178,21 @@ impl Work {
     }
 }
 
+struct OpenedBatch {
+    approval: BatchApproval,
+    fingerprint: String,
+    check: io::Result<()>,
+}
+
+struct OpenedDownload {
+    document: CatalogDocument,
+    context: catalog_picker::CatalogContext,
+    session: Option<Session>,
+    saved_path: PathBuf,
+    batch: Option<OpenedBatch>,
+    status: io::Result<WorkspaceStatus>,
+}
+
 pub(crate) struct FetcherWindow {
     section: Section,
     appearance: theme::Preference,
@@ -200,6 +203,8 @@ pub(crate) struct FetcherWindow {
     recent_dat_choice: Option<(PathBuf, SharedString)>,
     archive_url: Entity<InputState>,
     workspace: Entity<InputState>,
+    batch_destination: Entity<InputState>,
+    batch_flow: batch_flow::BatchFlowState,
     new_source: Entity<InputState>,
     github_release: Entity<InputState>,
     minerva_scope: Entity<InputState>,
@@ -208,6 +213,9 @@ pub(crate) struct FetcherWindow {
     dismissed_catalog_items: std::collections::HashSet<String>,
     last_discovery_scope: Option<DiscoveryScope>,
     session: Option<Session>,
+    // An explicitly reopened Single workspace keeps its original contract.
+    // Adding catalogs returns the document to the shared batch flow.
+    legacy_workspace: bool,
     catalog_document: CatalogDocument,
     catalog_context: catalog_picker::CatalogContext,
     catalog_browser: Entity<CatalogBrowser>,
@@ -227,9 +235,12 @@ pub(crate) struct FetcherWindow {
     plan_overview: Option<PlanOverview>,
     plan_filter: Option<CoverageFilter>,
     show_size_distribution: bool,
+    show_dat_hashes: bool,
+    plan_stage: plan_flow::PlanStage,
+    batch_sharing_page: Option<plan_flow::BatchSharingPage>,
     plan_scroll: ScrollHandle,
+    download_setup_scroll: ScrollHandle,
     row_details_scroll: ScrollHandle,
-    torrent_review_anchor: ScrollAnchor,
     torrent_review_page: Option<TorrentReviewPage>,
     torrent_files_scroll: ScrollHandle,
     page: usize,
@@ -264,6 +275,7 @@ pub(crate) struct FetcherWindow {
     torrent_activity_selection: torrent_activity::Selection,
     show_activity_log: bool,
     show_download_results: bool,
+    show_batch_activity: bool,
     discovery_log: Option<RunLog>,
     activity_filter: Option<&'static str>,
     build_label: SharedString,
@@ -276,6 +288,7 @@ pub(crate) struct FetcherWindow {
     _catalog_admission_task: Option<Task<()>>,
     _document_subscription: Subscription,
     _workspace_subscription: Subscription,
+    _batch_destination_subscription: Subscription,
     _task: Option<Task<()>>,
     _picker_task: Option<Task<()>>,
     _activity_task: Option<Task<()>>,
@@ -313,6 +326,25 @@ impl FetcherWindow {
             InputState::new(window, cx).placeholder("Paste an Internet Archive item or file URL")
         });
         let workspace = cx.new(|cx| InputState::new(window, cx).placeholder("Download folder"));
+        let batch_destination =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Choose a download folder"));
+        let batch_destination_subscription =
+            cx.subscribe(&batch_destination, |this, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if this
+                        .batch_flow
+                        .destination_check
+                        .as_ref()
+                        .is_some_and(|checked| {
+                            Some(&checked.folder)
+                                != input_path(&this.batch_destination, cx).as_ref()
+                        })
+                    {
+                        this.invalidate_batch_destination();
+                    }
+                    cx.notify();
+                }
+            });
         let new_source = cx
             .new(|cx| InputState::new(window, cx).placeholder("Internet Archive item ID or link"));
         let github_release = cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo@tag"));
@@ -382,6 +414,8 @@ impl FetcherWindow {
             recent_dat_choice: None,
             archive_url,
             workspace,
+            batch_destination,
+            batch_flow: batch_flow::BatchFlowState::default(),
             new_source,
             github_release,
             minerva_scope,
@@ -390,6 +424,7 @@ impl FetcherWindow {
             dismissed_catalog_items: std::collections::HashSet::new(),
             last_discovery_scope: None,
             session: None,
+            legacy_workspace: false,
             catalog_document: CatalogDocument::new(),
             catalog_context: catalog_picker::CatalogContext::default(),
             catalog_browser,
@@ -406,8 +441,11 @@ impl FetcherWindow {
             plan_overview: None,
             plan_filter: None,
             show_size_distribution: false,
-            torrent_review_anchor: ScrollAnchor::for_handle(plan_scroll.clone()),
+            show_dat_hashes: false,
+            plan_stage: plan_flow::PlanStage::default(),
+            batch_sharing_page: None,
             plan_scroll,
+            download_setup_scroll: ScrollHandle::new(),
             row_details_scroll: ScrollHandle::new(),
             torrent_review_page: None,
             torrent_files_scroll: ScrollHandle::new(),
@@ -443,6 +481,7 @@ impl FetcherWindow {
             torrent_activity_selection: torrent_activity::Selection::default(),
             show_activity_log: false,
             show_download_results: false,
+            show_batch_activity: true,
             discovery_log: None,
             activity_filter: None,
             build_label: build_label.into(),
@@ -455,6 +494,7 @@ impl FetcherWindow {
             _catalog_admission_task: None,
             _document_subscription: document_subscription,
             _workspace_subscription: workspace_subscription,
+            _batch_destination_subscription: batch_destination_subscription,
             _task: None,
             _picker_task: None,
             _activity_task: None,
@@ -472,6 +512,10 @@ impl FetcherWindow {
         self.table.read(cx).delegate().archive_download
     }
 
+    fn uses_single_download(&self, cx: &App) -> bool {
+        self.legacy_workspace || self.is_archive_review(cx)
+    }
+
     fn archive_selection_empty(&self, cx: &App) -> bool {
         self.is_archive_review(cx)
             && self
@@ -486,35 +530,47 @@ impl FetcherWindow {
         cx.notify();
     }
 
-    fn browse_document(&mut self, cx: &mut Context<Self>) {
+    fn open_typed_document(&mut self, kind: InputKind, cx: &mut Context<Self>) {
+        if let Some(path) = self.document_input_path(cx) {
+            self.open_file(path, kind, cx);
+        } else {
+            self.error = Some("Enter a file path or choose Browse.".into());
+            cx.notify();
+        }
+    }
+
+    fn open_file(&mut self, path: PathBuf, kind: InputKind, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        match kind {
+            InputKind::Dat => self.add_local_dat(path, cx),
+            InputKind::Plan => self.open_saved_plan(path, cx),
+        }
+    }
+
+    fn browse_add_dat(&mut self, cx: &mut Context<Self>) {
+        self.browse_plan_input(InputKind::Dat, cx);
+    }
+
+    fn browse_saved_plan(&mut self, cx: &mut Context<Self>) {
+        self.browse_plan_input(InputKind::Plan, cx);
+    }
+
+    fn browse_download_workspace(&mut self, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
         self.picker_open = true;
-        let document = self.document_input_path(cx);
-        let receiver = picker::open(
-            cx,
-            OpenKind::Document,
-            document.as_deref().and_then(Path::parent),
-        );
-        let window = self.window;
+        let receiver = picker::open(cx, OpenKind::Workspace, None);
         self._picker_task = Some(cx.spawn(async move |this, cx| {
-            let selection = receiver.await;
+            let selected = receiver.await;
             let _ = this.update(cx, |this, cx| {
                 this.picker_open = false;
-                match selection {
-                    Ok(Some(path)) => {
-                        this.recent_dat_choice = None;
-                        let _ = window.update(cx, |_, window, cx| {
-                            this.document.update(cx, |input, cx| {
-                                input.set_value(path.to_string_lossy().into_owned(), window, cx);
-                            });
-                        });
-                        let kind = InputKind::from_path(&path);
-                        this.open_input(OpenInput::File(path, kind), cx);
-                    }
-                    Err(error) => this.error = Some(error.to_string()),
+                match selected {
+                    Ok(Some(folder)) => this.open_download_workspace_path(folder, cx),
                     Ok(None) => {}
+                    Err(error) => this.error = Some(error.to_string()),
                 }
                 cx.notify();
             });
@@ -522,13 +578,309 @@ impl FetcherWindow {
         cx.notify();
     }
 
-    fn open_typed_document(&mut self, kind: InputKind, cx: &mut Context<Self>) {
-        if let Some(path) = self.document_input_path(cx) {
-            self.open_input(OpenInput::File(path, kind), cx);
-        } else {
-            self.error = Some("Enter a file path or choose Browse.".into());
-            cx.notify();
+    fn open_download_workspace(&mut self, cx: &mut Context<Self>) {
+        if let Some(folder) = input_path(&self.batch_destination, cx) {
+            self.open_download_workspace_path(folder, cx);
         }
+    }
+
+    fn open_download_workspace_path(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let Some(display_path) = folder.to_str().map(str::to_owned) else {
+            self.error = Some("Choose a location with a path the app can display.".into());
+            cx.notify();
+            return;
+        };
+        let output = self.begin(Work::OpenWorkspace, cx);
+        let preferences = self.preferences.clone();
+        let job = cx.background_spawn(async move {
+            let result = read_download_workspace(&folder, &preferences);
+            (folder, preferences, result)
+        });
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let (folder, preferences, result) = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let _ = this.finish(&output);
+                match result {
+                    Ok(opened) => {
+                        this.catalog_document = opened.document;
+                        this.catalog_context = opened.context;
+                        this.session = opened.session;
+                        this.catalog_views.clear();
+                        this.clear_catalog_view(cx);
+                        this.document_path = Some(opened.saved_path.clone());
+                        this.set_catalog_document_input(
+                            opened.saved_path.to_string_lossy().into_owned(),
+                            cx,
+                        );
+                        this.legacy_workspace = opened.batch.is_none()
+                            && !this
+                                .session
+                                .as_ref()
+                                .is_some_and(Session::is_archive_download);
+                        this.batch_sharing_page = None;
+                        if let Some(batch) = opened.batch {
+                            let last_run = batch_flow::BatchRunResult::opened(
+                                folder.clone(),
+                                batch.fingerprint,
+                                batch.approval.review(),
+                                opened.status,
+                            );
+                            this.restore_batch_approval(Some(batch.approval), batch.check);
+                            this.set_reviewed_batch_preferences(preferences);
+                            this.batch_flow.last_run = Some(last_run);
+                            this.batch_flow.activity = None;
+                            this.batch_flow.activity_lines.clear();
+                            this.batch_flow.activity_folder = Some(folder.clone());
+                            let window = this.window;
+                            let _ = window.update(cx, |_, window, cx| {
+                                this.batch_destination.update(cx, |input, cx| {
+                                    input.set_value(display_path, window, cx);
+                                });
+                            });
+                            this.batch_flow.destination_check =
+                                Some(batch_flow::BatchDestinationCheck {
+                                    folder,
+                                    error: None,
+                                });
+                        } else {
+                            this.invalidate_batch_review(
+                                "A saved single-catalog workspace is open.".into(),
+                            );
+                            this.saved_plan_path = Some(opened.saved_path);
+                            this.resume_workspace = Some(folder.clone());
+                            this.set_catalog_workspace(display_path, cx);
+                            this.set_workspace_review(
+                                opened
+                                    .status
+                                    .map(|status| WorkspaceReview { folder, status }),
+                                cx,
+                            );
+                        }
+                        this.update_sharing_review();
+                        this.refresh_page(cx);
+                        this.section = Section::Plan;
+                        this.plan_stage = plan_flow::PlanStage::Download;
+                        this.show_batch_activity = false;
+                        this.status = "Approved download folder opened".into();
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                this.sync_catalog_browser(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn browse_plan_input(&mut self, kind: InputKind, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.picker_open = true;
+        let path = self.document_input_path(cx);
+        let receiver = picker::open(
+            cx,
+            OpenKind::Document,
+            path.as_deref().and_then(Path::parent),
+        );
+        self._picker_task = Some(cx.spawn(async move |this, cx| {
+            let selection = receiver.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picker_open = false;
+                match selection {
+                    Ok(Some(path)) => this.open_file(path, kind, cx),
+                    Ok(None) => {}
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn add_local_dat(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let replacing_archive = self
+            .session
+            .as_ref()
+            .is_some_and(Session::is_archive_download);
+        let mut document = if replacing_archive {
+            CatalogDocument::new()
+        } else {
+            std::mem::take(&mut self.catalog_document)
+        };
+        let mut session = if replacing_archive {
+            None
+        } else {
+            self.session.take()
+        };
+        let first = session.is_none();
+        let output = self.begin(Work::AddCatalog, cx);
+        let job = cx.background_spawn(async move {
+            let result = Session::open_dat(&path)
+                .and_then(|added| document.admit_session(added, &mut session));
+            let context = catalog_picker::CatalogContext::from_document(&document);
+            (document, context, session, path, result)
+        });
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let (document, context, session, path, result) = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let _ = this.finish(&output);
+                if !replacing_archive || result.is_ok() {
+                    this.catalog_document = document;
+                    this.catalog_context = context;
+                    this.session = session;
+                }
+                match result {
+                    Ok(_) => {
+                        this.legacy_workspace = false;
+                        this.invalidate_batch_review(
+                            "The catalogs changed. Review the updated download batch.".into(),
+                        );
+                        this.plan_stage = plan_flow::PlanStage::Review;
+                        this.batch_sharing_page = None;
+                        remember_recent_dat(&mut this.recent_dats, &path);
+                        if first {
+                            this.catalog_views.clear();
+                            this.clear_catalog_view(cx);
+                            this.document_path = Some(path.clone());
+                            this.set_catalog_document_input(
+                                path.to_string_lossy().into_owned(),
+                                cx,
+                            );
+                            this.refresh_page(cx);
+                        }
+                        this.section = Section::Plan;
+                        this.status =
+                            format!("{} catalogs in plan", this.catalog_context.catalogs.len());
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                this.sync_catalog_browser(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn open_saved_plan(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let output = self.begin(Work::Open, cx);
+        let job = cx.background_spawn(async move {
+            let result = match BatchSession::open_plan(&path) {
+                Ok(batch) => CatalogDocument::from_batch(batch),
+                Err(batch_error) => {
+                    // Saved direct Internet Archive reviews use the existing Single
+                    // contract. Both readers validate bounded metadata before use.
+                    match Session::open_plan(&path) {
+                        Ok(session) if session.is_archive_download() => {
+                            Ok((CatalogDocument::new(), Some(session)))
+                        }
+                        _ => Err(batch_error),
+                    }
+                }
+            };
+            let result = result.map(|(document, session)| {
+                let context = catalog_picker::CatalogContext::from_document(&document);
+                (document, context, session)
+            });
+            (path, result)
+        });
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let (path, result) = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let _ = this.finish(&output);
+                match result {
+                    Ok((document, context, session)) => {
+                        this.legacy_workspace = false;
+                        this.catalog_document = document;
+                        this.catalog_context = context;
+                        this.session = session;
+                        this.catalog_views.clear();
+                        this.clear_catalog_view(cx);
+                        this.invalidate_batch_review(
+                            "Review the opened plan before downloading.".into(),
+                        );
+                        this.plan_stage = plan_flow::PlanStage::Review;
+                        this.batch_sharing_page = None;
+                        this.document_path = Some(path.clone());
+                        this.saved_plan_path = this
+                            .session
+                            .as_ref()
+                            .and_then(Session::saved_plan_sha256)
+                            .map(|_| path.clone());
+                        this.set_catalog_document_input(path.to_string_lossy().into_owned(), cx);
+                        this.update_sharing_review();
+                        this.section = Section::Plan;
+                        this.refresh_page(cx);
+                        this.status = "Saved plan opened".into();
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                this.sync_catalog_browser(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn export_batch_plan(&mut self, cx: &mut Context<Self>) {
+        if self.busy() || self.session.is_none() {
+            return;
+        }
+        if self.uses_single_download(cx) {
+            self.save_review(ReviewExport::Plan, cx);
+            return;
+        }
+        let directory = self
+            .document_path
+            .as_deref()
+            .and_then(Path::parent)
+            .unwrap_or_else(|| Path::new("."));
+        let receiver = picker::save(cx, directory, "retro-fetcher-batch.json");
+        self.picker_open = true;
+        self._picker_task = Some(cx.spawn(async move |this, cx| {
+            let selection = receiver.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picker_open = false;
+                match selection {
+                    Ok(Some(path)) => this.export_batch_to(path, cx),
+                    Ok(None) => {}
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn export_batch_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let mut document = std::mem::take(&mut self.catalog_document);
+        let mut session = self.session.take();
+        let output = self.begin(Work::ExportPlan, cx);
+        let job = cx.background_spawn(async move {
+            let result = document
+                .sync_active(&mut session)
+                .and_then(|()| document.batch().export_plan(&path));
+            let context = catalog_picker::CatalogContext::from_document(&document);
+            (document, context, session, result)
+        });
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let (document, context, session, result) = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.catalog_document = document;
+                this.catalog_context = context;
+                this.session = session;
+                let _ = this.finish(&output);
+                match result {
+                    Ok(()) => this.status = "Complete plan exported".into(),
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                this.sync_catalog_browser(cx);
+                cx.notify();
+            });
+        }));
     }
 
     fn open_typed_archive_url(&mut self, cx: &mut Context<Self>) {
@@ -563,9 +915,7 @@ impl FetcherWindow {
         if self.busy() {
             return;
         }
-        let opening_dat = matches!(&input, OpenInput::File(_, InputKind::Dat));
         let work = match input {
-            OpenInput::File(..) => Work::Open,
             OpenInput::Workspace(..) => Work::OpenWorkspace,
             OpenInput::ArchiveUrl { .. } => Work::OpenArchiveUrl,
         };
@@ -573,10 +923,6 @@ impl FetcherWindow {
         let mut writer = activity.clone();
         let job = cx.background_spawn(async move {
             let (path, workspace, result) = match input {
-                OpenInput::File(path, kind) => {
-                    let result = kind.open(&path);
-                    (Some(path), None, result)
-                }
                 OpenInput::Workspace(folder) => match Session::open_workspace(&folder) {
                     Ok((session, path)) => (Some(path), Some(folder), Ok(session)),
                     Err(error) => (None, None, Err(error)),
@@ -608,6 +954,8 @@ impl FetcherWindow {
                 let _ = this.finish(&activity);
                 match result {
                     Ok((session, estimate, row_count, review)) => {
+                        this.legacy_workspace =
+                            workspace.is_some() && !session.is_archive_download();
                         this.status = if workspace.is_some() {
                             "Approved workspace opened"
                         } else if session.is_archive_download() {
@@ -616,9 +964,6 @@ impl FetcherWindow {
                             "File opened"
                         }
                         .into();
-                        if opening_dat && let Some(path) = path.as_deref() {
-                            remember_recent_dat(&mut this.recent_dats, path);
-                        }
                         this.document_title = session
                             .catalog_header()
                             .0
@@ -640,6 +985,11 @@ impl FetcherWindow {
                         this.catalog_document = CatalogDocument::new();
                         this.catalog_context = catalog_picker::CatalogContext::default();
                         this.catalog_views.clear();
+                        this.invalidate_batch_review(
+                            "The opened document changed. Review the new download batch.".into(),
+                        );
+                        this.plan_stage = plan_flow::PlanStage::Review;
+                        this.batch_sharing_page = None;
                         this.sync_catalog_browser(cx);
                         this.update_sharing_review();
                         this.estimate = Some(estimate);
@@ -986,6 +1336,9 @@ impl FetcherWindow {
             self.handoff = None;
         }
         let reports_activity = work.reports_activity();
+        if reports_activity && !self.batch_flow.is_downloading() {
+            self.show_batch_activity = false;
+        }
         let output = ActivityWriter::default();
         if reports_activity {
             self.activity.clear();
@@ -998,7 +1351,7 @@ impl FetcherWindow {
             self.discovery_log = None;
             self.activity_filter = None;
         }
-        if matches!(work, Work::Download { .. }) {
+        if matches!(work, Work::Download { .. }) && !self.batch_flow.is_downloading() {
             self.download_activity = None;
             self.torrent_activity_selection = torrent_activity::Selection::default();
         }
@@ -1063,6 +1416,8 @@ impl FetcherWindow {
             .active_id()
             .is_some()
             .then(|| std::mem::take(&mut self.catalog_document));
+        let approval = self.batch_flow.approval.take();
+        let approval_preferences = self.preferences.clone();
         let task = cx.background_spawn(async move {
             let result = run(&mut session, &mut writer);
             let mut session = Some(session);
@@ -1094,6 +1449,21 @@ impl FetcherWindow {
             let context = catalog_document
                 .as_ref()
                 .map(catalog_picker::CatalogContext::from_document);
+            let approval = approval.map(|approval| {
+                let check = catalog_document
+                    .as_ref()
+                    .ok_or_else(|| {
+                        io::Error::other(
+                            "The catalog document changed. Review the download batch again.",
+                        )
+                    })
+                    .and_then(|document| {
+                        approval
+                            .run()
+                            .check_draft(document.batch(), &approval_preferences)
+                    });
+                (approval, check)
+            });
             (
                 session,
                 catalog_document,
@@ -1102,68 +1472,88 @@ impl FetcherWindow {
                 estimate,
                 review,
                 log,
+                approval,
             )
         });
-        self._task = Some(cx.spawn(async move |this, cx| {
-            let (session, document, context, result, estimate, workspace_review, log) = task.await;
-            let _ = this.update(cx, |this, cx| {
-                let archive_download = session.as_ref().is_some_and(Session::is_archive_download);
-                if let Some(estimate) = estimate {
-                    this.estimate = Some(estimate);
-                    this.clear_workspace_review();
-                    if !session.as_ref().is_some_and(Session::can_download) {
-                        this.resume_workspace = None;
-                    }
-                }
-                this.session = session;
-                if let Some(document) = document {
-                    this.catalog_document = document;
-                }
-                if let Some(context) = context {
-                    this.catalog_context = context;
-                }
-                if let Some(log) = log {
-                    this.discovery_log = Some(log);
-                }
-                this.update_sharing_review();
-                let work = this.finish(&output);
-                if matches!(work, Some(Work::Download { .. }))
-                    && let Some(activity) = &mut this.download_activity
-                {
-                    activity.phase = match &result {
-                        Ok(()) => DownloadPhase::Finished,
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                            DownloadPhase::Stopped
+        self._task =
+            Some(
+                cx.spawn(async move |this, cx| {
+                    let (
+                        session,
+                        document,
+                        context,
+                        result,
+                        estimate,
+                        workspace_review,
+                        log,
+                        approval,
+                    ) = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        let archive_download =
+                            session.as_ref().is_some_and(Session::is_archive_download);
+                        if let Some(estimate) = estimate {
+                            this.estimate = Some(estimate);
+                            this.clear_workspace_review();
+                            if !session.as_ref().is_some_and(Session::can_download) {
+                                this.resume_workspace = None;
+                            }
                         }
-                        Err(_) => DownloadPhase::Failed,
-                    };
-                    if activity.failed > 0 && this.activity_filter.is_none() {
-                        this.activity_filter =
-                            Some(retro_fetcher::application::RowOutcome::Failed.label());
-                    }
-                }
-                let resets_review = matches!(
-                    work,
-                    Some(Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::SetRegion)
-                );
-                let checking_workspace = matches!(work, Some(Work::CheckWorkspace(_)));
-                match (work, result) {
-                    (Some(Work::Suggest), Ok(())) => this.status = "Item review ready".into(),
-                    (Some(Work::Search(_)), Ok(())) => {
-                        this.status = "Candidate review ready".into()
-                    }
-                    (Some(Work::Search(_)), Err(error))
-                        if error.kind() == io::ErrorKind::Interrupted =>
-                    {
-                        this.status = "Discovery stopped".into()
-                    }
-                    (Some(Work::SearchAndCheckTorrents(_)), Ok(())) => {
-                        this.status = "Torrent batch review ready".into();
-                    }
-                    (Some(Work::SearchAndCheckTorrents(_)), Err(error))
-                        if error.kind() == io::ErrorKind::Interrupted =>
-                    {
-                        this.status = if this.discovery_progress
+                        this.session = session;
+                        if let Some(document) = document {
+                            this.catalog_document = document;
+                        }
+                        if let Some(context) = context {
+                            this.catalog_context = context;
+                        }
+                        if let Some((approval, check)) = approval {
+                            this.restore_batch_approval(Some(approval), check);
+                        }
+                        if let Some(log) = log {
+                            this.discovery_log = Some(log);
+                        }
+                        this.update_sharing_review();
+                        let work = this.finish(&output);
+                        if matches!(work, Some(Work::Download { .. }))
+                            && let Some(activity) = &mut this.download_activity
+                        {
+                            activity.phase = match &result {
+                                Ok(()) => DownloadPhase::Finished,
+                                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                                    DownloadPhase::Stopped
+                                }
+                                Err(_) => DownloadPhase::Failed,
+                            };
+                            if activity.failed > 0 && this.activity_filter.is_none() {
+                                this.activity_filter =
+                                    Some(retro_fetcher::application::RowOutcome::Failed.label());
+                            }
+                        }
+                        let resets_review = matches!(
+                            work,
+                            Some(
+                                Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::SetRegion
+                            )
+                        );
+                        let checking_workspace = matches!(work, Some(Work::CheckWorkspace(_)));
+                        match (work, result) {
+                            (Some(Work::Suggest), Ok(())) => {
+                                this.status = "Item review ready".into()
+                            }
+                            (Some(Work::Search(_)), Ok(())) => {
+                                this.status = "Candidate review ready".into()
+                            }
+                            (Some(Work::Search(_)), Err(error))
+                                if error.kind() == io::ErrorKind::Interrupted =>
+                            {
+                                this.status = "Discovery stopped".into()
+                            }
+                            (Some(Work::SearchAndCheckTorrents(_)), Ok(())) => {
+                                this.status = "Torrent batch review ready".into();
+                            }
+                            (Some(Work::SearchAndCheckTorrents(_)), Err(error))
+                                if error.kind() == io::ErrorKind::Interrupted =>
+                            {
+                                this.status = if this.discovery_progress
                             == DiscoveryProgress::CheckingTorrentMetadata
                         {
                             "Batch metadata check stopped. Already checked rows are available."
@@ -1171,32 +1561,32 @@ impl FetcherWindow {
                             "Discovery stopped. Already checked rows are available."
                         }
                         .into();
-                    }
-                    (Some(Work::Compare), Ok(())) => {
-                        this.comparison_open = true;
-                        this.status = "Candidate comparison ready".into();
-                    }
-                    (Some(Work::FindMinerva), Ok(())) => {
-                        this.comparison_open = true;
-                        this.status = "MiNERVA search complete".into();
-                    }
-                    (Some(Work::Choose), Ok(())) => {
-                        this.comparison_open = false;
-                        this.status = "Candidate selected".into();
-                    }
-                    (Some(Work::CheckTorrent(_)), Ok(())) => {
-                        this.comparison_open = false;
-                        this.handoff = None;
-                        this.status = "Torrent file selected".into();
-                    }
-                    (Some(Work::CheckTorrent(_)), Err(error))
-                        if error.kind() == io::ErrorKind::Interrupted =>
-                    {
-                        this.status = "Torrent check stopped".into();
-                    }
-                    (Some(Work::Skip(skipped)), Ok(())) => {
-                        this.comparison_open = false;
-                        this.status = match (archive_download, skipped) {
+                            }
+                            (Some(Work::Compare), Ok(())) => {
+                                this.comparison_open = true;
+                                this.status = "Candidate comparison ready".into();
+                            }
+                            (Some(Work::FindMinerva), Ok(())) => {
+                                this.comparison_open = true;
+                                this.status = "MiNERVA search complete".into();
+                            }
+                            (Some(Work::Choose), Ok(())) => {
+                                this.comparison_open = false;
+                                this.status = "Candidate selected".into();
+                            }
+                            (Some(Work::CheckTorrent(_)), Ok(())) => {
+                                this.comparison_open = false;
+                                this.handoff = None;
+                                this.status = "Torrent file selected".into();
+                            }
+                            (Some(Work::CheckTorrent(_)), Err(error))
+                                if error.kind() == io::ErrorKind::Interrupted =>
+                            {
+                                this.status = "Torrent check stopped".into();
+                            }
+                            (Some(Work::Skip(skipped)), Ok(())) => {
+                                this.comparison_open = false;
+                                this.status = match (archive_download, skipped) {
                             (true, true) => "File excluded",
                             (true, false) => "File included",
                             (false, true) => "Row skipped",
@@ -1205,55 +1595,58 @@ impl FetcherWindow {
                             }
                         }
                         .into();
-                    }
-                    (Some(Work::SetRegion), Ok(())) => {
-                        this.plan_filter = None;
-                        this.torrent_review_page = None;
-                        this.status = "Plan region updated".into();
-                    }
-                    (Some(Work::CheckSources), Ok(())) => {
-                        this.status = "Saved source check finished".into()
-                    }
-                    (Some(Work::ExportPlan), Ok(())) => {
-                        this.status = "Plan exported".into();
-                    }
-                    (Some(Work::ExportCsv), Ok(())) => this.status = "Review CSV exported".into(),
-                    (Some(Work::Download { action, .. }), Ok(())) => {
-                        this.resume_workspace = None;
-                        this.status = action.finished_label().into();
-                    }
-                    (Some(Work::Download { folder, .. }), Err(error))
-                        if error.kind() == io::ErrorKind::Interrupted =>
-                    {
-                        this.resume_workspace = Some(folder);
-                        this.status = "Stopped. Resume uses the same workspace.".into();
-                    }
-                    (Some(Work::Download { .. }), Err(error)) => {
-                        if this.download_activity.is_none() {
-                            this.set_workspace_error(error.to_string(), cx);
-                        } else {
-                            this.resume_workspace = None;
-                            this.error = Some(error.to_string());
+                            }
+                            (Some(Work::SetRegion), Ok(())) => {
+                                this.plan_filter = None;
+                                this.torrent_review_page = None;
+                                this.status = "Plan region updated".into();
+                            }
+                            (Some(Work::CheckSources), Ok(())) => {
+                                this.status = "Saved source check finished".into()
+                            }
+                            (Some(Work::ExportPlan), Ok(())) => {
+                                this.status = "Plan exported".into();
+                            }
+                            (Some(Work::ExportCsv), Ok(())) => {
+                                this.status = "Review CSV exported".into()
+                            }
+                            (Some(Work::Download { action, .. }), Ok(())) => {
+                                this.resume_workspace = None;
+                                this.status = action.finished_label().into();
+                            }
+                            (Some(Work::Download { folder, .. }), Err(error))
+                                if error.kind() == io::ErrorKind::Interrupted =>
+                            {
+                                this.resume_workspace = Some(folder);
+                                this.status = "Stopped. Resume uses the same workspace.".into();
+                            }
+                            (Some(Work::Download { .. }), Err(error)) => {
+                                if this.download_activity.is_none() {
+                                    this.set_workspace_error(error.to_string(), cx);
+                                } else {
+                                    this.resume_workspace = None;
+                                    this.error = Some(error.to_string());
+                                }
+                            }
+                            (_, Err(error)) => this.error = Some(error.to_string()),
+                            _ => {}
                         }
-                    }
-                    (_, Err(error)) => this.error = Some(error.to_string()),
-                    _ => {}
-                }
-                if let Some(review) = workspace_review {
-                    this.set_workspace_review(review, cx);
-                    if checking_workspace && this.workspace_review.is_some() {
-                        this.status = "Workspace outcomes loaded".into();
-                    }
-                }
-                if resets_review {
-                    this.reset_review(cx);
-                } else {
-                    this.update_review_rows(cx);
-                }
-                this.sync_catalog_browser(cx);
-                cx.notify();
-            });
-        }));
+                        if let Some(review) = workspace_review {
+                            this.set_workspace_review(review, cx);
+                            if checking_workspace && this.workspace_review.is_some() {
+                                this.status = "Workspace outcomes loaded".into();
+                            }
+                        }
+                        if resets_review {
+                            this.reset_review(cx);
+                        } else {
+                            this.update_review_rows(cx);
+                        }
+                        this.sync_catalog_browser(cx);
+                        cx.notify();
+                    });
+                }),
+            );
     }
 
     fn observe_activity(&mut self, output: Option<ActivityWriter>, cx: &mut Context<Self>) {
@@ -1286,6 +1679,21 @@ impl FetcherWindow {
     }
 
     fn update_activity(&mut self, output: &ActivityWriter) -> bool {
+        if self.batch_flow.is_downloading() {
+            let Some(snapshot) = output.snapshot(self.batch_flow.activity_revision) else {
+                return false;
+            };
+            self.batch_flow.activity_revision = snapshot.revision;
+            self.batch_flow.activity_lines = snapshot.lines;
+            if let Some(download) = snapshot.download {
+                if self.batch_flow.activity.is_none() {
+                    self.section = Section::Activity;
+                }
+                self.batch_flow.activity = Some(download);
+                self.show_batch_activity = true;
+            }
+            return true;
+        }
         let Some(snapshot) = output.snapshot(self.activity_revision) else {
             return false;
         };
@@ -1307,6 +1715,27 @@ impl FetcherWindow {
             self.discovery_progress = discovery;
         }
         true
+    }
+
+    fn batch_activity_visible(&self) -> bool {
+        self.batch_flow.is_downloading()
+            || (self.show_batch_activity && self.batch_flow.activity.is_some())
+    }
+
+    fn set_activity_filter(&mut self, filter: Option<&'static str>) {
+        if self.batch_activity_visible() {
+            self.batch_flow.activity_filter = filter;
+        } else {
+            self.activity_filter = filter;
+        }
+    }
+
+    fn activity_torrent_selection_mut(&mut self) -> &mut torrent_activity::Selection {
+        if self.batch_activity_visible() {
+            &mut self.batch_flow.torrent_selection
+        } else {
+            &mut self.torrent_activity_selection
+        }
     }
 
     fn reset_review(&mut self, cx: &mut Context<Self>) {
@@ -1437,11 +1866,13 @@ impl FetcherWindow {
             |overview| overview.count(CoverageFilter::Selected),
         );
         let activity_progress = match self.work.as_ref() {
-            Some(Work::Download { .. }) => self
-                .download_activity
-                .as_ref()
-                .filter(|download| download.rows > 0)
-                .map(|download| (download.processed(), download.rows)),
+            Some(Work::Download { .. }) => (if self.batch_flow.is_downloading() {
+                self.batch_flow.activity.as_ref()
+            } else {
+                self.download_activity.as_ref()
+            })
+            .filter(|download| download.rows > 0)
+            .map(|download| (download.processed(), download.rows)),
             Some(Work::Search(_) | Work::SearchAndCheckTorrents(_)) => self
                 .discovery_progress
                 .rows()
@@ -1679,748 +2110,41 @@ impl FetcherWindow {
             )
     }
 
-    fn render_plan(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let scroll = self.plan_scroll.clone();
-        let more_below = has_more_below(&scroll);
-        v_flex()
-            .size_full()
-            .min_h_0()
-            .bg(plan_background(cx))
-            .child(self.render_catalog_context(cx))
-            .child(
-                v_flex()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .on_children_prepainted(move |_, window, _| {
-                        if has_more_below(&scroll) != more_below {
-                            window.request_animation_frame();
-                        }
-                    })
-                    .child(
-                        v_flex()
-                            .id("plan-scroll")
-                            .w_full()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.plan_scroll)
-                            .lock_scroll_axis()
-                            .child(if self.catalogs_overview_visible() {
-                                self.render_catalog_overview(cx).into_any_element()
-                            } else {
-                                self.render_plan_content(cx).into_any_element()
-                            }),
-                    )
-                    .child(Scrollbar::vertical(&self.plan_scroll).mode(ScrollbarMode::Always)),
-            )
-            .child(
-                div()
-                    .h(px(22.))
-                    .flex_shrink_0()
-                    .text_center()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .when(more_below, |hint| {
-                        hint.child(Text::new("plan-more-below".into(), "↓ More below".into()))
-                    }),
-            )
-    }
-
-    fn render_plan_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.busy();
-        let discovery_stopping = match &self.work {
-            Some(Work::Search(stop) | Work::SearchAndCheckTorrents(stop)) => {
-                Some(stop.load(Ordering::Relaxed))
-            }
-            _ => None,
-        };
-        let has_plan = self.session.is_some();
-        let archive_download = self.is_archive_review(cx);
-        let selection_empty = self.archive_selection_empty(cx);
-        let can_download = self.session.as_ref().is_some_and(Session::can_download);
-        let can_start = self
-            .session
-            .as_ref()
-            .is_some_and(Session::can_start_download);
-        let has_saved_sources = self
-            .session
-            .as_ref()
-            .is_some_and(Session::has_saved_sources);
-        let source_review = self
-            .session
-            .as_ref()
-            .and_then(|session| session.saved_source_review(&self.preferences));
-        let ready_to_choose_workspace =
-            !busy && can_start && self.preferences_ready() && source_review.is_none();
-        let torrent_review = self
-            .session
-            .as_ref()
-            .and_then(Session::torrent_batch_review);
-        let torrent_files = torrent_review.as_ref().zip(self.torrent_review_page);
-        let page_start = self.page * PAGE_SIZE;
-        let displayed_rows = self.displayed_row_count();
-        let page_end = (page_start + PAGE_SIZE).min(displayed_rows);
-        let typed_document = self.document_input_path(cx);
-        let loaded_path = self.document_path.as_ref().and_then(|path| {
-            let text = path_text(path);
-            let preview = middle_elide_path(&text);
-            (Some(path) != typed_document.as_ref() || preview != text).then_some((text, preview))
-        });
-        let workspace = input_path(&self.workspace, cx);
-        let workspace_checked = self.current_workspace_review(cx).is_some();
-        let resume = self
-            .resume_workspace
-            .as_ref()
-            .filter(|folder| Some(*folder) == workspace.as_ref());
-        v_flex()
-            .w_full()
-            .flex_none()
-            .gap_3()
-            .p_4()
-            .pr_6()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(div().w(px(4.)).h(px(26.)).bg(plan_accent(cx)).rounded_full())
-                    .child(div().text_size(px(28.)).font_bold().child(if archive_download {
-                        "Internet Archive download"
-                    } else {
-                        "Plan"
-                    })),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(self.render_document_input(cx))
-                    .child(
-                        Button::new("browse-document")
-                            .label("Browse…")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.browse_document(cx))),
-                    )
-                    .child(
-                        Button::new("open-dat")
-                            .label("Open DAT")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_typed_document(InputKind::Dat, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("open-plan")
-                            .label("Open plan")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_typed_document(InputKind::Plan, cx)
-                            })),
-                    ),
-            )
-            .child(self.render_archive_url_input(cx))
-            .when_some(loaded_path, |view, (path, preview)| {
-                view.child(
-                    div()
-                        .id("loaded-document-path")
-                        .text_sm()
-                        .truncate()
-                        .text_color(cx.theme().muted_foreground)
-                        .tooltip(full_text_tooltip(path.into()))
-                        .child(Text::new(
-                            "loaded-document".into(),
-                            format!("Loaded · {preview}").into(),
-                        )),
-                )
-            })
-            .when_some(self.plan_overview.as_ref(), |view, overview| {
-                view.when_some(overview.render_region(busy, cx), |view, region| view.child(region))
-                    .child(overview.render(self.plan_filter, self.show_size_distribution, busy || !self.preferences_ready(), cx))
-            })
-            .when_some(discovery_stopping, |view, stopping| {
-                view.child(plan_overview::render_discovery(
-                    self.discovery_progress,
-                    stopping,
-                    cx,
-                ))
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .when(!archive_download, |view| {
-                        view.child(
-                            Button::new("suggest-catalog-items")
-                                .label("Suggest items")
-                                .disabled(busy || !has_plan || !self.preferences_ready())
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.suggest_items(None, cx)),
-                                ),
-                        )
-                        .child(
-                            Button::new("find-candidates")
-                                .label(if self.find_checks_torrents() {
-                                    "Find and check torrents"
-                                } else {
-                                    "Find candidates"
-                                })
-                                .custom(plan_action(cx))
-                                .disabled(busy || !has_plan || !self.preferences_ready())
-                                .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
-                        )
-                    })
-                    .when(has_saved_sources, |view| {
-                        view.child(
-                            Button::new("check-saved-sources")
-                                .label(self.saved_sources_check_label(if archive_download {
-                                    "Recheck listing"
-                                } else {
-                                    "Check saved sources"
-                                }))
-                                .disabled(
-                                    busy || !self.preferences_ready() || source_review.is_some(),
-                                )
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.check_saved_sources(cx)),
-                                ),
-                        )
-                    })
-                    .child(div().flex_1())
-                    .when_some(self.plan_filter, |row, filter| {
-                        row.child(
-                            div()
-                                .text_sm()
-                                .font_semibold()
-                                .child(format!("Filter · {}", filter.label())),
-                        )
-                    })
-                    .when(displayed_rows > 0, |row| {
-                        let records = if archive_download { "Files" } else { "Rows" };
-                        row.child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "{records} {}–{} of {}",
-                                    page_start + 1,
-                                    page_end,
-                                    displayed_rows
-                                )),
-                        )
-                    })
-                    .when(displayed_rows > PAGE_SIZE, |row| {
-                        row.child(
-                            Button::new("previous-rows")
-                                .label("Previous rows")
-                                .small()
-                                .disabled(busy || self.page == 0)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.page = this.page.saturating_sub(1);
-                                    this.refresh_page(cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("next-rows")
-                                .label("Next rows")
-                                .small()
-                                .disabled(busy || page_end == displayed_rows)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.page += 1;
-                                    this.refresh_page(cx);
-                                })),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .h(px(300.))
-                    .flex_shrink_0()
-                    .min_w_0()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(plan_card(cx))
-                    .overflow_hidden()
-                    .when(displayed_rows > 0, |area| {
-                        area.child(
-                            DataTable::new(&self.table)
-                                .accessibility_label(if archive_download {
-                                    "Internet Archive file review"
-                                } else {
-                                    "Plan ROM candidates"
-                                })
-                                .stripe(true)
-                                .when(!archive_download, |table| table.header_row_height(px(30.)))
-                                .with_size(px(if archive_download { 32. } else { 46. }))
-                                .scrollbar_mode(ScrollbarMode::Always),
-                        )
-                    })
-                    .when(displayed_rows == 0, |area| {
-                        area.child(
-                            v_flex()
-                                .size_full()
-                                .items_center()
-                                .justify_center()
-                                .gap_2()
-                                .px_4()
-                                .child(div().text_lg().font_semibold().child(if self.plan_filter.is_some() {
-                                    "No rows in this coverage category"
-                                } else if has_plan {
-                                    "No review rows in this file"
-                                } else {
-                                    "Open a catalog or plan"
-                                }))
-                                .when(!has_plan, |empty| {
-                                    empty.child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child("Choose catalogs from the mirror, or open a local DAT, FixDAT, ZIP or saved plan."),
-                                    )
-                                    .child(Button::new("empty-browse-catalogs")
-                                        .label("Browse catalogs")
-                                        .custom(plan_action(cx))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.open_catalog_browser(cx);
-                                        })))
-                                }),
-                        )
-                    }),
-            )
-            .when(displayed_rows > 0, |view| view.child(self.render_details(cx)))
-            .when_some(torrent_review.as_ref(), |view, review| {
-                view.child(
-                    div()
-                        .id("torrent-review-anchor")
-                        .anchor_scroll(Some(self.torrent_review_anchor.clone()))
-                        .child(torrent_review::render_summary(
-                            review,
-                            self.torrent_review_page,
-                            cx,
-                        )),
-                )
-            })
-            .when_some(torrent_files, |view, (review, page)| {
-                view.child(torrent_review::render_files(
-                    review,
-                    page,
-                    &self.torrent_files_scroll,
-                    cx,
-                ))
-            })
-            .when(self.preferences.is_enabled(SourceId::BitTorrentMagnet), |view| {
-                view.child(sharing::render_sharing_review(
-                    &self.reviewed_sharing, !self.sharing_enabled(),
-                    busy || self.sharing_runtime.as_ref().is_none_or(DesktopSharing::is_closed), cx,
-                ))
-            })
-            .when(!self.sharing_view.torrents.is_empty(), |view| view.child(
-                Button::new("show-sharing")
-                    .label("Torrent sharing")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.section = Section::Activity;
-                        cx.notify();
-                    }))
-            ))
-            .when(self.document_path.is_some() || archive_download, |view| {
-                view.child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().child(self.render_estimate(cx)))
-                        .child(
-                            Button::new("export-review-csv")
-                                .label("Export review CSV…")
-                                .disabled(busy || !has_plan)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.save_review(ReviewExport::Csv, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("save-plan")
-                                .label(if self.catalog_context.catalogs.len() > 1 {
-                                    "Export catalog plan…"
-                                } else {
-                                    "Export plan…"
-                                })
-                                .disabled(busy || !has_plan || selection_empty)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.save_review(ReviewExport::Plan, cx);
-                                })),
-                        ),
-                )
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().text_sm().child("Download folder"))
-                    .child(
-                        div().min_w_0().flex_1().child(
-                            Input::new(&self.workspace)
-                                .aria_label("Download folder")
-                                .disabled(busy),
-                        ),
-                    )
-                    .child(
-                        Button::new("browse-workspace")
-                            .label("Browse…")
-                            .accessibility_label("Browse for a download folder")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.browse_workspace(cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .min_h(px(44.))
-                    .text_sm()
-                    .map(|note| match &self.workspace_error {
-                        Some((_, error)) => note.text_color(cx.theme().link).child(error.clone()),
-                        None => note.text_color(cx.theme().muted_foreground).child(concat!(
-                            "For a new run, choose an empty folder or type a new folder path. ",
-                            "Retro Fetcher creates the new folder when you start. ",
-                            "To resume, choose the previous folder and select Open workspace.",
-                        )),
-                    }),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("open-approved-workspace")
-                            .label("Open workspace")
-                            .disabled(busy || workspace.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.open_approved_workspace(cx))),
-                    )
-                    .child(
-                        Button::new("check-workspace")
-                            .label("Check workspace")
-                            .disabled(busy || !can_download || workspace.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.check_workspace(cx))),
-                    )
-                    .child(
-                        Button::new("start-download")
-                            .label(if self.sharing_enabled() && !self.reviewed_sharing.is_empty() {
-                                "Download and share"
-                            } else if workspace_checked || resume.is_some() {
-                                "Resume download"
-                            } else {
-                                "Start download"
-                            })
-                            .custom(plan_action(cx))
-                            .disabled(!ready_to_choose_workspace || workspace.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.start_download(cx))),
-                    ),
-            )
-            .when(ready_to_choose_workspace && workspace.is_none(), |view| {
-                view.child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .child("Choose a download folder to continue"),
-                )
-            })
-            .when(workspace_checked, |view| {
-                view.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Last recorded outcomes. Downloads recheck existing files before reuse."),
-                )
-            })
-            .when_some(resume.filter(|_| !workspace_checked), |view, folder| {
-                view.child(
-                    div()
-                        .text_sm()
-                        .truncate()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("Resume in {}", folder.display())),
-                )
-            })
-            .when_some(source_review, |view, review| {
-                view.child(
-                    h_flex()
-                        .gap_2()
-                        .text_sm()
-                        .child(div().child(review.reason()))
-                        .child(
-                            Button::new("review-saved-source-settings")
-                                .small()
-                                .label("Review Sources")
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.open_source_settings(cx)),
-                                ),
-                        ),
-                )
-            })
-            .when(has_plan && !can_start, |view| {
-                view.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if selection_empty {
-                            "Include at least one file to download."
-                        } else {
-                            "Choose a source for at least one file to start downloads."
-                        }),
-                )
-            })
-    }
-
-    fn render_dat_expectations(&self, row: &ReviewEntry, cx: &mut Context<Self>) -> Stateful<Div> {
-        let hashes = [
-            ("expected-sha256", "SHA-256", row.sha256.as_ref()),
-            ("expected-sha1", "SHA-1", row.sha1.as_ref()),
-            ("expected-md5", "MD5", row.md5.as_ref()),
-            ("expected-crc32", "CRC32", row.crc32.as_ref()),
-        ];
-        v_flex()
-            .id("dat-expectations")
-            .role(Role::Group)
-            .aria_label("Expected from DAT")
-            .gap_1()
-            .p_2()
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().muted)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_between()
-                    .child(div().font_semibold().child(Text::new(
-                        "expected-dat-heading".into(),
-                        "Expected from DAT".into(),
-                    )))
-                    .when_some(row.index, |header, index| {
-                        header.child(
-                            Button::new("copy-dat-names")
-                                .small()
-                                .label("Copy set / ROM names")
-                                .tooltip("Copy the full set and ROM names")
-                                .disabled(self.session.is_none())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let Some(row) = this.session.as_ref().and_then(|session| {
-                                        session.review_rows().find(|row| row.index == Some(index))
-                                    }) else {
-                                        return;
-                                    };
-                                    let names = format!("{}\n{}", row.set, row.rom);
-                                    cx.write_to_clipboard(ClipboardItem::new_string(names));
-                                    this.status = "Set and ROM names copied".into();
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            )
-            .child(Text::new(
-                "expected-dat-size".into(),
-                row.size.map_or_else(
-                    || "Size unavailable".into(),
-                    |bytes| format!("Size {bytes} bytes").into(),
-                ),
-            ))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_xs()
-                    .children(hashes.into_iter().filter_map(|(id, label, hash)| {
-                        hash.map(|hash| Text::new(id.into(), format!("{label} {hash}").into()))
-                    })),
-            )
-    }
-
-    fn render_details(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("plan-row-details")
-            .role(Role::Group)
-            .aria_label("Selected row details")
-            .relative()
-            .flex_shrink_0()
-            .max_h(px(264.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(plan_card(cx))
-            .rounded(cx.theme().radius)
-            .child(
-                v_flex()
-                    .id("plan-row-details-scroll")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.row_details_scroll)
-                    .lock_scroll_axis()
-                    .child(self.render_details_content(cx)),
-            )
-            .child(Scrollbar::vertical(&self.row_details_scroll).mode(ScrollbarMode::Always))
-    }
-
-    fn render_details_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let archive_download = self.is_archive_review(cx);
-        let selected = self
-            .selected_row
-            .and_then(|index| self.table.read(cx).delegate().rows.get(index).cloned());
-        let panel = v_flex().flex_shrink_0().gap_1().p_3().pr_5().text_sm();
-        let Some(row) = selected else {
-            return panel
-                .text_color(cx.theme().muted_foreground)
-                .child(if archive_download {
-                    "Select a file to review its listing and choose whether to include it."
-                } else {
-                    "Select a ROM to review its source and expected hashes."
-                });
-        };
-        let comparison = self
-            .session
-            .as_ref()
-            .and_then(Session::comparison)
-            .filter(|comparison| {
-                !archive_download && self.comparison_open && Some(comparison.row) == row.index
-            });
-        if let Some(comparison) = comparison {
-            return panel
-                .child(self.render_dat_expectations(&row, cx))
-                .child(self.render_comparison(&row, comparison, cx));
-        }
-        let workspace_row = self
-            .current_workspace_review(cx)
-            .zip(row.index)
-            .and_then(|(review, index)| review.row(index));
-        panel
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().font_bold().flex_1().min_w_0().truncate().child(
-                        if archive_download {
-                            row.item_id.as_ref().map_or_else(
-                                || row.rom.clone(),
-                                |item| format!("Internet Archive item {item}").into(),
-                            )
-                        } else {
-                            row.rom.clone()
-                        },
-                    ))
-                    .when_some(
-                        row.index.filter(|_| {
-                            !archive_download || (row.file_path.is_some() && row.reason.is_none())
-                        }),
-                        |title, index| title.child(self.render_row_actions(index, row.skipped, cx)),
-                    ),
-            )
-            .when(!archive_download && row.index.is_some(), |panel| {
-                panel.child(self.render_dat_expectations(&row, cx))
-            })
-            .when_some(workspace_row, |panel, row| {
-                panel.child(self.render_workspace_row(row, cx))
-            })
-            .when(row.skipped && !archive_download, |panel| {
-                panel.child("Skipped in this plan. Restore the row to select a source.")
-            })
-            .when_some(row.evidence.clone(), |panel, evidence| {
-                panel.child(div().child(if archive_download {
-                    evidence
-                } else {
-                    format!("{evidence} · Tentative until byte verification").into()
-                }))
-            })
-            .when_some(row.reason.clone(), |panel, reason| {
-                panel.child(div().child(reason))
-            })
-            .when_some(row.ambiguity, |panel, ambiguity| {
-                let item_id = ambiguity.item_id;
-                let examples = ambiguity.examples;
-                let files_to_copy = examples.clone();
-                panel
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().truncate().child(format!(
-                                "{} equally ranked files · {} · {item_id}",
-                                ambiguity.total, ambiguity.provider,
-                            )))
-                            .child(
-                                Button::new("copy-ambiguous-examples")
-                                    .label("Copy example paths")
-                                    .small()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let paths = files_to_copy
-                                            .iter()
-                                            .map(|path| path.as_ref())
-                                            .collect::<Vec<&str>>()
-                                            .join("\n");
-                                        cx.write_to_clipboard(ClipboardItem::new_string(paths));
-                                        this.status = "Example paths copied".into();
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .children(
-                        examples
-                            .into_iter()
-                            .map(|path| div().truncate().child(path)),
-                    )
-            })
-            .when_some(row.source_review, |panel, review| {
-                panel.child(h_flex().gap_2().child(div().child(review.reason())).when(
-                    review != SourceReview::Disabled,
-                    |line| {
-                        line.child(
-                            Button::new("recheck-saved-source")
-                                .small()
-                                .label(self.saved_sources_check_label("Check again"))
-                                .disabled(self.busy() || !self.preferences_ready())
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.check_saved_sources(cx)),
-                                ),
-                        )
-                    },
-                ))
-            })
-            .when_some(
-                row.item_id.clone().filter(|_| !archive_download),
-                |panel, scope| {
-                    panel.child(div().truncate().child(format!(
-                        "{} · {scope}",
-                        row.provider.as_deref().unwrap_or("Source"),
-                    )))
-                },
-            )
-            .when_some(row.file_path.clone(), |panel, file| {
-                panel.child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().truncate().child(file))
-                        .child(
-                            Button::new("copy-exact-source-path")
-                                .label("Copy exact source path")
-                                .small()
-                                .disabled(self.session.is_none())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.copy_exact_source_path(cx);
-                                })),
-                        ),
-                )
-            })
-            .when(archive_download, |panel| {
-                panel
-                    .when_some(row.transfer_size, |panel, bytes| {
-                        panel.child(div().child(format!("{bytes} listed transfer bytes")))
-                    })
-                    .when_some(row.transfer_md5.as_ref(), |panel, md5| {
-                        panel.child(div().truncate().child(format!("Listing MD5 {md5}")))
-                    })
-            })
-            .when(!archive_download, |panel| {
-                panel
-                    .when_some(row.transfer_size, |panel, bytes| {
-                        panel.child(div().child(format!("Listed transfer size {bytes} bytes")))
-                    })
-                    .when_some(row.transfer_md5.as_ref(), |panel, hash| {
-                        panel.child(div().child(format!("Listing MD5 {hash}")))
-                    })
-                    .when_some(row.source_listing_sha256.as_ref(), |panel, hash| {
-                        panel.child(div().child(format!("Listing SHA-256 {hash}")))
-                    })
-            })
-    }
-
     fn render_activity(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let log = if self.show_download_results {
+        let batch_active = self.batch_activity_visible();
+        let download = if batch_active {
+            self.batch_flow.activity.as_ref()
+        } else {
+            self.download_activity.as_ref()
+        };
+        let folder = if batch_active {
+            self.batch_flow.activity_folder.as_deref()
+        } else {
+            self.last_download_workspace.as_deref()
+        };
+        let activity_lines = if batch_active {
+            &self.batch_flow.activity_lines
+        } else {
+            &self.activity
+        };
+        let activity_filter = if batch_active {
+            self.batch_flow.activity_filter
+        } else {
+            self.activity_filter
+        };
+        let show_activity_log = if batch_active {
+            self.batch_flow.show_activity_log
+        } else {
+            self.show_activity_log
+        };
+        let torrent_selection = if batch_active {
+            self.batch_flow.torrent_selection
+        } else {
+            self.torrent_activity_selection
+        };
+        let log = if batch_active {
+            download.and_then(|download| download.log.as_deref())
+        } else if self.show_download_results {
             self.download_activity
                 .as_ref()
                 .and_then(|download| download.log.as_deref())
@@ -2461,6 +2185,49 @@ impl FetcherWindow {
             .p_4()
             .gap_3()
             .child(div().text_xl().font_bold().child("Activity"))
+            .when(self.batch_flow.activity.is_some(), |body| {
+                body.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("activity-batch-scope")
+                                .small()
+                                .label("Batch download")
+                                .toggled(batch_active)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_batch_activity = true;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("activity-catalog-scope")
+                                .small()
+                                .label("Catalog activity")
+                                .disabled(self.batch_flow.is_downloading())
+                                .toggled(!batch_active)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_batch_activity = false;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .when(batch_active, |body| {
+                let review = if self.batch_flow.is_downloading() {
+                    self.batch_flow.review.as_deref()
+                } else {
+                    self.batch_flow
+                        .last_run
+                        .as_ref()
+                        .map(|run| run.review.as_ref())
+                };
+                body.when_some(review, |body, review| {
+                    body.child(div().text_sm().child(format!(
+                        "Reviewed batch · {} catalogs · {} components",
+                        review.summary.catalogs, review.summary.components
+                    )))
+                })
+            })
             .when_some(self.sharing_view.error.as_ref(), |body, error| {
                 body.child(div().text_sm().child(error.clone()))
             })
@@ -2470,26 +2237,20 @@ impl FetcherWindow {
                     .min_h_0()
                     .gap_3()
                     .text_sm()
-                    .when_some(self.download_activity.as_ref(), |body, download| {
-                        body.child(download_activity::render(
-                            download,
-                            self.last_download_workspace.as_deref(),
-                            cx,
-                        ))
-                        .when(
-                            !download.torrents.groups.is_empty(),
-                            |body| {
+                    .when_some(download, |body, download| {
+                        body.child(download_activity::render(download, folder, cx))
+                            .when(!download.torrents.groups.is_empty(), |body| {
                                 body.child(torrent_activity::render(
                                     &download.torrents,
-                                    self.torrent_activity_selection,
+                                    torrent_selection,
                                     download.phase,
                                     cx,
                                 ))
-                            },
-                        )
+                            })
                     })
                     .when(
-                        !self.busy()
+                        !batch_active
+                            && !self.busy()
                             && self.show_download_results
                             && self.last_download_workspace.as_ref()
                                 == input_path(&self.workspace, cx).as_ref()
@@ -2506,31 +2267,36 @@ impl FetcherWindow {
                         },
                     )
                     .when_some(log.filter(|log| log.total != 0), |body, log| {
-                        body.child(activity_log::render(log, self.activity_filter, cx))
+                        body.child(activity_log::render(log, activity_filter, cx))
                     })
                     .child(sharing::render_give_back(
                         &torrents,
                         self.give_back_dismissed,
                         cx,
                     ))
-                    .when(!self.activity.is_empty(), |body| {
+                    .when(!activity_lines.is_empty(), |body| {
                         body.child(
                             Button::new("toggle-activity-log")
-                                .label(if self.show_activity_log {
+                                .label(if show_activity_log {
                                     "Hide diagnostics"
                                 } else {
                                     "Show diagnostics"
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_activity_log = !this.show_activity_log;
+                                    if this.batch_activity_visible() {
+                                        this.batch_flow.show_activity_log =
+                                            !this.batch_flow.show_activity_log;
+                                    } else {
+                                        this.show_activity_log = !this.show_activity_log;
+                                    }
                                     cx.notify();
                                 })),
                         )
                     })
                     .when(
                         log.is_none_or(|log| log.total == 0)
-                            && self.activity.is_empty()
-                            && self.download_activity.is_none()
+                            && activity_lines.is_empty()
+                            && download.is_none()
                             && torrents.is_empty()
                             && self
                                 .work
@@ -2559,8 +2325,8 @@ impl FetcherWindow {
                             )
                         },
                     )
-                    .when(self.show_activity_log, |body| {
-                        body.children(self.activity.iter().cloned().map(|line| div().child(line)))
+                    .when(show_activity_log, |body| {
+                        body.children(activity_lines.iter().cloned().map(|line| div().child(line)))
                     })
                     .overflow_y_scrollbar()
                     .id("activity-lines"),
@@ -2618,6 +2384,7 @@ impl FetcherWindow {
                     })
                     .when(
                         self.section == Section::Plan
+                            && self.plan_stage == plan_flow::PlanStage::Review
                             && !self.catalogs_overview_visible()
                             && active.is_none()
                             && self
@@ -2715,10 +2482,9 @@ impl Render for FetcherWindow {
                     .min_w_0()
                     .min_h_0()
                     .when(
-                        matches!(
-                            self.section,
-                            Section::Catalog | Section::Handoff | Section::Activity
-                        ),
+                        matches!(self.section, Section::Catalog | Section::Handoff)
+                            || (self.section == Section::Activity
+                                && !self.batch_activity_visible()),
                         |view| view.child(self.render_catalog_context(cx)),
                     )
                     .child(div().flex_1().min_h_0().child(content))
@@ -2731,4 +2497,57 @@ fn input_path(input: &Entity<InputState>, cx: &App) -> Option<PathBuf> {
     let value = input.read(cx).value();
     let value = value.trim();
     (!value.is_empty()).then(|| PathBuf::from(value))
+}
+
+fn read_download_workspace(
+    folder: &Path,
+    preferences: &SourcePreferences,
+) -> io::Result<OpenedDownload> {
+    match BatchRun::open_workspace(folder) {
+        Ok((run, saved_path)) => {
+            let fingerprint = run
+                .saved_plan_sha256()
+                .ok_or_else(|| io::Error::other("The approved batch has no saved identity"))?
+                .to_owned();
+            let draft = BatchSession::open_plan(&saved_path)?;
+            let approval = BatchApproval::restore(run, &draft)?;
+            let check = approval
+                .run()
+                .check_draft(&draft, preferences)
+                .and_then(|()| {
+                    approval
+                        .run()
+                        .check_download_destination(folder, preferences)
+                });
+            let status = approval.run().workspace_status(folder);
+            let (document, session) = CatalogDocument::from_batch(draft)?;
+            let context = catalog_picker::CatalogContext::from_document(&document);
+            Ok(OpenedDownload {
+                document,
+                context,
+                session,
+                saved_path,
+                status,
+                batch: Some(OpenedBatch {
+                    approval,
+                    fingerprint,
+                    check,
+                }),
+            })
+        }
+        Err(batch_error) => match Session::open_workspace(folder) {
+            Ok((session, saved_path)) => {
+                let status = session.workspace_status(folder);
+                Ok(OpenedDownload {
+                    document: CatalogDocument::new(),
+                    context: catalog_picker::CatalogContext::default(),
+                    session: Some(session),
+                    saved_path,
+                    batch: None,
+                    status,
+                })
+            }
+            Err(_) => Err(batch_error),
+        },
+    }
 }

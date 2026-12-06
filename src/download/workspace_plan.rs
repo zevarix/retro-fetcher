@@ -94,7 +94,29 @@ pub(crate) fn approve_workspace_run(
             Err(error) => return Err(error),
         }
     }
-    let snapshot = read_snapshot(&root);
+    read_matching_run(&root, current, previous_fingerprint)
+}
+
+/// Inspect an existing workspace without creating its approval or transfer data.
+/// An empty workspace is available for a new run; existing data must already
+/// belong to the exact reviewed definition or a qualified legacy single plan.
+pub(super) fn check_workspace_run(
+    root: &DirectoryAnchor,
+    current: BorrowedPlan<'_>,
+    previous_fingerprint: Option<&str>,
+) -> io::Result<()> {
+    if fs::read_dir(root.path())?.next().transpose()?.is_none() {
+        return root.verify_current();
+    }
+    read_matching_run(root, current, previous_fingerprint).map(|_| ())
+}
+
+fn read_matching_run(
+    root: &DirectoryAnchor,
+    current: BorrowedPlan<'_>,
+    previous_fingerprint: Option<&str>,
+) -> io::Result<Option<WorkspaceRun>> {
+    let snapshot = read_snapshot(root);
     if let Ok(Some(saved)) = &snapshot
         && current.matches(&saved.plan)
     {
@@ -102,7 +124,7 @@ pub(crate) fn approve_workspace_run(
     }
     if matches!(current, BorrowedPlan::Single(_))
         && let Some(previous_fingerprint) = previous_fingerprint
-        && verify_legacy_plan(&root, previous_fingerprint)?
+        && verify_legacy_plan(root, previous_fingerprint)?
     {
         // Older workspaces could contain unrelated files at the new snapshot
         // name. The separately opened plan still matches their exact marker.

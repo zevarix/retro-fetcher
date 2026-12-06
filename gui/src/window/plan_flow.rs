@@ -1,0 +1,1239 @@
+//! Bounded native Plan review and download setup.
+//!
+//! This module owns presentation only. CatalogDocument and BatchApproval remain
+//! the authorities for editable and frozen scope respectively.
+
+use std::sync::atomic::Ordering;
+
+use gpui_base::{ElementExt as _, InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::table::DataTable;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use retro_fetcher::application::{Session, SourceReview};
+use retro_fetcher::sources::SourceId;
+
+use super::batch::{ReviewExport, estimated_bytes, workspace_breakdown};
+use super::document::full_text_tooltip;
+use super::plan_overview::{self, plan_action, plan_background, plan_card};
+use super::{FetcherWindow, InputKind, Work, has_more_below, input_path, sharing, torrent_review};
+use crate::batch_workflow::BatchReview;
+use crate::review::{PAGE_SIZE, ReviewEntry, display_text};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum PlanStage {
+    #[default]
+    Review,
+    Download,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct BatchSharingPage {
+    torrent: usize,
+    page: usize,
+}
+
+const SHARING_PAGE_SIZE: usize = 12;
+
+impl FetcherWindow {
+    pub(super) fn render_plan(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let download = self.plan_stage == PlanStage::Download;
+        let loaded = !self.catalog_context.catalogs.is_empty()
+            || self.session.is_some()
+            || self.plan_overview.is_some();
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .bg(plan_background(cx))
+            .when(!download, |view| {
+                view.child(self.render_catalog_context(cx))
+            })
+            .child(self.render_plan_heading(download, loaded, cx))
+            .child(if download {
+                scroll_area(
+                    "download-setup-scroll",
+                    "Download review",
+                    &self.download_setup_scroll,
+                    self.render_download_setup(cx).into_any_element(),
+                    cx,
+                )
+                .into_any_element()
+            } else if !loaded {
+                scroll_area(
+                    "plan-empty-scroll",
+                    "Plan input choices",
+                    &self.plan_scroll,
+                    self.render_empty_plan(cx).into_any_element(),
+                    cx,
+                )
+                .into_any_element()
+            } else if self.catalogs_overview_visible() {
+                scroll_area(
+                    "catalog-overview-scroll",
+                    "Catalogs in the plan",
+                    &self.plan_scroll,
+                    self.render_catalog_overview(cx).into_any_element(),
+                    cx,
+                )
+                .into_any_element()
+            } else {
+                self.render_plan_content(cx).into_any_element()
+            })
+            .child(if download {
+                self.render_download_action(cx).into_any_element()
+            } else {
+                self.render_review_action(loaded, cx).into_any_element()
+            })
+    }
+
+    fn render_plan_heading(
+        &self,
+        download: bool,
+        loaded: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let archive = self.is_archive_review(cx);
+        h_flex()
+            .flex_shrink_0()
+            .min_w_0()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_bold()
+                    .text_size(px(22.))
+                    .child(if download {
+                        "Download"
+                    } else if archive {
+                        "Internet Archive review"
+                    } else {
+                        "Plan & review"
+                    }),
+            )
+            .when(download, |bar| {
+                bar.child(
+                    Button::new("back-to-plan")
+                        .small()
+                        .label("Back to plan")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.plan_stage = PlanStage::Review;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!download && loaded, |bar| {
+                bar.child(
+                    Button::new("plan-add-dat")
+                        .small()
+                        .label("Add DAT…")
+                        .disabled(self.busy())
+                        .on_click(cx.listener(|this, _, _, cx| this.browse_add_dat(cx))),
+                )
+                .child(
+                    Button::new("plan-open-saved")
+                        .small()
+                        .label("Open plan…")
+                        .disabled(self.busy())
+                        .on_click(cx.listener(|this, _, _, cx| this.browse_saved_plan(cx))),
+                )
+                .child(
+                    Button::new("plan-export")
+                        .small()
+                        .label("Export plan…")
+                        .disabled(self.busy())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if archive {
+                                this.save_review(ReviewExport::Plan, cx);
+                            } else {
+                                this.export_batch_plan(cx);
+                            }
+                        })),
+                )
+            })
+    }
+
+    fn render_empty_plan(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex().p_4().gap_4().min_w_0()
+            .child(div().text_lg().font_semibold().child("Choose catalogs for your plan"))
+            .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                .child("Browse the catalog mirror, add a local DAT, FixDAT or ZIP, or continue from a saved plan."))
+            .child(h_flex().flex_wrap().gap_2()
+                .child(Button::new("empty-browse-catalogs").label("Browse catalogs")
+                    .custom(plan_action(cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_catalog_browser(cx))))
+                .child(Button::new("empty-local-dat").label("Open local DAT…")
+                    .disabled(self.busy())
+                    .on_click(cx.listener(|this, _, _, cx| this.browse_add_dat(cx))))
+                .child(Button::new("empty-open-plan").label("Open saved plan…")
+                    .disabled(self.busy())
+                    .on_click(cx.listener(|this, _, _, cx| this.browse_saved_plan(cx))))
+                .child(Button::new("empty-open-download").label("Open download folder…")
+                    .accessibility_label("Open an existing approved download folder")
+                    .disabled(self.busy())
+                    .on_click(cx.listener(|this, _, _, cx| this.browse_download_workspace(cx)))))
+            .child(v_flex().gap_2().pt_3()
+                .child(div().text_sm().font_semibold().child("Or enter a local path"))
+                .child(h_flex().gap_2()
+                    .child(self.render_document_input(cx))
+                    .child(Button::new("open-dat").small().label("Open DAT")
+                        .disabled(self.busy())
+                        .on_click(cx.listener(|this, _, _, cx| this.open_typed_document(InputKind::Dat, cx))))
+                    .child(Button::new("open-plan").small().label("Open plan")
+                        .disabled(self.busy())
+                        .on_click(cx.listener(|this, _, _, cx| this.open_typed_document(InputKind::Plan, cx))))))
+            .child(v_flex().gap_2().pt_3()
+                .child(div().text_sm().font_semibold().child("Internet Archive item or file"))
+                .child(self.render_archive_url_input(cx)))
+    }
+
+    fn render_plan_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.busy();
+        let table = self.table.clone();
+        let archive = self.is_archive_review(cx);
+        let displayed = self.displayed_row_count();
+        let has_saved_sources = self
+            .session
+            .as_ref()
+            .is_some_and(Session::has_saved_sources);
+        let source_review = self
+            .session
+            .as_ref()
+            .and_then(|session| session.saved_source_review(&self.preferences));
+        let discovery_stopping = match &self.work {
+            Some(Work::Search(stop) | Work::SearchAndCheckTorrents(stop)) => {
+                Some(stop.load(Ordering::Relaxed))
+            }
+            _ => None,
+        };
+        v_flex().flex_1().min_h_0().min_w_0().gap_2().px_4().pb_3()
+            .when(archive, |view| view.child(self.render_archive_url_input(cx)))
+            .when_some(self.plan_overview.as_ref(), |view, overview| view.child(
+                overview.render(self.plan_filter, self.show_size_distribution,
+                    busy || !self.preferences_ready(), cx)))
+            .child(h_flex().flex_shrink_0().gap_2().flex_wrap()
+                .when(!archive, |bar| bar
+                    .child(Button::new("suggest-catalog-items").small().label("Suggest items")
+                        .disabled(busy || !self.preferences_ready())
+                        .on_click(cx.listener(|this, _, _, cx| this.suggest_items(None, cx))))
+                    .child(Button::new("find-candidates").small()
+                        .label(if self.find_checks_torrents() { "Find and check torrents" } else { "Find candidates" })
+                        .custom(plan_action(cx)).disabled(busy || !self.preferences_ready())
+                        .on_click(cx.listener(|this, _, _, cx| this.search(cx)))))
+                .when(has_saved_sources, |bar| bar.child(
+                    Button::new("check-saved-sources").small()
+                        .label(self.saved_sources_check_label(if archive { "Recheck listing" } else { "Check saved sources" }))
+                        .disabled(busy || !self.preferences_ready() || source_review.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.check_saved_sources(cx)))))
+                .child(Button::new("plan-source-settings").small().label("Sources")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_source_settings(cx))))
+                .child(div().flex_1())
+                .when_some(self.plan_overview.as_ref(), |bar, overview|
+                    bar.children(overview.render_region(busy, cx))))
+            .when_some(discovery_stopping, |view, stopping|
+                view.child(plan_overview::render_discovery(self.discovery_progress, stopping, cx)))
+            .child(h_flex().flex_1().min_h_0().min_w_0().items_stretch().gap_3()
+                .child(v_flex().flex_1().min_w_0().min_h_0()
+                    .border_1().border_color(cx.theme().border).rounded(cx.theme().radius)
+                    .bg(plan_card(cx)).overflow_hidden()
+                    .child(div().flex_1().min_h_0().min_w_0()
+                        .on_prepaint(move |bounds, _, cx| {
+                            table.update(cx, |table, cx| {
+                                if table.delegate_mut().set_viewport_width(bounds.size.width) {
+                                    table.refresh(cx);
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .when(displayed > 0, |area| area.child(
+                            DataTable::new(&self.table)
+                                .accessibility_label(if archive { "Internet Archive file review" } else { "Plan ROM candidates" })
+                                .stripe(true).header_row_height(px(30.))
+                                .with_size(px(if archive { 34. } else { 46. }))
+                                .scrollbar_mode(ScrollbarMode::Always)))
+                        .when(displayed == 0, |area| area.child(
+                            v_flex().size_full().items_center().justify_center().gap_2().p_3()
+                                .child(div().text_sm().font_semibold().child(
+                                    if self.plan_filter.is_some() { "No rows in this category" } else { "No review rows" }))
+                                .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                                    .child("Choose another coverage filter or catalog.")))))
+                    .child(self.render_plan_pagination(displayed, archive, cx)))
+                .child(self.render_plan_inspector(cx)))
+    }
+
+    fn render_plan_pagination(
+        &self,
+        displayed: usize,
+        archive: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let start = self.page * PAGE_SIZE;
+        let end = (start + PAGE_SIZE).min(displayed);
+        h_flex()
+            .flex_shrink_0()
+            .min_w_0()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(div().flex_1().min_w_0().text_xs().child(if displayed == 0 {
+                "No rows".to_owned()
+            } else {
+                format!(
+                    "{} {}–{end} of {displayed}",
+                    if archive { "Files" } else { "Rows" },
+                    start + 1
+                )
+            }))
+            .when(displayed > PAGE_SIZE, |bar| {
+                bar.child(
+                    Button::new("previous-rows")
+                        .small()
+                        .label("Previous")
+                        .accessibility_label("Previous plan rows")
+                        .disabled(self.busy() || self.page == 0)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page = this.page.saturating_sub(1);
+                            this.refresh_page(cx);
+                        })),
+                )
+                .child(
+                    Button::new("next-rows")
+                        .small()
+                        .label("Next")
+                        .accessibility_label("Next plan rows")
+                        .disabled(self.busy() || end == displayed)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page += 1;
+                            this.refresh_page(cx);
+                        })),
+                )
+            })
+            .child(
+                Button::new("export-review-csv")
+                    .small()
+                    .label("CSV…")
+                    .accessibility_label("Export selected catalog review as CSV")
+                    .disabled(self.busy() || self.session.is_none())
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.save_review(ReviewExport::Csv, cx)),
+                    ),
+            )
+    }
+
+    fn render_plan_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let torrent = self
+            .session
+            .as_ref()
+            .and_then(Session::torrent_batch_review);
+        let files = torrent.as_ref().zip(self.torrent_review_page);
+        let torrent_requested = self.torrent_review_page.is_some();
+        let info = self.show_size_distribution && !torrent_requested;
+        v_flex()
+            .w(px(280.))
+            .flex_shrink_0()
+            .min_h_0()
+            .min_w_0()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .bg(plan_card(cx))
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap_1()
+                    .p_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Button::new("inspect-rom")
+                            .small()
+                            .label("ROM details")
+                            .selected(!info && !torrent_requested)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_size_distribution = false;
+                                this.torrent_review_page = None;
+                                cx.notify();
+                            })),
+                    )
+                    .when(torrent.is_some() || torrent_requested, |bar| {
+                        bar.child(
+                            Button::new("inspect-torrent")
+                                .small()
+                                .label("Torrent files")
+                                .selected(torrent_requested)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    torrent_review::reveal_files(this, window, cx);
+                                })),
+                        )
+                    }),
+            )
+            .child(if let Some((review, page)) = files {
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(torrent_review::render_summary(review, cx))
+                    .child(torrent_review::render_files(
+                        review,
+                        page,
+                        &self.torrent_files_scroll,
+                        cx,
+                    ))
+                    .into_any_element()
+            } else if torrent_requested {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .p_3()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if self.busy() {
+                        "Updating this catalog. Torrent files will return when its review is ready."
+                    } else {
+                        "No torrent files are available in this catalog review."
+                    })
+                    .into_any_element()
+            } else if let Some(overview) = self.plan_overview.as_ref().filter(|_| info) {
+                scroll_area(
+                    "catalog-info-scroll",
+                    "Catalog information",
+                    &self.row_details_scroll,
+                    overview
+                        .render_metadata(self.busy() || !self.preferences_ready(), cx)
+                        .into_any_element(),
+                    cx,
+                )
+                .into_any_element()
+            } else {
+                self.render_details(cx).into_any_element()
+            })
+    }
+
+    fn render_review_action(&self, loaded: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let reason = if self.busy() {
+            "Finish or stop the current operation before reviewing the download.".to_owned()
+        } else if !loaded {
+            "Add a catalog or open a saved plan to continue.".to_owned()
+        } else if !self.preferences_ready() {
+            "Review and save Source settings before continuing.".to_owned()
+        } else if self.is_archive_review(cx) {
+            "Review the included files and choose a download folder.".to_owned()
+        } else if self.uses_single_download(cx) {
+            "Review the saved catalog and its download folder.".to_owned()
+        } else {
+            format!(
+                "Review all {} catalogs together before download.",
+                self.catalog_context.catalogs.len().max(1)
+            )
+        };
+        action_bar(cx)
+            .child(div().flex_1().min_w_0().text_sm().child(reason))
+            .child(
+                Button::new("review-download")
+                    .label("Review download")
+                    .custom(plan_action(cx))
+                    .disabled(self.busy() || !loaded || !self.preferences_ready())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.uses_single_download(cx) {
+                            this.plan_stage = PlanStage::Download;
+                            cx.notify();
+                        } else {
+                            this.prepare_batch_download(cx);
+                        }
+                    })),
+            )
+    }
+
+    fn render_download_setup(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.uses_single_download(cx) {
+            return self.render_single_setup(cx).into_any_element();
+        }
+        let check = self.batch_flow.destination_check.as_ref().filter(|check| {
+            Some(&check.folder) == input_path(&self.batch_destination, cx).as_ref()
+        });
+        v_flex().p_4().pr_6().gap_3().min_w_0()
+            .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                .child("This download uses the reviewed catalog regions and source choices below."))
+            .when_some(self.batch_flow.review_error.as_ref(), |view, error| view.child(
+                setup_card(cx).child(div().font_semibold().child("Download review needs attention"))
+                    .child(div().text_sm().child(display_text(error)))
+                    .child(Button::new("retry-download-review").small().label("Review again")
+                        .disabled(self.busy() || !self.preferences_ready())
+                        .on_click(cx.listener(|this, _, _, cx| this.prepare_batch_download(cx))))))
+            .when(self.batch_flow.review.is_none() && self.batch_flow.review_error.is_none(), |view|
+                view.child(div().text_sm().child(if self.busy() {
+                    "Preparing the complete batch review…"
+                } else { "Return to Plan to review the current batch." })))
+            .child(setup_card(cx)
+                .child(div().font_semibold().child("Download folder"))
+                .child(h_flex().gap_2()
+                    .child(div().flex_1().min_w_0().child(
+                        Input::new(&self.batch_destination).aria_label("Batch download folder")
+                            .disabled(self.busy())))
+                    .child(Button::new("browse-batch-destination").label("Browse…")
+                        .accessibility_label("Browse for a batch download folder")
+                        .disabled(self.busy())
+                        .on_click(cx.listener(|this, _, _, cx| this.browse_batch_destination(cx))))
+                    .child(Button::new("open-download-workspace").label("Open download folder")
+                        .accessibility_label("Open the existing approved download folder")
+                        .disabled(self.busy() || input_path(&self.batch_destination, cx).is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.open_download_workspace(cx))))
+                    .child(Button::new("check-batch-destination").label("Check folder")
+                        .disabled(self.busy() || self.batch_flow.review.is_none()
+                            || input_path(&self.batch_destination, cx).is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.check_batch_destination(cx)))))
+                .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                    .child("Choose an empty folder or type a new path. Verified files keep their clean names in this folder."))
+                .when_some(check, |view, check| view.child(div().text_sm()
+                    .child(check.error.as_deref().map_or_else(
+                        || "Folder checked for this reviewed batch.".into(), display_text))))
+            )
+            .when_some(self.batch_flow.review.as_deref(), |view, review|
+                view.child(self.render_frozen_batch(review, cx)))
+            .when_some(self.batch_flow.review.as_deref(), |view, review|
+                view.child(self.render_batch_sharing(review, cx)))
+            .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                .child("Every downloaded file is checked against its catalog before publication. Unmatched and skipped rows remain visible in the plan. Exporting a plan is optional."))
+            .into_any_element()
+    }
+
+    fn render_frozen_batch(&self, review: &BatchReview, cx: &App) -> impl IntoElement {
+        let estimate = &review.estimate;
+        setup_card(cx)
+            .child(div().font_semibold().child(format!(
+                "Reviewed batch · {} catalogs",
+                review.summary.catalogs
+            )))
+            .child(div().text_sm().child(format!(
+                "{} selected files · {} unresolved",
+                estimate.selected, estimate.unresolved
+            )))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "{} skipped or outside selected regions",
+                        estimate.skipped
+                    )),
+            )
+            .when(
+                review.summary.needs_review > 0 || review.summary.warnings > 0,
+                |view| {
+                    view.child(div().text_sm().child(format!(
+                        "{} rows need source review · {} catalog notes",
+                        review.summary.needs_review, review.summary.warnings
+                    )))
+                },
+            )
+            .child(div().text_sm().child(format!(
+                "Transfer estimate · {} unique files · {}",
+                estimate.transfer_files,
+                estimated_bytes(estimate.transfer_bytes, estimate.unknown_transfers)
+            )))
+            .child(workspace_breakdown(
+                (estimate.transfer_bytes, estimate.unknown_transfers),
+                (estimate.output_bytes, estimate.unknown_outputs),
+                cx,
+            ))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .pr_3()
+                    .h(px(if review.catalogs.len() == 1 {
+                        80.
+                    } else {
+                        150.
+                    }))
+                    .children(review.catalogs.iter().map(|catalog| {
+                        v_flex()
+                            .id(SharedString::from(format!(
+                                "reviewed-catalog-{}",
+                                catalog.id
+                            )))
+                            .min_w_0()
+                            .gap_1()
+                            .py_2()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "reviewed-catalog-name-{}",
+                                        catalog.id
+                                    )))
+                                    .font_semibold()
+                                    .text_sm()
+                                    .line_clamp(2)
+                                    .tooltip(full_text_tooltip(
+                                        format!(
+                                            "{}\nDAT SHA-256: {}",
+                                            display_text(&catalog.name),
+                                            catalog.id
+                                        )
+                                        .into(),
+                                    ))
+                                    .child(display_text(&catalog.name)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "{} · {} components · {} selected sources · {} skipped",
+                                        catalog
+                                            .region
+                                            .map_or("All regions", |region| region.label()),
+                                        catalog.components,
+                                        catalog.with_sources,
+                                        catalog.skipped
+                                    )),
+                            )
+                            .when_some(catalog.version.as_deref(), |view, version| {
+                                view.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!("Version {}", display_text(version))),
+                                )
+                            })
+                    }))
+                    .overflow_y_scrollbar()
+                    .id("reviewed-catalog-scope"),
+            )
+    }
+
+    fn render_batch_sharing(
+        &self,
+        review: &BatchReview,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let sharing = self.batch_sharing_enabled(cx);
+        let requested = !self.batch_flow.download_only;
+        setup_card(cx)
+            .child(h_flex().gap_2().justify_between()
+                .child(div().font_semibold().child("BitTorrent sharing"))
+                .child(Checkbox::new("batch-download-only").label("Download only")
+                    .checked(self.batch_flow.download_only).disabled(self.busy())
+                    .on_click(cx.listener(|this, value, _, cx| this.set_batch_download_only(*value, cx)))))
+            .child(div().text_sm().child(if review.sharing.is_empty() {
+                "This batch has no torrent payload to share.".to_owned()
+            } else if sharing {
+                format!("Sharing On · {} reviewed torrents. Verified approved payload may be shared after download.",
+                    review.sharing.len())
+            } else if requested {
+                "Sharing is unavailable with the current settings. Review Sources or choose Download only.".to_owned()
+            } else {
+                format!("Sharing Off · {} reviewed torrents will be downloaded without sharing.", review.sharing.len())
+            }))
+            .when(!review.sharing.is_empty(), |view| view.child(
+                h_flex().gap_2()
+                    .child(Button::new("batch-sharing-details").small()
+                        .label(if self.batch_sharing_page.is_some() { "Hide approved files" } else { "Review approved files" })
+                        .aria_expanded(self.batch_sharing_page.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.batch_sharing_page = this.batch_sharing_page.is_none().then(BatchSharingPage::default);
+                            cx.notify();
+                        })))
+                    .child(Button::new("batch-sharing-settings").small().label("Sources")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_source_settings(cx))))))
+            .when_some(self.batch_sharing_page.filter(|_| !review.sharing.is_empty()), |view, page|
+                view.child(self.render_batch_sharing_files(review, page, cx)))
+    }
+
+    fn render_batch_sharing_files(
+        &self,
+        review: &BatchReview,
+        selection: BatchSharingPage,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let torrent_index = selection.torrent.min(review.sharing.len() - 1);
+        let torrent = &review.sharing[torrent_index];
+        let last_page = torrent.members.len().saturating_sub(1) / SHARING_PAGE_SIZE;
+        let page = selection.page.min(last_page);
+        let start = page * SHARING_PAGE_SIZE;
+        let end = (start + SHARING_PAGE_SIZE).min(torrent.members.len());
+        let hash = torrent.info_hash.clone();
+        v_flex()
+            .gap_2()
+            .text_sm()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(div().flex_1().child(format!(
+                        "Torrent {} of {}",
+                        torrent_index + 1,
+                        review.sharing.len()
+                    )))
+                    .child(
+                        Button::new("previous-shared-torrent")
+                            .small()
+                            .label("Previous torrent")
+                            .disabled(torrent_index == 0)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.batch_sharing_page = Some(BatchSharingPage {
+                                    torrent: torrent_index.saturating_sub(1),
+                                    page: 0,
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("next-shared-torrent")
+                            .small()
+                            .label("Next torrent")
+                            .disabled(torrent_index + 1 == review.sharing.len())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.batch_sharing_page = Some(BatchSharingPage {
+                                    torrent: torrent_index + 1,
+                                    page: 0,
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(display_text(&torrent.info_hash)),
+                    )
+                    .child(
+                        Button::new("copy-shared-torrent-hash")
+                            .small()
+                            .label("Copy hash")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(hash.clone()))
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Only whole pieces covered by these approved raw files may be shared."),
+            )
+            .children(torrent.members[start..end].iter().map(|member| {
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(display_text(&member.path)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .child(estimated_bytes(u128::from(member.bytes), 0)),
+                    )
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().text_xs().child(format!(
+                        "Files {}–{end} of {}",
+                        if torrent.members.is_empty() {
+                            0
+                        } else {
+                            start + 1
+                        },
+                        torrent.members.len()
+                    )))
+                    .child(
+                        Button::new("previous-shared-files")
+                            .small()
+                            .label("Previous files")
+                            .disabled(page == 0)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.batch_sharing_page = Some(BatchSharingPage {
+                                    torrent: torrent_index,
+                                    page: page.saturating_sub(1),
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("next-shared-files")
+                            .small()
+                            .label("Next files")
+                            .disabled(page == last_page)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.batch_sharing_page = Some(BatchSharingPage {
+                                    torrent: torrent_index,
+                                    page: page + 1,
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn render_single_setup(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let folder = input_path(&self.workspace, cx);
+        let checked = self.current_workspace_review(cx).is_some();
+        v_flex().p_4().pr_6().gap_3()
+            .child(setup_card(cx).child(div().font_semibold().child(if self.is_archive_review(cx) {
+                "Internet Archive selection"
+            } else {
+                "Saved catalog selection"
+            }))
+                .child(self.render_estimate(cx)))
+            .child(setup_card(cx)
+                .child(div().font_semibold().child("Download folder"))
+                .child(h_flex().gap_2()
+                    .child(div().flex_1().min_w_0().child(
+                        Input::new(&self.workspace).aria_label("Download folder").disabled(self.busy())))
+                    .child(Button::new("browse-workspace").label("Browse…").disabled(self.busy())
+                        .on_click(cx.listener(|this, _, _, cx| this.browse_workspace(cx)))))
+                .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                    .child("For a new run, choose an empty folder or type a new path. To resume, choose the previous folder and open its workspace."))
+                .when_some(self.workspace_error.as_ref(), |view, (_, error)| view.child(
+                    div().text_sm().child(display_text(error))))
+                .child(h_flex().gap_2()
+                    .child(Button::new("open-approved-workspace").label("Open workspace")
+                        .disabled(self.busy() || folder.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.open_approved_workspace(cx))))
+                    .child(Button::new("check-workspace").label("Check workspace")
+                        .disabled(self.busy() || folder.is_none()
+                            || self.session.as_ref().is_none_or(|session| !session.can_download()))
+                        .on_click(cx.listener(|this, _, _, cx| this.check_workspace(cx)))))
+                .when(checked, |view| view.child(div().text_sm()
+                    .child("Last recorded outcomes are available. Existing files are rechecked before reuse."))))
+            .when(self.preferences.is_enabled(SourceId::BitTorrentMagnet), |view| view.child(
+                sharing::render_sharing_review(&self.reviewed_sharing, !self.sharing_enabled(),
+                    self.busy(), cx)))
+    }
+
+    fn single_start_reason(&self, cx: &App) -> Option<String> {
+        if self.busy() {
+            return Some("Finish or stop the current operation before starting.".into());
+        }
+        if self.catalogs_overview_visible() {
+            return Some("Select the saved catalog in Plan before resuming its download.".into());
+        }
+        if !self.preferences_ready() {
+            return Some("Review and save Source settings before starting.".into());
+        }
+        let Some(session) = self.session.as_ref() else {
+            return Some("Open the saved workspace or source listing before starting.".into());
+        };
+        if let Some(review) = session.saved_source_review(&self.preferences) {
+            return Some(review.reason().into());
+        }
+        if !session.can_start_download() {
+            return Some("Include at least one file with an available source.".into());
+        }
+        input_path(&self.workspace, cx)
+            .is_none()
+            .then(|| "Choose a download folder to continue.".into())
+    }
+
+    fn render_download_action(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let single = self.uses_single_download(cx);
+        let reason = if single {
+            self.single_start_reason(cx)
+        } else {
+            self.batch_start_reason(cx)
+        };
+        let resume = self
+            .resume_workspace
+            .as_ref()
+            .is_some_and(|folder| Some(folder) == input_path(&self.workspace, cx).as_ref());
+        let label = if !single {
+            self.batch_start_label(cx)
+        } else if self.sharing_enabled() && !self.reviewed_sharing.is_empty() {
+            "Download and share"
+        } else if resume || self.current_workspace_review(cx).is_some() {
+            "Resume download"
+        } else {
+            "Start download"
+        };
+        action_bar(cx)
+            .child(
+                div().flex_1().min_w_0().text_sm().child(
+                    reason
+                        .clone()
+                        .unwrap_or_else(|| "Ready to start the reviewed download.".into()),
+                ),
+            )
+            .child(
+                Button::new("start-download")
+                    .label(label)
+                    .custom(plan_action(cx))
+                    .disabled(reason.is_some())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if single {
+                            this.start_download(cx);
+                        } else {
+                            this.start_batch_download(cx);
+                        }
+                    })),
+            )
+    }
+
+    fn render_details(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        scroll_area(
+            "plan-row-details-scroll",
+            "Selected row details",
+            &self.row_details_scroll,
+            self.render_details_content(cx).into_any_element(),
+            cx,
+        )
+    }
+
+    fn render_dat_expectations(
+        &self,
+        row: &ReviewEntry,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hashes = [
+            ("expected-sha256", "SHA-256", row.sha256.as_ref()),
+            ("expected-sha1", "SHA-1", row.sha1.as_ref()),
+            ("expected-md5", "MD5", row.md5.as_ref()),
+            ("expected-crc32", "CRC32", row.crc32.as_ref()),
+        ];
+        v_flex()
+            .gap_2()
+            .p_2()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().muted)
+            .child(div().font_semibold().child(row.index.map_or_else(
+                || "Expected from DAT".to_owned(),
+                |index| format!("Expected from DAT · row {}", index + 1),
+            )))
+            .child(div().text_xs().child(row.size.map_or_else(
+                || "Size unavailable".to_owned(),
+                |bytes| format!("Size {bytes} bytes"),
+            )))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .when_some(row.index, |bar, index| {
+                        bar.child(
+                            Button::new("copy-dat-names")
+                                .small()
+                                .label("Copy names")
+                                .accessibility_label("Copy full set and ROM names")
+                                .disabled(self.session.is_none())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let Some(row) = this.session.as_ref().and_then(|session| {
+                                        session.review_rows().find(|row| row.index == Some(index))
+                                    }) else {
+                                        return;
+                                    };
+                                    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                                        "{}\n{}",
+                                        row.set, row.rom
+                                    )));
+                                    this.status = "Set and ROM names copied".into();
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("show-dat-hashes")
+                            .small()
+                            .label(if self.show_dat_hashes {
+                                "Hide hashes"
+                            } else {
+                                "Show hashes"
+                            })
+                            .aria_expanded(self.show_dat_hashes)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_dat_hashes = !this.show_dat_hashes;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(self.show_dat_hashes, |view| {
+                view.children(hashes.into_iter().filter_map(|(id, label, hash)| {
+                    hash.map(|hash| {
+                        let value = hash.to_string();
+                        v_flex()
+                            .gap_1()
+                            .text_xs()
+                            .child(
+                                h_flex().gap_2().child(div().flex_1().child(label)).child(
+                                    Button::new(id)
+                                        .small()
+                                        .label("Copy")
+                                        .accessibility_label(format!("Copy expected {label}"))
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                value.clone(),
+                                            ))
+                                        }),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("{id}-value")))
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .truncate()
+                                    .tooltip(full_text_tooltip(hash.clone()))
+                                    .child(hash.clone()),
+                            )
+                    })
+                }))
+            })
+    }
+
+    fn render_details_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let archive = self.is_archive_review(cx);
+        let selected = self
+            .selected_row
+            .and_then(|index| self.table.read(cx).delegate().rows.get(index).cloned());
+        let panel = v_flex().flex_shrink_0().min_w_0().gap_3().p_3().text_sm();
+        let Some(row) = selected else {
+            return panel
+                .text_color(cx.theme().muted_foreground)
+                .child(if archive {
+                    "Select a file to review its listing and choose whether to include it."
+                } else {
+                    "Select a ROM to review its source, expected size and hashes."
+                });
+        };
+        let comparison = self
+            .session
+            .as_ref()
+            .and_then(Session::comparison)
+            .filter(|comparison| {
+                !archive && self.comparison_open && Some(comparison.row) == row.index
+            });
+        if let Some(comparison) = comparison {
+            return panel
+                .child(self.render_dat_expectations(&row, cx))
+                .child(self.render_comparison(&row, comparison, cx));
+        }
+        let workspace_row = self
+            .current_workspace_review(cx)
+            .zip(row.index)
+            .and_then(|(review, index)| review.row(index));
+        panel
+            .child(
+                div()
+                    .id("selected-rom-name")
+                    .font_semibold()
+                    .line_clamp(3)
+                    .tooltip(full_text_tooltip(row.rom.clone()))
+                    .child(row.rom.clone()),
+            )
+            .when(!archive && row.set != row.rom, |view| {
+                view.child(
+                    div()
+                        .id("selected-set-name")
+                        .text_xs()
+                        .line_clamp(2)
+                        .text_color(cx.theme().muted_foreground)
+                        .tooltip(full_text_tooltip(row.set.clone()))
+                        .child(row.set.clone()),
+                )
+            })
+            .when_some(
+                row.index
+                    .filter(|_| !archive || (row.file_path.is_some() && row.reason.is_none())),
+                |view, index| view.child(self.render_row_actions(index, row.skipped, cx)),
+            )
+            .when(!archive && row.index.is_some(), |view| {
+                view.child(self.render_dat_expectations(&row, cx))
+            })
+            .when_some(workspace_row, |view, row| {
+                view.child(self.render_workspace_row(row, cx))
+            })
+            .when(row.skipped && !archive, |view| {
+                view.child("Skipped in this plan. Restore the row to select a source.")
+            })
+            .when_some(row.evidence.clone(), |view, evidence| {
+                view.child(div().child(if archive {
+                    evidence
+                } else {
+                    format!("{evidence} · Tentative until byte verification").into()
+                }))
+            })
+            .when_some(row.reason.clone(), |view, reason| {
+                view.child(div().child(reason))
+            })
+            .when_some(row.ambiguity, |view, ambiguity| {
+                let files = ambiguity.examples.clone();
+                view.child(div().child(format!(
+                    "{} equally ranked files · {} · {}",
+                    ambiguity.total, ambiguity.provider, ambiguity.item_id
+                )))
+                .child(
+                    Button::new("copy-ambiguous-examples")
+                        .label("Copy example paths")
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let paths = files
+                                .iter()
+                                .map(|path| path.as_ref())
+                                .collect::<Vec<&str>>()
+                                .join("\n");
+                            cx.write_to_clipboard(ClipboardItem::new_string(paths));
+                            this.status = "Example paths copied".into();
+                            cx.notify();
+                        })),
+                )
+                .children(
+                    ambiguity
+                        .examples
+                        .into_iter()
+                        .map(|path| div().truncate().child(path)),
+                )
+            })
+            .when_some(row.source_review, |view, review| {
+                view.child(div().child(review.reason())).when(
+                    review != SourceReview::Disabled,
+                    |view| {
+                        view.child(
+                            Button::new("recheck-saved-source")
+                                .small()
+                                .label(self.saved_sources_check_label("Check again"))
+                                .disabled(self.busy() || !self.preferences_ready())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.check_saved_sources(cx)),
+                                ),
+                        )
+                    },
+                )
+            })
+            .when_some(row.item_id.clone(), |view, scope| {
+                view.child(div().text_xs().child(format!(
+                    "{} · {scope}",
+                    row.provider.as_deref().unwrap_or("Source")
+                )))
+            })
+            .when_some(row.file_path.clone(), |view, file| {
+                view.child(
+                    div()
+                        .id("selected-source-path")
+                        .line_clamp(3)
+                        .tooltip(full_text_tooltip(file.clone()))
+                        .child(file),
+                )
+                .child(
+                    Button::new("copy-exact-source-path")
+                        .label("Copy exact source path")
+                        .small()
+                        .disabled(self.session.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_exact_source_path(cx))),
+                )
+            })
+            .when_some(row.transfer_size, |view, bytes| {
+                view.child(
+                    div()
+                        .text_xs()
+                        .child(format!("Listed transfer size {bytes} bytes")),
+                )
+            })
+            .when(archive || self.show_dat_hashes, |view| {
+                view.when_some(row.transfer_md5.as_ref(), |view, hash| {
+                    view.child(
+                        div()
+                            .id("selected-transfer-md5")
+                            .text_xs()
+                            .truncate()
+                            .tooltip(full_text_tooltip(hash.clone()))
+                            .child(format!("Listing MD5 {hash}")),
+                    )
+                })
+                .when_some(row.source_listing_sha256.as_ref(), |view, hash| {
+                    view.child(
+                        div()
+                            .id("selected-listing-sha256")
+                            .text_xs()
+                            .truncate()
+                            .tooltip(full_text_tooltip(hash.clone()))
+                            .child(format!("Listing SHA-256 {hash}")),
+                    )
+                })
+            })
+    }
+}
+
+fn action_bar(cx: &App) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .min_w_0()
+        .items_center()
+        .gap_3()
+        .px_4()
+        .py_3()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .bg(plan_card(cx))
+}
+
+fn setup_card(cx: &App) -> Div {
+    v_flex()
+        .flex_shrink_0()
+        .min_w_0()
+        .gap_2()
+        .p_3()
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(cx.theme().radius)
+        .bg(plan_card(cx))
+}
+
+fn scroll_area(
+    id: &'static str,
+    label: &'static str,
+    scroll: &ScrollHandle,
+    content: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let observed = scroll.clone();
+    let more = has_more_below(scroll);
+    v_flex()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .on_children_prepainted(move |_, window, _| {
+            if has_more_below(&observed) != more {
+                window.request_animation_frame();
+            }
+        })
+        .child(
+            v_flex()
+                .id(id)
+                .role(Role::Group)
+                .aria_label(label)
+                .w_full()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .lock_scroll_axis()
+                .pr_3()
+                .child(content),
+        )
+        .child(Scrollbar::vertical(scroll).mode(ScrollbarMode::Always))
+        .child(
+            div()
+                .h(px(18.))
+                .flex_shrink_0()
+                .text_center()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .when(more, |hint| hint.child("↓ More below")),
+        )
+}
