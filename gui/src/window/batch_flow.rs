@@ -57,6 +57,25 @@ pub(super) struct BatchRunResult {
     pub(super) review: Arc<BatchReview>,
     pub(super) status: io::Result<WorkspaceStatus>,
     stopped: bool,
+    restored: bool,
+}
+
+impl BatchRunResult {
+    pub(super) fn opened(
+        folder: PathBuf,
+        fingerprint: String,
+        review: Arc<BatchReview>,
+        status: io::Result<WorkspaceStatus>,
+    ) -> Self {
+        Self {
+            folder,
+            fingerprint,
+            review,
+            status,
+            stopped: false,
+            restored: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -360,7 +379,7 @@ impl FetcherWindow {
 
     pub(super) fn batch_start_label(&self, cx: &App) -> &'static str {
         let resumable = self.batch_flow.last_run.as_ref().is_some_and(|last| {
-            last.stopped
+            (last.stopped || last.restored)
                 && input_path(&self.batch_destination, cx).as_ref() == Some(&last.folder)
                 && self.batch_flow.approval.as_ref().is_some_and(|approval| {
                     approval.run().saved_plan_sha256() == Some(last.fingerprint.as_str())
@@ -618,6 +637,7 @@ fn execute_batch(
         fingerprint,
         review,
         stopped,
+        restored: false,
     });
     BatchExecution {
         approval,
