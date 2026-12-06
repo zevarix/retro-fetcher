@@ -437,6 +437,7 @@ mod tests {
             bytes_downloaded: None,
             total_bytes: None,
             failure_kind,
+            torrent_diagnostics: None,
             detail: None,
         }
     }

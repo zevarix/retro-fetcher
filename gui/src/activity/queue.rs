@@ -3,14 +3,15 @@
 //! Immutable metadata is shared once. The worker and UI each own compact row
 //! states; snapshots move only changed states, never clone the complete list.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use retro_fetcher::application::{
     BatchRowId, BatchRun, CatalogId, DownloadProgress, RecoveryFailure, RowOutcome,
-    TorrentBatchProgress, TransferRate, WorkspaceStatus,
+    TorrentBatchProgress, TorrentBatchState, TorrentFailureDiagnostics, TransferRate,
+    WorkspaceStatus,
 };
 
 use super::DownloadPhase;
@@ -51,6 +52,9 @@ pub(crate) enum QueuePhase {
     #[default]
     Queued,
     Preparing,
+    FindingMetadata,
+    CheckingFiles,
+    Waiting,
     Active,
     Verifying,
     Verified,
@@ -68,6 +72,9 @@ impl QueuePhase {
         match self {
             Self::Queued => "Queued",
             Self::Preparing => "Preparing",
+            Self::FindingMetadata => "Finding metadata",
+            Self::CheckingFiles => "Checking files",
+            Self::Waiting => "Waiting for pieces",
             Self::Active => "Downloading",
             Self::Verifying => "Verifying",
             Self::Verified => "Verified",
@@ -98,7 +105,13 @@ impl QueuePhase {
     fn is_live(self) -> bool {
         matches!(
             self,
-            Self::Queued | Self::Preparing | Self::Active | Self::Verifying
+            Self::Queued
+                | Self::Preparing
+                | Self::FindingMetadata
+                | Self::CheckingFiles
+                | Self::Waiting
+                | Self::Active
+                | Self::Verifying
         )
     }
 }
@@ -156,7 +169,12 @@ impl QueueFilter {
             Self::Queued => phase == QueuePhase::Queued,
             Self::Active => matches!(
                 phase,
-                QueuePhase::Preparing | QueuePhase::Active | QueuePhase::Verifying
+                QueuePhase::Preparing
+                    | QueuePhase::FindingMetadata
+                    | QueuePhase::CheckingFiles
+                    | QueuePhase::Waiting
+                    | QueuePhase::Active
+                    | QueuePhase::Verifying
             ),
             Self::Verified => matches!(phase, QueuePhase::Verified | QueuePhase::AlreadyVerified),
             Self::Failed => phase == QueuePhase::Failed,
@@ -189,10 +207,22 @@ pub(crate) struct QueueCounts {
 }
 
 impl QueueCounts {
+    pub(crate) fn transfer_progress(self) -> (usize, usize) {
+        (
+            self.verified + self.failed,
+            self.total
+                .saturating_sub(self.unresolved + self.needs_review + self.skipped),
+        )
+    }
+
     fn bucket(&mut self, phase: QueuePhase) -> &mut usize {
         match phase {
             QueuePhase::Queued => &mut self.queued,
-            QueuePhase::Preparing | QueuePhase::Active => &mut self.active,
+            QueuePhase::Preparing
+            | QueuePhase::FindingMetadata
+            | QueuePhase::CheckingFiles
+            | QueuePhase::Waiting
+            | QueuePhase::Active => &mut self.active,
             QueuePhase::Verifying => &mut self.verifying,
             QueuePhase::Verified | QueuePhase::AlreadyVerified => &mut self.verified,
             QueuePhase::Failed => &mut self.failed,
@@ -220,6 +250,7 @@ struct QueueRowState {
     rate: Option<TransferRate>,
     detail: Option<Arc<str>>,
     failure_kind: Option<RecoveryFailure>,
+    torrent_diagnostics: Option<Arc<TorrentFailureDiagnostics>>,
     transfer: Option<TransferKey>,
 }
 
@@ -247,6 +278,7 @@ pub(crate) struct QueueRowView<'a> {
     pub(crate) rate: Option<TransferRate>,
     pub(crate) detail: Option<&'a Arc<str>>,
     pub(crate) failure_kind: Option<RecoveryFailure>,
+    pub(crate) torrent_diagnostics: Option<&'a TorrentFailureDiagnostics>,
     pub(crate) transfer: Option<TransferKey>,
 }
 
@@ -411,6 +443,7 @@ fn apply_status(
         }
         state.rate = None;
         state.failure_kind = row.failure_kind;
+        state.torrent_diagnostics = row.torrent_diagnostics.clone().map(Arc::new);
         state.detail = row.detail.as_deref().map(display);
     }
     Ok(())
@@ -425,6 +458,67 @@ pub(crate) struct QueueUpdate {
     members: Vec<(TransferKey, MemberProgress)>,
 }
 
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+struct FailureKey {
+    info_hash: Option<Arc<str>>,
+    detail: Arc<str>,
+}
+
+impl FailureKey {
+    fn from_state(state: &QueueRowState) -> Option<Self> {
+        (state.phase == QueuePhase::Failed).then(|| Self {
+            info_hash: state
+                .torrent_diagnostics
+                .as_ref()
+                .map(|diagnostic| Arc::from(diagnostic.info_hash.as_str())),
+            detail: state
+                .detail
+                .clone()
+                .unwrap_or_else(|| Arc::from("No failure details were recorded.")),
+        })
+    }
+}
+
+pub(crate) struct QueueFailureGroup {
+    pub(crate) count: usize,
+    pub(crate) detail: Arc<str>,
+    pub(crate) diagnostics: Option<Arc<TorrentFailureDiagnostics>>,
+}
+
+/// Updated only for changed outcomes, so opening Diagnostics never scans the run.
+#[derive(Default)]
+struct FailureGroups(BTreeMap<FailureKey, QueueFailureGroup>);
+
+impl FailureGroups {
+    fn add(&mut self, state: &QueueRowState) {
+        if let Some(key) = FailureKey::from_state(state) {
+            self.0
+                .entry(key)
+                .or_insert_with(|| QueueFailureGroup {
+                    count: 0,
+                    detail: state
+                        .detail
+                        .clone()
+                        .unwrap_or_else(|| Arc::from("No failure details were recorded.")),
+                    diagnostics: state.torrent_diagnostics.clone(),
+                })
+                .count += 1;
+        }
+    }
+
+    fn remove(&mut self, state: &QueueRowState) {
+        if let Some(key) = FailureKey::from_state(state)
+            && let std::collections::btree_map::Entry::Occupied(mut entry) = self.0.entry(key)
+        {
+            if entry.get().count == 1 {
+                entry.remove();
+            } else {
+                entry.get_mut().count -= 1;
+            }
+        }
+    }
+}
+
 /// Mutable state lives on the UI thread. Filtering is independent of telemetry.
 #[derive(Default)]
 pub(crate) struct ActivityQueue {
@@ -437,6 +531,7 @@ pub(crate) struct ActivityQueue {
     states: Vec<QueueRowState>,
     members: HashMap<TransferKey, MemberProgress>,
     counts: QueueCounts,
+    failures: FailureGroups,
     query: String,
     catalog: Option<CatalogId>,
     filter: QueueFilter,
@@ -472,8 +567,10 @@ impl ActivityQueue {
             total: self.states.len(),
             ..QueueCounts::default()
         };
+        self.failures = FailureGroups::default();
         for state in &self.states {
             *self.counts.bucket(state.phase) += 1;
+            self.failures.add(state);
         }
         self.rebuild_filters();
     }
@@ -500,6 +597,8 @@ impl ActivityQueue {
                 continue;
             };
             let changed_phase = previous.phase != state.phase;
+            self.failures.remove(previous);
+            self.failures.add(&state);
             self.counts.replace(previous.phase, state.phase);
             *previous = state;
             if changed_phase {
@@ -531,6 +630,9 @@ impl ActivityQueue {
     }
     pub(crate) fn counts(&self) -> QueueCounts {
         self.counts
+    }
+    pub(crate) fn failure_groups(&self) -> impl ExactSizeIterator<Item = &QueueFailureGroup> {
+        self.failures.0.values()
     }
     pub(crate) fn visible_len(&self) -> usize {
         self.visible.total
@@ -634,6 +736,7 @@ impl ActivityQueue {
             rate: state.rate,
             detail: state.detail.as_ref(),
             failure_kind: state.failure_kind,
+            torrent_diagnostics: state.torrent_diagnostics.as_deref(),
             transfer: state.transfer,
         })
     }
@@ -730,7 +833,8 @@ pub(super) struct QueueReporter {
     members: HashMap<TransferKey, MemberProgress>,
     dirty_members: HashMap<TransferKey, MemberProgress>,
     groups: HashMap<usize, Vec<usize>>,
-    active_groups: std::collections::HashSet<usize>,
+    group_phases: HashMap<usize, TorrentBatchState>,
+    member_rows: HashMap<TransferKey, Vec<usize>>,
     finished: std::collections::HashSet<usize>,
 }
 
@@ -748,7 +852,8 @@ impl QueueReporter {
             members: HashMap::new(),
             dirty_members: HashMap::new(),
             groups: HashMap::new(),
-            active_groups: std::collections::HashSet::new(),
+            group_phases: HashMap::new(),
+            member_rows: HashMap::new(),
             finished: std::collections::HashSet::new(),
         }
     }
@@ -774,6 +879,46 @@ impl QueueReporter {
         self.dirty_members.insert(key, *member);
     }
 
+    fn group_phase(&mut self, group: usize, phase: TorrentBatchState) {
+        // Group phase changes may affect every alias; byte ticks never do.
+        if self.group_phases.insert(group, phase) == Some(phase) {
+            return;
+        }
+        let Some(rows) = self.groups.get(&group) else {
+            return;
+        };
+        for &row in rows {
+            let state = &mut self.states[row];
+            if !state.phase.is_live() || state.phase == QueuePhase::Verifying {
+                continue;
+            }
+            let next = match phase {
+                TorrentBatchState::FindingMetadata => QueuePhase::FindingMetadata,
+                TorrentBatchState::CheckingFiles => QueuePhase::CheckingFiles,
+                TorrentBatchState::WaitingForPieces => QueuePhase::Waiting,
+                TorrentBatchState::Downloading => {
+                    if state
+                        .transfer
+                        .and_then(|key| self.members.get(&key))
+                        .is_some_and(|member| member.received > 0)
+                    {
+                        QueuePhase::Active
+                    } else {
+                        QueuePhase::Queued
+                    }
+                }
+                // The ordered per-row outcome events decide these states.
+                TorrentBatchState::Finished
+                | TorrentBatchState::Retry
+                | TorrentBatchState::Stopped => continue,
+            };
+            if state.phase != next {
+                state.phase = next;
+                self.dirty.insert(row, state.clone());
+            }
+        }
+    }
+
     pub(super) fn report(&mut self, event: DownloadProgress<'_>) {
         self.sequence = self.sequence.saturating_add(1);
         match event {
@@ -788,6 +933,7 @@ impl QueueReporter {
                         state.rate = None;
                         state.detail = None;
                         state.failure_kind = None;
+                        state.torrent_diagnostics = None;
                     });
                 }
             }
@@ -839,6 +985,7 @@ impl QueueReporter {
                     let key = (group, index);
                     if self.states[row].transfer != Some(key) {
                         self.groups.entry(group).or_default().push(row);
+                        self.member_rows.entry(key).or_default().push(row);
                         self.change(row, |state| {
                             state.transfer = Some(key);
                             state.phase = QueuePhase::Queued;
@@ -857,13 +1004,16 @@ impl QueueReporter {
                     index,
                     received,
                 } => {
-                    self.member((group, index), |member| member.received = received);
-                }
-                TorrentBatchProgress::Transfer { group, .. } => {
-                    // Mark aliases active once per group. Subsequent byte ticks
-                    // update one physical member, not every requested alias.
-                    if self.active_groups.insert(group)
-                        && let Some(rows) = self.groups.get(&group)
+                    let key = (group, index);
+                    let first_progress = received > 0
+                        && self
+                            .members
+                            .get(&key)
+                            .is_none_or(|member| member.received == 0);
+                    self.member(key, |member| member.received = received);
+                    if first_progress
+                        && self.group_phases.get(&group) == Some(&TorrentBatchState::Downloading)
+                        && let Some(rows) = self.member_rows.get(&key)
                     {
                         for &row in rows {
                             if self.states[row].phase == QueuePhase::Queued {
@@ -872,6 +1022,9 @@ impl QueueReporter {
                             }
                         }
                     }
+                }
+                TorrentBatchProgress::Transfer { group, stats } => {
+                    self.group_phase(group, stats.state)
                 }
                 TorrentBatchProgress::Parent { .. } | TorrentBatchProgress::Outcome { .. } => {}
             },
@@ -1022,6 +1175,123 @@ mod tests {
     }
 
     #[test]
+    fn torrent_initialization_does_not_claim_component_downloads() {
+        let mut reporter = QueueReporter::new(seed(2, 1));
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        deliver(&mut reporter, &mut queue);
+        for row in 1..=2 {
+            let origin = reporter.metadata.rows[row - 1].origin;
+            reporter.report(DownloadProgress::TorrentRowQueued {
+                row,
+                origin: Some(origin),
+                group: 0,
+                index: row,
+            });
+        }
+        for (state, expected) in [
+            (TorrentBatchState::FindingMetadata, "Finding metadata"),
+            (TorrentBatchState::CheckingFiles, "Checking files"),
+            (TorrentBatchState::WaitingForPieces, "Waiting for pieces"),
+        ] {
+            reporter.report(DownloadProgress::TorrentBatch(
+                TorrentBatchProgress::Transfer {
+                    group: 0,
+                    stats: TorrentBatchStats { state, ..stats(0) },
+                },
+            ));
+            deliver(&mut reporter, &mut queue);
+            assert_eq!(queue.row(1).unwrap().phase.label(), expected);
+            assert_eq!(queue.row(2).unwrap().phase.label(), expected);
+        }
+        reporter.report(DownloadProgress::TorrentBatch(
+            TorrentBatchProgress::Transfer {
+                group: 0,
+                stats: stats(10),
+            },
+        ));
+        reporter.report(DownloadProgress::TorrentBatch(
+            TorrentBatchProgress::Member {
+                group: 0,
+                index: 1,
+                received: 10,
+            },
+        ));
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.row(1).unwrap().phase.label(), "Downloading");
+        assert_eq!(queue.row(2).unwrap().phase.label(), "Queued");
+    }
+
+    #[test]
+    fn unresolved_catalog_rows_do_not_advance_transfer_progress() {
+        let mut counts = QueueCounts {
+            total: 4050,
+            unresolved: 2099,
+            needs_review: 6,
+            queued: 1945,
+            ..QueueCounts::default()
+        };
+        assert_eq!(counts.transfer_progress(), (0, 1945));
+        counts.queued = 0;
+        counts.verified = 239;
+        counts.failed = 1706;
+        assert_eq!(counts.transfer_progress(), (1945, 1945));
+        assert_eq!(counts.verified, 239);
+    }
+
+    #[test]
+    fn repeated_failures_are_grouped_without_inventing_legacy_torrent_identity() {
+        let mut initial = seed(1_000, 1);
+        for state in &mut initial.states {
+            state.phase = QueuePhase::Failed;
+            state.detail = Some(Arc::from("Transfer made no further progress"));
+        }
+        let mut queue = ActivityQueue::default();
+        queue.replace(initial);
+        let groups: Vec<_> = queue.failure_groups().collect();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].count, 1_000);
+        assert!(groups[0].diagnostics.is_none());
+
+        let mut reporter = QueueReporter::new(seed(1, 2));
+        let mut state = queue.states[0].clone();
+        state.torrent_diagnostics = Some(Arc::new(TorrentFailureDiagnostics {
+            info_hash: "aa".repeat(20),
+            phase: TorrentBatchState::WaitingForPieces,
+            elapsed_ms: 130_000,
+            no_progress_ms: Some(120_000),
+            connected_peers: Some(3),
+            seeders: Some(1),
+            received_bytes: Some(42),
+            verified_member_bytes: 20,
+            selected_member_bytes: 100,
+            selected_members: 2,
+            unfinished_members: 1,
+        }));
+        reporter.states[0] = state;
+        queue.begin_attempt(2);
+        deliver(&mut reporter, &mut queue);
+        // A delta replaces the seeded state, and repeating it never doubles the count.
+        reporter.change(0, |_| {});
+        reporter.sequence += 1;
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.failure_groups().next().unwrap().count, 1);
+        assert_eq!(
+            queue
+                .row(1)
+                .unwrap()
+                .torrent_diagnostics
+                .unwrap()
+                .received_bytes,
+            Some(42)
+        );
+        reporter.change(0, |state| state.phase = QueuePhase::Verified);
+        reporter.sequence += 1;
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.failure_groups().len(), 0);
+    }
+
+    #[test]
     fn row_identity_survives_progress_and_filters_with_out_of_order_delivery() {
         let seed = seed(4, 1);
         let catalog = seed.metadata.catalogs[0].id;
@@ -1134,6 +1404,13 @@ mod tests {
                 stats: stats(10),
             },
         ));
+        reporter.report(DownloadProgress::TorrentBatch(
+            TorrentBatchProgress::Member {
+                group: 0,
+                index: 7,
+                received: 10,
+            },
+        ));
         deliver(&mut reporter, &mut queue);
         assert_eq!(queue.counts().active, 2);
         for received in [20, 30, 40] {
@@ -1197,6 +1474,7 @@ mod tests {
                     bytes_downloaded: None,
                     total_bytes: None,
                     failure_kind: None,
+                    torrent_diagnostics: None,
                     detail: None,
                 })
                 .collect(),

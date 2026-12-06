@@ -283,10 +283,14 @@ pub(crate) fn phase_badge(phase: QueuePhase, cx: &App) -> Div {
         QueuePhase::Verified | QueuePhase::AlreadyVerified => (0xe5f2e9, 0x245c34),
         QueuePhase::Failed if cx.theme().is_dark() => (0x4a2827, 0xffc6bf),
         QueuePhase::Failed => (0xffe7e3, 0x8d2723),
-        QueuePhase::NeedsReview | QueuePhase::Unresolved if cx.theme().is_dark() => {
+        QueuePhase::NeedsReview | QueuePhase::Unresolved | QueuePhase::Waiting
+            if cx.theme().is_dark() =>
+        {
             (0x463a23, 0xffdfa0)
         }
-        QueuePhase::NeedsReview | QueuePhase::Unresolved => (0xfff2d7, 0x765116),
+        QueuePhase::NeedsReview | QueuePhase::Unresolved | QueuePhase::Waiting => {
+            (0xfff2d7, 0x765116)
+        }
         _ if cx.theme().is_dark() => (0x343432, 0xe0ddd6),
         _ => (0xebe8e1, 0x49453e),
     };

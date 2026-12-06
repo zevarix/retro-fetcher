@@ -800,8 +800,8 @@ mod tests {
             document.admit_session(catalog(owned.path(), '1', false, true)?, &mut active)?;
         let ready = document.admit_session(catalog(owned.path(), '2', true, true)?, &mut active)?;
         document.admit_session(catalog(owned.path(), '3', true, false)?, &mut active)?;
-        let preferences =
-            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
+        let mut preferences = SourcePreferences::default();
+        preferences.set_enabled(SourceId::InternetArchiveItems, true);
 
         let context = CatalogContext::from_document(&document);
         assert_eq!(context.selection, BatchSelection::Catalog(first));
