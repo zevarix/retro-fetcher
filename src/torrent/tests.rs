@@ -377,12 +377,6 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
     assert_eq!(status.rows[1].outcome, RowOutcome::Verified);
     assert_eq!(status.rows[2].outcome, RowOutcome::Verified);
     let stalled_receipt = status.rows[0].clone();
-    let healthy_output = workspace
-        .join("verified")
-        .join("000001-Owned fixture")
-        .join("healthy.bin");
-    let healthy_before = fs::read(&healthy_output)?;
-    let healthy_modified = fs::metadata(&healthy_output)?.modified()?;
     let member_cache = workspace
         .join("downloads")
         .join(format!(
@@ -392,9 +386,12 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
         .join("member.partial");
     assert!(fs::metadata(&member_cache)?.len() > 0);
 
-    // Stop a second run while both jobs are active. Finish publication and
-    // recovery in a third run using the same workspace and full local peers.
+    // Stop a second run after the healthy sibling has published and the
+    // stalled member has retained partial data. Resume that exact workspace.
     let stopped = AtomicBool::new(false);
+    let mut stop_current = 0;
+    let mut healthy_published = false;
+    let mut partial_received = false;
     let stop_workspace = temporary.path().join("stop-workspace");
     let interrupted = download::run_selection(
         &plan,
@@ -408,10 +405,20 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
             on_torrent_completed: None,
             on_progress: Some(&mut |event| {
                 use crate::application::TorrentBatchProgress;
-                if matches!(event, download::DownloadProgress::TorrentBatch(
-                    TorrentBatchProgress::Member { group: 0, index, received }
-                ) if index == missing_file.index && received > 0)
-                {
+                match event {
+                    download::DownloadProgress::RowStarted { row, .. } => stop_current = row,
+                    download::DownloadProgress::RowFinished {
+                        outcome: RowOutcome::Verified,
+                        ..
+                    } if stop_current == 2 => healthy_published = true,
+                    download::DownloadProgress::TorrentBatch(TorrentBatchProgress::Member {
+                        group: 0,
+                        index,
+                        received,
+                    }) if index == missing_file.index && received > 0 => partial_received = true,
+                    _ => {}
+                }
+                if healthy_published && partial_received {
                     stopped.store(true, Ordering::Relaxed);
                 }
             }),
@@ -422,6 +429,14 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
     assert!(stopped.load(Ordering::Relaxed));
     let kept = stop_workspace.join(member_cache.strip_prefix(&workspace)?);
     assert!(fs::metadata(kept)?.len() > 0);
+    let stopped_status = download::workspace_status(&plan, &fingerprint, &stop_workspace)?;
+    assert_eq!(stopped_status.rows[1].outcome, RowOutcome::Verified);
+    let healthy_output = stop_workspace
+        .join("verified")
+        .join("000001-Owned fixture")
+        .join("healthy.bin");
+    let healthy_before = fs::read(&healthy_output)?;
+    let healthy_modified = fs::metadata(&healthy_output)?.modified()?;
 
     let (repair_seed, repair_peer) = seed_runtime.block_on(async {
         seed.stop().await;
