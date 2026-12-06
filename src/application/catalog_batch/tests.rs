@@ -622,3 +622,59 @@ fn revision_exhaustion_cannot_wrap_into_a_live_operation() -> io::Result<()> {
     assert_eq!(batch.snapshot()?.fingerprint(), before.fingerprint());
     Ok(())
 }
+
+#[test]
+fn copying_a_standalone_session_preserves_saved_identity_and_region_review() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut original = session("standalone")?;
+    original.save(&directory.path().join("saved.json"))?;
+    let saved_fingerprint = original.saved_plan_sha256().unwrap().to_owned();
+    let usa = original
+        .regions()
+        .iter()
+        .copied()
+        .find(|region| region.label() == "USA")
+        .unwrap();
+    original.set_region(Some(usa))?;
+    original.checked_sources.record_search_check(0, Ok(()));
+    let mut batch = BatchSession::new();
+    let id = batch.add_session_copy(&original)?;
+    let copied = batch.catalog(id).unwrap();
+    assert!(copied.mirror_offer().is_none());
+    assert_eq!(copied.session().region(), Some(usa));
+    assert_eq!(copied.session().checked_sources.review(0), Some(Ok(())));
+    let (token, mut worker) = batch.begin_catalog_work(id)?;
+    worker.set_region(None)?;
+    assert_eq!(worker.saved_plan_sha256(), Some(saved_fingerprint.as_str()));
+    assert!(batch.complete_catalog_work(token, worker)?);
+    assert_eq!(original.region(), Some(usa));
+    assert_eq!(original.saved_plan_sha256(), None);
+    assert_eq!(original.checked_sources.review(0), Some(Ok(())));
+    Ok(())
+}
+
+#[test]
+fn a_rejected_session_copy_preserves_the_standalone_and_existing_batch() -> io::Result<()> {
+    let large = |version| -> io::Result<Session> {
+        let header = "x".repeat(MAX_METADATA_BYTES / 2);
+        let xml = format!(
+            "<datafile><header><name>{header}</name><version>{version}</version></header><game name=\"Owned empty set\"/></datafile>"
+        );
+        Ok(Session::new(Plan::from_dat(xml.as_bytes())?, None))
+    };
+    let directory = tempfile::tempdir()?;
+    let mut original = large("standalone")?;
+    original.save(&directory.path().join("saved.json"))?;
+    let fingerprint = original.saved_plan_sha256().unwrap().to_owned();
+    let mut batch = BatchSession::new();
+    let existing = batch.add_session(large("existing")?)?;
+    batch.select(BatchSelection::Catalog(existing))?;
+    let before = batch.snapshot()?;
+    let error = batch.add_session_copy(&original).unwrap_err();
+    assert!(error.to_string().contains("64 MiB"), "{error}");
+    assert_eq!(original.saved_plan_sha256(), Some(fingerprint.as_str()));
+    assert_eq!(original.catalog_header().1, Some("standalone"));
+    assert_eq!(batch.selection(), BatchSelection::Catalog(existing));
+    assert_eq!(batch.snapshot()?.fingerprint(), before.fingerprint());
+    Ok(())
+}

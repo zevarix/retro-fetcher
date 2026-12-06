@@ -11,6 +11,8 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use super::{Region, ReviewRow, Session, SourcePreferences};
+use crate::catalog_feed::{CatalogOffer, VerifiedCatalog};
+use crate::plan::Plan;
 use crate::run_plan::{
     BatchPlan, MAX_CATALOGS, ReviewedPlan, check_plans, save_batch, write_batch,
 };
@@ -27,6 +29,7 @@ pub enum BatchSelection {
 pub struct BatchCatalog {
     id: CatalogId,
     session: Session,
+    mirror_offer: Option<CatalogOffer>,
     revision: u64,
 }
 
@@ -37,6 +40,12 @@ impl BatchCatalog {
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// The exact mirror selection retained in this editable draft. Portable v1
+    /// plans carry DAT identity, but do not serialize mirror offer provenance.
+    pub fn mirror_offer(&self) -> Option<&CatalogOffer> {
+        self.mirror_offer.as_ref()
     }
 }
 
@@ -130,6 +139,45 @@ impl BatchSession {
         Ok(id)
     }
 
+    /// Register an existing DAT session while retaining its standalone review.
+    /// Validate borrowed metadata before copying saved identity and review state.
+    pub fn add_session_copy(&mut self, session: &Session) -> io::Result<CatalogId> {
+        session.require_dat()?;
+        let id = session.plan.catalog().sha256.parse()?;
+        let revision = self.admission_revision(std::iter::once((
+            &session.plan,
+            session.region().map(Region::label),
+        )))?;
+        self.catalogs.push(BatchCatalog {
+            id,
+            session: session.worker_copy(),
+            mirror_offer: None,
+            revision,
+        });
+        self.next_revision = revision;
+        Ok(id)
+    }
+
+    /// Move a mirror's already verified and parsed DAT into the editable batch.
+    /// Each successful pick is retained; a failed pick leaves the draft intact.
+    pub fn add_verified_catalog(&mut self, catalog: VerifiedCatalog) -> io::Result<CatalogId> {
+        let id: CatalogId = catalog.offer.sha256().parse()?;
+        if catalog.plan.catalog().sha256.parse::<CatalogId>()? != id {
+            return Err(invalid(
+                "The verified catalog does not match its pinned DAT identity",
+            ));
+        }
+        let revision = self.admission_revision(std::iter::once((&catalog.plan, None)))?;
+        self.catalogs.push(BatchCatalog {
+            id,
+            session: Session::new(catalog.plan, None),
+            mirror_offer: Some(catalog.offer),
+            revision,
+        });
+        self.next_revision = revision;
+        Ok(id)
+    }
+
     /// Admit a picker tray atomically, checking the combined budget once.
     pub fn add_sessions(&mut self, sessions: Vec<Session>) -> io::Result<Vec<CatalogId>> {
         if sessions.len() > MAX_CATALOGS.saturating_sub(self.catalogs.len()) {
@@ -142,40 +190,62 @@ impl BatchSession {
             additions.push(BatchCatalog {
                 id,
                 session,
+                mirror_offer: None,
                 revision: 0,
             });
+        }
+        let final_revision = self.admission_revision(additions.iter().map(|catalog| {
+            (
+                &catalog.session.plan,
+                catalog.session.region().map(Region::label),
+            )
+        }))?;
+        let identities = additions.iter().map(|catalog| catalog.id).collect();
+        let mut revision = self.next_revision;
+        for catalog in &mut additions {
+            revision += 1;
+            catalog.revision = revision;
+        }
+        self.catalogs.extend(additions);
+        self.next_revision = final_revision;
+        Ok(identities)
+    }
+
+    fn admission_revision<'a>(
+        &'a self,
+        additions: impl Iterator<Item = (&'a Plan, Option<&'a str>)> + Clone,
+    ) -> io::Result<u64> {
+        let count = additions.clone().count();
+        if count > MAX_CATALOGS.saturating_sub(self.catalogs.len()) {
+            return Err(invalid("A batch supports at most 256 catalogs"));
         }
         check_plans(
             self.catalogs
                 .iter()
-                .chain(&additions)
-                .map(|catalog| &catalog.session.plan),
+                .map(|catalog| &catalog.session.plan)
+                .chain(additions.clone().map(|(plan, _)| plan)),
         )?;
         // Header/source text can be large even in a catalog with few records.
-        // Enforce the shared byte budget before retaining any incoming sessions.
+        // Check the whole batch while candidates are still borrowed, before any
+        // Session copy, provenance change, or revision becomes visible.
         write_batch(
-            self.catalogs.iter().chain(&additions).map(|catalog| {
-                (
-                    &catalog.session.plan,
-                    catalog.session.region().map(Region::label),
-                )
-            }),
+            self.catalogs
+                .iter()
+                .map(|catalog| {
+                    (
+                        &catalog.session.plan,
+                        catalog.session.region().map(Region::label),
+                    )
+                })
+                .chain(additions),
             io::sink(),
         )?;
         // Reserve the complete revision range before changing the draft. A
         // removed catalog never gets the revision of an earlier incarnation.
-        let count =
-            u64::try_from(additions.len()).map_err(|_| invalid("Too many catalog revisions"))?;
+        let count = u64::try_from(count).map_err(|_| invalid("Too many catalog revisions"))?;
         self.next_revision
             .checked_add(count)
-            .ok_or_else(revisions_exhausted)?;
-        for catalog in &mut additions {
-            self.next_revision += 1;
-            catalog.revision = self.next_revision;
-        }
-        let identities = additions.iter().map(|catalog| catalog.id).collect();
-        self.catalogs.extend(additions);
-        Ok(identities)
+            .ok_or_else(revisions_exhausted)
     }
 
     /// Removing the inspected catalog returns to All; other catalog state survives.
@@ -442,6 +512,7 @@ impl BatchSession {
                     batch.catalogs.push(BatchCatalog {
                         id,
                         session,
+                        mirror_offer: None,
                         revision,
                     });
                     batch.next_revision = revision;
