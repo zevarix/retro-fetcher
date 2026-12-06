@@ -38,9 +38,11 @@ use crate::discover_command::{
     AMBIGUOUS_REVIEW, DiscoveryProviders, DiscoveryReporting, SearchNote,
     search_with_providers_observed,
 };
-pub use crate::discover_command::{DiscoveryControl, DiscoveryProgress, ItemAmbiguity};
+pub use crate::discover_command::{
+    DiscoveryControl, DiscoveryProgress, DiscoveryRowCounts, ItemAmbiguity,
+};
 pub use crate::discovery_diagnostics::{
-    DiscoveryDiagnostic, DiscoveryProblem, UnresolvedDiscovery,
+    DiscoveryDiagnostic, DiscoveryProblem, DiscoverySourcePhase, UnresolvedDiscovery,
 };
 use crate::download::{self, DesktopDestination, DownloadPaths};
 pub use crate::download::{

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use ureq::http::HeaderMap;
 use url::Url;
 
+use crate::discovery_diagnostics::DiscoverySourcePhase;
 use crate::download::{MAX_FILE_BYTES, portable_relative_path};
 use crate::sources::TransferCapability;
 use crate::transfer::{is_strong_etag, network_error, one_header, response_status_error};
@@ -226,14 +227,16 @@ impl BatchSearch {
         &mut self,
         set: &str,
         rom: &str,
+        before_request: &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>,
     ) -> io::Result<Option<Vec<EdgeEmuCandidate>>> {
-        self.search_with(set, rom, EdgeEmu::search_with_timeout)
+        self.search_with(set, rom, before_request, EdgeEmu::search_with_timeout)
     }
 
     fn search_with(
         &mut self,
         set: &str,
         rom: &str,
+        before_request: &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>,
         request: impl FnOnce(&EdgeEmu, &str, Duration) -> io::Result<Vec<EdgeEmuCandidate>>,
     ) -> io::Result<Option<Vec<EdgeEmuCandidate>>> {
         if self.row_checks_left == 0 {
@@ -246,6 +249,7 @@ impl BatchSearch {
             if self.pages.len() >= MAX_BATCH_REQUESTS || time_left.is_zero() {
                 return Ok(None);
             }
+            before_request(DiscoverySourcePhase::Lookup)?;
             let response = request(&self.provider, title, time_left.min(REQUEST_TIMEOUT));
             self.pages.insert(title.to_owned(), response);
         }
@@ -422,10 +426,20 @@ mod tests {
     fn batch_reuses_title_results_without_reusing_a_different_rows_match() -> io::Result<()> {
         let mut batch = BatchSearch::new();
         let original = candidate_from_link(ORIGINAL).expect("original catalog path");
+        let waits = std::cell::RefCell::new(Vec::new());
         let matches = batch.search_with(
             "Tobu Tobu Girl (World)",
             "Tobu Tobu Girl (World) (Aftermarket) (Unl).gb",
+            &mut |phase| {
+                waits.borrow_mut().push(phase);
+                Ok(())
+            },
             |_, query, remaining| {
+                assert_eq!(
+                    *waits.borrow(),
+                    [DiscoverySourcePhase::Lookup],
+                    "wait must precede the actual request"
+                );
                 assert_eq!(query, "Tobu Tobu Girl");
                 assert!(!remaining.is_zero() && remaining <= REQUEST_TIMEOUT);
                 Ok(vec![original.clone()])
@@ -436,17 +450,39 @@ mod tests {
         let matches = batch.search_with(
             "Tobu Tobu Girl (Japan)",
             "Tobu Tobu Girl (Japan).gb",
+            &mut |_| panic!("a cache hit must not report another network wait"),
             |_, _, _| panic!("Same title should reuse the result page"),
         )?;
         assert_eq!(matches, Some(Vec::new()));
         assert!(
             batch
-                .search_with("Tobu Tobu Girl Deluxe", "tobudx.gbc", |_, _, _| {
-                    panic!("Do not request new titles after the batch deadline")
-                })?
+                .search_with(
+                    "Tobu Tobu Girl Deluxe",
+                    "tobudx.gbc",
+                    &mut |_| panic!("an expired batch must not report network I/O"),
+                    |_, _, _| { panic!("Do not request new titles after the batch deadline") }
+                )?
                 .is_none()
         );
         Ok(())
+    }
+
+    #[test]
+    fn stopping_before_a_lookup_does_not_start_or_cache_a_request() {
+        let mut batch = BatchSearch::new();
+        let error = batch
+            .search_with(
+                "Owned fixture",
+                "owned.gb",
+                &mut |phase| {
+                    assert_eq!(phase, DiscoverySourcePhase::Lookup);
+                    Err(io::ErrorKind::Interrupted.into())
+                },
+                |_, _, _| panic!("stop must prevent the source request"),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(batch.pages.is_empty());
     }
 
     #[test]
@@ -454,7 +490,7 @@ mod tests {
         let mut batch = BatchSearch::new();
         for invalid in ["".into(), "Bad\0title".into(), "✓".repeat(MAX_QUERY_BYTES)] {
             let error = batch
-                .search_with(&invalid, "test.gb", |_, _, _| {
+                .search_with(&invalid, "test.gb", &mut |_| Ok(()), |_, _, _| {
                     panic!("An invalid title must not be requested or cached")
                 })
                 .unwrap_err();
@@ -462,25 +498,28 @@ mod tests {
         }
         assert!(batch.pages.is_empty());
         let error = batch
-            .search_with("First (World)", "first.gb", |_, _, _| {
+            .search_with("First (World)", "first.gb", &mut |_| Ok(()), |_, _, _| {
                 Err(io::ErrorKind::TimedOut.into())
             })
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         let error = batch
-            .search_with("First (Europe)", "first.gb", |_, _, _| {
+            .search_with("First (Europe)", "first.gb", &mut |_| Ok(()), |_, _, _| {
                 panic!("Do not spend another request on a failed title in the same pass")
             })
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         for index in 1..MAX_BATCH_REQUESTS {
-            batch.search_with(&format!("Title {index}"), "test.gb", |_, _, _| {
-                Ok(Vec::new())
-            })?;
+            batch.search_with(
+                &format!("Title {index}"),
+                "test.gb",
+                &mut |_| Ok(()),
+                |_, _, _| Ok(Vec::new()),
+            )?;
         }
         assert!(
             batch
-                .search_with("Another title", "another.gb", |_, _, _| {
+                .search_with("Another title", "another.gb", &mut |_| Ok(()), |_, _, _| {
                     panic!("Do not exceed the request limit")
                 })?
                 .is_none()

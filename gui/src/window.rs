@@ -1346,14 +1346,11 @@ impl FetcherWindow {
                 .as_ref()
                 .filter(|download| download.rows > 0)
                 .map(|download| (download.processed(), download.rows)),
-            Some(Work::Search(_) | Work::SearchAndCheckTorrents(_)) => {
-                match self.discovery_progress {
-                    DiscoveryProgress::MatchingRows { completed, total } if total > 0 => {
-                        Some((completed, total))
-                    }
-                    _ => None,
-                }
-            }
+            Some(Work::Search(_) | Work::SearchAndCheckTorrents(_)) => self
+                .discovery_progress
+                .rows()
+                .filter(|rows| rows.total > 0)
+                .map(|rows| (rows.completed, rows.total)),
             _ => None,
         };
         let charcoal = rgb(0x232327);

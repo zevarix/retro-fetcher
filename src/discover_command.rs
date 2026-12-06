@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::discovery::{CatalogMatches, ListedCandidate, ListedManifestAsset, ListedScope, Match};
-use crate::discovery_diagnostics::{DiscoveryDiagnostic, DiscoveryProblem};
+use crate::discovery_diagnostics::{DiscoveryDiagnostic, DiscoveryProblem, DiscoverySourcePhase};
 use crate::edgeemu::{self, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
 use crate::internet_archive::{InternetArchive, ItemListing};
@@ -20,12 +20,44 @@ pub(crate) const AMBIGUOUS_REVIEW: &str = "Multiple equally ranked candidates. C
 const MINERVA_INCOMPLETE_REVIEW: &str = "The MiNERVA listing is incomplete or has conflicting results. Review the candidates individually.";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
 
-/// Live discovery work, separate from the outcome of each row and from completion.
+/// Cumulative outcomes for one catalog's current discovery pass.
+///
+/// `completed` counts rows with a recorded outcome, including unchecked rows.
+/// `candidates` counts rows with a candidate or retained selection, including
+/// candidates still needing review. `unchecked` counts processed unresolved rows
+/// whose source checks were incomplete; unvisited rows are `total - completed`.
+/// A candidate does not prove that every source was checked or that bytes verify.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DiscoveryRowCounts {
+    pub completed: usize,
+    pub total: usize,
+    pub candidates: usize,
+    pub unchecked: usize,
+}
+
+/// Live discovery work, separate from successful completion or verified downloads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiscoveryProgress {
     LoadingSources,
-    MatchingRows { completed: usize, total: usize },
+    MatchingRows {
+        rows: DiscoveryRowCounts,
+    },
+    WaitingForSource {
+        source: SourceId,
+        phase: DiscoverySourcePhase,
+        rows: DiscoveryRowCounts,
+    },
     CheckingTorrentMetadata,
+}
+
+impl DiscoveryProgress {
+    /// Retain the last completed row counts while a source request is in flight.
+    pub fn rows(self) -> Option<DiscoveryRowCounts> {
+        match self {
+            Self::MatchingRows { rows } | Self::WaitingForSource { rows, .. } => Some(rows),
+            Self::LoadingSources | Self::CheckingTorrentMetadata => None,
+        }
+    }
 }
 
 /// Optional observation and cooperative cancellation of a discovery pass.
@@ -49,6 +81,25 @@ fn check_stopped(stopped: Option<&AtomicBool>) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+fn report_source_wait(
+    control: &mut Option<DiscoveryControl<'_>>,
+    source: SourceId,
+    phase: DiscoverySourcePhase,
+    rows: DiscoveryRowCounts,
+) -> io::Result<()> {
+    if let Some(control) = control {
+        control.check_stopped()?;
+        (control.on_progress)(DiscoveryProgress::WaitingForSource {
+            source,
+            phase,
+            rows,
+        });
+        // A stop requested by the observer must prevent a new request as well.
+        control.check_stopped()?;
+    }
+    Ok(())
 }
 
 /// Listing evidence retained for an unresolved match in desktop review.
@@ -239,8 +290,11 @@ pub(crate) fn search_with_providers_observed(
     if let Some(control) = &mut control {
         (control.on_progress)(DiscoveryProgress::LoadingSources);
     }
-    let stopped = control.as_ref().map(|control| control.stopped);
-    let loaded = load_listings_until(preferences, providers, output, stopped)?;
+    let rows = DiscoveryRowCounts {
+        total: plan.sets().iter().map(|set| set.roms.len()).sum(),
+        ..DiscoveryRowCounts::default()
+    };
+    let loaded = load_listings_until(preferences, providers, output, &mut control, rows)?;
     for (scope, error) in &loaded.unavailable {
         record_diagnostic(
             diagnostics,
@@ -251,10 +305,11 @@ pub(crate) fn search_with_providers_observed(
     let mut catalog = BatchSearch::new(plan.catalog().header.name.as_deref());
     let mut edge_emu = edgeemu::BatchSearch::new();
     let mut pass = CatalogPass::new(
-        |rom, set, scope| catalog.search(rom, set, scope),
-        |set, rom| edge_emu.search(set, rom),
+        |rom, set, scope, before_request| catalog.search_observed(rom, set, scope, before_request),
+        |set, rom, before_request| edge_emu.search(set, rom, before_request),
     );
     pass.control = control;
+    pass.rows = rows;
     let result = review_loaded(
         plan,
         preferences,
@@ -277,8 +332,17 @@ fn review_loaded(
     output: &mut impl Write,
     catalogs: &mut CatalogPass<
         '_,
-        impl FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
-        impl FnMut(&str, &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
+        impl FnMut(
+            &str,
+            &str,
+            &str,
+            &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>,
+        ) -> io::Result<Option<minerva::SearchResults>>,
+        impl FnMut(
+            &str,
+            &str,
+            &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>,
+        ) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
     >,
 ) -> io::Result<()> {
     let reviewed = review_candidates(
@@ -290,6 +354,7 @@ fn review_loaded(
         output,
         catalogs,
     );
+    catalogs.report_rows();
     if save_candidates {
         plan.upgrade();
     }
@@ -354,7 +419,13 @@ pub(crate) fn load_listings(
     >,
     output: &mut impl Write,
 ) -> io::Result<LoadedListings> {
-    load_listings_until(preferences, providers, output, None)
+    load_listings_until(
+        preferences,
+        providers,
+        output,
+        &mut None,
+        DiscoveryRowCounts::default(),
+    )
 }
 
 fn load_listings_until(
@@ -364,8 +435,10 @@ fn load_listings_until(
         impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
     >,
     output: &mut impl Write,
-    stopped: Option<&AtomicBool>,
+    control: &mut Option<DiscoveryControl<'_>>,
+    rows: DiscoveryRowCounts,
 ) -> io::Result<LoadedListings> {
+    let stopped = control.as_ref().map(|control| control.stopped);
     let mut loaded = LoadedListings::default();
     let mut files_left = MAX_LISTED_FILES;
     // Preserve source priority, then scope priority within the source.
@@ -382,6 +455,12 @@ fn load_listings_until(
                         items.len(),
                     )?;
                     output.flush()?;
+                    report_source_wait(
+                        control,
+                        SourceId::InternetArchiveItems,
+                        DiscoverySourcePhase::Listing,
+                        rows,
+                    )?;
                     match (providers.list_item)(item) {
                         Ok(listing) => {
                             charge_listed_files(&mut files_left, listing.files.len())?;
@@ -415,6 +494,12 @@ fn load_listings_until(
                         release.to_string()
                     )?;
                     output.flush()?;
+                    report_source_wait(
+                        control,
+                        SourceId::GithubReleases,
+                        DiscoverySourcePhase::Listing,
+                        rows,
+                    )?;
                     match (providers.list_release)(release) {
                         Ok(listing) => {
                             charge_listed_files(&mut files_left, listing.assets.len())?;
@@ -440,6 +525,12 @@ fn load_listings_until(
                         scope.id,
                     )?;
                     output.flush()?;
+                    report_source_wait(
+                        control,
+                        SourceId::CustomHttps,
+                        DiscoverySourcePhase::Listing,
+                        rows,
+                    )?;
                     let listing = scope.load().and_then(|listing| {
                         let files = listing
                             .files
@@ -543,6 +634,7 @@ struct CatalogPass<'a, M, E> {
     edge_emu_rate_limited: bool,
     diagnostics: Vec<DiscoveryDiagnostic>,
     control: Option<DiscoveryControl<'a>>,
+    rows: DiscoveryRowCounts,
 }
 
 enum BatchMatch<'a> {
@@ -554,8 +646,17 @@ enum BatchMatch<'a> {
 
 impl<M, E> CatalogPass<'_, M, E>
 where
-    M: FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
-    E: FnMut(&str, &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
+    M: FnMut(
+        &str,
+        &str,
+        &str,
+        &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>,
+    ) -> io::Result<Option<minerva::SearchResults>>,
+    E: FnMut(
+        &str,
+        &str,
+        &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>,
+    ) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
 {
     fn new(search_minerva: M, search_edge_emu: E) -> Self {
         Self {
@@ -569,6 +670,7 @@ where
             edge_emu_rate_limited: false,
             diagnostics: Vec::new(),
             control: None,
+            rows: DiscoveryRowCounts::default(),
         }
     }
 
@@ -578,10 +680,29 @@ where
             .map_or(Ok(()), DiscoveryControl::check_stopped)
     }
 
-    fn report_rows(&mut self, completed: usize, total: usize) {
+    fn report_rows(&mut self) {
         if let Some(control) = &mut self.control {
-            (control.on_progress)(DiscoveryProgress::MatchingRows { completed, total });
+            (control.on_progress)(DiscoveryProgress::MatchingRows { rows: self.rows });
         }
+    }
+
+    fn record_row(&mut self, rom: &Rom, note: SearchNote, record: &mut impl FnMut(SearchNote)) {
+        self.rows.completed += 1;
+        if rom.source.is_some()
+            || matches!(
+                note,
+                SearchNote::Candidate(_)
+                    | SearchNote::Ambiguous(_)
+                    | SearchNote::Minerva(_)
+                    | SearchNote::EdgeEmu(_)
+            )
+        {
+            self.rows.candidates += 1;
+        }
+        if matches!(note, SearchNote::Unchecked(_)) {
+            self.rows.unchecked += 1;
+        }
+        record(note);
     }
 
     fn find<'a>(
@@ -608,7 +729,20 @@ where
                     }
                 }
                 MatchRoute::Minerva(source, scope) if !self.minerva_rate_limited => {
-                    match (self.search_minerva)(&rom.name, set, scope) {
+                    let mut requested = false;
+                    let rows = self.rows;
+                    let control = &mut self.control;
+                    let result = (self.search_minerva)(&rom.name, set, scope, &mut |phase| {
+                        requested = true;
+                        report_source_wait(control, *source, phase, rows)
+                    });
+                    if requested {
+                        self.report_rows();
+                    }
+                    match result {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                            return Err(error);
+                        }
                         Ok(Some(results)) => {
                             self.reachable = true;
                             if results.truncated {
@@ -671,7 +805,20 @@ where
                     unchecked.get_or_insert("MiNERVA rate limited the batch. Retry later.");
                 }
                 MatchRoute::EdgeEmu if !self.edge_emu_rate_limited => {
-                    match (self.search_edge_emu)(set, &rom.name) {
+                    let mut requested = false;
+                    let rows = self.rows;
+                    let control = &mut self.control;
+                    let result = (self.search_edge_emu)(set, &rom.name, &mut |phase| {
+                        requested = true;
+                        report_source_wait(control, SourceId::EdgeEmu, phase, rows)
+                    });
+                    if requested {
+                        self.report_rows();
+                    }
+                    match result {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                            return Err(error);
+                        }
                         Ok(Some(mut candidates)) => {
                             self.reachable = true;
                             candidates.retain(|candidate| {
@@ -743,8 +890,17 @@ fn review_candidates(
     output: &mut impl Write,
     catalogs: &mut CatalogPass<
         '_,
-        impl FnMut(&str, &str, &str) -> io::Result<Option<minerva::SearchResults>>,
-        impl FnMut(&str, &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
+        impl FnMut(
+            &str,
+            &str,
+            &str,
+            &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>,
+        ) -> io::Result<Option<minerva::SearchResults>>,
+        impl FnMut(
+            &str,
+            &str,
+            &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>,
+        ) -> io::Result<Option<Vec<EdgeEmuCandidate>>>,
     >,
 ) -> io::Result<()> {
     let mut matches = CatalogMatches::new(&loaded.listings);
@@ -752,25 +908,31 @@ fn review_candidates(
     let mut candidate_bytes_left = MAX_CANDIDATE_BYTES;
     writeln!(output, "DAT SHA-256 {}", plan.catalog().sha256)?;
     let total: usize = plan.sets().iter().map(|set| set.roms.len()).sum();
-    let mut checked = 0;
+    catalogs.rows = DiscoveryRowCounts {
+        total,
+        ..DiscoveryRowCounts::default()
+    };
     let mut last_report = catalogs.control.as_ref().map(|_| Instant::now());
-    catalogs.report_rows(0, total);
+    catalogs.report_rows();
     for set in plan.sets_mut() {
         writeln!(output, "\nSet {:?}", set.name)?;
         for rom in &mut set.roms {
             if let Err(error) = catalogs.check_stopped() {
-                catalogs.report_rows(checked, total);
+                catalogs.report_rows();
                 return Err(error);
             }
             if last_report.is_some_and(|time| time.elapsed() >= PROGRESS_INTERVAL) {
-                catalogs.report_rows(checked, total);
+                catalogs.report_rows();
                 last_report = Some(Instant::now());
             }
-            if checked % 100 == 0 {
-                writeln!(output, "Matching ROM rows {checked}/{total}")?;
+            if catalogs.rows.completed.is_multiple_of(100) {
+                writeln!(
+                    output,
+                    "Matching ROM rows {}/{total}",
+                    catalogs.rows.completed
+                )?;
                 output.flush()?;
             }
-            checked += 1;
             writeln!(output, "  ROM {:?}", rom.name)?;
             if let Some(source) = &rom.source {
                 counts.retained += 1;
@@ -792,11 +954,15 @@ fn review_candidates(
                 if let Some(check) =
                     source_check.filter(|check| *check != Err(SourceReview::Disabled))
                 {
-                    record(SearchNote::SavedSourceCheck(check));
+                    catalogs.record_row(rom, SearchNote::SavedSourceCheck(check), record);
                 } else if let Some(reason) = rom_issue {
-                    record(SearchNote::Review(reason));
+                    catalogs.record_row(rom, SearchNote::Review(reason), record);
                 } else {
-                    record(SearchNote::Candidate("Saved source retained"));
+                    catalogs.record_row(
+                        rom,
+                        SearchNote::Candidate("Saved source retained"),
+                        record,
+                    );
                 }
                 let source_issue = source_check.and_then(Result::err);
                 if source_issue.is_some() || rom_issue.is_some() {
@@ -812,7 +978,7 @@ fn review_candidates(
             }
             if let Some(reason) = rom.review_reason() {
                 counts.needs_review += 1;
-                record(SearchNote::Review(reason));
+                catalogs.record_row(rom, SearchNote::Review(reason), record);
                 writeln!(output, "    Source unresolved. Needs review — {reason}")?;
                 continue;
             }
@@ -821,13 +987,13 @@ fn review_candidates(
                 .as_ref()
                 .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted)
             {
-                catalogs.report_rows(checked - 1, total);
+                catalogs.report_rows();
             }
             let found = match found? {
                 BatchMatch::Listed(found) => found,
                 BatchMatch::Unchecked(reason) => {
                     counts.needs_review += 1;
-                    record(SearchNote::Unchecked(reason));
+                    catalogs.record_row(rom, SearchNote::Unchecked(reason), record);
                     writeln!(output, "    Source unresolved. Needs review — {reason}")?;
                     continue;
                 }
@@ -853,13 +1019,17 @@ fn review_candidates(
                     for candidate in &candidates {
                         writeln!(output, "      {} {:?}", candidate.key(), candidate.path)?;
                     }
-                    record(SearchNote::Minerva(Box::new(MinervaListing {
-                        source,
-                        scope: scope.to_owned(),
-                        candidates,
-                        truncated: results.truncated,
-                        review_reason: results.truncated.then_some(MINERVA_INCOMPLETE_REVIEW),
-                    })));
+                    catalogs.record_row(
+                        rom,
+                        SearchNote::Minerva(Box::new(MinervaListing {
+                            source,
+                            scope: scope.to_owned(),
+                            candidates,
+                            truncated: results.truncated,
+                            review_reason: results.truncated.then_some(MINERVA_INCOMPLETE_REVIEW),
+                        })),
+                        record,
+                    );
                     continue;
                 }
                 BatchMatch::EdgeEmu(candidates) => {
@@ -881,7 +1051,7 @@ fn review_candidates(
                     for candidate in &candidates {
                         writeln!(output, "      {} {:?}", candidate.system, candidate.name)?;
                     }
-                    record(SearchNote::EdgeEmu(candidates));
+                    catalogs.record_row(rom, SearchNote::EdgeEmu(candidates), record);
                     continue;
                 }
             };
@@ -890,7 +1060,6 @@ fn review_candidates(
                     let scope = file.scope_label();
                     charge_candidate_bytes(&mut candidate_bytes_left, &scope, file)?;
                     counts.proposed += 1;
-                    record(SearchNote::Candidate(evidence.label()));
                     writeln!(
                         output,
                         "    Candidate {} — {} scope {scope:?}, file {:?}",
@@ -903,6 +1072,7 @@ fn review_candidates(
                         rom.source = Some(file.locator());
                         rom.evidence = Some(evidence);
                     }
+                    catalogs.record_row(rom, SearchNote::Candidate(evidence.label()), record);
                 }
                 Match::Ambiguous {
                     first,
@@ -927,19 +1097,23 @@ fn review_candidates(
                         output,
                         "    Compare the candidates or choose a different source scope."
                     )?;
-                    record(SearchNote::Ambiguous(Box::new(ItemAmbiguity {
-                        provider,
-                        item_id: scope.into_owned(),
-                        total,
-                        examples: examples
-                            .into_iter()
-                            .map(|file| file.file_path().to_owned())
-                            .collect(),
-                    })));
+                    catalogs.record_row(
+                        rom,
+                        SearchNote::Ambiguous(Box::new(ItemAmbiguity {
+                            provider,
+                            item_id: scope.into_owned(),
+                            total,
+                            examples: examples
+                                .into_iter()
+                                .map(|file| file.file_path().to_owned())
+                                .collect(),
+                        })),
+                        record,
+                    );
                 }
                 Match::Review(reason) => {
                     counts.needs_review += 1;
-                    record(SearchNote::Review(reason));
+                    catalogs.record_row(rom, SearchNote::Review(reason), record);
                     writeln!(output, "    Source unresolved. Needs review — {reason}")?;
                 }
                 Match::Unresolved => {
@@ -952,23 +1126,26 @@ fn review_candidates(
                         "No compatible source in the current listings. Choose another source scope."
                     };
                     if loaded.order.is_empty() || !loaded.unavailable.is_empty() {
-                        record(SearchNote::Unchecked(reason));
+                        catalogs.record_row(rom, SearchNote::Unchecked(reason), record);
                     } else {
-                        record(SearchNote::NoMatch(reason));
+                        catalogs.record_row(rom, SearchNote::NoMatch(reason), record);
                     }
                     writeln!(output, "    Source unresolved. {reason}")?;
                 }
             }
         }
     }
-    if checked > 0 {
-        catalogs.report_rows(checked, total);
-    }
+    let checked = catalogs.rows.completed;
     loaded.write_unavailable(output)?;
     writeln!(
         output,
-        "\nChecked {checked}/{total} ROM rows. {} new candidates, {} retained selections, {} unresolved without candidates, {} rows need review",
+        "\nProcessed {checked}/{total} ROM rows. {} new candidates, {} retained selections, {} unresolved without candidates, {} rows need review",
         counts.proposed, counts.retained, counts.unresolved, counts.needs_review
+    )?;
+    writeln!(
+        output,
+        "Row pass complete: {} rows with candidates or retained selections; {} processed rows remain unchecked.",
+        catalogs.rows.candidates, catalogs.rows.unchecked,
     )?;
     if counts.torrent_review != 0 {
         writeln!(
@@ -1060,7 +1237,11 @@ mod tests {
     use crate::internet_archive::ListedFile;
     use crate::sources::SourceId;
 
-    fn unexpected_edge_emu(_: &str, _: &str) -> io::Result<Option<Vec<EdgeEmuCandidate>>> {
+    fn unexpected_edge_emu(
+        _: &str,
+        _: &str,
+        _: &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>,
+    ) -> io::Result<Option<Vec<EdgeEmuCandidate>>> {
         panic!("This discovery should not request EdgeEmu")
     }
 
@@ -1128,16 +1309,24 @@ mod tests {
         assert_eq!(progress[0], DiscoveryProgress::LoadingSources);
         assert_eq!(
             progress[1],
-            DiscoveryProgress::MatchingRows {
-                completed: 0,
-                total,
+            DiscoveryProgress::WaitingForSource {
+                source: SourceId::InternetArchiveItems,
+                phase: DiscoverySourcePhase::Listing,
+                rows: DiscoveryRowCounts {
+                    total,
+                    ..DiscoveryRowCounts::default()
+                },
             }
         );
         assert_eq!(
             progress.last(),
             Some(&DiscoveryProgress::MatchingRows {
-                completed: total,
-                total,
+                rows: DiscoveryRowCounts {
+                    completed: total,
+                    total,
+                    candidates: 1,
+                    unchecked: total - 1
+                },
             })
         );
         assert_eq!(notes.len(), total);
@@ -1191,8 +1380,12 @@ mod tests {
         assert_eq!(
             progress.last(),
             Some(&DiscoveryProgress::MatchingRows {
-                completed: 2,
-                total: 2,
+                rows: DiscoveryRowCounts {
+                    completed: 2,
+                    total: 2,
+                    candidates: 0,
+                    unchecked: 2
+                },
             })
         );
         assert!(matches!(
@@ -1246,8 +1439,12 @@ mod tests {
         assert_eq!(
             progress.last(),
             Some(&DiscoveryProgress::MatchingRows {
-                completed: 1,
-                total: 3,
+                rows: DiscoveryRowCounts {
+                    completed: 1,
+                    total: 3,
+                    candidates: 1,
+                    unchecked: 0
+                },
             })
         );
         assert!(matches!(notes.as_slice(), [SearchNote::Candidate(_)]));
@@ -1295,7 +1492,353 @@ mod tests {
             },
         );
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
-        assert_eq!(progress, [DiscoveryProgress::LoadingSources]);
+        assert_eq!(
+            progress,
+            [
+                DiscoveryProgress::LoadingSources,
+                DiscoveryProgress::WaitingForSource {
+                    source: SourceId::InternetArchiveItems,
+                    phase: DiscoverySourcePhase::Listing,
+                    rows: DiscoveryRowCounts {
+                        total: 3,
+                        ..DiscoveryRowCounts::default()
+                    },
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn source_wait_keeps_completed_count_and_stop_preserves_the_returned_candidate()
+    -> io::Result<()> {
+        use std::sync::mpsc;
+
+        for stop_during_wait in [false, true] {
+            let total = 213;
+            let mut plan = sample_plan(total)?;
+            let preferences = SourcePreferences::with_enabled_sources(&[
+                SourceId::InternetArchiveItems,
+                SourceId::MinervaTosec,
+            ]);
+            let loaded = LoadedListings {
+                listings: vec![ListedScope::InternetArchive(ItemListing {
+                    item_id: "owned-fixture".into(),
+                    files: (1..=total)
+                        .filter(|row| *row != 2)
+                        .map(|row| ListedFile {
+                            path: format!("row-{row}.bin"),
+                            size: Some(3),
+                            md5: None,
+                            sha1: None,
+                            crc32: None,
+                        })
+                        .collect(),
+                })],
+                order: vec![
+                    MatchRoute::Listing,
+                    MatchRoute::Minerva(SourceId::MinervaTosec, "tosec".into()),
+                ],
+                ..LoadedListings::default()
+            };
+            let stopped = AtomicBool::new(false);
+            let (progress_tx, progress_rx) = mpsc::channel();
+            let (started_tx, started_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let (result, rows, notes) = std::thread::scope(|scope| {
+                let stopped = &stopped;
+                let worker = scope.spawn(move || {
+                    let mut notes = Vec::new();
+                    let mut on_progress = |event| {
+                        progress_tx.send(event).expect("the test receives discovery progress");
+                    };
+                    let mut pass = CatalogPass::new(
+                        |rom: &str, _: &str, _: &str, before: &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>| {
+                            assert_eq!(rom, "row-2.bin", "other rows must match the loaded listing");
+                            before(DiscoverySourcePhase::Lookup)?;
+                            started_tx.send(()).expect("the test receives the request boundary");
+                            release_rx.recv_timeout(Duration::from_secs(5)).expect("the test releases the owned provider");
+                            Ok(Some(minerva::SearchResults {
+                                candidates: vec![minerva::Candidate {
+                                    id: 41,
+                                    path: "./TOSEC/Example/row-2.bin".into(),
+                                    info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+                                    file_index: Some(0),
+                                    origin: minerva::CandidateOrigin::Targeted,
+                                }],
+                                truncated: false,
+                            }))
+                        },
+                        unexpected_edge_emu,
+                    );
+                    pass.control = Some(DiscoveryControl { stopped, on_progress: &mut on_progress });
+                    let result = review_loaded(
+                        &mut plan, &preferences, &loaded, true, &mut |note| notes.push(note), &mut io::sink(), &mut pass,
+                    );
+                    assert!(plan.sets()[0].roms[0].source.is_some());
+                    // Discovery never selects a torrent before its separate review.
+                    assert!(plan.sets()[0].roms[1].source.is_none());
+                    if stop_during_wait {
+                        assert!(plan.sets()[0].roms[2..].iter().all(|rom| rom.source.is_none()));
+                    }
+                    (result, pass.rows, notes)
+                });
+                let waiting = loop {
+                    let event = progress_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("wait is observable before the blocked request finishes");
+                    if matches!(event, DiscoveryProgress::WaitingForSource { .. }) {
+                        break event;
+                    }
+                };
+                assert_eq!(
+                    waiting,
+                    DiscoveryProgress::WaitingForSource {
+                        source: SourceId::MinervaTosec,
+                        phase: DiscoverySourcePhase::Lookup,
+                        rows: DiscoveryRowCounts {
+                            completed: 1,
+                            total,
+                            candidates: 1,
+                            unchecked: 0
+                        },
+                    }
+                );
+                started_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("provider is in flight");
+                assert!(
+                    progress_rx.try_recv().is_err(),
+                    "in-flight work must not advance the count"
+                );
+                if stop_during_wait {
+                    stopped.store(true, Ordering::Relaxed);
+                }
+                release_tx.send(()).expect("release the owned request");
+                worker.join().expect("discovery worker completes")
+            });
+            let expected_completed = if stop_during_wait { 2 } else { total };
+            if stop_during_wait {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+            } else {
+                result?;
+            }
+            assert_eq!(
+                rows,
+                DiscoveryRowCounts {
+                    completed: expected_completed,
+                    total,
+                    candidates: expected_completed,
+                    unchecked: 0,
+                }
+            );
+            assert_eq!(notes.len(), expected_completed);
+            assert!(matches!(notes[1], SearchNote::Minerva(_)));
+            let events: Vec<_> = progress_rx.try_iter().collect();
+            assert_eq!(
+                events.last(),
+                Some(&DiscoveryProgress::MatchingRows { rows })
+            );
+            assert!(
+                events
+                    .iter()
+                    .all(|event| !matches!(event, DiscoveryProgress::WaitingForSource { .. })),
+                "matching the remaining loaded rows must not pretend to wait on a source"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn source_failures_and_batch_limits_leave_unmatched_rows_unchecked() -> io::Result<()> {
+        struct Case {
+            name: &'static str,
+            error: Option<io::ErrorKind>,
+            problem: DiscoveryProblem,
+            lookup_calls: usize,
+        }
+        for case in [
+            Case {
+                name: "timeout",
+                error: Some(io::ErrorKind::TimedOut),
+                problem: DiscoveryProblem::TimedOut,
+                lookup_calls: 2,
+            },
+            Case {
+                name: "rate limit",
+                error: Some(io::ErrorKind::WouldBlock),
+                problem: DiscoveryProblem::RetryLater,
+                lookup_calls: 1,
+            },
+            Case {
+                name: "batch limit",
+                error: None,
+                problem: DiscoveryProblem::SearchLimit,
+                lookup_calls: 2,
+            },
+        ] {
+            let mut plan = sample_plan(3)?;
+            let preferences = SourcePreferences::with_enabled_sources(&[
+                SourceId::InternetArchiveItems,
+                SourceId::EdgeEmu,
+            ]);
+            let loaded = LoadedListings {
+                listings: vec![ListedScope::InternetArchive(ItemListing {
+                    item_id: "owned-fixture".into(),
+                    files: vec![ListedFile {
+                        path: "row-1.bin".into(),
+                        size: Some(3),
+                        md5: None,
+                        sha1: None,
+                        crc32: None,
+                    }],
+                })],
+                order: vec![MatchRoute::Listing, MatchRoute::EdgeEmu],
+                ..LoadedListings::default()
+            };
+            let mut progress = Vec::new();
+            let mut on_progress = |event| progress.push(event);
+            let mut calls = 0;
+            let mut pass = CatalogPass::new(
+                |_, _, _, _| panic!("MiNERVA is disabled"),
+                |_: &str,
+                 _: &str,
+                 before: &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>| {
+                    calls += 1;
+                    if let Some(kind) = case.error {
+                        if calls == 1 {
+                            before(DiscoverySourcePhase::Lookup)?;
+                        }
+                        // Subsequent attempts reuse the same cached source failure.
+                        Err(kind.into())
+                    } else {
+                        Ok(None)
+                    }
+                },
+            );
+            let stopped = AtomicBool::new(false);
+            pass.control = Some(DiscoveryControl {
+                stopped: &stopped,
+                on_progress: &mut on_progress,
+            });
+            let mut notes = Vec::new();
+            review_loaded(
+                &mut plan,
+                &preferences,
+                &loaded,
+                true,
+                &mut |note| notes.push(note),
+                &mut io::sink(),
+                &mut pass,
+            )?;
+            let rows = pass.rows;
+            assert_eq!(
+                pass.diagnostics,
+                [DiscoveryDiagnostic {
+                    source: SourceId::EdgeEmu,
+                    problem: case.problem
+                }],
+                "{}",
+                case.name
+            );
+            drop(pass);
+            assert_eq!(calls, case.lookup_calls, "{}", case.name);
+            assert_eq!(
+                rows,
+                DiscoveryRowCounts {
+                    completed: 3,
+                    total: 3,
+                    candidates: 1,
+                    unchecked: 2
+                },
+                "{}",
+                case.name
+            );
+            assert!(
+                matches!(
+                    notes.as_slice(),
+                    [
+                        SearchNote::Candidate(_),
+                        SearchNote::Unchecked(_),
+                        SearchNote::Unchecked(_)
+                    ]
+                ),
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                progress.last(),
+                Some(&DiscoveryProgress::MatchingRows { rows }),
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                progress
+                    .iter()
+                    .filter(|event| matches!(event, DiscoveryProgress::WaitingForSource { .. }))
+                    .count(),
+                usize::from(case.error.is_some()),
+                "{}",
+                case.name
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_from_a_wait_observer_prevents_the_request_and_keeps_the_row_unvisited()
+    -> io::Result<()> {
+        let mut plan = sample_plan(1)?;
+        let preferences = SourcePreferences::with_enabled_sources(&[SourceId::MinervaTosec]);
+        let loaded = LoadedListings {
+            order: vec![MatchRoute::Minerva(SourceId::MinervaTosec, "tosec".into())],
+            ..LoadedListings::default()
+        };
+        let stopped = AtomicBool::new(false);
+        let mut progress = Vec::new();
+        let mut on_progress = |event| {
+            if matches!(event, DiscoveryProgress::WaitingForSource { .. }) {
+                stopped.store(true, Ordering::Relaxed);
+            }
+            progress.push(event);
+        };
+        let mut pass = CatalogPass::new(
+            |_: &str,
+             _: &str,
+             _: &str,
+             before: &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>| {
+                before(DiscoverySourcePhase::Listing)?;
+                panic!("the observer stopped before this network request");
+            },
+            unexpected_edge_emu,
+        );
+        pass.control = Some(DiscoveryControl {
+            stopped: &stopped,
+            on_progress: &mut on_progress,
+        });
+        let error = review_loaded(
+            &mut plan,
+            &preferences,
+            &loaded,
+            true,
+            &mut |_| panic!("an unvisited row must not acquire an outcome"),
+            &mut io::sink(),
+            &mut pass,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(
+            pass.rows,
+            DiscoveryRowCounts {
+                total: 1,
+                ..DiscoveryRowCounts::default()
+            }
+        );
+        assert!(
+            pass.diagnostics.is_empty(),
+            "a stop request is not a source failure"
+        );
+        assert!(plan.sets()[0].roms[0].source.is_none());
         Ok(())
     }
 
@@ -1476,8 +2019,8 @@ mod tests {
             &mut |note| notes.push(note),
             &mut output,
             &mut CatalogPass::new(
-                |_, _, _| panic!("MiNERVA is disabled"),
-                |set, rom| {
+                |_, _, _, _| panic!("MiNERVA is disabled"),
+                |set, rom, _| {
                     assert_eq!(set, "Sample");
                     checked.push(rom.to_owned());
                     if rom == "first.bin" {
@@ -1517,7 +2060,10 @@ mod tests {
             true,
             &mut |_| {},
             &mut io::sink(),
-            &mut CatalogPass::new(|_, _, _| panic!("MiNERVA is disabled"), unexpected_edge_emu),
+            &mut CatalogPass::new(
+                |_, _, _, _| panic!("MiNERVA is disabled"),
+                unexpected_edge_emu,
+            ),
         )?;
         assert!(plan.sets()[0].roms.iter().all(|rom| rom.source.is_some()));
         Ok(())
@@ -1574,7 +2120,7 @@ mod tests {
             &mut |note| notes.push(note),
             &mut output,
             &mut CatalogPass::new(
-                |rom, set, scope| {
+                |rom, set, scope, _| {
                     assert_eq!((set, scope), ("Sample", "tosec"));
                     requested.push(rom.to_owned());
                     if rom == "second.bin" {
@@ -1623,7 +2169,9 @@ mod tests {
             &mut |_| {},
             &mut io::sink(),
             &mut CatalogPass::new(
-                |_, _, _| panic!("The higher priority archive has exact candidates for both rows"),
+                |_, _, _, _| {
+                    panic!("The higher priority archive has exact candidates for both rows")
+                },
                 unexpected_edge_emu,
             ),
         )?;
@@ -1880,7 +2428,7 @@ mod tests {
                 &mut |note| notes.push(note),
                 &mut output,
                 &mut CatalogPass::new(
-                    |_, _, _| panic!("No MiNERVA scope was enabled"),
+                    |_, _, _, _| panic!("No MiNERVA scope was enabled"),
                     unexpected_edge_emu,
                 ),
             )?;
@@ -1913,7 +2461,7 @@ mod tests {
             );
             assert!(roms[count - 2..].iter().all(|rom| rom.source.is_none()));
             let report = String::from_utf8(output.clone()).unwrap();
-            assert!(report.contains(&format!("Checked {count}/{count} ROM rows")));
+            assert!(report.contains(&format!("Processed {count}/{count} ROM rows")));
             assert!(report.contains(r#"Item "unavailable-item" unavailable"#));
         }
         Ok(())
