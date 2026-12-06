@@ -1804,9 +1804,7 @@ impl FetcherWindow {
     }
 
     fn batch_activity_visible(&self) -> bool {
-        self.batch_flow.is_downloading()
-            || (self.show_batch_activity
-                && (self.batch_flow.activity.is_some() || self.batch_flow.last_run.is_some()))
+        self.batch_flow.is_downloading() || self.show_batch_activity
     }
 
     fn set_activity_filter(&mut self, filter: Option<&'static str>) {
@@ -2276,7 +2274,9 @@ impl FetcherWindow {
             .gap_3()
             .child(div().text_xl().font_bold().child("Activity"))
             .when(
-                self.batch_flow.activity.is_some() || self.batch_flow.last_run.is_some(),
+                self.batch_flow.activity.is_some()
+                    || self.batch_flow.last_run.is_some()
+                    || !self.show_batch_activity,
                 |body| {
                     body.child(
                         h_flex()
@@ -2284,7 +2284,7 @@ impl FetcherWindow {
                             .child(
                                 Button::new("activity-batch-scope")
                                     .small()
-                                    .label("Batch download")
+                                    .label("Batch activity")
                                     .toggled(batch_active)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.show_batch_activity = true;
