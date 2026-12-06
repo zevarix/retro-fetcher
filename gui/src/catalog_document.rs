@@ -23,6 +23,24 @@ impl CatalogDocument {
         Self::default()
     }
 
+    /// Restore the portable document without reducing it to the first catalog.
+    /// The editor remains attached while the saved batch opens on All catalogs.
+    pub(crate) fn from_batch(batch: BatchSession) -> io::Result<(Self, Option<Session>)> {
+        let selected = match batch.selection() {
+            BatchSelection::Catalog(id) => Some(id),
+            BatchSelection::All => batch.catalogs().first().map(|catalog| catalog.id()),
+        };
+        let mut document = Self {
+            batch,
+            active: None,
+        };
+        let mut active = None;
+        if let Some(id) = selected {
+            document.checkout(id, &mut active)?;
+        }
+        Ok((document, active))
+    }
+
     pub(crate) fn batch(&self) -> &BatchSession {
         &self.batch
     }
@@ -113,6 +131,17 @@ impl CatalogDocument {
         Ok(id)
     }
 
+    pub(crate) fn admit_session(
+        &mut self,
+        session: Session,
+        active: &mut Option<Session>,
+    ) -> io::Result<CatalogId> {
+        self.sync_active(active)?;
+        let id = self.batch.add_session(session)?;
+        self.show_first_catalog(id, active)?;
+        Ok(id)
+    }
+
     fn return_active(&mut self, active: &mut Option<Session>) -> io::Result<Option<CatalogId>> {
         let Some(token) = self.active.as_ref() else {
             return Ok(None);
@@ -184,18 +213,55 @@ mod tests {
         Session::open_dat(&path)
     }
 
-    // Local admission builds owned metadata fixtures through the same core
-    // draft. VerifiedCatalog construction and mirror admission are qualified
-    // by the core adapter tests, without exposing an unverified UI constructor.
-    fn add_local(
-        document: &mut CatalogDocument,
-        session: Session,
-        active: &mut Option<Session>,
-    ) -> io::Result<CatalogId> {
-        document.sync_active(active)?;
-        let id = document.batch.add_session(session)?;
-        document.show_first_catalog(id, active)?;
-        Ok(id)
+    #[test]
+    fn reopening_a_batch_retains_all_catalogs_and_their_review() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let mut batch = BatchSession::new();
+        let first = batch.add_session(catalog(folder.path(), "First")?)?;
+        let mut second = catalog(folder.path(), "Second")?;
+        second.set_skipped(0, true)?;
+        let second = batch.add_session(second)?;
+        let path = folder.path().join("batch.json");
+        batch.export_plan(&path)?;
+
+        let (mut document, mut active) =
+            CatalogDocument::from_batch(BatchSession::open_plan(&path)?)?;
+        assert_eq!(document.selection(), BatchSelection::All);
+        assert_eq!(document.active_id(), Some(first));
+        assert_eq!(document.summary().catalogs, 2);
+        document.select_catalog(second, &mut active)?;
+        assert_eq!(active.as_ref().unwrap().catalog_header().0, Some("Second"));
+        assert!(
+            active
+                .as_ref()
+                .unwrap()
+                .review_rows()
+                .next()
+                .unwrap()
+                .skipped
+        );
+        document.select_all(&mut active)?;
+        assert_eq!(document.summary().skipped, 1);
+        assert_eq!(document.active_id(), Some(second));
+        Ok(())
+    }
+
+    #[test]
+    fn reopening_a_single_plan_preserves_its_saved_identity() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let mut session = catalog(folder.path(), "Single")?;
+        let path = folder.path().join("single.json");
+        session.save(&path)?;
+        let saved_bytes = fs::read(&path)?;
+        let fingerprint = session.saved_plan_sha256().unwrap().to_owned();
+        let (document, active) = CatalogDocument::from_batch(BatchSession::open_plan(&path)?)?;
+        assert_eq!(document.summary().catalogs, 1);
+        assert_eq!(
+            active.as_ref().unwrap().saved_plan_sha256(),
+            Some(fingerprint.as_str())
+        );
+        assert_eq!(fs::read(path)?, saved_bytes);
+        Ok(())
     }
 
     #[test]
@@ -214,11 +280,7 @@ mod tests {
             active.as_ref().unwrap().saved_plan_sha256(),
             Some(fingerprint.as_str())
         );
-        let second = add_local(
-            &mut document,
-            catalog(folder.path(), "Second")?,
-            &mut active,
-        )?;
+        let second = document.admit_session(catalog(folder.path(), "Second")?, &mut active)?;
         assert_ne!(first, second);
         assert_eq!(document.active_id(), Some(first));
         assert_eq!(document.selection(), BatchSelection::Catalog(first));
@@ -261,11 +323,7 @@ mod tests {
         let mut document = CatalogDocument::new();
         document.enroll(&mut active)?;
         let first = document.active_id().unwrap();
-        add_local(
-            &mut document,
-            catalog(folder.path(), "Second")?,
-            &mut active,
-        )?;
+        document.admit_session(catalog(folder.path(), "Second")?, &mut active)?;
         active.as_mut().unwrap().set_skipped(0, true)?;
         document.select_all(&mut active)?;
         assert_eq!(document.selection(), BatchSelection::All);
@@ -304,7 +362,7 @@ mod tests {
         document.enroll(&mut active)?;
         let first = document.active_id().unwrap();
         active.as_mut().unwrap().set_skipped(0, true)?;
-        let result = add_local(&mut document, catalog(folder.path(), "First")?, &mut active);
+        let result = document.admit_session(catalog(folder.path(), "First")?, &mut active);
         assert!(result.is_err());
         assert_eq!(document.batch().catalogs().len(), 1);
         assert_eq!(document.active_id(), Some(first));
@@ -380,11 +438,7 @@ mod tests {
         let mut document = CatalogDocument::new();
         document.enroll(&mut active)?;
         let first = document.active_id().unwrap();
-        let second = add_local(
-            &mut document,
-            catalog(folder.path(), "Second")?,
-            &mut active,
-        )?;
+        let second = document.admit_session(catalog(folder.path(), "Second")?, &mut active)?;
         let working = active.take();
         let error = document.select_catalog(second, &mut active).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
@@ -406,11 +460,7 @@ mod tests {
         let mut document = CatalogDocument::new();
         document.enroll(&mut active)?;
         let first = document.active_id().unwrap();
-        let second = add_local(
-            &mut document,
-            catalog(folder.path(), "Second")?,
-            &mut active,
-        )?;
+        let second = document.admit_session(catalog(folder.path(), "Second")?, &mut active)?;
         document.select_catalog(second, &mut active)?;
         active.as_mut().unwrap().set_skipped(0, true)?;
         let path = folder.path().join("batch.json");

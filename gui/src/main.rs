@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod activity;
+mod batch_workflow;
 mod catalog_browser;
 mod catalog_document;
 mod picker;

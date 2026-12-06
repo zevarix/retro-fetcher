@@ -114,7 +114,7 @@ fn filter_button(
         .label(format!("{title} {count}"))
         .toggled(label == selected)
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.activity_filter = label;
+            this.set_activity_filter(label);
             cx.notify();
         }))
 }

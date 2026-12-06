@@ -264,6 +264,11 @@ impl FetcherWindow {
                     this.refresh_page(cx);
                 }
                 if result.is_ok() {
+                    this.invalidate_batch_review(
+                        "The catalogs changed. Review the updated download batch.".into(),
+                    );
+                    this.plan_stage = super::plan_flow::PlanStage::Review;
+                    this.batch_sharing_page = None;
                     this.status =
                         format!("{} catalogs in plan", this.catalog_context.catalogs.len());
                 }
@@ -348,7 +353,7 @@ impl FetcherWindow {
                         }
                         this.status = match selection {
                             BatchSelection::All => "All catalogs. Select a catalog to review its sources.",
-                            BatchSelection::Catalog(_) => "Catalog selected. Review and download actions apply to this catalog.",
+                            BatchSelection::Catalog(_) => "Catalog selected. Discovery applies here; download reviews the complete plan.",
                         }.into();
                     }
                     Err(error) => {
@@ -431,7 +436,7 @@ impl FetcherWindow {
                     )
                     .when(count > 1 && !all, |area| {
                         area.child(div().text_xs().text_color(cx.theme().muted_foreground)
-                .child("Discovery and download actions below apply to the selected catalog."))
+                .child("Discovery applies to the selected catalog. Download reviews every catalog in the plan."))
                     })
             })
             .when(count > 0 && all, |area| {
@@ -526,7 +531,7 @@ impl FetcherWindow {
         });
     }
 
-    fn set_catalog_document_input(&mut self, value: String, cx: &mut Context<Self>) {
+    pub(super) fn set_catalog_document_input(&mut self, value: String, cx: &mut Context<Self>) {
         let window = self.window;
         let _ = window.update(cx, |_, window, cx| {
             self.document
@@ -624,7 +629,7 @@ impl FetcherWindow {
         self.error = view.error;
     }
 
-    fn clear_catalog_view(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_catalog_view(&mut self, cx: &mut Context<Self>) {
         self.set_catalog_workspace(String::new(), cx);
         self.set_catalog_document_input(String::new(), cx);
         self.document_path = None;

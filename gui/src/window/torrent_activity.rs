@@ -156,8 +156,8 @@ fn parent_row(
                         .small()
                         .label(if selected { "Selected" } else { "View files" })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.torrent_activity_selection.parent = id;
-                            this.torrent_activity_selection.file_page = 0;
+                            this.activity_torrent_selection_mut().parent = id;
+                            this.activity_torrent_selection_mut().file_page = 0;
                             cx.notify();
                         })),
                 ),
@@ -266,7 +266,10 @@ fn page_controls(
                 .label("Previous")
                 .disabled(page == 0)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    update(&mut this.torrent_activity_selection, page.saturating_sub(1));
+                    update(
+                        this.activity_torrent_selection_mut(),
+                        page.saturating_sub(1),
+                    );
                     cx.notify();
                 })),
         )
@@ -282,7 +285,7 @@ fn page_controls(
                 .disabled(page + 1 >= pages)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     update(
-                        &mut this.torrent_activity_selection,
+                        this.activity_torrent_selection_mut(),
                         (page + 1).min(pages - 1),
                     );
                     cx.notify();
