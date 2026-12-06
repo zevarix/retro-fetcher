@@ -518,7 +518,7 @@ mod tests {
         for catalog in 1..=2 {
             let rows = (1..=4).map(|local| {
                 let ordinal = (catalog - 1) * 4 + local;
-                let source = if ordinal == 4 {
+                let source = if ordinal == 4 || ordinal == 8 {
                     String::new()
                 } else {
                     r#","source":{"internet_archive":{"item_id":"owned-fixture","file_path":"shared.bin","file_size":3,"file_md5":"900150983cd24fb0d6963f7d28e17f72"}}"#.to_owned()
