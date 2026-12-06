@@ -389,14 +389,18 @@ impl FetcherWindow {
                 return;
             };
             let settings = self.saved_sharing_settings();
-            Some(BatchSharing {
-                runtime,
-                settings: DesktopSharingSettings {
-                    enabled: true,
-                    bytes_per_second: settings.bytes_per_second,
-                    ratio_limit: settings.ratio_limit,
-                },
-            })
+            if let Err(error) = runtime.configure(DesktopSharingSettings {
+                enabled: true,
+                bytes_per_second: settings.bytes_per_second,
+                ratio_limit: settings.ratio_limit,
+            }) {
+                self.error = Some(format!("Torrent sharing could not start. {error}"));
+                cx.notify();
+                return;
+            }
+            // Configure while accepting Start. A later settings save must not
+            // be overwritten by an older request delayed on the worker.
+            Some(runtime)
         } else {
             None
         };
@@ -546,11 +550,6 @@ fn prepare_review(
     (approval, check)
 }
 
-struct BatchSharing {
-    runtime: DesktopSharing,
-    settings: DesktopSharingSettings,
-}
-
 /// The native Start path and owned fixtures use this same execution boundary.
 /// A stop request does not discard receipts or manufacture a successful result.
 fn execute_batch(
@@ -559,7 +558,7 @@ fn execute_batch(
     preferences: &SourcePreferences,
     stopped: &AtomicBool,
     output: &mut ActivityWriter,
-    sharing: Option<BatchSharing>,
+    sharing: Option<DesktopSharing>,
     mut on_progress: impl FnMut(DownloadProgress<'_>),
 ) -> BatchExecution {
     let review = approval.review();
@@ -576,17 +575,6 @@ fn execute_batch(
             .to_owned();
         bound = Some(fingerprint.clone());
         check_stopped(stopped)?;
-        if let Some(sharing) = &sharing {
-            sharing
-                .runtime
-                .configure(sharing.settings)
-                .map_err(|error| {
-                    io::Error::new(
-                        error.kind(),
-                        format!("Torrent sharing could not start. {error}"),
-                    )
-                })?;
-        }
         let sharing_reviews: HashMap<_, _> = review
             .sharing
             .iter()
@@ -596,7 +584,7 @@ fn execute_batch(
         let mut completed = |completion: CompletedTorrent| {
             if let Some(sharing) = &sharing
                 && let Some(review) = sharing_reviews.get(completion.info_hash.as_str())
-                && let Err(error) = sharing.runtime.register_verified(
+                && let Err(error) = sharing.register_verified(
                     &plan_path,
                     &fingerprint,
                     &workspace,
@@ -652,10 +640,18 @@ fn check_stopped(stopped: &AtomicBool) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use retro_fetcher::application::{BatchRowId, BatchRun, CatalogId, RowOutcome, Session};
-    use std::fs;
+    use super::{BatchFlowState, BatchOperation, execute_batch, prepare_review};
+    use crate::activity::ActivityWriter;
+    use crate::batch_workflow::BatchApproval;
+    use retro_fetcher::application::{
+        BatchRowId, BatchRun, BatchSession, CatalogId, DownloadProgress, RowOutcome, Session,
+        SourcePreferences,
+    };
+    use retro_fetcher::sources::SourceId;
     use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::{fs, io};
 
     fn reviewed_fixture(
         folder: &Path,
