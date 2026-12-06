@@ -9,6 +9,7 @@ use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt}
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::DataTable;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
@@ -458,8 +459,6 @@ impl FetcherWindow {
                 view.child(div().text_sm().child(if self.busy() {
                     "Preparing the complete batch review…"
                 } else { "Return to Plan to review the current batch." })))
-            .when_some(self.batch_flow.review.as_deref(), |view, review|
-                view.child(self.render_frozen_batch(review, cx)))
             .child(setup_card(cx)
                 .child(div().font_semibold().child("Download folder"))
                 .child(h_flex().gap_2()
@@ -480,6 +479,8 @@ impl FetcherWindow {
                     .child(check.error.as_deref().map_or_else(
                         || "Folder checked for this reviewed batch.".into(), display_text))))
             )
+            .when_some(self.batch_flow.review.as_deref(), |view, review|
+                view.child(self.render_frozen_batch(review, cx)))
             .when_some(self.batch_flow.review.as_deref(), |view, review|
                 view.child(self.render_batch_sharing(review, cx)))
             .child(div().text_sm().text_color(cx.theme().muted_foreground)
@@ -529,6 +530,12 @@ impl FetcherWindow {
             .child(
                 v_flex()
                     .gap_2()
+                    .pr_3()
+                    .h(px(if review.catalogs.len() == 1 {
+                        80.
+                    } else {
+                        150.
+                    }))
                     .children(review.catalogs.iter().map(|catalog| {
                         v_flex()
                             .id(SharedString::from(format!(
@@ -548,8 +555,14 @@ impl FetcherWindow {
                                     )))
                                     .font_semibold()
                                     .text_sm()
+                                    .line_clamp(2)
                                     .tooltip(full_text_tooltip(
-                                        format!("DAT SHA-256: {}", catalog.id).into(),
+                                        format!(
+                                            "{}\nDAT SHA-256: {}",
+                                            display_text(&catalog.name),
+                                            catalog.id
+                                        )
+                                        .into(),
                                     ))
                                     .child(display_text(&catalog.name)),
                             )
@@ -575,7 +588,9 @@ impl FetcherWindow {
                                         .child(format!("Version {}", display_text(version))),
                                 )
                             })
-                    })),
+                    }))
+                    .overflow_y_scrollbar()
+                    .id("reviewed-catalog-scope"),
             )
     }
 
