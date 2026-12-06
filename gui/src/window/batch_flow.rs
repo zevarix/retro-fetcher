@@ -1109,7 +1109,7 @@ mod tests {
             },
             |_| panic!("Unreadable outcomes must not start a transfer"),
         );
-        let failure = execution.result.err().expect("Invalid receipts must fail");
+        let failure = execution.result.expect_err("Invalid receipts must fail");
         let saved = execution.saved.unwrap_or_else(|| {
             panic!("The exact bound batch must be retained after a read failure: {failure}")
         });

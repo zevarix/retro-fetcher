@@ -372,8 +372,7 @@ impl FetcherWindow {
                                 .min_w_0()
                                 .gap_2()
                                 .text_xs()
-                                .child(
-                                    div().flex_1().min_w_0().truncate().child(format!(
+                                .child(div().flex_1().min_w_0().truncate().child(format!(
                                         "{} · {} · {}",
                                         if self.batch_flow.is_downloading() {
                                             "Current"
@@ -386,8 +385,7 @@ impl FetcherWindow {
                                             .and_then(|entry| entry.provider)
                                             .map_or("Source unknown", |provider| provider.as_ref()),
                                         display_text(&row.name)
-                                    )),
-                                )
+                                    )))
                                 .when(self.batch_flow.is_downloading(), |line| {
                                     line.child(
                                         div()
