@@ -24,6 +24,7 @@ fn catalog(version: &str, indices: &[usize]) -> io::Result<Plan> {
             size: 3,
         }));
     }
+    plan.upgrade();
     Ok(plan)
 }
 
@@ -225,6 +226,38 @@ fn batch_sharing_approval_requires_exact_fingerprint_and_unique_global_rows() ->
     changed.info_hash = "cd".repeat(20);
     assert!(saved.saved_seed_addition(&changed).is_err());
     assert_eq!(saved.saved_seed_addition(&approval)?.members.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn batch_sharing_requires_its_full_snapshot_even_with_a_matching_legacy_marker() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let catalogs = batch_catalogs()?;
+    let approval = saved_fixture(directory.path(), "batch", BorrowedPlan::Batch(&catalogs))?;
+    let saved = SavedRun::open_plan(&approval.plan_path)?;
+    fs::write(
+        approval.workspace.join("reviewed-plan.sha256"),
+        &approval.plan_fingerprint,
+    )?;
+    fs::remove_file(&approval.plan_path)?;
+    assert!(saved.verified_sharing_completion(&approval, 2).is_err());
+    assert!(
+        saved
+            .prepare_verified_seed_rows(&approval.workspace, &approval.rows)
+            .is_err()
+    );
+
+    let foreign = vec![BatchPlan {
+        plan: catalog("foreign", &[0])?,
+        region: None,
+    }];
+    BorrowedPlan::Batch(&foreign).write_json(File::create(&approval.plan_path)?)?;
+    assert!(saved.verified_sharing_completion(&approval, 2).is_err());
+    assert!(
+        saved
+            .prepare_verified_seed_rows(&approval.workspace, &approval.rows)
+            .is_err()
+    );
     Ok(())
 }
 

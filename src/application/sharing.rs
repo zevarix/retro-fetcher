@@ -89,6 +89,7 @@ impl Session {
         verified_sharing_completion(
             &RunView::new(BorrowedPlan::Single(self.effective_plan()))?,
             self.reviewed_fingerprint()?,
+            &approval.workspace,
             approval,
             recent_row,
         )
@@ -162,12 +163,16 @@ impl SavedRun {
     ) -> io::Result<Option<TorrentShareReview>> {
         match self {
             Self::Single(session) => session.verified_sharing_completion(approval, recent_row),
-            Self::Batch(run) => verified_sharing_completion(
-                &run.view()?,
-                run.reviewed_fingerprint()?,
-                approval,
-                recent_row,
-            ),
+            Self::Batch(run) => {
+                let layout = run.bound_workspace(&approval.workspace)?;
+                verified_sharing_completion(
+                    &run.view()?,
+                    run.reviewed_fingerprint()?,
+                    &layout.workspace,
+                    approval,
+                    recent_row,
+                )
+            }
         }
     }
 
@@ -178,12 +183,15 @@ impl SavedRun {
     ) -> io::Result<VerifiedSeedRows> {
         match self {
             Self::Single(session) => session.prepare_verified_seed_rows(workspace, rows),
-            Self::Batch(run) => prepare_verified_seed_rows(
-                &run.view()?,
-                run.reviewed_fingerprint()?,
-                workspace,
-                rows,
-            ),
+            Self::Batch(run) => {
+                let layout = run.bound_workspace(workspace)?;
+                prepare_verified_seed_rows(
+                    &run.view()?,
+                    run.reviewed_fingerprint()?,
+                    &layout.workspace,
+                    rows,
+                )
+            }
         }
     }
 }
@@ -261,16 +269,13 @@ fn saved_seed_addition(
 fn verified_sharing_completion(
     view: &RunView<'_>,
     fingerprint: &str,
+    workspace: &Path,
     approval: &SavedSeedApproval,
     recent_row: usize,
 ) -> io::Result<Option<TorrentShareReview>> {
     let mut review = saved_seed_addition(view, fingerprint, approval)?;
-    let receipts = download::workspace_torrent_receipts_view(
-        view,
-        fingerprint,
-        &approval.workspace,
-        &approval.rows,
-    )?;
+    let receipts =
+        download::workspace_torrent_receipts_view(view, fingerprint, workspace, &approval.rows)?;
     if !receipts
         .get(&recent_row)
         .is_some_and(|receipt| receipt.fresh)
