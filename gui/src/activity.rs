@@ -6,13 +6,16 @@ use std::time::{Duration, Instant};
 use gpui_kit::SharedString;
 use retro_fetcher::application::{
     DiscoveryProgress, DownloadProgress, RowOutcome, Session, SourcePreferences,
-    TorrentBatchProgress, TorrentDownloadStatus, TransferRate,
+    TorrentBatchProgress, TorrentDownloadStatus, TransferRate, WorkspaceStatus,
 };
 
 use crate::review::{CoverageFilter, display_text};
 
 const MAX_LINES: usize = 120;
 const MAX_LINE_BYTES: usize = 1200;
+pub(crate) mod queue;
+pub(crate) use queue::{ActivityQueue, QueueFilter, QueuePhase, QueueRowView};
+use queue::{QueueReporter, QueueSeed, QueueUpdate};
 mod torrents;
 mod transfer_history;
 pub(crate) use torrents::{TorrentActivity, TorrentGroup};
@@ -28,6 +31,7 @@ struct ActivityBuffer {
     pending: Vec<u8>,
     revision: u64,
     download: Option<DownloadActivity>,
+    queue: Option<QueueReporter>,
     discovery: Option<DiscoveryProgress>,
 }
 
@@ -35,6 +39,7 @@ pub(crate) struct ActivitySnapshot {
     pub(crate) revision: u64,
     pub(crate) lines: Vec<String>,
     pub(crate) download: Option<DownloadActivity>,
+    pub(crate) queue: Option<QueueUpdate>,
     pub(crate) discovery: Option<DiscoveryProgress>,
 }
 
@@ -118,6 +123,38 @@ impl RunLog {
 }
 
 impl ActivityWriter {
+    pub(crate) fn seed_queue(&self, seed: QueueSeed) {
+        if let Ok(mut buffer) = self.0.lock() {
+            buffer.queue = Some(QueueReporter::new(seed));
+            buffer.revision = buffer.revision.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn reconcile_queue(
+        &self,
+        status: &WorkspaceStatus,
+        phase: DownloadPhase,
+    ) -> io::Result<()> {
+        let mut buffer = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("Could not update download activity"))?;
+        if let Some(queue) = &mut buffer.queue {
+            queue.reconcile(status, phase)?;
+            buffer.revision = buffer.revision.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_queue(&self, phase: DownloadPhase) {
+        if let Ok(mut buffer) = self.0.lock()
+            && let Some(queue) = &mut buffer.queue
+        {
+            queue.finish(phase);
+            buffer.revision = buffer.revision.saturating_add(1);
+        }
+    }
+
     pub(crate) fn download_started(&self) -> bool {
         self.0.lock().is_ok_and(|buffer| buffer.download.is_some())
     }
@@ -125,6 +162,9 @@ impl ActivityWriter {
     pub(crate) fn report_download(&self, progress: DownloadProgress<'_>) {
         if let Ok(mut buffer) = self.0.lock() {
             buffer.download.get_or_insert_default().report(progress);
+            if let Some(queue) = &mut buffer.queue {
+                queue.report(progress);
+            }
             buffer.revision = buffer.revision.saturating_add(1);
         }
     }
@@ -158,6 +198,7 @@ impl ActivityWriter {
             revision: buffer.revision,
             lines,
             download: buffer.download.clone(),
+            queue: buffer.queue.as_mut().and_then(QueueReporter::take_update),
             discovery: buffer.discovery,
         })
     }
@@ -286,6 +327,7 @@ impl DownloadActivity {
                     row.rate = rate;
                 }
             }
+            DownloadProgress::TorrentRowQueued { .. } => {}
             DownloadProgress::Torrent(status) => {
                 if let Some(row) = &mut self.current {
                     row.torrent_status = Some(status);
