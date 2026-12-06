@@ -42,6 +42,164 @@ fn write_definition(path: &Path, definition: &ReviewedPlan) -> io::Result<()> {
 }
 
 #[test]
+fn draft_review_survives_view_changes_and_metadata_worker_revisions() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut batch, ids) = draft()?;
+    let preferences = preferences();
+    let mut run = batch.prepare_run(&preferences)?;
+    let destination = root.path().join("reviewed");
+    let (_, saved) = run.approve_download_destination(&destination, &preferences)?;
+    let bytes = fs::read(&saved)?;
+    let fingerprint = run.saved_plan_sha256().unwrap().to_owned();
+
+    for selection in [
+        BatchSelection::Catalog(ids[2]),
+        BatchSelection::All,
+        BatchSelection::Catalog(ids[0]),
+    ] {
+        batch.select(selection)?;
+        let (token, unchanged) = batch.begin_catalog_work(ids[1])?;
+        assert!(batch.complete_catalog_work(token, unchanged)?);
+        assert!(run.matches_draft(&batch));
+        run.check_draft(&batch, &preferences)?;
+        assert_eq!(run.saved_plan_sha256(), Some(fingerprint.as_str()));
+        assert_eq!(fs::read(&saved)?, bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn draft_review_requires_the_same_ordered_catalogs_scope_and_expected_bytes() -> io::Result<()> {
+    for change in [
+        "region", "skip", "source", "digest", "order", "remove", "identity",
+    ] {
+        let (mut batch, ids) = draft()?;
+        let preferences = preferences();
+        let run = batch.prepare_run(&preferences)?;
+        let frozen = run.definition.clone();
+        match change {
+            "region" => {
+                let usa = batch
+                    .catalog(ids[0])
+                    .unwrap()
+                    .session()
+                    .regions()
+                    .iter()
+                    .copied()
+                    .find(|region| region.label() == "USA")
+                    .unwrap();
+                batch.set_region(ids[0], Some(usa))?;
+            }
+            "skip" | "source" | "digest" => {
+                let (token, mut edited) = batch.begin_catalog_work(ids[0])?;
+                match change {
+                    "skip" => edited.set_skipped(0, true)?,
+                    "source" => {
+                        let Some(ProviderLocator::InternetArchive { file_path, .. }) =
+                            &mut edited.plan.sets_mut()[0].roms[0].source
+                        else {
+                            unreachable!()
+                        };
+                        *file_path = "replacement.bin".into();
+                    }
+                    _ => {
+                        edited.plan.sets_mut()[0].roms[0].hashes.md5 =
+                            Some("d16fb36f0911f878998c136191af705e".into())
+                    }
+                }
+                assert!(batch.complete_catalog_work(token, edited)?);
+            }
+            "order" => {
+                let first = batch.remove(ids[0])?;
+                batch.add_session(first)?;
+            }
+            "remove" => {
+                batch.remove(ids[1])?;
+            }
+            _ => {
+                batch.remove(ids[2])?;
+                batch.add_session(catalog("replacement")?)?;
+            }
+        }
+        assert!(!run.matches_draft(&batch), "accepted changed {change}");
+        let error = run.check_draft(&batch, &preferences).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{change}");
+        assert_eq!(run.definition, frozen, "{change} changed the frozen run");
+        assert!(run.saved_plan_sha256().is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn current_source_checks_can_block_and_restore_an_unchanged_review() -> io::Result<()> {
+    let (mut batch, ids) = draft()?;
+    let mut preferences = preferences();
+    let run = batch.prepare_run(&preferences)?;
+    let (token, mut checked) = batch.begin_catalog_work(ids[0])?;
+    checked
+        .checked_sources
+        .record_search_check(0, Err(crate::application::SourceReview::Changed));
+    assert!(batch.complete_catalog_work(token, checked)?);
+    assert!(run.matches_draft(&batch));
+    assert!(
+        run.check_draft(&batch, &preferences)
+            .unwrap_err()
+            .to_string()
+            .contains("file identity")
+    );
+
+    let (token, mut checked) = batch.begin_catalog_work(ids[0])?;
+    checked.checked_sources.record_search_check(0, Ok(()));
+    assert!(batch.complete_catalog_work(token, checked)?);
+    run.check_draft(&batch, &preferences)?;
+    preferences.set_enabled(SourceId::InternetArchiveItems, false);
+    assert!(run.matches_draft(&batch));
+    assert!(
+        run.check_draft(&batch, &preferences)
+            .unwrap_err()
+            .to_string()
+            .contains("disabled")
+    );
+    preferences.set_enabled(SourceId::InternetArchiveItems, true);
+    run.check_draft(&batch, &preferences)?;
+    Ok(())
+}
+
+#[test]
+fn changing_reviewed_torrent_companions_requires_a_new_batch_review() -> io::Result<()> {
+    let mut plan = catalog("torrent")?.plan;
+    let target = TorrentFile {
+        info_hash: "3".repeat(40),
+        index: 0,
+        path: "torrent-usa.bin".into(),
+        size: 3,
+    };
+    plan.sets_mut()[0].roms[0].source = Some(ProviderLocator::BitTorrent(target.clone()));
+    plan.set_torrent_piece_review(vec![target.clone()], Vec::new())?;
+    plan.upgrade();
+    let mut batch = BatchSession::new();
+    let id = batch.add_session(Session::new(plan, None))?;
+    let mut preferences = preferences();
+    preferences.set_enabled(SourceId::BitTorrentMagnet, true);
+    let run = batch.prepare_run(&preferences)?;
+    assert!(run.matches_draft(&batch));
+
+    let (token, mut edited) = batch.begin_catalog_work(id)?;
+    let companion = TorrentFile {
+        index: 1,
+        path: "companion.bin".into(),
+        ..target.clone()
+    };
+    edited
+        .plan
+        .set_torrent_piece_review(vec![target], vec![companion])?;
+    assert!(batch.complete_catalog_work(token, edited)?);
+    assert!(!run.matches_draft(&batch));
+    assert!(run.check_draft(&batch, &preferences).is_err());
+    Ok(())
+}
+
+#[test]
 fn frozen_run_survives_draft_selection_region_edit_and_membership_changes() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut batch, ids) = draft()?;
