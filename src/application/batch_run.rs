@@ -82,6 +82,65 @@ impl BatchRun {
         Ok(crate::batch::estimate_run(&self.view()?))
     }
 
+    /// Compare the complete ordered transfer definition with the current draft.
+    /// Catalog selection and worker revisions are presentation/operation state;
+    /// they do not change the approved catalog identities, rows, or sources.
+    /// Call this on a worker after returning any checked-out catalog edits.
+    pub fn matches_draft(&self, draft: &BatchSession) -> bool {
+        let ReviewedPlan::Batch(reviewed) = &self.definition else {
+            return false;
+        };
+        reviewed.len() == draft.catalogs().len()
+            && reviewed
+                .iter()
+                .zip(draft.catalogs())
+                .all(|(frozen, catalog)| {
+                    let session = catalog.session();
+                    // Plan equality includes the original catalog identity and all
+                    // expected bytes, locators, skips, and torrent companions.
+                    frozen.plan == *session.effective_plan()
+                        && frozen.region.as_deref() == session.region().map(super::Region::label)
+                })
+    }
+
+    /// Check that the displayed draft still represents this reviewed run and
+    /// that its latest source checks and local preferences permit starting it.
+    /// A failed source check can block an unchanged definition without erasing
+    /// its review. Neither this check nor changing the visible catalog binds a
+    /// workspace or creates files.
+    pub fn check_draft(
+        &self,
+        draft: &BatchSession,
+        preferences: &SourcePreferences,
+    ) -> io::Result<()> {
+        if !self.matches_draft(draft) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The batch changed after review. Review the updated catalog selection before downloading.",
+            ));
+        }
+        for catalog in draft.catalogs() {
+            catalog.session().check_sources_for_approval(preferences)?;
+        }
+        self.check_start(preferences)
+    }
+
+    /// Inspect a proposed download folder without creating or approving it.
+    /// The actual Start operation repeats these checks before binding the run;
+    /// a successful preview does not reserve a mutable filesystem path.
+    pub fn check_download_destination(
+        &self,
+        destination: &Path,
+        preferences: &SourcePreferences,
+    ) -> io::Result<()> {
+        self.check_start(preferences)?;
+        download::check_download_destination(
+            destination,
+            self.definition.as_borrowed(),
+            self.fingerprint.as_deref(),
+        )
+    }
+
     pub fn export_plan(&self, path: &Path) -> io::Result<()> {
         let ReviewedPlan::Batch(catalogs) = &self.definition else {
             return Err(io::Error::other("The run is not a catalog batch"));
