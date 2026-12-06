@@ -119,10 +119,13 @@ pub(crate) fn workspace_torrent_receipts_view(
     Ok(receipts)
 }
 
-/// Select all approved rows, retry one row, or apply an inspected partial restart.
+/// Select approved rows or apply an explicitly inspected partial restart.
 pub enum DownloadSelection {
     All,
     RetryRow(usize),
+    /// Retry unfinished global row ordinals in one execution. Verified rows are
+    /// retained, and partial checkpoints requiring a restart remain blocked.
+    RetryRows(Vec<usize>),
     RestartPartial(Box<PartialRestartReview>),
 }
 
@@ -155,6 +158,13 @@ pub enum DownloadProgress<'a> {
         total: u64,
         rate: Option<TransferRate>,
     },
+    /// Associate each requested component with one shared physical transfer.
+    TorrentRowQueued {
+        row: usize,
+        origin: Option<BatchRowId>,
+        group: usize,
+        index: usize,
+    },
     Torrent(torrent::TorrentDownloadStatus),
     TorrentBatch(TorrentBatchProgress<'a>),
     Verifying,
@@ -182,6 +192,7 @@ impl<W> DownloadReporter<'_, W> {
 
 pub(crate) enum RunSelection {
     All,
+    Rows(Vec<usize>),
     Row {
         number: usize,
         restart: Option<Box<PartialRestartReview>>,
@@ -286,14 +297,22 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
     // A trailing slash or dot can hide a directory link from symlink_metadata.
     let workspace_path: PathBuf = paths.workspace.components().collect();
     let folder = workspace_path.as_path();
-    let (only_row, restart) = match selection {
-        RunSelection::All => (None, None),
-        RunSelection::Row { number, restart } => (Some(number), restart),
+    let (mut selected_rows, restart, bulk_retry) = match selection {
+        RunSelection::All => (None, None, false),
+        RunSelection::Rows(mut rows) => {
+            rows.sort_unstable();
+            rows.dedup();
+            (Some(rows), None, true)
+        }
+        RunSelection::Row { number, restart } => (Some(vec![number]), restart, false),
     };
-    if only_row.is_some_and(|number| run.row(number).is_none()) {
+    if selected_rows
+        .as_ref()
+        .is_some_and(|rows| rows.is_empty() || rows.iter().any(|&number| run.row(number).is_none()))
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Choose a row in the reviewed run",
+            "Choose at least one row in the reviewed run",
         ));
     }
     let kind = run.kind();
@@ -307,14 +326,27 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
             "Include at least one listed file with transport evidence before starting the download",
         ));
     }
-    if only_row.is_some() && !folder.try_exists()? {
+    if selected_rows.is_some() && !folder.try_exists()? {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "Choose an existing workspace to retry a row",
         ));
     }
+    if bulk_retry {
+        selected_rows = Some(unfinished_retry_rows(
+            run,
+            fingerprint,
+            folder,
+            selected_rows.as_deref().unwrap_or_default(),
+        )?);
+    }
+    let selected = |number| {
+        selected_rows
+            .as_ref()
+            .is_none_or(|rows| rows.binary_search(&number).is_ok())
+    };
     for row in run.rows() {
-        if only_row.is_none_or(|number| number == row.ordinal)
+        if selected(row.ordinal)
             && !row.rom.skipped
             && kind.review_reason(row.rom).is_none()
             && let Some(ProviderLocator::HttpsManifest(asset)) = &row.rom.source
@@ -335,7 +367,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
     let restart = if let Some(review) = restart {
         if review.workspace.path() != folder
             || review.fingerprint != fingerprint
-            || Some(review.row) != only_row
+            || selected_rows.as_deref() != Some(&[review.row])
         {
             return Err(io::Error::other(
                 "The reviewed workspace or row changed. Review the partial transfer again.",
@@ -392,7 +424,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
         queued_torrent: None,
     };
     if reporter.on_progress.is_some() {
-        let rows = only_row.map_or_else(|| run.len(), |_| 1);
+        let rows = selected_rows.as_ref().map_or_else(|| run.len(), Vec::len);
         reporter.progress(DownloadProgress::Started { rows });
     }
 
@@ -568,7 +600,8 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
         });
         Ok(outcome)
     };
-    let batch_enabled = only_row.is_none() && has_torrent_batch(run);
+    let batch_enabled =
+        selected_rows.as_ref().is_none_or(|rows| rows.len() > 1) && has_torrent_batch(run);
     let mut queued = QueuedTorrents::default();
     let mut displayed_set = None;
     for row in planned_rows(run) {
@@ -577,7 +610,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
         }
         let rom = row.row.rom;
         let row_index = row.row.ordinal;
-        if only_row.is_some_and(|number| number != row_index) {
+        if !selected(row_index) {
             if !ordinary
                 && !rom.skipped
                 && !row.duplicate
@@ -625,7 +658,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
     }
 
     if !queued.groups.is_empty() && !stopped.load(Ordering::Relaxed) {
-        queued.report_waiting(&mut reporter);
+        queued.report_waiting(&mut reporter, run.is_batch());
         let mut last_state = vec![None; queued.groups.len()];
         batch_download::run(
             &queued.groups,
@@ -800,6 +833,49 @@ fn require_approved_batch(run: &RunView<'_>, fingerprint: &str, folder: &Path) -
         io::ErrorKind::InvalidInput,
         "The workspace does not contain this exact approved catalog batch",
     ))
+}
+
+/// Read the newest receipts before opening an attempt report. Bulk recovery may
+/// never turn a newly verified row or a restart-only checkpoint into ordinary work.
+fn unfinished_retry_rows(
+    run: &RunView<'_>,
+    fingerprint: &str,
+    folder: &Path,
+    selected: &[usize],
+) -> io::Result<Vec<usize>> {
+    let status = recovery::inspect_view(run, fingerprint, folder)?;
+    let mut rows = Vec::with_capacity(selected.len());
+    for &number in selected {
+        let current = &status.rows[number - 1];
+        if matches!(
+            current.outcome,
+            Outcome::Verified | Outcome::AlreadyVerified
+        ) {
+            continue;
+        }
+        if current.failure_kind == Some(RecoveryFailure::RestartPartial) {
+            return Err(io::Error::other(format!(
+                "Row {number} requires an explicit partial restart review"
+            )));
+        }
+        if !matches!(
+            current.outcome,
+            Outcome::Pending | Outcome::Failed | Outcome::Stopped
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Row {number} is not runnable in the saved batch"),
+            ));
+        }
+        rows.push(number);
+    }
+    if rows.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The selected rows are already verified",
+        ));
+    }
+    Ok(rows)
 }
 
 fn recovery_failure(error: &io::Error) -> RecoveryFailure {
@@ -996,9 +1072,19 @@ impl<'a: 'review, 'review> QueuedTorrents<'a, 'review> {
         rows.push(row);
     }
 
-    fn report_waiting(&self, reporter: &mut DownloadReporter<'_, impl Write>) {
+    fn report_waiting(&self, reporter: &mut DownloadReporter<'_, impl Write>, batch: bool) {
         for (group, torrent) in self.groups.iter().enumerate() {
             for member in &torrent.members {
+                if let Some(rows) = self.rows.get(&(group, member.file.index)) {
+                    for row in rows {
+                        reporter.progress(DownloadProgress::TorrentRowQueued {
+                            row: row.row.ordinal,
+                            origin: batch.then_some(row.row.origin),
+                            group,
+                            index: member.file.index,
+                        });
+                    }
+                }
                 reporter.progress(DownloadProgress::TorrentBatch(
                     TorrentBatchProgress::Queued {
                         group,
