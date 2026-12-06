@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{CatalogId, TorrentShareState};
+use retro_fetcher::application::{CatalogId, RecoveryFailure, TorrentShareState};
 
 use crate::activity::queue::QueueCounts;
 use crate::activity::{DownloadPhase, QueueFilter, QueuePhase, QueueRowView};
@@ -75,11 +75,18 @@ impl FetcherWindow {
         }
         let selected = self.activity_selected_row;
         self.activity_table.update(cx, |table, cx| {
+            if changed_run {
+                table.delegate_mut().invalidate();
+            }
             let changed = if let Some(review) = self.batch_flow.recovery.as_ref() {
                 table.delegate_mut().update_scope(
                     &self.batch_flow.queue,
                     &review.runnable,
                     self.activity_page,
+                    match review.kind {
+                        BatchRecoveryKind::Failed => QueueFilter::Failed,
+                        BatchRecoveryKind::Remaining => QueueFilter::Remaining,
+                    },
                 )
             } else {
                 table
@@ -191,7 +198,7 @@ impl FetcherWindow {
                             .child(format!(
                                 "{} catalogs · {} components",
                                 queue.catalogs().len(),
-                                counts.total
+                                queue.len()
                             )),
                     )
                     .child(
@@ -611,7 +618,8 @@ impl FetcherWindow {
             .child(v_flex().gap_1().text_xs()
                 .child(div().text_color(cx.theme().muted_foreground).child(display_text(row.catalog)))
                 .when_some(row.catalog_version, |view, version| view.child(div().child(display_text(version))))
-                .child(div().child(format!("Component {}", row.row))))
+                .child(div().child(format!("Catalog row {} · Run component {}", row.origin.row + 1, row.row))))
+            .child(detail("Set", display_text(row.set), cx))
             .when_some(row.bytes, |view, (received, total)| view
                 .when(total > 0, |view| view.child(
                     Progress::new("activity-component-progress").with_size(px(5.))
@@ -635,6 +643,9 @@ impl FetcherWindow {
             .when_some(row.detail, |view, message| view.child(
                 detail(if row.phase == QueuePhase::Failed { "Failure" } else { "Result" },
                     display_text(message), cx)))
+            .when_some(row.failure_kind.filter(|_| matches!(row.phase,
+                QueuePhase::Failed | QueuePhase::Stopped | QueuePhase::NotAttempted)), |view, failure|
+                    view.child(detail("Recovery", recovery_reason(failure).into(), cx)))
             .when(row.phase == QueuePhase::Unresolved, |view| view.child(
                 div().text_xs().text_color(cx.theme().muted_foreground)
                     .child("No approved source is selected for this component. Failed-only retry excludes it.")))
@@ -761,12 +772,14 @@ impl FetcherWindow {
                 .child("The table lists every component in this retry. Select a row to inspect it, then apply."))
             .when_some(self.activity_selected_row.and_then(|ordinal| self.batch_flow.queue.row(ordinal)), |view, row| view
                 .child(v_flex().pt_3().gap_2().border_t_1().border_color(cx.theme().border)
-                    .child(div().font_semibold().text_xs().child(format!("Inspected component {}", row.row)))
+                    .child(div().font_semibold().text_xs().child(format!("Catalog row {} · Run component {}", row.origin.row + 1, row.row)))
                     .child(div().whitespace_normal().text_sm().child(display_text(row.name)))
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(display_text(row.catalog)))
+                    .child(detail("Set", display_text(row.set), cx))
                     .child(phase_badge(row.phase, cx))
                     .when_some(row.source, |view, source| view.child(detail("Approved source", display_text(source), cx)))
-                    .when_some(row.detail, |view, message| view.child(detail("Previous result", display_text(message), cx)))))
+                    .when_some(row.detail, |view, message| view.child(detail("Previous result", display_text(message), cx)))
+                    .when_some(row.failure_kind, |view, failure| view.child(detail("Recovery", recovery_reason(failure).into(), cx)))))
     }
 
     fn render_activity_actions(
@@ -935,6 +948,15 @@ fn detail(label: &'static str, text: SharedString, cx: &App) -> Div {
                 .text_color(cx.theme().muted_foreground)
                 .child(text),
         )
+}
+
+fn recovery_reason(failure: RecoveryFailure) -> &'static str {
+    match failure {
+        RecoveryFailure::RestartPartial => {
+            "The saved partial transfer cannot resume. Review the fresh attempt before applying it."
+        }
+        _ => failure.label(),
+    }
 }
 
 fn current_eta(row: QueueRowView<'_>) -> Option<u64> {

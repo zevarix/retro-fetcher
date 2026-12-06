@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::activity::{ActivityQueue, QueuePhase, QueueRowView};
+use crate::activity::{ActivityQueue, QueueFilter, QueuePhase, QueueRowView};
 use crate::review::display_text;
 use gpui_base::StyledExt;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
@@ -20,6 +20,14 @@ pub(crate) const ACTIVITY_PAGE_SIZE: usize = 200;
 pub(crate) struct ActivityTable {
     rows: Vec<ActivityCell>,
     viewport_width: Pixels,
+    page_key: Option<PageKey>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PageKey {
+    revision: u64,
+    page: usize,
+    scope: Option<(QueueFilter, usize)>,
 }
 
 struct ActivityCell {
@@ -54,6 +62,15 @@ impl ActivityCell {
 
 impl ActivityTable {
     pub(crate) fn update_page(&mut self, queue: &ActivityQueue, page: usize) -> bool {
+        let key = PageKey {
+            revision: queue.revision(),
+            page,
+            scope: None,
+        };
+        if self.page_key == Some(key) {
+            return false;
+        }
+        self.page_key = Some(key);
         let visible =
             queue.visible_rows(page.saturating_mul(ACTIVITY_PAGE_SIZE), ACTIVITY_PAGE_SIZE);
         self.update_rows(visible)
@@ -66,7 +83,17 @@ impl ActivityTable {
         queue: &ActivityQueue,
         ordinals: &[usize],
         page: usize,
+        kind: QueueFilter,
     ) -> bool {
+        let key = PageKey {
+            revision: queue.revision(),
+            page,
+            scope: Some((kind, ordinals.len())),
+        };
+        if self.page_key == Some(key) {
+            return false;
+        }
+        self.page_key = Some(key);
         let visible = ordinals
             .iter()
             .skip(page.saturating_mul(ACTIVITY_PAGE_SIZE))
@@ -96,6 +123,10 @@ impl ActivityTable {
             }
         }
         changed
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.page_key = None;
     }
 
     pub(crate) fn len(&self) -> usize {
