@@ -1963,7 +1963,7 @@ impl FetcherWindow {
                     .min_h(px(44.))
                     .text_sm()
                     .map(|note| match &self.workspace_error {
-                        Some((_, error)) => note.text_color(plan_accent(cx)).child(error.clone()),
+                        Some((_, error)) => note.text_color(cx.theme().link).child(error.clone()),
                         None => note.text_color(cx.theme().muted_foreground).child(concat!(
                             "For a new run, choose an empty folder or type a new folder path. ",
                             "Retro Fetcher creates the new folder when you start. ",
