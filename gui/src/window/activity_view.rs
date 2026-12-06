@@ -58,23 +58,34 @@ impl FetcherWindow {
                     .update(cx, |input, cx| input.set_value(query, window, cx));
             });
         }
-        let visible = self.batch_flow.queue.visible_len();
+        let visible = self.activity_visible_count();
         self.activity_page = self
             .activity_page
             .min(visible.saturating_sub(1) / ACTIVITY_PAGE_SIZE);
         if self.activity_selected_row.is_none() && !self.batch_flow.queue.is_empty() {
-            self.activity_selected_row = self
-                .batch_flow
-                .queue
-                .visible_rows(self.activity_page * ACTIVITY_PAGE_SIZE, 1)
-                .first()
-                .map(|row| row.row);
+            self.activity_selected_row = if let Some(review) = self.batch_flow.recovery.as_ref() {
+                review.runnable.first().copied()
+            } else {
+                self.batch_flow
+                    .queue
+                    .visible_rows(self.activity_page * ACTIVITY_PAGE_SIZE, 1)
+                    .first()
+                    .map(|row| row.row)
+            };
         }
         let selected = self.activity_selected_row;
         self.activity_table.update(cx, |table, cx| {
-            let changed = table
-                .delegate_mut()
-                .update_page(&self.batch_flow.queue, self.activity_page);
+            let changed = if let Some(review) = self.batch_flow.recovery.as_ref() {
+                table.delegate_mut().update_scope(
+                    &self.batch_flow.queue,
+                    &review.runnable,
+                    self.activity_page,
+                )
+            } else {
+                table
+                    .delegate_mut()
+                    .update_page(&self.batch_flow.queue, self.activity_page)
+            };
             let current = selected.and_then(|row| table.delegate().displayed_row(row));
             if table.selected_row() != current {
                 if let Some(row) = current {
@@ -90,6 +101,13 @@ impl FetcherWindow {
                 cx.notify();
             }
         });
+    }
+
+    fn activity_visible_count(&self) -> usize {
+        self.batch_flow.recovery.as_ref().map_or_else(
+            || self.batch_flow.queue.visible_len(),
+            |review| review.runnable.len(),
+        )
     }
 
     pub(super) fn set_activity_queue_filter(
@@ -318,6 +336,13 @@ impl FetcherWindow {
     }
 
     fn render_activity_filters(&self, cx: &mut Context<Self>) -> Div {
+        if let Some(review) = self.batch_flow.recovery.as_ref() {
+            return h_flex().flex_shrink_0().min_w_0().gap_2().py_1()
+                .child(div().font_semibold().text_sm().child("Retry scope"))
+                .child(div().flex_1().min_w_0().text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("All {} eligible components are listed below. Original filters are held for this review.", review.runnable.len())));
+        }
         let queue = &self.batch_flow.queue;
         let selected_catalog = queue.catalog_filter();
         let catalog_label = queue
@@ -405,6 +430,12 @@ impl FetcherWindow {
     }
 
     fn render_activity_empty(&self, cx: &mut Context<Self>) -> Div {
+        if self.batch_flow.recovery.is_some() {
+            return v_flex().size_full().items_center().justify_center().gap_2().p_3()
+                .child(div().font_semibold().text_sm().child("No eligible components in this retry"))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                    .child("Read the excluded counts in the review, then cancel to return to all results."));
+        }
         let has_run = !self.batch_flow.queue.is_empty();
         v_flex()
             .size_full()
@@ -451,7 +482,7 @@ impl FetcherWindow {
     }
 
     fn render_activity_pagination(&self, cx: &mut Context<Self>) -> Div {
-        let visible = self.batch_flow.queue.visible_len();
+        let visible = self.activity_visible_count();
         let start = self.activity_page * ACTIVITY_PAGE_SIZE;
         let end = (start + ACTIVITY_PAGE_SIZE).min(visible);
         h_flex()
@@ -465,7 +496,15 @@ impl FetcherWindow {
             .child(div().flex_1().min_w_0().text_xs().child(if visible == 0 {
                 "No matching components".to_owned()
             } else {
-                format!("{}–{end} of {visible}", start + 1)
+                format!(
+                    "{}–{end} of {visible}{}",
+                    start + 1,
+                    if self.batch_flow.recovery.is_some() {
+                        " to retry"
+                    } else {
+                        ""
+                    }
+                )
             }))
             .child(
                 Button::new("activity-page-previous")
@@ -717,7 +756,15 @@ impl FetcherWindow {
             .when_some(self.batch_flow.last_run.as_ref(), |view, run| view.child(
                 detail("Download folder", display_text(&run.folder.to_string_lossy()), cx)))
             .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                .child("Review this scope, then apply. Other component outcomes remain in this run."))
+                .child("The table lists every component in this retry. Select a row to inspect it, then apply."))
+            .when_some(self.activity_selected_row.and_then(|ordinal| self.batch_flow.queue.row(ordinal)), |view, row| view
+                .child(v_flex().pt_3().gap_2().border_t_1().border_color(cx.theme().border)
+                    .child(div().font_semibold().text_xs().child(format!("Inspected component {}", row.row)))
+                    .child(div().whitespace_normal().text_sm().child(display_text(row.name)))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(display_text(row.catalog)))
+                    .child(phase_badge(row.phase, cx))
+                    .when_some(row.source, |view, source| view.child(detail("Approved source", display_text(source), cx)))
+                    .when_some(row.detail, |view, message| view.child(detail("Previous result", display_text(message), cx)))))
     }
 
     fn render_activity_actions(
@@ -757,6 +804,8 @@ impl FetcherWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.batch_flow.recovery = None;
                                 this.batch_flow.recovery_error = None;
+                                this.activity_page = 0;
+                                this.refresh_activity_page(cx);
                                 cx.notify();
                             })),
                     )
