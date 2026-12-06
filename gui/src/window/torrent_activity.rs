@@ -309,3 +309,95 @@ fn state_label(group: &TorrentGroup, stopped: bool) -> &'static str {
         None => "Queued",
     }
 }
+
+/// One physical transfer behind the selected logical component. The unified
+/// queue remains the only component list.
+pub(super) fn render_component_transfer(
+    activity: &TorrentActivity,
+    transfer: (usize, usize),
+    phase: DownloadPhase,
+    cx: &App,
+) -> Option<Div> {
+    let (group_id, member_id) = transfer;
+    let group = activity.groups.get(group_id)?;
+    let member = group.files.get(&member_id);
+    let stats = group.stats;
+    let received = stats.map_or(0, |stats| stats.received);
+    let stopped = phase == DownloadPhase::Stopped;
+    let done = matches!(
+        phase,
+        DownloadPhase::Finalizing
+            | DownloadPhase::Finished
+            | DownloadPhase::Stopped
+            | DownloadPhase::Failed
+    );
+    Some(
+        v_flex()
+            .min_w_0()
+            .gap_2()
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(div().font_semibold().child("Torrent transfer"))
+            .when_some(group.name.as_ref(), |view, name| {
+                view.child(div().whitespace_normal().child(display_text(name)))
+            })
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(state_label(group, stopped)),
+            )
+            .child(
+                Progress::new("activity-selected-torrent-progress")
+                    .with_size(px(5.))
+                    .accessibility_label("Selected torrent payload progress")
+                    .value(percent(received, group.total)),
+            )
+            .child(div().child(format!(
+                "{} / {}",
+                format_bytes(received),
+                format_bytes(group.total)
+            )))
+            .when_some(stats, |view, stats| {
+                view.child(div().child(format!(
+                    "{} peers · {} seeders",
+                    stats.connected, stats.seeders
+                )))
+                .child(div().child(format!(
+                    "Download {}/s · Upload {}/s",
+                    format_bytes(stats.down_bytes_per_second),
+                    format_bytes(stats.up_bytes_per_second)
+                )))
+                .when(!done, |view| {
+                    view.child(div().text_color(cx.theme().muted_foreground).child(
+                        if stats.state == TorrentBatchState::Downloading
+                            && stats.down_bytes_per_second > 0
+                            && received < group.total
+                        {
+                            format!(
+                                "Torrent ETA {}",
+                                clock(
+                                    (group.total - received).div_ceil(stats.down_bytes_per_second)
+                                )
+                            )
+                        } else {
+                            "Torrent ETA unknown".to_owned()
+                        },
+                    ))
+                })
+            })
+            .when_some(member, |view, member| {
+                view.child(div().text_color(cx.theme().muted_foreground).child(format!(
+                    "Selected file: {} / {}",
+                    format_bytes(member.received),
+                    format_bytes(member.size)
+                )))
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Run transfer totals count this torrent once."),
+            ),
+    )
+}

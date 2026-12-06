@@ -2,21 +2,23 @@
 
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::*;
 use retro_fetcher::application::{
-    BatchSession, CompletedTorrent, DesktopSharing, DesktopSharingSettings, DownloadProgress,
-    DownloadReporter, DownloadSelection, SourcePreferences, WorkspaceStatus,
+    BatchRun, BatchSession, CompletedTorrent, DesktopSharing, DesktopSharingSettings,
+    DownloadProgress, DownloadReporter, DownloadSelection, SourcePreferences, WorkspaceStatus,
 };
 use retro_fetcher::sources::SourceId;
 
-use crate::activity::{ActivityWriter, DownloadActivity, DownloadPhase};
+use crate::activity::queue::QueueSeed;
+use crate::activity::{ActivityQueue, ActivityWriter, DownloadActivity, DownloadPhase};
 use crate::batch_workflow::{BatchApproval, BatchReview};
 use crate::picker::{self, OpenKind};
 
+use super::batch_recovery::BatchRecoveryReview;
 use super::catalog_picker::CatalogContext;
 use super::plan_flow::PlanStage;
 use super::recovery::DownloadAction;
@@ -32,6 +34,9 @@ pub(super) struct BatchFlowState {
     pub(super) download_only: bool,
     pub(super) last_run: Option<BatchRunResult>,
     pub(super) activity: Option<DownloadActivity>,
+    pub(super) queue: ActivityQueue,
+    pub(super) recovery: Option<BatchRecoveryReview>,
+    pub(super) recovery_error: Option<String>,
     pub(super) activity_lines: Vec<String>,
     pub(super) activity_revision: u64,
     pub(super) activity_folder: Option<PathBuf>,
@@ -56,8 +61,8 @@ pub(super) struct BatchRunResult {
     pub(super) fingerprint: String,
     pub(super) review: Arc<BatchReview>,
     pub(super) status: io::Result<WorkspaceStatus>,
-    stopped: bool,
-    restored: bool,
+    pub(super) stopped: bool,
+    pub(super) restored: bool,
 }
 
 impl BatchRunResult {
@@ -79,8 +84,9 @@ impl BatchRunResult {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum BatchOperation {
+pub(super) enum BatchOperation {
     Prepare,
+    ReviewRecovery,
     CheckDestination,
     Download,
 }
@@ -90,7 +96,7 @@ impl BatchFlowState {
         matches!(self.operation, Some((_, BatchOperation::Download)))
     }
 
-    fn begin_operation(&mut self, kind: BatchOperation) -> io::Result<u64> {
+    pub(super) fn begin_operation(&mut self, kind: BatchOperation) -> io::Result<u64> {
         let operation = self.next_operation.checked_add(1).ok_or_else(|| {
             io::Error::other("Reopen the window before starting another operation")
         })?;
@@ -99,12 +105,12 @@ impl BatchFlowState {
         Ok(operation)
     }
 
-    fn is_current(&self, operation: u64) -> bool {
+    pub(super) fn is_current(&self, operation: u64) -> bool {
         self.operation
             .is_some_and(|(current, _)| current == operation)
     }
 
-    fn finish_operation(&mut self, operation: u64) {
+    pub(super) fn finish_operation(&mut self, operation: u64) {
         if self.is_current(operation) {
             self.operation = None;
         }
@@ -385,15 +391,18 @@ impl FetcherWindow {
         None
     }
 
-    pub(super) fn batch_start_label(&self, cx: &App) -> &'static str {
-        let resumable = self.batch_flow.last_run.as_ref().is_some_and(|last| {
+    fn batch_resume_available(&self, cx: &App) -> bool {
+        self.batch_flow.last_run.as_ref().is_some_and(|last| {
             (last.stopped || last.restored)
                 && input_path(&self.batch_destination, cx).as_ref() == Some(&last.folder)
                 && self.batch_flow.approval.as_ref().is_some_and(|approval| {
                     approval.run().saved_plan_sha256() == Some(last.fingerprint.as_str())
                 })
-        });
-        if resumable {
+        })
+    }
+
+    pub(super) fn batch_start_label(&self, cx: &App) -> &'static str {
+        if self.batch_resume_available(cx) {
             "Resume download"
         } else if self.batch_sharing_enabled(cx) {
             "Download and share"
@@ -403,6 +412,10 @@ impl FetcherWindow {
     }
 
     pub(super) fn start_batch_download(&mut self, cx: &mut Context<Self>) {
+        if self.batch_resume_available(cx) {
+            self.resume_batch_download(cx);
+            return;
+        }
         if let Some(reason) = self.batch_start_reason(cx) {
             self.error = Some(reason);
             cx.notify();
@@ -443,6 +456,11 @@ impl FetcherWindow {
                 return;
             }
         };
+        self.batch_flow.queue.begin_attempt(operation);
+        self.batch_flow.recovery = None;
+        self.batch_flow.recovery_error = None;
+        self.batch_handoff = None;
+        self.show_batch_handoff = true;
         self.batch_flow.activity = None;
         self.batch_flow.activity_lines.clear();
         self.batch_flow.activity_revision = 0;
@@ -476,7 +494,7 @@ impl FetcherWindow {
                     &preferences,
                     &stop,
                     &mut writer,
-                    sharing,
+                    BatchAttempt { operation, sharing },
                     |event| progress.report_download(event),
                 ),
                 Err(error) => BatchExecution {
@@ -526,10 +544,6 @@ impl FetcherWindow {
                 }
                 if let Some(activity) = &mut this.batch_flow.activity {
                     activity.phase = phase;
-                    if activity.failed > 0 {
-                        this.batch_flow.activity_filter =
-                            Some(retro_fetcher::application::RowOutcome::Failed.label());
-                    }
                 }
                 match execution.result {
                     Ok(()) => this.status = "Batch download finished".into(),
@@ -544,10 +558,16 @@ impl FetcherWindow {
                 }
                 this.update_review_rows(cx);
                 this.sync_catalog_browser(cx);
+                this.refresh_activity_page(cx);
                 cx.notify();
             });
         }));
     }
+}
+
+pub(super) struct BatchAttempt {
+    pub(super) operation: u64,
+    pub(super) sharing: Option<DesktopSharing>,
 }
 
 struct BatchExecution {
@@ -585,12 +605,13 @@ fn execute_batch(
     preferences: &SourcePreferences,
     stopped: &AtomicBool,
     output: &mut ActivityWriter,
-    sharing: Option<DesktopSharing>,
+    attempt: BatchAttempt,
     mut on_progress: impl FnMut(DownloadProgress<'_>),
 ) -> BatchExecution {
     let review = approval.review();
     let mut bound = None;
-    let result = (|| {
+    let mut seeded = false;
+    let mut result = (|| {
         check_stopped(stopped)?;
         let (workspace, plan_path) = approval
             .run_mut()
@@ -601,7 +622,15 @@ fn execute_batch(
             .ok_or_else(|| io::Error::other("The approved batch has no saved identity"))?
             .to_owned();
         bound = Some(fingerprint.clone());
-        check_stopped(stopped)?;
+        seed_bound_batch_activity(
+            approval.run(),
+            &folder,
+            attempt.operation,
+            stopped,
+            output,
+            &mut seeded,
+        )?;
+        let sharing = &attempt.sharing;
         let sharing_reviews: HashMap<_, _> = review
             .sharing
             .iter()
@@ -609,7 +638,7 @@ fn execute_batch(
             .collect();
         let mut diagnostics = output.clone();
         let mut completed = |completion: CompletedTorrent| {
-            if let Some(sharing) = &sharing
+            if let Some(sharing) = sharing
                 && let Some(review) = sharing_reviews.get(completion.info_hash.as_str())
                 && let Err(error) = sharing.register_verified(
                     &plan_path,
@@ -639,13 +668,52 @@ fn execute_batch(
     let stopped = result
         .as_ref()
         .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted);
-    let saved = bound.map(|fingerprint| BatchRunResult {
-        status: approval.run().workspace_status(&folder),
-        folder,
-        fingerprint,
-        review,
-        stopped,
-        restored: false,
+    let saved = bound.map(|fingerprint| {
+        let status = approval.run().workspace_status(&folder);
+        match &status {
+            Ok(status) => {
+                if let Err(error) = reconcile_batch_activity(
+                    approval.run(),
+                    &folder,
+                    attempt.operation,
+                    status,
+                    phase_for_result(&result),
+                    output,
+                    seeded,
+                ) {
+                    result = Err(error);
+                    output.finish_queue(DownloadPhase::Failed);
+                }
+            }
+            Err(error) => {
+                if result.is_ok() {
+                    result = Err(io::Error::other(format!(
+                        "Could not read batch outcomes. {error}"
+                    )));
+                }
+                if !seeded {
+                    match QueueSeed::from_run(
+                        approval.run(),
+                        &folder,
+                        attempt.operation,
+                        None,
+                        phase_for_result(&result),
+                    ) {
+                        Ok(seed) => output.seed_queue(seed),
+                        Err(error) => result = Err(error),
+                    }
+                }
+                output.finish_queue(phase_for_result(&result));
+            }
+        }
+        BatchRunResult {
+            status,
+            folder,
+            fingerprint,
+            review,
+            stopped,
+            restored: false,
+        }
     });
     BatchExecution {
         approval,
@@ -655,7 +723,55 @@ fn execute_batch(
     }
 }
 
-fn check_stopped(stopped: &AtomicBool) -> io::Result<()> {
+/// Seed the newly bound identity even when outcomes cannot be read. A Stop
+/// after binding must not leave the previous run's queue on screen.
+fn seed_bound_batch_activity(
+    run: &BatchRun,
+    folder: &Path,
+    operation: u64,
+    stopped: &AtomicBool,
+    output: &mut ActivityWriter,
+    seeded: &mut bool,
+) -> io::Result<()> {
+    let status = run.workspace_status(folder);
+    output.seed_queue(QueueSeed::from_run(
+        run,
+        folder,
+        operation,
+        status.as_ref().ok(),
+        DownloadPhase::Preparing,
+    )?);
+    *seeded = true;
+    check_stopped(stopped)?;
+    status.map(|_| ())
+}
+
+/// The first usable outcomes can arrive during finalization, before any row
+/// event. Seed that exact run instead of reconciling an absent reporter.
+pub(super) fn reconcile_batch_activity(
+    run: &BatchRun,
+    folder: &Path,
+    operation: u64,
+    status: &WorkspaceStatus,
+    phase: DownloadPhase,
+    output: &mut ActivityWriter,
+    seeded: bool,
+) -> io::Result<()> {
+    if seeded {
+        output.reconcile_queue(status, phase)
+    } else {
+        output.seed_queue(QueueSeed::from_run(
+            run,
+            folder,
+            operation,
+            Some(status),
+            phase,
+        )?);
+        Ok(())
+    }
+}
+
+pub(super) fn check_stopped(stopped: &AtomicBool) -> io::Result<()> {
     if stopped.load(Ordering::Relaxed) {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -666,14 +782,25 @@ fn check_stopped(stopped: &AtomicBool) -> io::Result<()> {
     }
 }
 
+pub(super) fn phase_for_result(result: &io::Result<()>) -> DownloadPhase {
+    match result {
+        Ok(()) => DownloadPhase::Finished,
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => DownloadPhase::Stopped,
+        Err(_) => DownloadPhase::Failed,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BatchFlowState, BatchOperation, execute_batch, prepare_review};
-    use crate::activity::ActivityWriter;
+    use super::{
+        BatchAttempt, BatchFlowState, BatchOperation, execute_batch, prepare_review,
+        reconcile_batch_activity, seed_bound_batch_activity,
+    };
+    use crate::activity::{ActivityQueue, ActivityWriter, DownloadPhase};
     use crate::batch_workflow::BatchApproval;
     use retro_fetcher::application::{
-        BatchRowId, BatchRun, BatchSession, CatalogId, DownloadProgress, RowOutcome, Session,
-        SourcePreferences,
+        BatchRowId, BatchRun, BatchSession, CatalogId, DownloadProgress, DownloadReporter,
+        DownloadSelection, RowOutcome, Session, SourcePreferences,
     };
     use retro_fetcher::sources::SourceId;
     use std::path::Path;
@@ -774,7 +901,10 @@ mod tests {
             &preferences,
             &AtomicBool::new(true),
             &mut ActivityWriter::default(),
-            None,
+            BatchAttempt {
+                operation: 1,
+                sharing: None,
+            },
             |_| panic!("no transfer should start"),
         );
         assert_eq!(
@@ -807,7 +937,10 @@ mod tests {
             &preferences,
             &stopped,
             &mut ActivityWriter::default(),
-            None,
+            BatchAttempt {
+                operation: 1,
+                sharing: None,
+            },
             |progress| {
                 if let DownloadProgress::Started { rows } = progress {
                     started = Some(rows);
@@ -873,6 +1006,126 @@ mod tests {
             1,
             "only private app state, no visible payload"
         );
+        Ok(())
+    }
+    #[test]
+    fn stop_after_binding_seeds_terminal_rows_before_any_transfer_event() -> io::Result<()> {
+        let owned = tempfile::tempdir()?;
+        let (draft, preferences, _) = reviewed_fixture(owned.path())?;
+        let mut approval = BatchApproval::prepare(&draft, &preferences)?;
+        let folder = owned.path().join("download");
+        let (workspace, _) = approval
+            .run_mut()
+            .approve_download_destination(&folder, &preferences)?;
+        let before = fs::read_dir(&workspace)?.count();
+        let mut writer = ActivityWriter::default();
+        let mut seeded = false;
+        let error = seed_bound_batch_activity(
+            approval.run(),
+            &folder,
+            7,
+            &AtomicBool::new(true),
+            &mut writer,
+            &mut seeded,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(seeded);
+        assert!(!writer.download_started());
+        let status = approval.run().workspace_status(&folder)?;
+        reconcile_batch_activity(
+            approval.run(),
+            &folder,
+            7,
+            &status,
+            DownloadPhase::Stopped,
+            &mut writer,
+            seeded,
+        )?;
+        let update = writer.snapshot(0).unwrap().queue.unwrap();
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(7);
+        assert!(queue.apply(update));
+        assert_eq!(
+            queue.identity(),
+            Some((
+                folder.as_path(),
+                approval.run().saved_plan_sha256().unwrap()
+            ))
+        );
+        assert_eq!(
+            (queue.counts().not_attempted, queue.counts().unresolved),
+            (2, 2)
+        );
+        assert_eq!(
+            fs::read_dir(workspace)?.count(),
+            before,
+            "Stop did not create an attempt"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unreadable_outcomes_still_display_the_bound_run_without_starting() -> io::Result<()> {
+        let owned = tempfile::tempdir()?;
+        let (draft, preferences, _) = reviewed_fixture(owned.path())?;
+        let mut approval = BatchApproval::prepare(&draft, &preferences)?;
+        let folder = owned.path().join("download");
+        let (workspace, _) = approval
+            .run_mut()
+            .approve_download_destination(&folder, &preferences)?;
+        // Create the executor's ownership marker and empty stopped attempt before
+        // corrupting its history; approval correctly rejects foreign files in an
+        // otherwise unstarted snapshot-only destination.
+        let stopped = approval
+            .run()
+            .download_observed(
+                &folder,
+                &preferences,
+                DownloadSelection::All,
+                &AtomicBool::new(true),
+                DownloadReporter {
+                    output: &mut io::sink(),
+                    on_torrent_completed: None,
+                    on_progress: None,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(stopped.kind(), io::ErrorKind::Interrupted);
+        fs::write(
+            workspace.join("results-00000000000000000001-owned.jsonl"),
+            b"not a valid receipt\n",
+        )?;
+        let mut writer = ActivityWriter::default();
+        let execution = execute_batch(
+            approval,
+            folder.clone(),
+            &preferences,
+            &AtomicBool::new(false),
+            &mut writer,
+            BatchAttempt {
+                operation: 8,
+                sharing: None,
+            },
+            |_| panic!("Unreadable outcomes must not start a transfer"),
+        );
+        let failure = execution.result.expect_err("Invalid receipts must fail");
+        let saved = execution.saved.unwrap_or_else(|| {
+            panic!("The exact bound batch must be retained after a read failure: {failure}")
+        });
+        assert!(saved.status.is_err());
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(8);
+        assert!(queue.apply(writer.snapshot(0).unwrap().queue.unwrap()));
+        assert_eq!(
+            queue.identity(),
+            Some((folder.as_path(), saved.fingerprint.as_str()))
+        );
+        assert_eq!(
+            (queue.counts().not_attempted, queue.counts().unresolved),
+            (2, 2)
+        );
+        assert!(!writer.download_started());
         Ok(())
     }
 }

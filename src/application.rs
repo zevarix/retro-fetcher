@@ -15,8 +15,8 @@ pub use crate::torrent::sharing_service::{
     DesktopSharing, DesktopSharingSettings, DesktopSharingView, TorrentShareAction,
     TorrentShareState, TorrentShareStatus,
 };
-pub use batch_run::BatchRun;
 pub(crate) use batch_run::SavedRun;
+pub use batch_run::{BatchRun, ReviewedRunRow};
 pub use catalog_batch::{
     BatchCatalog, BatchFingerprint, BatchReviewRow, BatchRowId, BatchSelection, BatchSession,
     BatchSnapshot, BatchSummary, CatalogId, CatalogWorkToken,
@@ -773,6 +773,21 @@ impl Session {
             ),
             DownloadSelection::RetryRow(row) => {
                 self.submit_row(paths, preferences, row, None, stopped, reporter)
+            }
+            DownloadSelection::RetryRows(rows) => {
+                let plan = self.effective_plan();
+                let view =
+                    crate::run_plan::RunView::new(crate::run_plan::BorrowedPlan::Single(plan))?;
+                batch_run::check_retry_rows(&view, &rows, preferences)?;
+                download::run_selection_at(
+                    plan,
+                    self.reviewed_fingerprint()?,
+                    paths,
+                    download::RunSelection::Rows(rows),
+                    preferences.https_manifests(),
+                    stopped,
+                    reporter,
+                )
             }
             DownloadSelection::RestartPartial(review) => self.submit_row(
                 paths,

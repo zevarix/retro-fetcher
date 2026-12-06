@@ -1,0 +1,1403 @@
+//! A presentation of the frozen core run, updated by identified/coalesced deltas.
+//!
+//! Immutable metadata is shared once. The worker and UI each own compact row
+//! states; snapshots move only changed states, never clone the complete list.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use retro_fetcher::application::{
+    BatchRowId, BatchRun, CatalogId, DownloadProgress, RecoveryFailure, RowOutcome,
+    TorrentBatchProgress, TransferRate, WorkspaceStatus,
+};
+
+use super::DownloadPhase;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RunIdentity {
+    folder: PathBuf,
+    fingerprint: Arc<str>,
+}
+
+#[derive(Clone)]
+pub(crate) struct QueueCatalog {
+    pub(crate) id: CatalogId,
+    pub(crate) name: Arc<str>,
+    pub(crate) version: Option<Arc<str>>,
+    pub(crate) components: usize,
+}
+
+struct QueueDescriptor {
+    origin: BatchRowId,
+    catalog: usize,
+    name: Arc<str>,
+    set: Arc<str>,
+    source: Option<Arc<str>>,
+    provider: Option<Arc<str>>,
+    expected_digest: Option<(&'static str, Arc<str>)>,
+    expected_size: Option<u64>,
+    search: String,
+}
+
+struct QueueMetadata {
+    rows: Vec<QueueDescriptor>,
+    catalogs: Vec<QueueCatalog>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum QueuePhase {
+    #[default]
+    Queued,
+    Preparing,
+    Active,
+    Verifying,
+    Verified,
+    AlreadyVerified,
+    Failed,
+    Unresolved,
+    NeedsReview,
+    Skipped,
+    NotAttempted,
+    Stopped,
+}
+
+impl QueuePhase {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Queued => "Queued",
+            Self::Preparing => "Preparing",
+            Self::Active => "Downloading",
+            Self::Verifying => "Verifying",
+            Self::Verified => "Verified",
+            Self::AlreadyVerified => "Already verified",
+            Self::Failed => "Failed",
+            Self::Unresolved => "Unresolved",
+            Self::NeedsReview => "Needs review",
+            Self::Skipped => "Skipped",
+            Self::NotAttempted => "Not attempted",
+            Self::Stopped => "Stopped",
+        }
+    }
+
+    fn from_outcome(outcome: RowOutcome, running: bool) -> Self {
+        match outcome {
+            RowOutcome::Pending if running => Self::Queued,
+            RowOutcome::Pending => Self::NotAttempted,
+            RowOutcome::Verified => Self::Verified,
+            RowOutcome::AlreadyVerified => Self::AlreadyVerified,
+            RowOutcome::Failed => Self::Failed,
+            RowOutcome::Unresolved => Self::Unresolved,
+            RowOutcome::NeedsReview => Self::NeedsReview,
+            RowOutcome::Skipped => Self::Skipped,
+            RowOutcome::Stopped => Self::Stopped,
+        }
+    }
+
+    fn is_live(self) -> bool {
+        matches!(
+            self,
+            Self::Queued | Self::Preparing | Self::Active | Self::Verifying
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum QueueFilter {
+    #[default]
+    All,
+    Queued,
+    Active,
+    Verified,
+    Failed,
+    Unresolved,
+    NeedsReview,
+    Skipped,
+    NotAttempted,
+    Stopped,
+    Remaining,
+}
+
+impl QueueFilter {
+    pub(crate) const ALL: [Self; 11] = [
+        Self::All,
+        Self::Queued,
+        Self::Active,
+        Self::Verified,
+        Self::Failed,
+        Self::Unresolved,
+        Self::NeedsReview,
+        Self::Skipped,
+        Self::NotAttempted,
+        Self::Stopped,
+        Self::Remaining,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::All => "All outcomes",
+            Self::Queued => "Queued",
+            Self::Active => "Active",
+            Self::Verified => "Verified",
+            Self::Failed => "Failed",
+            Self::Unresolved => "Unresolved",
+            Self::NeedsReview => "Needs review",
+            Self::Skipped => "Skipped",
+            Self::NotAttempted => "Not attempted",
+            Self::Stopped => "Stopped",
+            Self::Remaining => "Remaining",
+        }
+    }
+
+    fn matches(self, phase: QueuePhase) -> bool {
+        match self {
+            Self::All => true,
+            Self::Queued => phase == QueuePhase::Queued,
+            Self::Active => matches!(
+                phase,
+                QueuePhase::Preparing | QueuePhase::Active | QueuePhase::Verifying
+            ),
+            Self::Verified => matches!(phase, QueuePhase::Verified | QueuePhase::AlreadyVerified),
+            Self::Failed => phase == QueuePhase::Failed,
+            Self::Unresolved => phase == QueuePhase::Unresolved,
+            Self::NeedsReview => phase == QueuePhase::NeedsReview,
+            Self::Skipped => phase == QueuePhase::Skipped,
+            Self::NotAttempted => phase == QueuePhase::NotAttempted,
+            Self::Stopped => phase == QueuePhase::Stopped,
+            Self::Remaining => !matches!(
+                phase,
+                QueuePhase::Verified | QueuePhase::AlreadyVerified | QueuePhase::Skipped
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct QueueCounts {
+    pub(crate) total: usize,
+    pub(crate) queued: usize,
+    pub(crate) active: usize,
+    pub(crate) verifying: usize,
+    pub(crate) verified: usize,
+    pub(crate) failed: usize,
+    pub(crate) unresolved: usize,
+    pub(crate) needs_review: usize,
+    pub(crate) skipped: usize,
+    pub(crate) not_attempted: usize,
+    pub(crate) stopped: usize,
+}
+
+impl QueueCounts {
+    fn bucket(&mut self, phase: QueuePhase) -> &mut usize {
+        match phase {
+            QueuePhase::Queued => &mut self.queued,
+            QueuePhase::Preparing | QueuePhase::Active => &mut self.active,
+            QueuePhase::Verifying => &mut self.verifying,
+            QueuePhase::Verified | QueuePhase::AlreadyVerified => &mut self.verified,
+            QueuePhase::Failed => &mut self.failed,
+            QueuePhase::Unresolved => &mut self.unresolved,
+            QueuePhase::NeedsReview => &mut self.needs_review,
+            QueuePhase::Skipped => &mut self.skipped,
+            QueuePhase::NotAttempted => &mut self.not_attempted,
+            QueuePhase::Stopped => &mut self.stopped,
+        }
+    }
+
+    fn replace(&mut self, before: QueuePhase, after: QueuePhase) {
+        if before != after {
+            *self.bucket(before) -= 1;
+            *self.bucket(after) += 1;
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct QueueRowState {
+    phase: QueuePhase,
+    recorded: Option<RowOutcome>,
+    bytes: Option<(u64, u64)>,
+    rate: Option<TransferRate>,
+    detail: Option<Arc<str>>,
+    failure_kind: Option<RecoveryFailure>,
+    transfer: Option<TransferKey>,
+}
+
+type TransferKey = (usize, usize);
+
+#[derive(Clone, Copy, Default)]
+struct MemberProgress {
+    received: u64,
+    total: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct QueueRowView<'a> {
+    pub(crate) row: usize,
+    pub(crate) origin: BatchRowId,
+    pub(crate) name: &'a Arc<str>,
+    pub(crate) set: &'a Arc<str>,
+    pub(crate) catalog: &'a Arc<str>,
+    pub(crate) catalog_version: Option<&'a Arc<str>>,
+    pub(crate) source: Option<&'a Arc<str>>,
+    pub(crate) provider: Option<&'a Arc<str>>,
+    pub(crate) expected_digest: Option<(&'static str, &'a str)>,
+    pub(crate) phase: QueuePhase,
+    pub(crate) bytes: Option<(u64, u64)>,
+    pub(crate) rate: Option<TransferRate>,
+    pub(crate) detail: Option<&'a Arc<str>>,
+    pub(crate) failure_kind: Option<RecoveryFailure>,
+    pub(crate) transfer: Option<TransferKey>,
+}
+
+/// Constructed on the worker from the exact bound run, not the current editor.
+#[derive(Clone)]
+pub(crate) struct QueueSeed {
+    identity: RunIdentity,
+    attempt: u64,
+    metadata: Arc<QueueMetadata>,
+    states: Vec<QueueRowState>,
+}
+
+impl QueueSeed {
+    pub(crate) fn from_run(
+        run: &BatchRun,
+        folder: &Path,
+        attempt: u64,
+        status: Option<&WorkspaceStatus>,
+        phase: DownloadPhase,
+    ) -> io::Result<Self> {
+        let fingerprint = run
+            .saved_plan_sha256()
+            .ok_or_else(|| io::Error::other("Activity needs the exact saved run fingerprint"))?;
+        let reviewed = run.reviewed_rows()?;
+        let mut catalogs: Vec<QueueCatalog> = Vec::new();
+        let mut catalog_indices = HashMap::new();
+        let mut rows = Vec::with_capacity(reviewed.len());
+        let mut states = Vec::with_capacity(reviewed.len());
+        for row in reviewed {
+            if row.row != rows.len() + 1 {
+                return Err(io::Error::other("Reviewed component order is inconsistent"));
+            }
+            let catalog = *catalog_indices
+                .entry(row.origin.catalog)
+                .or_insert_with(|| {
+                    let index = catalogs.len();
+                    catalogs.push(QueueCatalog {
+                        id: row.origin.catalog,
+                        name: display(
+                            row.catalog
+                                .filter(|name| !name.trim().is_empty())
+                                .unwrap_or("Untitled catalog"),
+                        ),
+                        version: row.catalog_version.map(display),
+                        components: 0,
+                    });
+                    index
+                });
+            catalogs[catalog].components += 1;
+            let expected_digest = row
+                .expected_digest()
+                .map(|(algorithm, value)| (algorithm, Arc::from(value)));
+            let search = format!(
+                "{} {} {} {} {} {}",
+                row.name,
+                row.set,
+                catalogs[catalog].name,
+                row.catalog_version.unwrap_or_default(),
+                row.provider.unwrap_or_default(),
+                row.file_path.unwrap_or_default(),
+            )
+            .to_lowercase();
+            rows.push(QueueDescriptor {
+                origin: row.origin,
+                catalog,
+                name: display(row.name),
+                set: display(row.set),
+                source: row.file_path.map(display),
+                provider: row.provider.map(Arc::from),
+                expected_digest,
+                expected_size: row.size,
+                search,
+            });
+            states.push(QueueRowState {
+                phase: QueuePhase::from_outcome(row.outcome, is_running(phase)),
+                recorded: Some(row.outcome),
+                bytes: row.transfer_size.map(|total| (0, total)),
+                detail: row.detail.map(display),
+                ..QueueRowState::default()
+            });
+        }
+        let metadata = Arc::new(QueueMetadata { rows, catalogs });
+        if let Some(status) = status {
+            apply_status(&metadata, &mut states, status, phase)?;
+        }
+        Ok(Self {
+            identity: RunIdentity {
+                folder: folder.to_owned(),
+                fingerprint: fingerprint.into(),
+            },
+            attempt,
+            metadata,
+            states,
+        })
+    }
+    /// Limit queued presentation to the actual retry selection while retaining
+    /// every requested component and its last recorded outcome.
+    pub(crate) fn with_selection(mut self, rows: &[usize]) -> io::Result<Self> {
+        if rows.is_empty() || rows.iter().any(|&row| row == 0 || row > self.states.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose retry rows in the exact reviewed run",
+            ));
+        }
+        let selected: std::collections::HashSet<_> = rows.iter().copied().collect();
+        for (index, state) in self.states.iter_mut().enumerate() {
+            match state.recorded {
+                Some(RowOutcome::Pending | RowOutcome::Failed | RowOutcome::Stopped)
+                    if selected.contains(&(index + 1)) =>
+                {
+                    state.phase = QueuePhase::Queued;
+                }
+                Some(RowOutcome::Pending) => state.phase = QueuePhase::NotAttempted,
+                _ => {}
+            }
+        }
+        Ok(self)
+    }
+}
+
+fn display(text: &str) -> Arc<str> {
+    const MAX_DISPLAY_BYTES: usize = 2048;
+    if text.len() > MAX_DISPLAY_BYTES {
+        format!("{}…", &text[..text.floor_char_boundary(MAX_DISPLAY_BYTES)]).into()
+    } else {
+        text.into()
+    }
+}
+
+fn is_running(phase: DownloadPhase) -> bool {
+    !matches!(
+        phase,
+        DownloadPhase::Finished | DownloadPhase::Stopped | DownloadPhase::Failed
+    )
+}
+
+fn validate_status(metadata: &QueueMetadata, status: &WorkspaceStatus) -> io::Result<()> {
+    if metadata.rows.len() != status.rows.len()
+        || status.rows.iter().enumerate().any(|(index, row)| {
+            row.row != index + 1 || row.origin != Some(metadata.rows[index].origin)
+        })
+    {
+        return Err(io::Error::other(
+            "Activity outcomes do not match the exact reviewed run",
+        ));
+    }
+    Ok(())
+}
+
+fn apply_status(
+    metadata: &QueueMetadata,
+    states: &mut [QueueRowState],
+    status: &WorkspaceStatus,
+    phase: DownloadPhase,
+) -> io::Result<()> {
+    validate_status(metadata, status)?;
+    for (state, row) in states.iter_mut().zip(&status.rows) {
+        state.phase = QueuePhase::from_outcome(row.outcome, is_running(phase));
+        state.recorded = Some(row.outcome);
+        if let Some(total) = row.total_bytes {
+            state.bytes = Some((row.bytes_downloaded.unwrap_or(0), total));
+        }
+        state.rate = None;
+        state.failure_kind = row.failure_kind;
+        state.detail = row.detail.as_deref().map(display);
+    }
+    Ok(())
+}
+
+pub(crate) struct QueueUpdate {
+    identity: RunIdentity,
+    attempt: u64,
+    sequence: u64,
+    seed: Option<QueueSeed>,
+    rows: Vec<(usize, QueueRowState)>,
+    members: Vec<(TransferKey, MemberProgress)>,
+}
+
+/// Mutable state lives on the UI thread. Filtering is independent of telemetry.
+#[derive(Default)]
+pub(crate) struct ActivityQueue {
+    identity: Option<RunIdentity>,
+    expected_attempt: Option<u64>,
+    attempt: u64,
+    sequence: u64,
+    revision: u64,
+    metadata: Option<Arc<QueueMetadata>>,
+    states: Vec<QueueRowState>,
+    members: HashMap<TransferKey, MemberProgress>,
+    counts: QueueCounts,
+    query: String,
+    catalog: Option<CatalogId>,
+    filter: QueueFilter,
+    base_matches: Vec<bool>,
+    visible: Visibility,
+}
+
+impl ActivityQueue {
+    /// The UI's accepted worker generation fences every subsequent update,
+    /// including a delayed seed from another run or a workspace reopened later.
+    pub(crate) fn begin_attempt(&mut self, attempt: u64) {
+        self.expected_attempt = Some(attempt);
+    }
+
+    pub(crate) fn replace(&mut self, seed: QueueSeed) {
+        self.install(seed);
+        self.expected_attempt = None;
+    }
+
+    fn install(&mut self, seed: QueueSeed) {
+        if self.identity.as_ref() != Some(&seed.identity) {
+            self.query.clear();
+            self.catalog = None;
+            self.filter = QueueFilter::All;
+        }
+        self.identity = Some(seed.identity);
+        self.attempt = seed.attempt;
+        self.sequence = 0;
+        self.metadata = Some(seed.metadata);
+        self.states = seed.states;
+        self.members.clear();
+        self.counts = QueueCounts {
+            total: self.states.len(),
+            ..QueueCounts::default()
+        };
+        for state in &self.states {
+            *self.counts.bucket(state.phase) += 1;
+        }
+        self.rebuild_filters();
+    }
+
+    pub(crate) fn apply(&mut self, update: QueueUpdate) -> bool {
+        if self.expected_attempt != Some(update.attempt) {
+            return false;
+        }
+        if update.attempt == self.attempt && update.sequence <= self.sequence {
+            return false;
+        }
+        if let Some(seed) = update.seed {
+            if seed.identity != update.identity || seed.attempt != update.attempt {
+                return false;
+            }
+            self.install(seed);
+        }
+        if self.identity.as_ref() != Some(&update.identity) || self.attempt != update.attempt {
+            return false;
+        }
+        self.sequence = update.sequence;
+        for (index, state) in update.rows {
+            let Some(previous) = self.states.get_mut(index) else {
+                continue;
+            };
+            let changed_phase = previous.phase != state.phase;
+            self.counts.replace(previous.phase, state.phase);
+            *previous = state;
+            if changed_phase {
+                self.visible.set(
+                    index,
+                    self.base_matches[index] && self.filter.matches(previous.phase),
+                );
+            }
+        }
+        self.members.extend(update.members);
+        self.revision = self.revision.saturating_add(1);
+        true
+    }
+
+    pub(crate) fn identity(&self) -> Option<(&Path, &str)> {
+        self.identity
+            .as_ref()
+            .map(|identity| (identity.folder.as_path(), identity.fingerprint.as_ref()))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.states.len()
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.states.is_empty()
+    }
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub(crate) fn counts(&self) -> QueueCounts {
+        self.counts
+    }
+    pub(crate) fn visible_len(&self) -> usize {
+        self.visible.total
+    }
+    pub(crate) fn query(&self) -> &str {
+        &self.query
+    }
+    pub(crate) fn catalog_filter(&self) -> Option<CatalogId> {
+        self.catalog
+    }
+    pub(crate) fn filter(&self) -> QueueFilter {
+        self.filter
+    }
+
+    pub(crate) fn catalogs(&self) -> &[QueueCatalog] {
+        self.metadata
+            .as_ref()
+            .map_or(&[], |metadata| metadata.catalogs.as_slice())
+    }
+
+    pub(crate) fn set_query(&mut self, query: &str) {
+        let query = query.trim().to_lowercase();
+        if self.query != query {
+            self.query = query;
+            self.rebuild_filters();
+        }
+    }
+
+    pub(crate) fn set_catalog(&mut self, catalog: Option<CatalogId>) {
+        if self.catalog != catalog {
+            self.catalog = catalog;
+            self.rebuild_filters();
+        }
+    }
+
+    pub(crate) fn set_filter(&mut self, filter: QueueFilter) {
+        if self.filter != filter {
+            self.filter = filter;
+            self.rebuild_visibility();
+        }
+    }
+
+    fn rebuild_filters(&mut self) {
+        self.base_matches = self.metadata.as_ref().map_or_else(Vec::new, |metadata| {
+            metadata
+                .rows
+                .iter()
+                .map(|row| {
+                    self.catalog
+                        .is_none_or(|catalog| catalog == row.origin.catalog)
+                        && (self.query.is_empty() || row.search.contains(&self.query))
+                })
+                .collect()
+        });
+        self.rebuild_visibility();
+    }
+
+    fn rebuild_visibility(&mut self) {
+        self.visible =
+            Visibility::new(self.states.iter().enumerate().map(|(index, state)| {
+                self.base_matches[index] && self.filter.matches(state.phase)
+            }));
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    pub(crate) fn row(&self, ordinal: usize) -> Option<QueueRowView<'_>> {
+        let index = ordinal.checked_sub(1)?;
+        let metadata = self.metadata.as_ref()?;
+        let descriptor = metadata.rows.get(index)?;
+        let state = self.states.get(index)?;
+        let catalog = &metadata.catalogs[descriptor.catalog];
+        let bytes = if matches!(
+            state.phase,
+            QueuePhase::Verified | QueuePhase::AlreadyVerified
+        ) {
+            // Reusing a cached container may emit no component byte events.
+            // Completed component size is distinct from measured network bytes.
+            descriptor.expected_size.map(|size| (size, size))
+        } else {
+            state
+                .transfer
+                .and_then(|key| self.members.get(&key))
+                .map(|member| (member.received, member.total))
+                .or(state.bytes)
+        };
+        Some(QueueRowView {
+            row: ordinal,
+            origin: descriptor.origin,
+            name: &descriptor.name,
+            set: &descriptor.set,
+            catalog: &catalog.name,
+            catalog_version: catalog.version.as_ref(),
+            source: descriptor.source.as_ref(),
+            provider: descriptor.provider.as_ref(),
+            expected_digest: descriptor
+                .expected_digest
+                .as_ref()
+                .map(|(algorithm, value)| (*algorithm, value.as_ref())),
+            phase: state.phase,
+            bytes,
+            rate: state.rate,
+            detail: state.detail.as_ref(),
+            failure_kind: state.failure_kind,
+            transfer: state.transfer,
+        })
+    }
+
+    pub(crate) fn visible_rows(&self, offset: usize, limit: usize) -> Vec<QueueRowView<'_>> {
+        (offset..offset.saturating_add(limit).min(self.visible_len()))
+            .filter_map(|rank| {
+                self.visible
+                    .select(rank)
+                    .and_then(|index| self.row(index + 1))
+            })
+            .collect()
+    }
+}
+
+/// A rankable visibility index. Status changes touch log(N) counters; obtaining
+/// the last page has the same bounded cost as the first page. Rebuilds occur only
+/// for explicit search/catalog/filter edits or a newly seeded run.
+#[derive(Default)]
+struct Visibility {
+    bits: Vec<bool>,
+    tree: Vec<usize>,
+    total: usize,
+}
+
+impl Visibility {
+    fn new(bits: impl Iterator<Item = bool>) -> Self {
+        let bits: Vec<_> = bits.collect();
+        let mut tree = vec![0; bits.len() + 1];
+        let mut total = 0;
+        for (index, &visible) in bits.iter().enumerate() {
+            let position = index + 1;
+            tree[position] += usize::from(visible);
+            total += usize::from(visible);
+            let parent = position + position.isolate_lowest_one();
+            if parent < tree.len() {
+                tree[parent] += tree[position];
+            }
+        }
+        Self { bits, tree, total }
+    }
+
+    fn set(&mut self, index: usize, visible: bool) {
+        if self.bits[index] == visible {
+            return;
+        }
+        self.bits[index] = visible;
+        if visible {
+            self.total += 1;
+        } else {
+            self.total -= 1;
+        }
+        let mut position = index + 1;
+        while position < self.tree.len() {
+            if visible {
+                self.tree[position] += 1;
+            } else {
+                self.tree[position] -= 1;
+            }
+            position += position.isolate_lowest_one();
+        }
+    }
+
+    fn select(&self, rank: usize) -> Option<usize> {
+        if rank >= self.total {
+            return None;
+        }
+        let mut remaining = rank + 1;
+        let mut position = 0;
+        let mut step = 1usize << self.bits.len().ilog2();
+        while step != 0 {
+            let next = position + step;
+            if next < self.tree.len() && self.tree[next] < remaining {
+                position = next;
+                remaining -= self.tree[next];
+            }
+            step >>= 1;
+        }
+        Some(position)
+    }
+}
+
+/// Worker-only progress adapter. Core callbacks are serialized; contextual
+/// row events become identified deltas before crossing the UI boundary.
+pub(super) struct QueueReporter {
+    identity: RunIdentity,
+    attempt: u64,
+    metadata: Arc<QueueMetadata>,
+    states: Vec<QueueRowState>,
+    seed: Option<QueueSeed>,
+    sequence: u64,
+    current: Option<usize>,
+    dirty: HashMap<usize, QueueRowState>,
+    members: HashMap<TransferKey, MemberProgress>,
+    dirty_members: HashMap<TransferKey, MemberProgress>,
+    groups: HashMap<usize, Vec<usize>>,
+    active_groups: std::collections::HashSet<usize>,
+    finished: std::collections::HashSet<usize>,
+}
+
+impl QueueReporter {
+    pub(super) fn new(seed: QueueSeed) -> Self {
+        Self {
+            identity: seed.identity.clone(),
+            attempt: seed.attempt,
+            metadata: Arc::clone(&seed.metadata),
+            states: seed.states.clone(),
+            seed: Some(seed),
+            sequence: 1,
+            current: None,
+            dirty: HashMap::new(),
+            members: HashMap::new(),
+            dirty_members: HashMap::new(),
+            groups: HashMap::new(),
+            active_groups: std::collections::HashSet::new(),
+            finished: std::collections::HashSet::new(),
+        }
+    }
+
+    fn row_index(&self, ordinal: usize, origin: Option<BatchRowId>) -> Option<usize> {
+        let index = ordinal.checked_sub(1)?;
+        self.metadata
+            .rows
+            .get(index)
+            .filter(|row| Some(row.origin) == origin)
+            .map(|_| index)
+    }
+
+    fn change(&mut self, index: usize, update: impl FnOnce(&mut QueueRowState)) {
+        let state = &mut self.states[index];
+        update(state);
+        self.dirty.insert(index, state.clone());
+    }
+
+    fn member(&mut self, key: TransferKey, update: impl FnOnce(&mut MemberProgress)) {
+        let member = self.members.entry(key).or_default();
+        update(member);
+        self.dirty_members.insert(key, *member);
+    }
+
+    pub(super) fn report(&mut self, event: DownloadProgress<'_>) {
+        self.sequence = self.sequence.saturating_add(1);
+        match event {
+            DownloadProgress::Started { .. } => {}
+            DownloadProgress::RowStarted { row, origin, .. } => {
+                self.current = self
+                    .row_index(row, origin)
+                    .filter(|index| !self.finished.contains(index));
+                if let Some(index) = self.current {
+                    self.change(index, |state| {
+                        state.phase = QueuePhase::Preparing;
+                        state.rate = None;
+                        state.detail = None;
+                        state.failure_kind = None;
+                    });
+                }
+            }
+            DownloadProgress::Transferring {
+                received,
+                total,
+                rate,
+            } => {
+                if let Some(index) = self.current {
+                    self.change(index, |state| {
+                        if state.phase.is_live() {
+                            state.phase = QueuePhase::Active;
+                            state.bytes = Some((received, total));
+                            state.rate = rate;
+                        }
+                    });
+                }
+            }
+            DownloadProgress::Verifying => {
+                if let Some(index) = self.current {
+                    self.change(index, |state| {
+                        if state.phase.is_live() {
+                            state.phase = QueuePhase::Verifying;
+                        }
+                    });
+                }
+            }
+            DownloadProgress::RowFinished { outcome, detail } => {
+                if let Some(index) = self.current.take() {
+                    self.finished.insert(index);
+                    self.change(index, |state| {
+                        state.phase = QueuePhase::from_outcome(outcome, true);
+                        state.recorded = Some(outcome);
+                        state.rate = None;
+                        state.detail = detail.map(display);
+                    });
+                }
+            }
+            DownloadProgress::TorrentRowQueued {
+                row,
+                origin,
+                group,
+                index,
+            } => {
+                if let Some(row) = self
+                    .row_index(row, origin)
+                    .filter(|index| !self.finished.contains(index))
+                {
+                    let key = (group, index);
+                    if self.states[row].transfer != Some(key) {
+                        self.groups.entry(group).or_default().push(row);
+                        self.change(row, |state| {
+                            state.transfer = Some(key);
+                            state.phase = QueuePhase::Queued;
+                        });
+                    }
+                }
+            }
+            DownloadProgress::TorrentBatch(event) => match event {
+                TorrentBatchProgress::Queued {
+                    group, index, size, ..
+                } => {
+                    self.member((group, index), |member| member.total = size);
+                }
+                TorrentBatchProgress::Member {
+                    group,
+                    index,
+                    received,
+                } => {
+                    self.member((group, index), |member| member.received = received);
+                }
+                TorrentBatchProgress::Transfer { group, .. } => {
+                    // Mark aliases active once per group. Subsequent byte ticks
+                    // update one physical member, not every requested alias.
+                    if self.active_groups.insert(group)
+                        && let Some(rows) = self.groups.get(&group)
+                    {
+                        for &row in rows {
+                            if self.states[row].phase == QueuePhase::Queued {
+                                self.states[row].phase = QueuePhase::Active;
+                                self.dirty.insert(row, self.states[row].clone());
+                            }
+                        }
+                    }
+                }
+                TorrentBatchProgress::Parent { .. } | TorrentBatchProgress::Outcome { .. } => {}
+            },
+            DownloadProgress::Torrent(_) | DownloadProgress::Finalizing => {}
+        }
+    }
+
+    pub(super) fn reconcile(
+        &mut self,
+        status: &WorkspaceStatus,
+        phase: DownloadPhase,
+    ) -> io::Result<()> {
+        apply_status(&self.metadata, &mut self.states, status, phase)?;
+        self.current = None;
+        self.sequence = self.sequence.saturating_add(1);
+        for (index, state) in self.states.iter().enumerate() {
+            self.dirty.insert(index, state.clone());
+        }
+        Ok(())
+    }
+
+    /// End presentation when receipts could not be read. Preserve recorded
+    /// outcomes; an interrupted live row is never promoted to Verified or Failed.
+    pub(super) fn finish(&mut self, phase: DownloadPhase) {
+        if is_running(phase) {
+            return;
+        }
+        self.current = None;
+        self.sequence = self.sequence.saturating_add(1);
+        for (index, state) in self.states.iter_mut().enumerate() {
+            if !state.phase.is_live() {
+                continue;
+            }
+            state.phase = match state.recorded {
+                Some(outcome) if outcome != RowOutcome::Pending => {
+                    QueuePhase::from_outcome(outcome, false)
+                }
+                _ if state.phase == QueuePhase::Queued => QueuePhase::NotAttempted,
+                _ => QueuePhase::Stopped,
+            };
+            state.rate = None;
+            state.detail = Some(display(
+                "The run ended before a new recorded outcome could be read. Review the run error before retrying.",
+            ));
+            self.dirty.insert(index, state.clone());
+        }
+    }
+
+    pub(super) fn take_update(&mut self) -> Option<QueueUpdate> {
+        if self.seed.is_none() && self.dirty.is_empty() && self.dirty_members.is_empty() {
+            return None;
+        }
+        Some(QueueUpdate {
+            identity: self.identity.clone(),
+            attempt: self.attempt,
+            sequence: self.sequence,
+            seed: self.seed.take(),
+            rows: self.dirty.drain().collect(),
+            members: self.dirty_members.drain().collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use retro_fetcher::application::{TorrentBatchState, TorrentBatchStats, WorkspaceRow};
+
+    fn seed(count: usize, attempt: u64) -> QueueSeed {
+        let catalogs = vec![
+            QueueCatalog {
+                id: "11".repeat(32).parse().unwrap(),
+                name: "Same catalog".into(),
+                version: Some("one".into()),
+                components: count.div_ceil(2),
+            },
+            QueueCatalog {
+                id: "22".repeat(32).parse().unwrap(),
+                name: "Same catalog".into(),
+                version: Some("two".into()),
+                components: count / 2,
+            },
+        ];
+        let rows = (0..count)
+            .map(|index| {
+                let catalog = index % 2;
+                QueueDescriptor {
+                    origin: BatchRowId {
+                        catalog: catalogs[catalog].id,
+                        row: index / 2,
+                    },
+                    catalog,
+                    name: format!("component-{index:06}.bin").into(),
+                    set: "Owned set".into(),
+                    source: Some("shared.zip".into()),
+                    provider: Some("BitTorrent".into()),
+                    expected_digest: Some(("MD5", "900150983cd24fb0d6963f7d28e17f72".into())),
+                    expected_size: Some(3),
+                    search: format!("component-{index:06}.bin owned set same catalog shared.zip"),
+                }
+            })
+            .collect();
+        QueueSeed {
+            identity: RunIdentity {
+                folder: PathBuf::from("owned-workspace"),
+                fingerprint: "33".repeat(32).into(),
+            },
+            attempt,
+            metadata: Arc::new(QueueMetadata { rows, catalogs }),
+            states: vec![
+                QueueRowState {
+                    recorded: Some(RowOutcome::Pending),
+                    ..QueueRowState::default()
+                };
+                count
+            ],
+        }
+    }
+
+    fn start(reporter: &mut QueueReporter, ordinal: usize) {
+        let origin = reporter.metadata.rows[ordinal - 1].origin;
+        reporter.report(DownloadProgress::RowStarted {
+            row: ordinal,
+            origin: Some(origin),
+            name: "component.bin",
+            source: Some("shared.zip"),
+            expected_digest: None,
+        });
+    }
+
+    fn deliver(reporter: &mut QueueReporter, queue: &mut ActivityQueue) {
+        if let Some(update) = reporter.take_update() {
+            assert!(queue.apply(update));
+        }
+    }
+
+    fn stats(received: u64) -> TorrentBatchStats {
+        TorrentBatchStats {
+            state: TorrentBatchState::Downloading,
+            received,
+            total: 100,
+            downloaded_this_run: received,
+            down_bytes_per_second: 10,
+            up_bytes_per_second: 0,
+            connected: 3,
+            seeders: 1,
+        }
+    }
+
+    #[test]
+    fn row_identity_survives_progress_and_filters_with_out_of_order_delivery() {
+        let seed = seed(4, 1);
+        let catalog = seed.metadata.catalogs[0].id;
+        let mut reporter = QueueReporter::new(seed);
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        deliver(&mut reporter, &mut queue);
+        queue.set_query("COMPONENT");
+        queue.set_catalog(Some(catalog));
+        queue.set_filter(QueueFilter::Active);
+        start(&mut reporter, 1);
+        reporter.report(DownloadProgress::Transferring {
+            received: 10,
+            total: 100,
+            rate: None,
+        });
+        let old = reporter.take_update().unwrap();
+        reporter.report(DownloadProgress::Verifying);
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.visible_rows(0, 200)[0].row, 1);
+        assert_eq!(queue.row(1).unwrap().phase, QueuePhase::Verifying);
+        assert!(!queue.apply(old));
+        reporter.report(DownloadProgress::RowFinished {
+            outcome: RowOutcome::Failed,
+            detail: Some("Mismatch"),
+        });
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.visible_len(), 0);
+        queue.set_filter(QueueFilter::Failed);
+        assert_eq!(queue.visible_rows(0, 200)[0].row, 1);
+        assert_eq!(queue.counts().failed, 1);
+        assert_eq!(queue.query(), "component");
+        assert_eq!(queue.catalog_filter(), Some(catalog));
+        let origin = queue.row(1).unwrap().origin;
+        start(&mut reporter, 1); // A duplicate late contextual start cannot regress a terminal row.
+        reporter.report(DownloadProgress::Transferring {
+            received: 90,
+            total: 100,
+            rate: None,
+        });
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.row(1).unwrap().origin, origin);
+        assert_eq!(queue.row(1).unwrap().phase, QueuePhase::Failed);
+    }
+
+    #[test]
+    fn reopening_or_new_attempt_rejects_old_writer_and_preserves_same_run_filters() {
+        let first = seed(4, 5);
+        let mut reporter = QueueReporter::new(first.clone());
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(5);
+        deliver(&mut reporter, &mut queue);
+        queue.set_query("component-000002");
+        queue.set_filter(QueueFilter::Remaining);
+        start(&mut reporter, 1);
+        let stale = reporter.take_update().unwrap();
+        let mut reopened = first.clone();
+        reopened.attempt = 0;
+        queue.replace(reopened);
+        assert!(!queue.apply(stale));
+        assert_eq!(queue.query(), "component-000002");
+        assert_eq!(queue.filter(), QueueFilter::Remaining);
+
+        queue.begin_attempt(6);
+        let mut next_seed = first;
+        next_seed.attempt = 6;
+        let mut next = QueueReporter::new(next_seed);
+        deliver(&mut next, &mut queue);
+        assert_eq!(queue.visible_rows(0, 200)[0].row, 3);
+        assert_eq!(queue.query(), "component-000002");
+        start(&mut reporter, 2);
+        let old_seedless = reporter.take_update().unwrap();
+        assert!(!queue.apply(old_seedless));
+
+        let mut different = seed(4, 7);
+        different.identity.folder = PathBuf::from("different-workspace");
+        queue.begin_attempt(7);
+        let mut other = QueueReporter::new(different);
+        deliver(&mut other, &mut queue);
+        assert_eq!(queue.query(), "");
+        assert_eq!(queue.filter(), QueueFilter::All);
+    }
+
+    #[test]
+    fn shared_member_progress_has_one_delta_and_independent_component_results() {
+        let mut reporter = QueueReporter::new(seed(2, 1));
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        deliver(&mut reporter, &mut queue);
+        reporter.report(DownloadProgress::TorrentBatch(
+            TorrentBatchProgress::Queued {
+                group: 0,
+                index: 7,
+                name: "shared.zip",
+                size: 100,
+            },
+        ));
+        for row in 1..=2 {
+            let origin = reporter.metadata.rows[row - 1].origin;
+            reporter.report(DownloadProgress::TorrentRowQueued {
+                row,
+                origin: Some(origin),
+                group: 0,
+                index: 7,
+            });
+        }
+        reporter.report(DownloadProgress::TorrentBatch(
+            TorrentBatchProgress::Transfer {
+                group: 0,
+                stats: stats(10),
+            },
+        ));
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.counts().active, 2);
+        for received in [20, 30, 40] {
+            reporter.report(DownloadProgress::TorrentBatch(
+                TorrentBatchProgress::Member {
+                    group: 0,
+                    index: 7,
+                    received,
+                },
+            ));
+        }
+        let update = reporter.take_update().unwrap();
+        assert!(
+            update.rows.is_empty(),
+            "byte ticks must not fan out over component aliases"
+        );
+        assert_eq!(update.members.len(), 1);
+        assert!(queue.apply(update));
+        assert_eq!(queue.row(1).unwrap().bytes, Some((40, 100)));
+        assert_eq!(queue.row(2).unwrap().bytes, Some((40, 100)));
+        start(&mut reporter, 1);
+        reporter.report(DownloadProgress::Verifying);
+        reporter.report(DownloadProgress::RowFinished {
+            outcome: RowOutcome::Verified,
+            detail: None,
+        });
+        start(&mut reporter, 2);
+        reporter.report(DownloadProgress::Verifying);
+        reporter.report(DownloadProgress::RowFinished {
+            outcome: RowOutcome::Failed,
+            detail: Some("Other DAT checksum"),
+        });
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.row(1).unwrap().phase, QueuePhase::Verified);
+        assert_eq!(queue.row(2).unwrap().phase, QueuePhase::Failed);
+        assert_eq!(queue.row(1).unwrap().bytes, Some((3, 3)));
+        assert_eq!(queue.row(2).unwrap().bytes, Some((40, 100)));
+        assert_eq!(queue.counts().verified, 1);
+        assert_eq!(queue.counts().failed, 1);
+    }
+
+    #[test]
+    fn final_status_keeps_unresolved_unattempted_and_stopped_distinct() {
+        let seed = seed(5, 1);
+        let status = WorkspaceStatus {
+            rows: seed
+                .metadata
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(index, row)| WorkspaceRow {
+                    row: index + 1,
+                    origin: Some(row.origin),
+                    outcome: [
+                        RowOutcome::AlreadyVerified,
+                        RowOutcome::Failed,
+                        RowOutcome::Unresolved,
+                        RowOutcome::Pending,
+                        RowOutcome::Stopped,
+                    ][index],
+                    bytes_downloaded: None,
+                    total_bytes: None,
+                    failure_kind: None,
+                    detail: None,
+                })
+                .collect(),
+        };
+        let mut reporter = QueueReporter::new(seed);
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        deliver(&mut reporter, &mut queue);
+        reporter.reconcile(&status, DownloadPhase::Stopped).unwrap();
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.len(), 5);
+        assert_eq!(queue.counts().verified, 1);
+        assert_eq!(queue.counts().failed, 1);
+        assert_eq!(queue.counts().unresolved, 1);
+        assert_eq!(queue.counts().not_attempted, 1);
+        assert_eq!(queue.counts().stopped, 1);
+        queue.set_filter(QueueFilter::Failed);
+        assert_eq!(
+            queue
+                .visible_rows(0, 200)
+                .iter()
+                .map(|row| row.row)
+                .collect::<Vec<_>>(),
+            [2]
+        );
+        let mut wrong = status;
+        wrong.rows[2].origin = wrong.rows[1].origin;
+        assert!(reporter.reconcile(&wrong, DownloadPhase::Finished).is_err());
+        assert!(
+            reporter.take_update().is_none(),
+            "invalid identities must not partly update rows"
+        );
+    }
+
+    #[test]
+    fn unread_receipts_do_not_invent_failure_or_success_and_clear_live_phases() {
+        let mut initial = seed(3, 1);
+        initial.states[0].phase = QueuePhase::AlreadyVerified;
+        initial.states[0].recorded = Some(RowOutcome::AlreadyVerified);
+        let mut reporter = QueueReporter::new(initial);
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        deliver(&mut reporter, &mut queue);
+        start(&mut reporter, 1);
+        start(&mut reporter, 2);
+        reporter.finish(DownloadPhase::Failed);
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.row(1).unwrap().phase, QueuePhase::AlreadyVerified);
+        assert_eq!(queue.row(2).unwrap().phase, QueuePhase::Stopped);
+        assert_eq!(queue.row(3).unwrap().phase, QueuePhase::NotAttempted);
+        assert_eq!(queue.counts().failed, 0);
+        assert_eq!(
+            queue.counts().queued + queue.counts().active + queue.counts().verifying,
+            0
+        );
+    }
+
+    #[test]
+    fn sixty_thousand_rows_page_at_the_end_and_coalesce_a_single_dirty_row() {
+        let mut reporter = QueueReporter::new(seed(60_000, 1));
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.visible_rows(59_800, 200).len(), 200);
+        assert_eq!(queue.visible_rows(59_800, 200)[199].row, 60_000);
+        let catalog = queue.catalogs()[1].id;
+        queue.set_catalog(Some(catalog));
+        assert_eq!(queue.visible_len(), 30_000);
+        assert_eq!(queue.visible_rows(29_999, 1)[0].row, 60_000);
+        start(&mut reporter, 60_000);
+        for received in 0..100 {
+            reporter.report(DownloadProgress::Transferring {
+                received,
+                total: 100,
+                rate: None,
+            });
+        }
+        let update = reporter.take_update().unwrap();
+        assert!(update.seed.is_none());
+        assert_eq!(update.rows.len(), 1);
+        assert!(queue.apply(update));
+        queue.set_filter(QueueFilter::Active);
+        assert_eq!(queue.visible_len(), 1);
+        assert_eq!(queue.visible_rows(0, 200)[0].row, 60_000);
+        reporter.report(DownloadProgress::RowFinished {
+            outcome: RowOutcome::Verified,
+            detail: None,
+        });
+        deliver(&mut reporter, &mut queue);
+        assert_eq!(queue.visible_len(), 0);
+        queue.set_filter(QueueFilter::Verified);
+        assert_eq!(queue.visible_rows(0, 200)[0].row, 60_000);
+    }
+    #[test]
+    fn shared_component_aliases_do_not_multiply_measured_download_bytes() {
+        let writer = super::super::ActivityWriter::default();
+        writer.seed_queue(seed(2, 1));
+        writer.report_download(DownloadProgress::Started { rows: 2 });
+        writer.report_download(DownloadProgress::TorrentBatch(
+            TorrentBatchProgress::Queued {
+                group: 0,
+                index: 7,
+                name: "shared.zip",
+                size: 100,
+            },
+        ));
+        for received in [0, 10, 40] {
+            writer.report_download(DownloadProgress::TorrentBatch(
+                TorrentBatchProgress::Transfer {
+                    group: 0,
+                    stats: stats(received),
+                },
+            ));
+            writer.report_download(DownloadProgress::TorrentBatch(
+                TorrentBatchProgress::Member {
+                    group: 0,
+                    index: 7,
+                    received,
+                },
+            ));
+        }
+        let snapshot = writer.snapshot(0).unwrap();
+        assert_eq!(snapshot.download.unwrap().history.bytes_received, 40);
+        assert_eq!(snapshot.queue.unwrap().members.len(), 1);
+    }
+    #[test]
+    fn subset_retry_queues_only_selected_rows_and_keeps_other_pending_rows_unattempted() {
+        let mut initial = seed(5, 2);
+        initial.states[1].recorded = Some(RowOutcome::Failed);
+        initial.states[1].phase = QueuePhase::Failed;
+        initial.states[2].recorded = Some(RowOutcome::Unresolved);
+        initial.states[2].phase = QueuePhase::Unresolved;
+        initial.states[3].recorded = Some(RowOutcome::AlreadyVerified);
+        initial.states[3].phase = QueuePhase::AlreadyVerified;
+        assert!(initial.clone().with_selection(&[]).is_err());
+        assert!(initial.clone().with_selection(&[0]).is_err());
+        assert!(initial.clone().with_selection(&[6]).is_err());
+        let selected = initial.with_selection(&[2, 5]).unwrap();
+        let mut queue = ActivityQueue::default();
+        queue.replace(selected);
+        assert_eq!(queue.row(1).unwrap().phase, QueuePhase::NotAttempted);
+        assert_eq!(queue.row(2).unwrap().phase, QueuePhase::Queued);
+        assert_eq!(queue.row(3).unwrap().phase, QueuePhase::Unresolved);
+        assert_eq!(queue.row(4).unwrap().phase, QueuePhase::AlreadyVerified);
+        assert_eq!(queue.row(5).unwrap().phase, QueuePhase::Queued);
+        assert_eq!(queue.counts().queued, 2);
+        assert_eq!(queue.counts().not_attempted, 1);
+    }
+    #[test]
+    fn cached_verified_aliases_display_complete_component_bytes_without_network_events() {
+        let mut initial = seed(3, 1);
+        for state in &mut initial.states {
+            state.bytes = Some((0, 3));
+        }
+        let origins: Vec<_> = initial.metadata.rows.iter().map(|row| row.origin).collect();
+        let writer = super::super::ActivityWriter::default();
+        writer.seed_queue(initial);
+        writer.report_download(DownloadProgress::Started { rows: 3 });
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        let mut revision = 0;
+        for (index, outcome) in [
+            RowOutcome::Verified,
+            RowOutcome::Verified,
+            RowOutcome::AlreadyVerified,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            writer.report_download(DownloadProgress::RowStarted {
+                row: index + 1,
+                origin: Some(origins[index]),
+                name: "component.bin",
+                source: Some("shared.bin"),
+                expected_digest: None,
+            });
+            if index == 0 {
+                // Only the first requested component transfers the shared file.
+                for received in [0, 3] {
+                    writer.report_download(DownloadProgress::Transferring {
+                        received,
+                        total: 3,
+                        rate: None,
+                    });
+                }
+            }
+            writer.report_download(DownloadProgress::Verifying);
+            writer.report_download(DownloadProgress::RowFinished {
+                outcome,
+                detail: None,
+            });
+            let snapshot = writer.snapshot(revision).unwrap();
+            revision = snapshot.revision;
+            assert_eq!(snapshot.download.unwrap().history.bytes_received, 3);
+            assert!(queue.apply(snapshot.queue.unwrap()));
+            assert_eq!(
+                queue.row(index + 1).unwrap().bytes,
+                Some((3, 3)),
+                "Completion must be visible before terminal workspace reconciliation"
+            );
+        }
+        assert_eq!(queue.counts().verified, 3);
+    }
+}
