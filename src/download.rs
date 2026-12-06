@@ -7,6 +7,9 @@ mod rate;
 mod recovery;
 mod workspace_plan;
 
+#[cfg(test)]
+mod run_tests;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
@@ -18,12 +21,15 @@ use serde::Serialize;
 use tokio_util::bytes::Bytes;
 
 pub(crate) use desktop_destination::DesktopDestination;
-pub use handoff::VerifiedHandoff;
-pub(crate) use handoff::inspect as verified_handoff;
+pub use handoff::{BatchVerifiedHandoff, VerifiedHandoff};
+pub(crate) use handoff::{inspect as verified_handoff, inspect_run as verified_batch_handoff};
 use publication::Publication;
 use rate::RateMeter;
 pub use rate::TransferRate;
-pub(crate) use workspace_plan::{approve_workspace_plan, open_workspace_plan, workspace_plan_path};
+pub(crate) use workspace_plan::{
+    approve_workspace_plan, approve_workspace_run, open_workspace_plan, open_workspace_run,
+    workspace_plan_path,
+};
 
 use crate::batch;
 use crate::directory::{DirectoryAnchor, is_link};
@@ -31,6 +37,7 @@ use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubRel
 use crate::https_manifest::HttpsManifestScope;
 use crate::package::ArchiveFormat;
 use crate::plan::{Hashes, Plan, PlanKind, ProviderLocator, Rom};
+use crate::run_plan::{BatchRowId, BorrowedPlan, RunRow, RunView};
 use crate::sources::SourceReview;
 use crate::torrent::batch_download::{self, TorrentBatchProgress};
 use crate::torrent::{TorrentFile, TorrentMemberVerification, VerifiedTorrentMember};
@@ -75,6 +82,14 @@ pub(crate) fn workspace_status(
     recovery::inspect(plan, fingerprint, folder)
 }
 
+pub(crate) fn workspace_status_view(
+    run: &RunView<'_>,
+    fingerprint: &str,
+    folder: &Path,
+) -> io::Result<WorkspaceStatus> {
+    recovery::inspect_view(run, fingerprint, folder)
+}
+
 pub(crate) struct TorrentReceipt {
     pub(crate) member: TorrentMemberVerification,
     pub(crate) fresh: bool,
@@ -86,8 +101,18 @@ pub(crate) fn workspace_torrent_receipts(
     folder: &Path,
     rows: &[usize],
 ) -> io::Result<HashMap<usize, TorrentReceipt>> {
+    let run = RunView::new(BorrowedPlan::Single(plan))?;
+    workspace_torrent_receipts_view(&run, fingerprint, folder, rows)
+}
+
+pub(crate) fn workspace_torrent_receipts_view(
+    run: &RunView<'_>,
+    fingerprint: &str,
+    folder: &Path,
+    rows: &[usize],
+) -> io::Result<HashMap<usize, TorrentReceipt>> {
     let mut receipts = HashMap::new();
-    recovery::inspect_with_receipts(plan, fingerprint, folder, rows, |row, member, fresh| {
+    recovery::inspect_view_with_receipts(run, fingerprint, folder, rows, |row, member, fresh| {
         receipts.insert(row, TorrentReceipt { member, fresh });
     })?;
     Ok(receipts)
@@ -104,6 +129,8 @@ pub enum DownloadSelection {
 pub struct CompletedTorrent {
     /// One-based row in the exact saved plan.
     pub row: usize,
+    /// Catalog-local identity for a batch; legacy single-plan events omit it.
+    pub origin: Option<BatchRowId>,
     pub info_hash: String,
     /// The resolved metainfo used for this transfer.
     pub metainfo: Bytes,
@@ -117,6 +144,7 @@ pub enum DownloadProgress<'a> {
     },
     RowStarted {
         row: usize,
+        origin: Option<BatchRowId>,
         name: &'a str,
         source: Option<&'a str>,
         expected_digest: Option<(&'static str, &'a str)>,
@@ -230,6 +258,28 @@ pub(crate) fn run_selection_at<'plan, W: Write>(
     selection: RunSelection,
     manifest_scopes: &[HttpsManifestScope],
     stopped: &AtomicBool,
+    reporter: DownloadReporter<'_, W>,
+) -> io::Result<()> {
+    let run = RunView::new(BorrowedPlan::Single(plan))?;
+    run_selection_view_at(
+        &run,
+        fingerprint,
+        paths,
+        selection,
+        manifest_scopes,
+        stopped,
+        reporter,
+    )
+}
+
+/// Execute the frozen original catalogs in one workspace and transfer cache.
+pub(crate) fn run_selection_view_at<'plan, W: Write>(
+    run: &RunView<'plan>,
+    fingerprint: &str,
+    paths: DownloadPaths<'_>,
+    selection: RunSelection,
+    manifest_scopes: &[HttpsManifestScope],
+    stopped: &AtomicBool,
     mut reporter: DownloadReporter<'_, W>,
 ) -> io::Result<()> {
     // A trailing slash or dot can hide a directory link from symlink_metadata.
@@ -239,13 +289,18 @@ pub(crate) fn run_selection_at<'plan, W: Write>(
         RunSelection::All => (None, None),
         RunSelection::Row { number, restart } => (Some(number), restart),
     };
-    let kind = plan.kind();
+    if only_row.is_some_and(|number| run.row(number).is_none()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Choose a row in the reviewed run",
+        ));
+    }
+    let kind = run.kind();
     let ordinary = kind == PlanKind::ArchiveFiles;
     if ordinary
-        && !plan.sets()[0]
-            .roms
-            .iter()
-            .any(|row| !row.skipped && kind.review_reason(row).is_none())
+        && !run
+            .rows()
+            .any(|row| !row.rom.skipped && kind.review_reason(row.rom).is_none())
     {
         return Err(io::Error::other(
             "Include at least one listed file with transport evidence before starting the download",
@@ -257,15 +312,19 @@ pub(crate) fn run_selection_at<'plan, W: Write>(
             "Choose an existing workspace to retry a row",
         ));
     }
-    for (index, row) in plan.sets().iter().flat_map(|set| &set.roms).enumerate() {
-        if only_row.is_none_or(|number| number == index + 1)
-            && !row.skipped
-            && kind.review_reason(row).is_none()
-            && let Some(ProviderLocator::HttpsManifest(asset)) = &row.source
+    for row in run.rows() {
+        if only_row.is_none_or(|number| number == row.ordinal)
+            && !row.rom.skipped
+            && kind.review_reason(row.rom).is_none()
+            && let Some(ProviderLocator::HttpsManifest(asset)) = &row.rom.source
         {
             manifest_scope(manifest_scopes, &asset.manifest_id)?;
         }
     }
+    if run.is_batch() {
+        publication::preflight(run)?;
+    }
+    let torrent_piece_reviews = TorrentPieceReviews::from_view(run)?;
     let mut workspace = Workspace::open_for(folder, fingerprint, kind)?;
     if let Some(output) = paths.output {
         workspace.verify_root()?;
@@ -281,7 +340,7 @@ pub(crate) fn run_selection_at<'plan, W: Write>(
             ));
         }
         review.workspace.verify_current()?;
-        let status = recovery::inspect(plan, fingerprint, folder)?;
+        let status = recovery::inspect_view(run, fingerprint, folder)?;
         if !status
             .rows
             .get(review.row - 1)
@@ -312,7 +371,6 @@ pub(crate) fn run_selection_at<'plan, W: Write>(
     let mut csv_report = open_results_csv(&workspace.filesystem_root);
     let mut counts = RunCounts::default();
     let mut qualified_paths = HashMap::new();
-    let torrent_piece_reviews = TorrentPieceReviews::from_plan(plan);
     let capture_torrent_metainfo = reporter.on_torrent_completed.is_some();
     let mut active = ActiveTransfers {
         current: [None, None],
@@ -331,10 +389,8 @@ pub(crate) fn run_selection_at<'plan, W: Write>(
         capture_torrent_metainfo,
         queued_torrent: None,
     };
-    let mut row_index = 0;
     if reporter.on_progress.is_some() {
-        let rows =
-            only_row.map_or_else(|| plan.sets().iter().map(|set| set.roms.len()).sum(), |_| 1);
+        let rows = only_row.map_or_else(|| run.len(), |_| 1);
         reporter.progress(DownloadProgress::Started { rows });
     }
 
@@ -344,16 +400,19 @@ pub(crate) fn run_selection_at<'plan, W: Write>(
                            qualified_paths: &mut HashMap<PathBuf, &'plan Rom>|
      -> io::Result<Outcome> {
         let PlannedRow {
-            row_index,
-            index,
-            rom,
+            row,
             relative,
             reason,
             duplicate,
         } = planned;
-        let set = &plan.sets()[index];
+        let row_index = row.ordinal;
+        let index = row.global_set_index;
+        let rom = row.rom;
+        let set = row.set;
+        let origin = run.is_batch().then_some(row.origin);
         reporter.progress(DownloadProgress::RowStarted {
             row: row_index,
+            origin,
             name: &rom.name,
             source: rom.source.as_ref().map(ProviderLocator::file_path),
             expected_digest: [
@@ -443,6 +502,7 @@ pub(crate) fn run_selection_at<'plan, W: Write>(
             &mut outcomes,
             &RowResult {
                 plan_sha256: fingerprint,
+                origin,
                 row_index,
                 set_index: index + 1,
                 rom: &rom.name,
@@ -474,6 +534,7 @@ pub(crate) fn run_selection_at<'plan, W: Write>(
             workspace.verify_root()?;
             on_completed(CompletedTorrent {
                 row: row_index,
+                origin,
                 info_hash: source.info_hash.clone(),
                 metainfo,
             });
@@ -483,7 +544,7 @@ pub(crate) fn run_selection_at<'plan, W: Write>(
         if let Ok((csv, _)) = &mut csv_report
             && let Err(error) = batch::csv_rom(
                 csv,
-                plan.catalog(),
+                row.plan.catalog(),
                 &set.name,
                 rom,
                 outcome.label(),
@@ -505,81 +566,59 @@ pub(crate) fn run_selection_at<'plan, W: Write>(
         });
         Ok(outcome)
     };
-    let batch_enabled = only_row.is_none() && has_torrent_batch(plan);
+    let batch_enabled = only_row.is_none() && has_torrent_batch(run);
     let mut queued = QueuedTorrents::default();
-    'sets: for (index, set) in plan.sets().iter().enumerate() {
-        let group_label = if ordinary {
-            "Internet Archive item"
-        } else {
-            "Set"
-        };
-        if only_row.is_none() {
-            writeln!(reporter.output, "{group_label} {:?}", set.name)?;
+    let mut displayed_set = None;
+    for row in planned_rows(run) {
+        if stopped.load(Ordering::Relaxed) {
+            break;
         }
-        let directory = if ordinary {
-            PathBuf::new()
-        } else {
-            PathBuf::from(set_directory(index, &set.name))
-        };
-        let mut filenames = HashSet::new();
-        for rom in &set.roms {
-            row_index += 1;
-            if stopped.load(Ordering::Relaxed) {
-                break 'sets;
-            }
-            let relative = portable_relative_path(&rom.name).map(|file| directory.join(file));
-            let reason = kind.review_reason(rom);
-            let duplicate = relative.is_some()
-                && reason.is_none()
-                && rom.source.is_some()
-                && !filenames.insert(rom.name.to_lowercase());
-            if only_row.is_some_and(|number| number != row_index) {
-                if !ordinary
-                    && !duplicate
-                    && reason.is_none()
-                    && rom.source.is_some()
-                    && let Some(relative) = &relative
-                    && let Some(present) =
-                        metadata_if_present(&workspace.verified.path().join(relative))?
-                    && present.is_file()
-                    && !is_link(&present)
-                {
-                    // The final handoff rechecks these bytes and rejects unexpected entries.
-                    let published = workspace.verified.path().join(relative).canonicalize()?;
-                    qualified_paths.insert(published, rom);
-                }
-                continue;
-            }
-            if only_row.is_some() {
-                writeln!(reporter.output, "{group_label} {:?}", set.name)?;
-            }
-            let row = PlannedRow {
-                row_index,
-                index,
-                rom,
-                relative,
-                reason,
-                duplicate,
-            };
-            if batch_enabled
+        let rom = row.row.rom;
+        let row_index = row.row.ordinal;
+        if only_row.is_some_and(|number| number != row_index) {
+            if !ordinary
                 && !rom.skipped
-                && reason.is_none()
-                && !duplicate
-                && let Some(ProviderLocator::BitTorrent(file)) = &rom.source
-                && queued.accepts(file)
-                && let Some(path) = &row.relative
-                && rom.size.is_none_or(|size| size <= MAX_FILE_BYTES)
-                && workspace
-                    .prepare_parent(path)
-                    .and_then(|_| metadata_if_present(&workspace.verified.path().join(path)))
-                    .is_ok_and(|existing| existing.is_none())
+                && !row.duplicate
+                && row.reason.is_none()
+                && rom.source.is_some()
+                && let Some(relative) = &row.relative
+                && let Some(present) =
+                    metadata_if_present(&workspace.verified.path().join(relative))?
+                && present.is_file()
+                && !is_link(&present)
             {
-                queued.add(row, file, torrent_piece_reviews.members_for(file));
-                continue;
+                // The final handoff rechecks these bytes and rejects unexpected entries.
+                let published = workspace.verified.path().join(relative).canonicalize()?;
+                qualified_paths.insert(published, rom);
             }
-            if process_row(row, None, &mut reporter, &mut qualified_paths)? == Outcome::Stopped {
-                break 'sets;
-            }
+            continue;
+        }
+        if displayed_set.replace(row.row.global_set_index) != Some(row.row.global_set_index) {
+            let group_label = if ordinary {
+                "Internet Archive item"
+            } else {
+                "Set"
+            };
+            writeln!(reporter.output, "{group_label} {:?}", row.row.set.name)?;
+        }
+        if batch_enabled
+            && !rom.skipped
+            && row.reason.is_none()
+            && !row.duplicate
+            && let Some(ProviderLocator::BitTorrent(file)) = &rom.source
+            && queued.accepts(file)
+            && let Some(path) = &row.relative
+            && rom.size.is_none_or(|size| size <= MAX_FILE_BYTES)
+            && workspace
+                .prepare_parent(path)
+                .and_then(|_| metadata_if_present(&workspace.verified.path().join(path)))
+                .is_ok_and(|existing| existing.is_none())
+        {
+            queued.add(row, file, torrent_piece_reviews.members_for(file));
+            continue;
+        }
+        if process_row(row, None, &mut reporter, &mut qualified_paths)? == Outcome::Stopped {
+            break;
         }
     }
 
@@ -809,12 +848,11 @@ fn manifest_scope<'a>(
         .ok_or_else(transfer::missing_manifest)
 }
 
-fn has_torrent_batch(plan: &Plan) -> bool {
-    let kind = plan.kind();
-    let mut files = plan
-        .sets()
-        .iter()
-        .flat_map(|set| &set.roms)
+fn has_torrent_batch(run: &RunView<'_>) -> bool {
+    let kind = run.kind();
+    let mut files = run
+        .rows()
+        .map(|row| row.rom)
         .filter_map(|rom| match &rom.source {
             Some(ProviderLocator::BitTorrent(file))
                 if !rom.skipped && kind.review_reason(rom).is_none() =>
@@ -829,12 +867,68 @@ fn has_torrent_batch(plan: &Plan) -> bool {
 }
 
 struct PlannedRow<'a> {
-    row_index: usize,
-    index: usize,
-    rom: &'a Rom,
+    row: RunRow<'a>,
     relative: Option<PathBuf>,
     reason: Option<&'static str>,
     duplicate: bool,
+}
+
+/// Internal paths are bound to the frozen run ordering. The visible publication
+/// uses the original component or torrent path separately.
+pub(crate) fn run_relative(row: &RunRow<'_>) -> Option<PathBuf> {
+    let file = portable_relative_path(&row.rom.name)?;
+    Some(if row.plan.kind() == PlanKind::ArchiveFiles {
+        file
+    } else {
+        PathBuf::from(set_directory(row.global_set_index, &row.set.name)).join(file)
+    })
+}
+
+/// Check portable publication conflicts before approving a batch destination.
+/// Native object checks and no-clobber publication remain required at execution.
+pub(crate) fn validate_publication(run: &RunView<'_>) -> io::Result<()> {
+    publication::preflight(run)
+}
+
+fn planned_rows<'a>(run: &RunView<'a>) -> impl Iterator<Item = PlannedRow<'a>> {
+    let mut set_index = None;
+    let mut filenames = HashSet::new();
+    let mut transfer_order = HashMap::new();
+    let mut rows = Vec::with_capacity(run.len());
+    for row in run.rows() {
+        if set_index.replace(row.global_set_index) != Some(row.global_set_index) {
+            filenames.clear();
+        }
+        let relative = run_relative(&row);
+        let reason = row.plan.kind().review_reason(row.rom);
+        let duplicate = relative.is_some()
+            && reason.is_none()
+            && row.rom.source.is_some()
+            && !filenames.insert(row.rom.name.to_lowercase());
+        let order = if run.is_batch() && !row.rom.skipped && reason.is_none() && !duplicate {
+            row.rom.source.as_ref().map_or(row.ordinal, |source| {
+                *transfer_order.entry(source).or_insert(row.ordinal)
+            })
+        } else {
+            row.ordinal
+        };
+        rows.push((
+            order,
+            PlannedRow {
+                row,
+                relative,
+                reason,
+                duplicate,
+            },
+        ));
+    }
+    if run.is_batch() {
+        // Keep equal complete locators adjacent, including sources without a
+        // reusable transport digest. Each original component is still verified.
+        // Frozen ordinals do not change when physical transfers are grouped.
+        rows.sort_unstable_by_key(|(order, row)| (*order, row.row.ordinal));
+    }
+    rows.into_iter().map(|(_, row)| row)
 }
 
 #[derive(Default)]
@@ -851,7 +945,7 @@ impl<'a: 'review, 'review> QueuedTorrents<'a, 'review> {
             .and_then(|&group| self.rows.get(&(group, file.index)))
             .and_then(|rows| rows.first())
             .is_none_or(|row| {
-                matches!(&row.rom.source,
+                matches!(&row.row.rom.source,
                 Some(ProviderLocator::BitTorrent(reviewed)) if reviewed == file)
             })
     }
@@ -1182,16 +1276,36 @@ struct TorrentPieceReviews<'a> {
 }
 
 impl<'a> TorrentPieceReviews<'a> {
-    fn from_plan(plan: &'a Plan) -> Self {
-        let targets = plan.torrent_piece_targets();
+    fn from_view(run: &RunView<'a>) -> io::Result<Self> {
+        let mut targets = HashSet::new();
         let mut groups: HashMap<&str, Vec<&TorrentFile>> = HashMap::new();
-        for file in targets.iter().chain(plan.torrent_piece_companions()) {
-            groups.entry(&file.info_hash).or_default().push(file);
+        let mut identities = HashMap::new();
+        let mut reviewed = HashSet::new();
+        for row in run.rows() {
+            if let Some(ProviderLocator::BitTorrent(file)) = &row.rom.source {
+                check_torrent_identity(&mut identities, file)?;
+            }
         }
-        Self {
-            targets: targets.iter().collect(),
-            groups,
+        for catalog in run.catalogs() {
+            for file in catalog.plan.torrent_piece_targets() {
+                targets.insert(file);
+            }
+            for file in catalog
+                .plan
+                .torrent_piece_targets()
+                .iter()
+                .chain(catalog.plan.torrent_piece_companions())
+            {
+                check_torrent_identity(&mut identities, file)?;
+                if reviewed.insert((file.info_hash.as_str(), file.index)) {
+                    groups.entry(&file.info_hash).or_default().push(file);
+                }
+            }
         }
+        for members in groups.values_mut() {
+            members.sort_unstable_by_key(|file| file.index);
+        }
+        Ok(Self { targets, groups })
     }
 
     fn members_for(&self, file: &TorrentFile) -> Option<&[&'a TorrentFile]> {
@@ -1201,6 +1315,21 @@ impl<'a> TorrentPieceReviews<'a> {
                 .map_or(&[][..], Vec::as_slice)
         })
     }
+}
+
+fn check_torrent_identity<'a>(
+    identities: &mut HashMap<(&'a str, usize), &'a TorrentFile>,
+    file: &'a TorrentFile,
+) -> io::Result<()> {
+    if let Some(previous) = identities.insert((file.info_hash.as_str(), file.index), file)
+        && previous != file
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Catalogs contain conflicting reviewed torrent member identities",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -1275,6 +1404,8 @@ struct RunCounts {
 #[derive(Serialize)]
 struct RowResult<'a> {
     plan_sha256: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<BatchRowId>,
     row_index: usize,
     set_index: usize,
     rom: &'a str,
