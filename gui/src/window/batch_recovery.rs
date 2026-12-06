@@ -13,7 +13,8 @@ use retro_fetcher::application::{
 };
 use retro_fetcher::sources::SourceId;
 
-use crate::activity::{ActivityWriter, DownloadPhase, QueueSeed};
+use crate::activity::queue::QueueSeed;
+use crate::activity::{ActivityWriter, DownloadPhase};
 use crate::batch_workflow::BatchReview;
 
 use super::batch_flow::{
@@ -173,6 +174,7 @@ impl FetcherWindow {
         self.section = Section::Activity;
         self.show_batch_activity = true;
         let output = self.begin(Work::CheckWorkspace(folder.clone()), cx);
+        self.refresh_activity_page(cx);
         let preferences = self.preferences.clone();
         let worker_folder = folder.clone();
         let worker_fingerprint = fingerprint.clone();
@@ -209,6 +211,8 @@ impl FetcherWindow {
                                 review.runnable.len(),
                                 review.blocked
                             );
+                            this.activity_page = 0;
+                            this.activity_selected_row = review.runnable.first().copied();
                             this.batch_flow.recovery = Some(review);
                         }
                         Err(error) => {
@@ -291,6 +295,7 @@ impl FetcherWindow {
             },
             cx,
         );
+        self.refresh_activity_page(cx);
         let preferences = self.preferences.clone();
         let mut writer = output.clone();
         let progress = writer.clone();
@@ -319,6 +324,10 @@ impl FetcherWindow {
                 }
                 if let Some(activity) = &mut this.batch_flow.activity {
                     activity.phase = phase;
+                }
+                if let Some(review) = &execution.changed_review {
+                    this.activity_page = 0;
+                    this.activity_selected_row = review.runnable.first().copied();
                 }
                 this.batch_flow.recovery = execution.changed_review;
                 match execution.result {
@@ -490,10 +499,19 @@ fn execute_recovery(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        BatchAttempt, BatchRecoveryKind, execute_recovery, open_activity_run, review_recovery,
+    };
+    use crate::activity::ActivityWriter;
     use crate::batch_workflow::BatchApproval;
-    use retro_fetcher::application::{BatchSession, Session};
+    use retro_fetcher::application::{
+        BatchSession, RecoveryFailure, RowOutcome, Session, SourcePreferences,
+    };
+    use retro_fetcher::sources::SourceId;
     use std::fs;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
 
     fn fixture(folder: &Path) -> io::Result<(BatchApproval, SourcePreferences, PathBuf)> {
         let mut draft = BatchSession::new();
