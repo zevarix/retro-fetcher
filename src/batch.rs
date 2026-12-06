@@ -80,11 +80,13 @@ pub(crate) fn estimate_with(
     result
 }
 
+#[derive(Clone)]
 pub struct RowComparison {
     pub row: usize,
     pub candidates: Vec<CandidateChoice>,
 }
 
+#[derive(Clone)]
 pub struct CandidateChoice {
     pub provider: &'static str,
     pub item_id: String,
@@ -95,6 +97,7 @@ pub struct CandidateChoice {
     local_transfer_host: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) enum CandidateSource {
     Listed(ProviderLocator, Evidence),
     Minerva(SourceId, minerva::Candidate),
