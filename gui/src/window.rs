@@ -661,6 +661,7 @@ impl FetcherWindow {
                 let _ = this.finish(&output);
                 match result {
                     Ok(opened) => {
+                        let opened_batch = opened.batch.is_some();
                         this.catalog_document = opened.document;
                         this.catalog_context = opened.context;
                         this.session = opened.session;
@@ -723,7 +724,8 @@ impl FetcherWindow {
                         this.refresh_page(cx);
                         this.section = Section::Plan;
                         this.plan_stage = plan_flow::PlanStage::Download;
-                        this.show_batch_activity = !this.legacy_workspace;
+                        this.show_batch_activity = opened_batch;
+                        this.show_batch_handoff = opened_batch;
                         this.status = "Approved download folder opened".into();
                     }
                     Err(error) => this.error = Some(error.to_string()),
@@ -2253,33 +2255,36 @@ impl FetcherWindow {
             .p_4()
             .gap_3()
             .child(div().text_xl().font_bold().child("Activity"))
-            .when(self.batch_flow.activity.is_some(), |body| {
-                body.child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("activity-batch-scope")
-                                .small()
-                                .label("Batch download")
-                                .toggled(batch_active)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_batch_activity = true;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("activity-catalog-scope")
-                                .small()
-                                .label("Catalog activity")
-                                .disabled(self.batch_flow.is_downloading())
-                                .toggled(!batch_active)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_batch_activity = false;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
+            .when(
+                self.batch_flow.activity.is_some() || self.batch_flow.last_run.is_some(),
+                |body| {
+                    body.child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("activity-batch-scope")
+                                    .small()
+                                    .label("Batch download")
+                                    .toggled(batch_active)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_batch_activity = true;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("activity-catalog-scope")
+                                    .small()
+                                    .label("Catalog activity")
+                                    .disabled(self.batch_flow.is_downloading())
+                                    .toggled(!batch_active)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_batch_activity = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                },
+            )
             .when(batch_active, |body| {
                 let review = if self.batch_flow.is_downloading() {
                     self.batch_flow.review.as_deref()
@@ -2551,7 +2556,10 @@ impl Render for FetcherWindow {
                     .min_w_0()
                     .min_h_0()
                     .when(
-                        matches!(self.section, Section::Catalog | Section::Handoff)
+                        self.section == Section::Catalog
+                            || (self.section == Section::Handoff
+                                && !(self.show_batch_handoff
+                                    && self.batch_flow.last_run.is_some()))
                             || (self.section == Section::Activity
                                 && !self.batch_activity_visible()),
                         |view| view.child(self.render_catalog_context(cx)),
