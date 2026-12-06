@@ -123,6 +123,11 @@ impl RunLog {
 }
 
 impl ActivityWriter {
+    /// Identify the actual producer, including snapshots with no queue deltas.
+    pub(crate) fn same_stream(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn seed_queue(&self, seed: QueueSeed) {
         if let Ok(mut buffer) = self.0.lock() {
             buffer.queue = Some(QueueReporter::new(seed));
