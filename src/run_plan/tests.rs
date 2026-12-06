@@ -29,7 +29,6 @@ fn three_catalogs_preserve_original_rows_and_global_ordinals() -> io::Result<()>
         .collect();
     let view = RunView::new(BorrowedPlan::Batch(&plans))?;
     assert!(view.is_batch());
-    assert!(!view.is_empty());
     assert_eq!(view.kind(), PlanKind::Dat);
     assert_eq!(view.len(), 9);
     assert_eq!(view.catalogs().len(), 3);
@@ -44,7 +43,6 @@ fn three_catalogs_preserve_original_rows_and_global_ordinals() -> io::Result<()>
             plans[catalog_index].plan.catalog().sha256.parse()?
         );
         assert_eq!(row.global_set_index, catalog_index * 2 + local_set);
-        assert_eq!(row.local_set_index, local_set);
         assert!(std::ptr::eq(row.plan, &plans[catalog_index].plan));
         assert!(std::ptr::eq(
             row.set,

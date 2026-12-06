@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::application::{Session, internet_archive_item_id};
+use crate::application::{BatchSession, SavedRun, Session, internet_archive_item_id};
 use crate::edgeemu::EdgeEmu;
 use crate::package::ArchiveFormat;
 use crate::plan::{Plan, PlanKind, ProviderLocator, Rom};
@@ -23,6 +23,7 @@ Find, download, and verify files from a portable plan.
 Usage:
   retro-fetcher preview-dat <dat>
   retro-fetcher plan <dat> <new-plan.json>
+  retro-fetcher plan-batch <new-batch.json> <plan.json> [<next-plan.json> ...]
   retro-fetcher plan-torrent (--dat <dat> | --plan <plan.json>) <row> <magnet>
                              <new-plan.json> [--file-index <index>]
   retro-fetcher plan-minerva (--dat <dat> | --plan <plan.json>) <row> <scope>
@@ -81,6 +82,30 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
             plan.save(path)
                 .map_err(|error| path_error("save plan", path, error))?;
             writeln!(output, "Saved plan to {path:?}")
+        }
+        [command, destination, inputs @ ..] if command == "plan-batch" => {
+            if inputs.is_empty() || inputs.len() > crate::run_plan::MAX_CATALOGS {
+                return Err(invalid_usage());
+            }
+            let mut batch = BatchSession::new();
+            for input in inputs {
+                let path = Path::new(input);
+                batch.add_session(
+                    Session::open_plan(path)
+                        .map_err(|error| path_error("read catalog plan", path, error))?,
+                )?;
+            }
+            let path = Path::new(destination);
+            batch
+                .export_plan(path)
+                .map_err(|error| path_error("save batch plan", path, error))?;
+            let saved = SavedRun::open_plan(path)?;
+            writeln!(
+                output,
+                "Saved {} catalogs to {path:?}",
+                batch.catalogs().len()
+            )?;
+            writeln!(output, "Plan SHA-256 {}", saved.reviewed_fingerprint()?)
         }
         [command, url, destination] if command == "plan-url" => {
             let url = url.to_str().ok_or_else(invalid_usage)?;
@@ -163,10 +188,10 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
         }
         [command, input] if command == "preview" => {
             let path = Path::new(input);
-            let (plan, fingerprint) = Plan::open_with_fingerprint(path)
-                .map_err(|error| path_error("read plan", path, error))?;
-            preview(&plan, output)?;
-            writeln!(output, "Plan SHA-256 {fingerprint}")
+            let run =
+                SavedRun::open_plan(path).map_err(|error| path_error("read plan", path, error))?;
+            preview_run(&run, output)?;
+            writeln!(output, "Plan SHA-256 {}", run.reviewed_fingerprint()?)
         }
         [command, input, row] if command == "preview-zip" => {
             preview_zip_members(Path::new(input), review_row(row)?, output)
@@ -249,10 +274,17 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
         [command, input, flag, workspace]
             if command == "workspace-status" && flag == "--workspace" =>
         {
-            let session = Session::open_plan(Path::new(input))?;
+            let session = SavedRun::open_for_workspace(Path::new(input), Path::new(workspace))?;
             let status = session.workspace_status(Path::new(workspace))?;
             for row in status.rows {
                 write!(output, "Row {} — {}", row.row, row.outcome.label())?;
+                if let Some(origin) = row.origin {
+                    write!(
+                        output,
+                        " — catalog {}, catalog row {}",
+                        origin.catalog, origin.row
+                    )?;
+                }
                 if let (Some(bytes), Some(total)) = (row.bytes_downloaded, row.total_bytes) {
                     write!(output, " — {bytes}/{total} bytes")?;
                 }
@@ -271,7 +303,7 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 && flag == "--workspace"
                 && export == "--export-csv" =>
         {
-            let session = Session::open_plan(Path::new(input))?;
+            let session = SavedRun::open_for_workspace(Path::new(input), Path::new(workspace))?;
             let path = Path::new(destination);
             session
                 .export_workspace_csv(Path::new(workspace), path)
@@ -280,9 +312,9 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
         }
         [command, input, flag, workspace] if command == "handoff" && flag == "--workspace" => {
             let path = Path::new(input);
-            let (plan, fingerprint) = Plan::open_with_fingerprint(path)
+            let run = SavedRun::open_for_workspace(path, Path::new(workspace))
                 .map_err(|error| path_error("read plan", path, error))?;
-            report_handoff(&plan, &fingerprint, Path::new(workspace), output)
+            report_run_handoff(&run, Path::new(workspace), output)
         }
         [
             command,
@@ -297,8 +329,8 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
             && approve_flag == "--approve" =>
         {
             let path = Path::new(input);
-            let session =
-                Session::open_plan(path).map_err(|error| path_error("read plan", path, error))?;
+            let mut session =
+                SavedRun::open_plan(path).map_err(|error| path_error("read plan", path, error))?;
             if approval
                 .to_str()
                 .zip(session.plan_fingerprint())
@@ -324,7 +356,19 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
                 }
                 _ => return Err(invalid_usage()),
             };
+            if retry.is_some() {
+                session = session.reconcile_workspace(Path::new(workspace))?;
+            }
             let stopped = stop_signal()?;
+            // Approval above binds the input bytes. A batch then retains one
+            // canonical workspace definition and uses its actual saved hash.
+            if retry.is_none()
+                && let Some(saved) =
+                    session.approve_batch_workspace(Path::new(workspace), &preferences)?
+            {
+                writeln!(output, "Reviewed batch saved to {saved:?}")?;
+                writeln!(output, "Run SHA-256 {}", session.reviewed_fingerprint()?)?;
+            }
             let result = if let Some((row, restart_partial)) = retry {
                 session.retry_row(
                     Path::new(workspace),
@@ -716,6 +760,150 @@ fn invalid_usage() -> io::Error {
     )
 }
 
+fn preview_run(run: &SavedRun, output: &mut impl Write) -> io::Result<()> {
+    let view = run.view()?;
+    if !view.is_batch() {
+        return preview(view.catalogs()[0].plan, output);
+    }
+    let estimate = crate::batch::estimate_run(&view);
+    writeln!(
+        output,
+        "Batch — {} catalogs, {} components",
+        view.catalogs().len(),
+        view.len()
+    )?;
+    writeln!(
+        output,
+        "{} selected, {} skipped, {} unresolved",
+        estimate.selected, estimate.skipped, estimate.unresolved
+    )?;
+    writeln!(
+        output,
+        "New workspace estimate — {} known bytes across {} transfers ({} unknown sizes); {} requested output bytes ({} unknown sizes)",
+        estimate.transfer_bytes,
+        estimate.transfer_files,
+        estimate.unknown_transfers,
+        estimate.output_bytes,
+        estimate.unknown_outputs
+    )?;
+    writeln!(
+        output,
+        "Transfers count shared sources once; output bytes count each catalog component."
+    )?;
+    writeln!(
+        output,
+        "Run rows are one-based; catalog rows are zero-based."
+    )?;
+    let mut rows = view.rows().peekable();
+    for (index, catalog) in view.catalogs().iter().enumerate() {
+        let header = &catalog.plan.catalog().header;
+        writeln!(
+            output,
+            "\nCatalog {} {:?}",
+            index + 1,
+            header.name.as_deref().unwrap_or("Unnamed DAT")
+        )?;
+        if let Some(version) = &header.version {
+            writeln!(output, "Version {version:?}")?;
+        }
+        writeln!(output, "DAT SHA-256 {}", catalog.id)?;
+        if let Some(region) = catalog.region {
+            writeln!(output, "Region {region:?}")?;
+        }
+        // The view's global ordinal is the only row accepted by retry commands.
+        while let Some(row) = rows.next_if(|row| row.origin.catalog == catalog.id) {
+            write!(
+                output,
+                "Row {} — catalog row {}, set {:?}, ROM {:?}",
+                row.ordinal, row.origin.row, row.set.name, row.rom.name
+            )?;
+            write_rom_evidence(row.rom, output)?;
+            if row.rom.skipped {
+                writeln!(output, "    Skipped by review")?;
+                continue;
+            }
+            write_source_evidence(row.rom, false, output)?;
+            if let Some(reason) = row.plan.kind().review_reason(row.rom) {
+                writeln!(output, "    Needs review — {reason}")?;
+            } else if row.rom.source.is_some() {
+                writeln!(
+                    output,
+                    "    Source selected — file contents await verification"
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn report_run_handoff(run: &SavedRun, workspace: &Path, output: &mut impl Write) -> io::Result<()> {
+    let view = run.view()?;
+    let fingerprint = run.reviewed_fingerprint()?;
+    let layout = crate::download::DesktopDestination::open(workspace)?;
+    if !view.is_batch() {
+        return report_handoff(
+            view.catalogs()[0].plan,
+            fingerprint,
+            &layout.workspace,
+            output,
+        );
+    }
+    writeln!(
+        output,
+        "Checking current files against all reviewed catalogs"
+    )?;
+    output.flush()?;
+    let mut last_progress = None::<Instant>;
+    let handoff =
+        crate::download::verified_batch_handoff(&view, fingerprint, &layout.workspace, |path| {
+            if last_progress.is_none_or(|last| last.elapsed() >= Duration::from_secs(1)) {
+                writeln!(output, "Checking {path:?}")?;
+                output.flush()?;
+                last_progress = Some(Instant::now());
+            }
+            Ok(())
+        })?;
+    writeln!(output, "Run SHA-256 {}", handoff.plan_sha256)?;
+    for catalog in &handoff.catalogs {
+        writeln!(
+            output,
+            "Catalog {:?} — {} verified, {} remaining",
+            catalog.catalog_name.as_deref().unwrap_or("Unnamed DAT"),
+            catalog.verified_rows,
+            catalog.remaining_rows
+        )?;
+        if let Some(version) = &catalog.catalog_version {
+            writeln!(output, "Version {version:?}")?;
+        }
+        writeln!(output, "DAT SHA-256 {}", catalog.catalog_sha256)?;
+    }
+    let verified: HashSet<_> = handoff.verified_origins.iter().collect();
+    for row in view.rows() {
+        let status = if verified.contains(&row.origin) {
+            "Verified"
+        } else {
+            "Remaining"
+        };
+        write!(
+            output,
+            "Row {} — {status}, catalog {}, catalog row {}, set {:?}, ROM {:?}",
+            row.ordinal, row.origin.catalog, row.origin.row, row.set.name, row.rom.name
+        )?;
+        write_rom_evidence(row.rom, output)?;
+        write_source_evidence(row.rom, true, output)?;
+    }
+    writeln!(
+        output,
+        "{} verified, {} remaining",
+        handoff.verified_rows, handoff.remaining_rows
+    )?;
+    writeln!(output, "Verified source folder {:?}", handoff.folder)?;
+    writeln!(
+        output,
+        "Scan this folder as a source in Retro Distro and review the collection import."
+    )
+}
+
 fn report_handoff(
     plan: &Plan,
     fingerprint: &str,
@@ -934,7 +1122,204 @@ fn write_source_evidence(rom: &Rom, show_listing: bool, output: &mut impl Write)
 
 #[cfg(test)]
 mod tests {
-    use super::safe_diagnostic;
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn input_plan(folder: &Path, version: &str) -> io::Result<PathBuf> {
+        let dat = format!(
+            r#"<datafile><header><name>Same title</name><version>{version}</version></header><game name="Shared"><rom name="{version}.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/></game></datafile>"#
+        );
+        let mut plan = Plan::from_dat(dat.as_bytes())?;
+        plan.sets_mut()[0].roms[0].source = Some(ProviderLocator::InternetArchive {
+            item_id: "owned-cli-fixture".into(),
+            file_path: "shared.bin".into(),
+            file_size: Some(3),
+            file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+        });
+        plan.upgrade();
+        let path = folder.join(format!("{version}.json"));
+        plan.save(&path)?;
+        Ok(path)
+    }
+
+    fn create_batch(folder: &Path) -> io::Result<PathBuf> {
+        let path = folder.join("batch.json");
+        let inputs = [
+            input_plan(folder, "first")?,
+            input_plan(folder, "middle")?,
+            input_plan(folder, "last")?,
+        ];
+        let mut arguments = vec![OsString::from("plan-batch"), path.as_os_str().to_owned()];
+        arguments.extend(inputs.iter().map(|input| input.as_os_str().to_owned()));
+        run(&arguments, &mut io::sink())?;
+        Ok(path)
+    }
+
+    #[test]
+    fn batch_cli_preview_preserves_every_catalog_and_frozen_run_ordinal() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let batch = create_batch(root.path())?;
+        let mut output = Vec::new();
+        run(
+            &["preview".into(), batch.as_os_str().to_owned()],
+            &mut output,
+        )?;
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("Batch — 3 catalogs, 3 components"));
+        assert!(output.contains("3 selected, 0 skipped, 0 unresolved"));
+        assert!(output.contains("3 known bytes across 1 transfers"));
+        assert_eq!(output.matches("DAT SHA-256 ").count(), 3);
+        for (row, version) in [(1, "first"), (2, "middle"), (3, "last")] {
+            assert!(output.contains(&format!("Row {row} — catalog row 0")));
+            assert!(output.contains(&format!("Version {version:?}")));
+        }
+        assert!(output.contains(SavedRun::open_plan(&batch)?.reviewed_fingerprint()?));
+        let existing = fs::read(&batch)?;
+        assert!(
+            run(
+                &[
+                    "plan-batch".into(),
+                    batch.as_os_str().to_owned(),
+                    root.path().join("first.json").into_os_string()
+                ],
+                &mut io::sink()
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(batch)?, existing);
+        Ok(())
+    }
+
+    #[test]
+    fn wrong_batch_cli_approval_does_not_create_a_destination() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let batch = create_batch(root.path())?;
+        let workspace = root.path().join("unapproved");
+        let error = run(
+            &[
+                "download".into(),
+                batch.into_os_string(),
+                "--workspace".into(),
+                workspace.as_os_str().to_owned(),
+                "--approve".into(),
+                "0".repeat(64).into(),
+            ],
+            &mut io::sink(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("differs from the approval"));
+        assert!(!workspace.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn batch_cli_retry_requires_an_existing_approved_workspace() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let batch = create_batch(root.path())?;
+        let fingerprint = SavedRun::open_plan(&batch)?
+            .reviewed_fingerprint()?
+            .to_owned();
+        let workspace = root.path().join("missing-retry-workspace");
+        assert!(
+            run(
+                &[
+                    "download".into(),
+                    batch.into_os_string(),
+                    "--workspace".into(),
+                    workspace.as_os_str().to_owned(),
+                    "--approve".into(),
+                    fingerprint.into(),
+                    "--retry-row".into(),
+                    "1".into()
+                ],
+                &mut io::sink()
+            )
+            .is_err()
+        );
+        assert!(!workspace.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn batch_cli_status_csv_and_handoff_reconcile_compact_input_read_only() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let batch = create_batch(root.path())?;
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&batch)?)?;
+        let compact = root.path().join("compact.json");
+        fs::write(&compact, serde_json::to_vec(&value)?)?;
+        let workspace = root.path().join("workspace");
+        let mut saved = SavedRun::open_plan(&compact)?;
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
+        let snapshot = saved
+            .approve_batch_workspace(&workspace, &preferences)?
+            .unwrap();
+        let snapshot_bytes = fs::read(&snapshot)?;
+        assert_eq!(
+            saved
+                .download(
+                    &workspace,
+                    &preferences,
+                    &AtomicBool::new(true),
+                    &mut io::sink()
+                )
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        let mut status = Vec::new();
+        run(
+            &[
+                "workspace-status".into(),
+                compact.as_os_str().to_owned(),
+                "--workspace".into(),
+                workspace.as_os_str().to_owned(),
+            ],
+            &mut status,
+        )?;
+        let status = String::from_utf8(status).unwrap();
+        for row in saved.view()?.rows() {
+            assert!(status.contains(&format!("catalog {}, catalog row 0", row.origin.catalog)));
+            let folder = workspace
+                .join("verified")
+                .join(format!("{:06}-Shared", row.global_set_index + 1));
+            fs::create_dir_all(&folder)?;
+            fs::write(folder.join(&row.rom.name), b"abc")?;
+        }
+        let csv = root.path().join("results.csv");
+        run(
+            &[
+                "workspace-status".into(),
+                compact.as_os_str().to_owned(),
+                "--workspace".into(),
+                workspace.as_os_str().to_owned(),
+                "--export-csv".into(),
+                csv.as_os_str().to_owned(),
+            ],
+            &mut io::sink(),
+        )?;
+        assert!(
+            fs::read_to_string(csv)?.starts_with("\"run_row\",\"catalog_row\",\"catalog_sha256\",")
+        );
+        let mut handoff = Vec::new();
+        run(
+            &[
+                "handoff".into(),
+                compact.into_os_string(),
+                "--workspace".into(),
+                workspace.into_os_string(),
+            ],
+            &mut handoff,
+        )?;
+        let handoff = String::from_utf8(handoff).unwrap();
+        assert!(handoff.contains("3 verified, 0 remaining"));
+        assert_eq!(handoff.matches("DAT SHA-256 ").count(), 3);
+        assert!(handoff.contains(saved.reviewed_fingerprint()?));
+        assert_eq!(fs::read(snapshot)?, snapshot_bytes);
+        Ok(())
+    }
 
     #[test]
     fn diagnostic_text_cannot_send_terminal_controls() {

@@ -95,6 +95,7 @@ pub(crate) struct TorrentReceipt {
     pub(crate) fresh: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn workspace_torrent_receipts(
     plan: &Plan,
     fingerprint: &str,
@@ -251,8 +252,8 @@ pub(crate) fn run_selection<W: Write>(
     )
 }
 
-pub(crate) fn run_selection_at<'plan, W: Write>(
-    plan: &'plan Plan,
+pub(crate) fn run_selection_at<W: Write>(
+    plan: &Plan,
     fingerprint: &str,
     paths: DownloadPaths<'_>,
     selection: RunSelection,

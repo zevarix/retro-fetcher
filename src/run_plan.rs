@@ -210,7 +210,6 @@ pub(crate) struct RunRow<'a> {
     pub(crate) origin: BatchRowId,
     /// Zero-based set number used by the existing internal output layout.
     pub(crate) global_set_index: usize,
-    pub(crate) local_set_index: usize,
     pub(crate) plan: &'a Plan,
     pub(crate) set: &'a GameSet,
     pub(crate) rom: &'a Rom,
@@ -285,10 +284,6 @@ impl<'a> RunView<'a> {
         self.rows
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.rows == 0
-    }
-
     pub(crate) fn rows(&self) -> impl Iterator<Item = RunRow<'a>> + '_ {
         self.catalogs.iter().flat_map(|catalog| {
             let RunCatalog {
@@ -317,7 +312,6 @@ impl<'a> RunView<'a> {
                                 row: local_row,
                             },
                             global_set_index: set_offset + local_set_index,
-                            local_set_index,
                             plan,
                             set,
                             rom,

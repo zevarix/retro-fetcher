@@ -1,6 +1,7 @@
 //! Shared plan and source operations for the desktop presentation.
 
 mod batch_review;
+mod batch_run;
 mod catalog_batch;
 mod minerva_batch;
 mod minerva_review;
@@ -9,13 +10,16 @@ mod region_tests;
 mod regions;
 mod sharing;
 
+pub use crate::download::BatchVerifiedHandoff;
 pub use crate::torrent::sharing_service::{
     DesktopSharing, DesktopSharingSettings, DesktopSharingView, TorrentShareAction,
     TorrentShareState, TorrentShareStatus,
 };
+pub use batch_run::BatchRun;
+pub(crate) use batch_run::SavedRun;
 pub use catalog_batch::{
     BatchCatalog, BatchFingerprint, BatchReviewRow, BatchRowId, BatchSelection, BatchSession,
-    BatchSnapshot, BatchSummary, CatalogId,
+    BatchSnapshot, BatchSummary, CatalogId, CatalogWorkToken,
 };
 pub use minerva_review::TorrentBatchReview;
 pub use regions::Region;
@@ -423,6 +427,10 @@ impl Session {
                 "Choose at least one file with a reviewed source before downloading",
             ));
         }
+        self.check_sources_for_approval(preferences)
+    }
+
+    fn check_sources_for_approval(&self, preferences: &SourcePreferences) -> io::Result<()> {
         if let Some(review) = self
             .effective_plan()
             .sets()

@@ -282,6 +282,7 @@ impl Plan {
         Ok((plan, hex::encode(Sha256::digest(bytes))))
     }
 
+    #[cfg(test)]
     pub(crate) fn read_with_fingerprint(input: impl Read) -> io::Result<(Self, String)> {
         let bytes = read_metadata_bytes(input)?;
         let plan = Self::from_json(&bytes)?;
