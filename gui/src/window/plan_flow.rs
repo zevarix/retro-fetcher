@@ -323,7 +323,8 @@ impl FetcherWindow {
             .as_ref()
             .and_then(Session::torrent_batch_review);
         let files = torrent.as_ref().zip(self.torrent_review_page);
-        let info = self.show_size_distribution && files.is_none();
+        let torrent_requested = self.torrent_review_page.is_some();
+        let info = self.show_size_distribution && !torrent_requested;
         v_flex()
             .w(px(280.))
             .flex_shrink_0()
@@ -345,19 +346,19 @@ impl FetcherWindow {
                         Button::new("inspect-rom")
                             .small()
                             .label("ROM details")
-                            .selected(!info && files.is_none())
+                            .selected(!info && !torrent_requested)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_size_distribution = false;
                                 this.torrent_review_page = None;
                                 cx.notify();
                             })),
                     )
-                    .when(torrent.is_some(), |bar| {
+                    .when(torrent.is_some() || torrent_requested, |bar| {
                         bar.child(
                             Button::new("inspect-torrent")
                                 .small()
                                 .label("Torrent files")
-                                .selected(files.is_some())
+                                .selected(torrent_requested)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     torrent_review::reveal_files(this, window, cx);
                                 })),
@@ -376,6 +377,19 @@ impl FetcherWindow {
                         &self.torrent_files_scroll,
                         cx,
                     ))
+                    .into_any_element()
+            } else if torrent_requested {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .p_3()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if self.busy() {
+                        "Updating this catalog. Torrent files will return when its review is ready."
+                    } else {
+                        "No torrent files are available in this catalog review."
+                    })
                     .into_any_element()
             } else if let Some(overview) = self.plan_overview.as_ref().filter(|_| info) {
                 scroll_area(
@@ -481,9 +495,27 @@ impl FetcherWindow {
                 review.summary.catalogs
             )))
             .child(div().text_sm().child(format!(
-                "{} selected files · {} unresolved · {} skipped",
-                estimate.selected, estimate.unresolved, estimate.skipped
+                "{} selected files · {} unresolved",
+                estimate.selected, estimate.unresolved
             )))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "{} skipped or outside selected regions",
+                        estimate.skipped
+                    )),
+            )
+            .when(
+                review.summary.needs_review > 0 || review.summary.warnings > 0,
+                |view| {
+                    view.child(div().text_sm().child(format!(
+                        "{} rows need source review · {} catalog notes",
+                        review.summary.needs_review, review.summary.warnings
+                    )))
+                },
+            )
             .child(div().text_sm().child(format!(
                 "Transfer estimate · {} unique files · {}",
                 estimate.transfer_files,
@@ -499,6 +531,10 @@ impl FetcherWindow {
                     .gap_2()
                     .children(review.catalogs.iter().map(|catalog| {
                         v_flex()
+                            .id(SharedString::from(format!(
+                                "reviewed-catalog-{}",
+                                catalog.id
+                            )))
                             .min_w_0()
                             .gap_1()
                             .py_2()
@@ -506,8 +542,15 @@ impl FetcherWindow {
                             .border_color(cx.theme().border)
                             .child(
                                 div()
+                                    .id(SharedString::from(format!(
+                                        "reviewed-catalog-name-{}",
+                                        catalog.id
+                                    )))
                                     .font_semibold()
                                     .text_sm()
+                                    .tooltip(full_text_tooltip(
+                                        format!("DAT SHA-256: {}", catalog.id).into(),
+                                    ))
                                     .child(display_text(&catalog.name)),
                             )
                             .child(

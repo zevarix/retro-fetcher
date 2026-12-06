@@ -376,7 +376,7 @@ impl PlanOverview {
             })
             .child(div().child(format!("{count} ROMs · {}", region_label(self.region))))
             .child(div().child(format!(
-                "Expected output · {}",
+                "Catalog ROM sizes · {}",
                 estimated_bytes(self.size, self.unknown_sizes)
             )))
             .child(div().child(format!(
