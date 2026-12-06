@@ -657,7 +657,7 @@ impl Visibility {
             let position = index + 1;
             tree[position] += usize::from(visible);
             total += usize::from(visible);
-            let parent = position + (position & position.wrapping_neg());
+            let parent = position + position.isolate_lowest_one();
             if parent < tree.len() {
                 tree[parent] += tree[position];
             }
@@ -682,7 +682,7 @@ impl Visibility {
             } else {
                 self.tree[position] -= 1;
             }
-            position += position & position.wrapping_neg();
+            position += position.isolate_lowest_one();
         }
     }
 
@@ -851,13 +851,13 @@ impl QueueReporter {
                 TorrentBatchProgress::Transfer { group, .. } => {
                     // Mark aliases active once per group. Subsequent byte ticks
                     // update one physical member, not every requested alias.
-                    if self.active_groups.insert(group) {
-                        if let Some(rows) = self.groups.get(&group) {
-                            for &row in rows {
-                                if self.states[row].phase == QueuePhase::Queued {
-                                    self.states[row].phase = QueuePhase::Active;
-                                    self.dirty.insert(row, self.states[row].clone());
-                                }
+                    if self.active_groups.insert(group)
+                        && let Some(rows) = self.groups.get(&group)
+                    {
+                        for &row in rows {
+                            if self.states[row].phase == QueuePhase::Queued {
+                                self.states[row].phase = QueuePhase::Active;
+                                self.dirty.insert(row, self.states[row].clone());
                             }
                         }
                     }
