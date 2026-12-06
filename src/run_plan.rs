@@ -21,7 +21,7 @@ use crate::plan::{
 
 const BATCH_FORMAT: &str = "retro-fetcher-batch";
 const BATCH_VERSION: u32 = 1;
-const MAX_CATALOGS: usize = 256;
+pub(crate) const MAX_CATALOGS: usize = 256;
 
 /// Identity of the exact DAT bytes; display names and row positions are not IDs.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
