@@ -690,6 +690,9 @@ impl FetcherWindow {
     }
 
     fn run_discovery(&mut self, scope: DiscoveryScope, cx: &mut Context<Self>) {
+        if !self.require_selected_catalog(cx) {
+            return;
+        }
         let preferences = self.preferences.clone();
         self.last_discovery_scope = Some(scope.clone());
         self.section = Section::Plan;
@@ -999,9 +1002,11 @@ impl FetcherWindow {
             self.download_activity = None;
             self.torrent_activity_selection = torrent_activity::Selection::default();
         }
-        self.error = None;
-        self.workspace_error = None;
-        self.restart_review = None;
+        if !matches!(work, Work::SelectCatalog) {
+            self.error = None;
+            self.workspace_error = None;
+            self.restart_review = None;
+        }
         self.work = Some(work);
         self.started = Some(Instant::now());
         self.elapsed = 0;
@@ -1027,10 +1032,7 @@ impl FetcherWindow {
         if self.busy() {
             return;
         }
-        if self.catalogs_overview_visible() {
-            self.error = Some("Select a catalog in Plan before running this action.".into());
-            self.section = Section::Plan;
-            cx.notify();
+        if !self.require_selected_catalog(cx) {
             return;
         }
         let Some(mut session) = self.session.take() else {

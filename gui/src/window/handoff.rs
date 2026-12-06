@@ -113,7 +113,7 @@ impl FetcherWindow {
                         div().min_w_0().flex_1().child(
                             Input::new(&self.workspace)
                                 .aria_label("Download workspace folder")
-                                .disabled(self.busy()),
+                                .disabled(self.busy() || self.catalogs_overview_visible()),
                         ),
                     )
                     .child(
@@ -126,7 +126,7 @@ impl FetcherWindow {
                     .child(
                         Button::new("open-handoff-workspace")
                             .label("Open workspace")
-                            .disabled(self.busy() || input_path(&self.workspace, cx).is_none())
+                            .disabled(self.busy() || self.catalogs_overview_visible() || input_path(&self.workspace, cx).is_none())
                             .on_click(cx.listener(|this, _, _, cx| this.open_approved_workspace(cx))),
                     ),
             )

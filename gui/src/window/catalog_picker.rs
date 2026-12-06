@@ -129,6 +129,16 @@ pub(super) struct CatalogReviewState {
 }
 
 impl FetcherWindow {
+    pub(super) fn require_selected_catalog(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.catalogs_overview_visible() {
+            return true;
+        }
+        self.error = Some("Select a catalog in Plan before running this action.".into());
+        self.section = Section::Plan;
+        cx.notify();
+        false
+    }
+
     pub(super) fn open_catalog_browser(&mut self, cx: &mut Context<Self>) {
         self.sync_catalog_browser(cx);
         self.section = Section::BrowseCatalogs;
@@ -283,6 +293,11 @@ impl FetcherWindow {
         if self.busy() {
             return;
         }
+        let destination = if self.section == Section::BrowseCatalogs {
+            Section::Plan
+        } else {
+            self.section
+        };
         let previous = self.catalog_document.active_id();
         let mut document = std::mem::take(&mut self.catalog_document);
         let mut session = self.session.take();
@@ -318,7 +333,7 @@ impl FetcherWindow {
                                 this.clear_catalog_view(cx);
                             }
                         }
-                        this.section = Section::Plan;
+                        this.section = destination;
                         this.update_sharing_review();
                         this.update_review_rows(cx);
                         if previous != next {
