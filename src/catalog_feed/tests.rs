@@ -93,6 +93,9 @@ fn server(responses: Vec<Vec<u8>>) -> (CatalogFeed, JoinHandle<Vec<String>>) {
                     Err(error) => panic!("fixture accept failed: {error}"),
                 }
             };
+            // Windows accepted sockets inherit the listener mode. Header reads
+            // must wait for the request, bounded by the existing timeout.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();

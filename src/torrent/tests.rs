@@ -376,6 +376,7 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
     assert_eq!(status.rows[0].outcome, RowOutcome::Failed);
     assert_eq!(status.rows[1].outcome, RowOutcome::Verified);
     assert_eq!(status.rows[2].outcome, RowOutcome::Verified);
+    let stalled_receipt = status.rows[0].clone();
     let member_cache = workspace
         .join("downloads")
         .join(format!(
@@ -385,9 +386,12 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
         .join("member.partial");
     assert!(fs::metadata(&member_cache)?.len() > 0);
 
-    // Stop a second run while both jobs are active. Finish publication and
-    // recovery in a third run using the same workspace and full local peers.
+    // Stop a second run after the healthy sibling has published and the
+    // stalled member has retained partial data. Resume that exact workspace.
     let stopped = AtomicBool::new(false);
+    let mut stop_current = 0;
+    let mut healthy_published = false;
+    let mut partial_received = false;
     let stop_workspace = temporary.path().join("stop-workspace");
     let interrupted = download::run_selection(
         &plan,
@@ -401,10 +405,20 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
             on_torrent_completed: None,
             on_progress: Some(&mut |event| {
                 use crate::application::TorrentBatchProgress;
-                if matches!(event, download::DownloadProgress::TorrentBatch(
-                    TorrentBatchProgress::Member { group: 0, index, received }
-                ) if index == missing_file.index && received > 0)
-                {
+                match event {
+                    download::DownloadProgress::RowStarted { row, .. } => stop_current = row,
+                    download::DownloadProgress::RowFinished {
+                        outcome: RowOutcome::Verified,
+                        ..
+                    } if stop_current == 2 => healthy_published = true,
+                    download::DownloadProgress::TorrentBatch(TorrentBatchProgress::Member {
+                        group: 0,
+                        index,
+                        received,
+                    }) if index == missing_file.index && received > 0 => partial_received = true,
+                    _ => {}
+                }
+                if healthy_published && partial_received {
                     stopped.store(true, Ordering::Relaxed);
                 }
             }),
@@ -415,6 +429,14 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
     assert!(stopped.load(Ordering::Relaxed));
     let kept = stop_workspace.join(member_cache.strip_prefix(&workspace)?);
     assert!(fs::metadata(kept)?.len() > 0);
+    let stopped_status = download::workspace_status(&plan, &fingerprint, &stop_workspace)?;
+    assert_eq!(stopped_status.rows[1].outcome, RowOutcome::Verified);
+    let healthy_output = stop_workspace
+        .join("verified")
+        .join("000001-Owned fixture")
+        .join("healthy.bin");
+    let healthy_before = fs::read(&healthy_output)?;
+    let healthy_modified = fs::metadata(&healthy_output)?.modified()?;
 
     let (repair_seed, repair_peer) = seed_runtime.block_on(async {
         seed.stop().await;
@@ -447,6 +469,43 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
         row.outcome,
         RowOutcome::Verified | RowOutcome::AlreadyVerified
     )));
+    let diagnostic = stalled_receipt
+        .torrent_diagnostics
+        .as_ref()
+        .expect("A shared stall must retain its group identity after receipt recovery");
+    assert_eq!(diagnostic.info_hash, missing_file.info_hash);
+    assert_eq!(
+        diagnostic.phase,
+        batch_download::TorrentBatchState::WaitingForPieces
+    );
+    assert_eq!(diagnostic.selected_members, 2);
+    assert_eq!(diagnostic.unfinished_members, 1);
+    assert_eq!(diagnostic.selected_member_bytes, 131_103);
+    assert!(diagnostic.verified_member_bytes > 65_567);
+    assert!(diagnostic.verified_member_bytes < diagnostic.selected_member_bytes);
+    assert!(diagnostic.received_bytes.is_some_and(|bytes| bytes > 0));
+    assert!(diagnostic.connected_peers.is_some());
+    assert!(diagnostic.seeders.is_some());
+    assert!(
+        diagnostic
+            .no_progress_ms
+            .is_some_and(|idle| idle >= 30_000 && idle <= diagnostic.elapsed_ms)
+    );
+    assert!(
+        stalled_receipt
+            .bytes_downloaded
+            .is_some_and(|bytes| bytes > 0 && bytes < missing_file.size)
+    );
+    assert_eq!(
+        stalled_receipt.failure_kind,
+        Some(RecoveryFailure::Retryable)
+    );
+    let detail = stalled_receipt.detail.as_deref().unwrap();
+    assert!(detail.contains("No additional verified progress"));
+    assert!(!detail.contains("peers are available"));
+    assert_eq!(healthy_before, healthy);
+    assert_eq!(fs::read(&healthy_output)?, healthy_before);
+    assert_eq!(fs::metadata(&healthy_output)?.modified()?, healthy_modified);
     Ok(())
 }
 

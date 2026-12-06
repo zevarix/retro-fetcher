@@ -24,6 +24,7 @@ use crate::download::portable_relative_path;
 
 pub(crate) mod batch_download;
 pub(crate) mod catalog_batch;
+pub(crate) mod diagnostics;
 mod piece_coverage;
 mod piece_review;
 pub(crate) mod seed;

@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use retro_fetcher::application::{RowOutcome, TorrentBatchProgress, TorrentBatchStats};
+use retro_fetcher::application::{
+    RowOutcome, TorrentBatchProgress, TorrentBatchState, TorrentBatchStats,
+};
 
 use super::TransferHistory;
 
 #[derive(Clone, Default)]
 pub(crate) struct TorrentActivity {
     pub(crate) groups: Arc<Vec<TorrentGroup>>,
+    pub(crate) active_groups: Vec<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -64,6 +67,16 @@ impl TorrentActivity {
             }
             TorrentBatchProgress::Parent { name, .. } => group.name = Some(Arc::from(name)),
             TorrentBatchProgress::Transfer { stats, .. } => {
+                if matches!(
+                    stats.state,
+                    TorrentBatchState::Finished
+                        | TorrentBatchState::Retry
+                        | TorrentBatchState::Stopped
+                ) {
+                    self.active_groups.retain(|active| *active != id);
+                } else if !self.active_groups.contains(&id) {
+                    self.active_groups.push(id);
+                }
                 history.observe(
                     Some(group.stats.map_or(0, |stats| stats.downloaded_this_run)),
                     stats.downloaded_this_run,

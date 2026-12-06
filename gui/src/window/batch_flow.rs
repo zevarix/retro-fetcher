@@ -153,7 +153,14 @@ impl FetcherWindow {
     }
 
     pub(super) fn prepare_batch_download(&mut self, cx: &mut Context<Self>) {
-        if self.busy() || !self.preferences_ready() {
+        if self.busy() {
+            return;
+        }
+        if !self.catalog_context.can_start_download {
+            self.review_batch_sources(cx);
+            return;
+        }
+        if !self.preferences_ready() {
             return;
         }
         self.section = Section::Plan;

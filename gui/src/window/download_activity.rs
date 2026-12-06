@@ -7,7 +7,7 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{RowOutcome, TorrentDownloadStatus};
+use retro_fetcher::application::{RowOutcome, TorrentBatchState, TorrentDownloadStatus};
 
 use crate::activity::{DownloadActivity, DownloadPhase, DownloadRow};
 use crate::review::display_text;
@@ -210,9 +210,9 @@ fn render_history(activity: &DownloadActivity, done: bool, cx: &App) -> Div {
         .max();
     let current = history.samples.back();
     let rate = if done {
-        peak.map_or_else(
+        history.peak_bytes_per_second.map_or_else(
             || "No rate samples".into(),
-            |rate| format!("Recent peak {}/s", format_bytes(rate)),
+            |rate| format!("Peak speed {}/s", format_bytes(rate)),
         )
     } else {
         current.map_or_else(
@@ -364,6 +364,89 @@ pub(super) fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Show physical torrent progress separately from logical catalog outcomes.
+/// At most three parent jobs are active; preparing phases have no invented percent.
+pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Div {
+    let active = activity.torrents.active_groups.iter().filter_map(|&index| {
+        let group = activity.torrents.groups.get(index)?;
+        Some((index, group, group.stats?))
+    });
+    v_flex()
+        .min_w_0()
+        .gap_2()
+        .children(active.take(3).map(|(index, group, stats)| {
+            let preparing = matches!(
+                stats.state,
+                TorrentBatchState::FindingMetadata | TorrentBatchState::CheckingFiles
+            );
+            let waiting = stats.state == TorrentBatchState::WaitingForPieces;
+            let color = if waiting {
+                cx.theme().warning
+            } else {
+                cx.theme().primary
+            };
+            let label = if waiting && stats.connected == 0 {
+                "Waiting for peers"
+            } else {
+                stats.state.label()
+            };
+            v_flex()
+                .min_w_0()
+                .gap_1()
+                .text_xs()
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_2()
+                        .child(div().font_semibold().text_color(color).child(label))
+                        .child(div().flex_1().min_w_0().truncate().child(
+                            group.name.as_ref().map_or_else(
+                                || format!("Shared transfer {}", index + 1).into(),
+                                |name| display_text(name),
+                            ),
+                        ))
+                        .when(!preparing, |line| {
+                            line.child(div().flex_shrink_0().child(format!(
+                                "{} peers · {} seeders",
+                                stats.connected, stats.seeders
+                            )))
+                        }),
+                )
+                .child(
+                    Progress::new(("activity-parent-progress", index))
+                        .with_size(px(7.))
+                        .color(color)
+                        .accessibility_label(format!("Shared transfer {}: {label}", index + 1))
+                        .loading(preparing || stats.total == 0)
+                        .value(if stats.total > 0 {
+                            pct(stats.received, stats.total)
+                        } else {
+                            0.
+                        }),
+                )
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(if preparing {
+                            "Preparing the shared transfer; file progress begins after checks."
+                                .to_owned()
+                        } else {
+                            format!(
+                                "{} / {} verified file bytes · {}/s received{}",
+                                format_bytes(stats.received),
+                                format_bytes(stats.total),
+                                format_bytes(stats.down_bytes_per_second),
+                                if waiting {
+                                    " · waiting for more verified pieces"
+                                } else {
+                                    ""
+                                }
+                            )
+                        }),
+                )
+        }))
+}
+
 /// Compact telemetry for the bounded unified queue. Samples are the existing
 /// physical-transfer history, not a sum of logical component rows.
 pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
@@ -381,9 +464,9 @@ pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
         .map(|sample| sample.bytes_per_second)
         .max();
     let rate = if done {
-        peak.map_or_else(
+        history.peak_bytes_per_second.map_or_else(
             || "No rate samples".to_owned(),
-            |rate| format!("Recent peak {}/s", format_bytes(rate)),
+            |rate| format!("Peak speed {}/s", format_bytes(rate)),
         )
     } else {
         history.samples.back().map_or_else(

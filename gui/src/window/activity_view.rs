@@ -8,20 +8,24 @@ use std::time::Instant;
 use gpui_base::{ElementExt as _, InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::DataTable;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{CatalogId, RecoveryFailure, TorrentShareState};
+use retro_fetcher::application::{
+    CatalogId, RecoveryFailure, TorrentFailureDiagnostics, TorrentShareState,
+};
 
 use crate::activity::queue::QueueCounts;
 use crate::activity::{DownloadPhase, QueueFilter, QueuePhase, QueueRowView};
 use crate::activity_table::{ACTIVITY_PAGE_SIZE, phase_badge};
 use crate::review::display_text;
+use crate::table_controls::{AccessibleMenu, TableSort};
 
 use super::batch_recovery::{BatchRecoveryKind, BatchRecoveryReview};
 use super::download_activity::{self, clock, format_bytes};
@@ -115,6 +119,22 @@ impl FetcherWindow {
             || self.batch_flow.queue.visible_len(),
             |review| review.runnable.len(),
         )
+    }
+
+    pub(super) fn sort_activity(&mut self, sort: Option<TableSort>, cx: &mut Context<Self>) {
+        self.batch_flow.queue.set_sort(sort);
+        let position = self.activity_selected_row.and_then(|row| {
+            self.batch_flow.recovery.as_ref().map_or_else(
+                || self.batch_flow.queue.visible_position(row),
+                |review| self.batch_flow.queue.scope_position(&review.runnable, row),
+            )
+        });
+        self.activity_page = position.unwrap_or(0) / ACTIVITY_PAGE_SIZE;
+        self.refresh_activity_page(cx);
+        self.activity_table.update(cx, |table, cx| {
+            table.scroll_to_row(position.unwrap_or(0) % ACTIVITY_PAGE_SIZE, cx);
+        });
+        cx.notify();
     }
 
     pub(super) fn set_activity_queue_filter(
@@ -282,11 +302,7 @@ impl FetcherWindow {
         status: &'static str,
         cx: &mut Context<Self>,
     ) -> Div {
-        let final_count = counts.verified
-            + counts.failed
-            + counts.unresolved
-            + counts.needs_review
-            + counts.skipped;
+        let (transfer_finished, transfer_count) = counts.transfer_progress();
         let remaining = counts.queued + counts.active + counts.verifying + counts.not_attempted;
         let error = self
             .batch_flow
@@ -313,6 +329,8 @@ impl FetcherWindow {
                 h_flex()
                     .min_w_0()
                     .gap_2()
+                    .when(self.batch_flow.is_downloading(), |view| view.child(
+                        Spinner::new().small().color(cx.theme().primary)))
                     .child(
                         div()
                             .font_semibold()
@@ -324,16 +342,16 @@ impl FetcherWindow {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(format!(
-                                "{final_count} final outcomes / {} components",
-                                counts.total
+                                "{transfer_finished} / {transfer_count} selected files finished · {} verified",
+                                counts.verified
                             )),
                     ),
             )
             .child(
                 Progress::new("activity-run-progress")
                     .with_size(px(5.))
-                    .accessibility_label("Components with final outcomes")
-                    .value(percent(final_count as u64, counts.total as u64)),
+                    .accessibility_label("Selected files with a recorded transfer outcome")
+                    .value(percent(transfer_finished as u64, transfer_count as u64)),
             )
             .child(
                 h_flex()
@@ -364,6 +382,10 @@ impl FetcherWindow {
                         cx.theme().muted_foreground,
                     )),
             )
+            .when(counts.unresolved + counts.needs_review + counts.skipped > 0, |view| {
+                view.child(div().text_xs().text_color(cx.theme().muted_foreground)
+                    .child("Unresolved, review-needed and skipped components are outside transfer progress."))
+            })
             .when_some(self.batch_flow.activity.as_ref(), |view, activity| {
                 view.when_some(
                     activity
@@ -430,6 +452,9 @@ impl FetcherWindow {
                         )
                     },
                 )
+                .when(self.batch_flow.is_downloading(), |view| {
+                    view.child(download_activity::render_batch_progress(activity, cx))
+                })
                 .child(download_activity::render_compact(activity, cx))
             })
             .when(
@@ -495,50 +520,54 @@ impl FetcherWindow {
                         .aria_label("Search activity components, catalogs and sources"),
                 ),
             )
-            .child(
+            .child(AccessibleMenu::new(
+                "activity-catalog-menu",
                 Button::new("activity-catalog-filter")
                     .small()
                     .max_w(px(208.))
                     .tooltip(catalog_label.clone())
-                    .label(catalog_label)
-                    .accessibility_label("Filter Activity by catalog")
-                    .dropdown_menu(move |menu, _, _| {
-                        let all_owner = owner.clone();
-                        let menu = menu.item(PopupMenuItem::new("All catalogs").on_click(
-                            move |_, _, cx| {
-                                let _ = all_owner
-                                    .update(cx, |this, cx| this.select_activity_catalog(None, cx));
-                            },
-                        ));
-                        catalogs.iter().fold(menu, |menu, (id, name)| {
-                            let owner = owner.clone();
-                            let id = *id;
-                            menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.select_activity_catalog(Some(id), cx)
-                                });
-                            }))
-                        })
-                    }),
-            )
-            .child(
+                    .label(catalog_label.clone())
+                    .accessibility_label(format!("Filter Activity by catalog: {catalog_label}")),
+                move |menu, _, _| {
+                    let all_owner = owner.clone();
+                    let menu = menu.item(PopupMenuItem::new("All catalogs").on_click(
+                        move |_, _, cx| {
+                            let _ = all_owner
+                                .update(cx, |this, cx| this.select_activity_catalog(None, cx));
+                        },
+                    ));
+                    catalogs.iter().fold(menu, |menu, (id, name)| {
+                        let owner = owner.clone();
+                        let id = *id;
+                        menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+                            let _ = owner
+                                .update(cx, |this, cx| this.select_activity_catalog(Some(id), cx));
+                        }))
+                    })
+                },
+            ))
+            .child(AccessibleMenu::new(
+                "activity-state-menu",
                 Button::new("activity-outcome-filter")
                     .small()
-                    .label(queue.filter().label())
-                    .accessibility_label("Filter Activity by outcome")
-                    .dropdown_menu(move |menu, _, _| {
-                        QueueFilter::ALL.iter().copied().fold(menu, |menu, filter| {
-                            let owner = outcome_owner.clone();
-                            menu.item(PopupMenuItem::new(filter.label()).on_click(
-                                move |_, _, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.set_activity_queue_filter(filter, cx)
-                                    });
-                                },
-                            ))
-                        })
-                    }),
-            )
+                    .label(format!("State: {}", queue.filter().label()))
+                    .accessibility_label(format!(
+                        "Filter Activity by state: {}",
+                        queue.filter().label()
+                    )),
+                move |menu, _, _| {
+                    QueueFilter::ALL.iter().copied().fold(menu, |menu, filter| {
+                        let owner = outcome_owner.clone();
+                        menu.item(
+                            PopupMenuItem::new(filter.label()).on_click(move |_, _, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.set_activity_queue_filter(filter, cx)
+                                });
+                            }),
+                        )
+                    })
+                },
+            ))
             .when(filtered, |bar| {
                 bar.child(
                     Button::new("activity-clear-filters")
@@ -757,6 +786,8 @@ impl FetcherWindow {
             .when_some(row.detail, |view, message| view.child(
                 detail(if row.phase == QueuePhase::Failed { "Failure" } else { "Result" },
                     display_text(message), cx)))
+            .when_some(row.torrent_diagnostics, |view, diagnostic| view.child(
+                torrent_failure_details(diagnostic, cx)))
             .when_some(row.failure_kind.filter(|_| matches!(row.phase,
                 QueuePhase::Failed | QueuePhase::Stopped | QueuePhase::NotAttempted)), |view, failure|
                     view.child(detail("Recovery", recovery_reason(failure).into(), cx)))
@@ -770,12 +801,31 @@ impl FetcherWindow {
     }
 
     fn render_activity_diagnostics(&self, cx: &mut Context<Self>) -> Div {
+        let failure_groups = self.batch_flow.queue.failure_groups().len();
         v_flex()
             .min_w_0()
             .p_3()
             .gap_2()
             .text_xs()
             .child(div().font_semibold().child("Run diagnostics"))
+            .children(self.batch_flow.queue.failure_groups().take(12).map(|group| {
+                v_flex().min_w_0().gap_2().p_2().border_1()
+                    .border_color(cx.theme().border).rounded(cx.theme().radius)
+                    .child(div().font_semibold().child(if group.diagnostics.is_some() {
+                        format!("Shared torrent · {} failed components", group.count)
+                    } else {
+                        format!("{} components reported this failure", group.count)
+                    }))
+                    .child(div().whitespace_normal().child(display_text(&group.detail)))
+                    .when_else(group.diagnostics.is_some(), |view| {
+                        view.when_some(group.diagnostics.as_deref(), |view, diagnostic| {
+                            view.child(torrent_failure_details(diagnostic, cx))
+                        })
+                    }, |view| view.child(div().text_color(cx.theme().muted_foreground)
+                        .child("This receipt has no shared-transfer snapshot. Select a component for its recorded source and result; peer and traffic history cannot be reconstructed.")))
+            }))
+            .when(failure_groups > 12, |view| view.child(div()
+                .child(format!("{} more distinct failures. Filter State to Failed and select a component for details.", failure_groups - 12))))
             .when_some(self.batch_flow.activity_folder.as_ref(), |view, folder| {
                 view.child(detail(
                     "Download folder",
@@ -799,17 +849,20 @@ impl FetcherWindow {
                     ))
                 },
             )
-            .when(self.batch_flow.activity_lines.is_empty(), |view| {
+            .when(self.batch_flow.activity_lines.is_empty() && failure_groups == 0, |view| {
                 view.child(
                     div()
                         .text_color(cx.theme().muted_foreground)
                         .child("No diagnostic messages for this session."),
                 )
             })
+            .when(!self.batch_flow.activity_lines.is_empty(), |view| view.child(
+                div().font_semibold().child("Recent session messages")))
             .children(
                 self.batch_flow
                     .activity_lines
                     .iter()
+                    .skip(self.batch_flow.activity_lines.len().saturating_sub(8))
                     .map(|line| div().whitespace_normal().child(line.clone())),
             )
     }
@@ -1064,6 +1117,25 @@ fn detail(label: &'static str, text: SharedString, cx: &App) -> Div {
                 .text_color(cx.theme().muted_foreground)
                 .child(text),
         )
+}
+
+fn torrent_failure_details(diagnostic: &TorrentFailureDiagnostics, cx: &App) -> Div {
+    v_flex().min_w_0().gap_2().text_xs()
+        .child(detail("Shared transfer at failure", format!("{} · {} elapsed",
+            diagnostic.phase.label(), clock(diagnostic.elapsed_ms / 1000)).into(), cx))
+        .when_some(diagnostic.no_progress_ms, |view, idle| view.child(detail(
+            "Time without new verified file progress", clock(idle / 1000).into(), cx)))
+        .child(detail("Peers / seeders", format!("{} / {}",
+            diagnostic.connected_peers.map_or_else(|| "unknown".to_owned(), |value| value.to_string()),
+            diagnostic.seeders.map_or_else(|| "unknown".to_owned(), |value| value.to_string())).into(), cx))
+        .child(detail("Network payload received", diagnostic.received_bytes
+            .map_or_else(|| "Not recorded".to_owned(), format_bytes).into(), cx))
+        .child(detail("Verified selected-file coverage", format!("{} / {} · {} of {} files unfinished",
+            format_bytes(diagnostic.verified_member_bytes), format_bytes(diagnostic.selected_member_bytes),
+            diagnostic.unfinished_members, diagnostic.selected_members).into(), cx))
+        .child(detail("Torrent identity", wrapped_digest(&diagnostic.info_hash).into(), cx))
+        .child(div().text_color(cx.theme().muted_foreground).whitespace_normal()
+            .child("Verified files are kept. Retry failed reviews only eligible failed components; source changes require a new Plan review."))
 }
 
 fn recovery_reason(failure: RecoveryFailure) -> &'static str {

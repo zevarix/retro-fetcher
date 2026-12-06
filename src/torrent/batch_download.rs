@@ -9,7 +9,8 @@ use super::*;
 
 const ACTIVE_JOBS: usize = 3;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TorrentBatchState {
     FindingMetadata,
     CheckingFiles,
@@ -217,6 +218,40 @@ struct GroupJob<'a> {
     idle_limit: Duration,
 }
 
+struct LiveObservation {
+    received_bytes: u64,
+    connected_peers: u32,
+    seeders: u32,
+}
+
+struct GroupObservation {
+    info_hash: String,
+    selected_members: usize,
+    started: Instant,
+    last_progress: Option<Instant>,
+    live: Option<LiveObservation>,
+    stats: TorrentBatchStats,
+}
+
+impl GroupObservation {
+    fn failure(&self, unfinished_members: usize) -> diagnostics::TorrentFailureDiagnostics {
+        let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        diagnostics::TorrentFailureDiagnostics {
+            info_hash: self.info_hash.clone(),
+            phase: self.stats.state,
+            elapsed_ms: millis(self.started.elapsed()),
+            no_progress_ms: self.last_progress.map(|last| millis(last.elapsed())),
+            connected_peers: self.live.as_ref().map(|live| live.connected_peers),
+            seeders: self.live.as_ref().map(|live| live.seeders),
+            received_bytes: self.live.as_ref().map(|live| live.received_bytes),
+            verified_member_bytes: self.stats.received,
+            selected_member_bytes: self.stats.total,
+            selected_members: self.selected_members,
+            unfinished_members,
+        }
+    }
+}
+
 struct Pending<'a> {
     file: &'a TorrentFile,
     received: u64,
@@ -238,10 +273,17 @@ impl GroupJob<'_> {
         let Some(first) = group.members.first() else {
             return Ok(());
         };
-        let mut stats = TorrentBatchStats::empty(
-            TorrentBatchState::FindingMetadata,
-            group.members.iter().map(|member| member.file.size).sum(),
-        );
+        let mut observation = GroupObservation {
+            info_hash: first.file.info_hash.clone(),
+            selected_members: group.members.len(),
+            started: Instant::now(),
+            last_progress: None,
+            live: None,
+            stats: TorrentBatchStats::empty(
+                TorrentBatchState::FindingMetadata,
+                group.members.iter().map(|member| member.file.size).sum(),
+            ),
+        };
         let mut remaining: BTreeMap<_, _> = group
             .members
             .iter()
@@ -255,7 +297,7 @@ impl GroupJob<'_> {
                 )
             })
             .collect();
-        self.send(Event::Transfer(self.id, stats))?;
+        self.send(Event::Transfer(self.id, observation.stats))?;
         let transfer = async {
             cache.verify_current()?;
             let listing = resolve(session, &first.file.info_hash, self.peers, self.cancel).await?;
@@ -264,11 +306,20 @@ impl GroupJob<'_> {
                 let label = name.chars().take(200).collect();
                 self.send(Event::Parent(self.id, label))?;
             }
-            self.run_selection(session, cache, group, &listing, &mut remaining, &mut stats)
-                .await
+            self.run_selection(
+                session,
+                cache,
+                group,
+                &listing,
+                &mut remaining,
+                &mut observation,
+            )
+            .await
         }
         .await;
-        let failure = transfer.err();
+        let failure = transfer.err().map(|error| {
+            diagnostics::with_diagnostics(error, observation.failure(remaining.len()))
+        });
         let state = if self.cancel.load(Ordering::Relaxed) {
             TorrentBatchState::Stopped
         } else if failure.is_some() || !remaining.is_empty() {
@@ -280,7 +331,7 @@ impl GroupJob<'_> {
         for (index, member) in remaining {
             let error = failure.as_ref().map_or_else(
                 || io::Error::other("The torrent stopped before this file was complete"),
-                |error| io::Error::new(error.kind(), error.to_string()),
+                diagnostics::copy_error,
             );
             self.send(Event::Completed(
                 self.id,
@@ -289,8 +340,8 @@ impl GroupJob<'_> {
                 Err(error),
             ))?;
         }
-        stats.finish(state);
-        self.send(Event::Transfer(self.id, stats))?;
+        observation.stats.finish(state);
+        self.send(Event::Transfer(self.id, observation.stats))?;
         if all_reported && let Some(error) = failure {
             return Err(error);
         }
@@ -304,10 +355,10 @@ impl GroupJob<'_> {
         group: &Group<'_>,
         listing: &ListOnlyResponse,
         remaining: &mut BTreeMap<usize, Pending<'_>>,
-        stats: &mut TorrentBatchStats,
+        observation: &mut GroupObservation,
     ) -> io::Result<()> {
-        stats.state = TorrentBatchState::CheckingFiles;
-        self.send(Event::Transfer(self.id, *stats))?;
+        observation.stats.state = TorrentBatchState::CheckingFiles;
+        self.send(Event::Transfer(self.id, observation.stats))?;
         let mut storage = storage::batch::BatchStaging::new(cache, listing)?;
         let review = piece_review::PieceReview::new(listing)?;
         let reviewed = reviewed_union(group)?;
@@ -389,7 +440,7 @@ impl GroupJob<'_> {
                 &handle,
                 &staging,
                 remaining,
-                stats,
+                observation,
                 self.capture_metainfo.then_some(&listing.torrent_bytes),
             )
             .await
@@ -411,21 +462,29 @@ impl GroupJob<'_> {
         job: &librqbit::ManagedTorrent,
         staging: &storage::batch::BatchStaging,
         remaining: &mut BTreeMap<usize, Pending<'_>>,
-        stats: &mut TorrentBatchStats,
+        observation: &mut GroupObservation,
         metainfo: Option<&Bytes>,
     ) -> io::Result<()> {
         let mut last_piece = Instant::now();
+        observation.last_progress = Some(last_piece);
         let mut complete = Vec::new();
-        let mut previous = *stats;
+        let mut previous = observation.stats;
         let mut finished_bytes = 0_u64;
         loop {
             check_stopped(self.cancel)?;
             let snapshot = job.stats();
+            observation.live = snapshot.live.as_ref().map(|live| LiveObservation {
+                received_bytes: live.snapshot.fetched_bytes,
+                connected_peers: live.snapshot.peer_stats.live,
+                seeders: live.snapshot.peer_stats.live_seeders,
+            });
             if let Some(error) = snapshot.error {
-                return Err(io::Error::other(format!(
-                    "Torrent transfer failed. {error}"
-                )));
+                return Err(diagnostics::with_diagnostics(
+                    io::Error::other(format!("Torrent transfer failed. {error}")),
+                    observation.failure(remaining.len()),
+                ));
             }
+            let stats = &mut observation.stats;
             let mut received = finished_bytes;
             for (&index, member) in remaining.iter_mut() {
                 let bytes = snapshot
@@ -437,6 +496,7 @@ impl GroupJob<'_> {
                 received += bytes;
                 if bytes > member.received {
                     last_piece = Instant::now();
+                    observation.last_progress = Some(last_piece);
                     member.received = bytes;
                     self.send(Event::Member(self.id, index, bytes))?;
                 }
@@ -476,8 +536,12 @@ impl GroupJob<'_> {
                 return Ok(());
             }
             if last_piece.elapsed() >= self.idle_limit {
-                return Err(timed_out(
-                    "No torrent pieces arrived. Retry when peers are available.",
+                return Err(diagnostics::with_diagnostics(
+                    timed_out(format!(
+                        "No additional verified progress for selected torrent files for {} seconds. Partial data is retained; review the unfinished files before retrying.",
+                        self.idle_limit.as_secs()
+                    )),
+                    observation.failure(remaining.len()),
                 ));
             }
             tokio::time::sleep(POLL_INTERVAL).await;
@@ -521,6 +585,45 @@ fn reviewed_union<'a>(group: &Group<'a>) -> io::Result<Vec<&'a TorrentFile>> {
 #[cfg(test)]
 mod union_tests {
     use super::*;
+
+    #[test]
+    fn failure_observation_distinguishes_unknown_live_stats_from_known_zeroes() {
+        let mut observed = GroupObservation {
+            info_hash: "a".repeat(40),
+            selected_members: 2,
+            started: Instant::now() - Duration::from_secs(5),
+            last_progress: None,
+            live: None,
+            stats: TorrentBatchStats::empty(TorrentBatchState::FindingMetadata, 24),
+        };
+        let unknown = observed.failure(2);
+        assert_eq!(unknown.connected_peers, None);
+        assert_eq!(unknown.seeders, None);
+        assert_eq!(unknown.received_bytes, None);
+        assert_eq!(unknown.no_progress_ms, None);
+        assert!(unknown.elapsed_ms >= 5_000);
+        observed.stats.state = TorrentBatchState::WaitingForPieces;
+        observed.stats.received = 12;
+        observed.last_progress = Some(Instant::now() - Duration::from_secs(3));
+        observed.live = Some(LiveObservation {
+            received_bytes: 20,
+            connected_peers: 0,
+            seeders: 0,
+        });
+        let known = observed.failure(1);
+        assert_eq!(known.connected_peers, Some(0));
+        assert_eq!(known.seeders, Some(0));
+        assert_eq!(known.received_bytes, Some(20));
+        assert_eq!(known.verified_member_bytes, 12);
+        assert_eq!(known.selected_member_bytes, 24);
+        assert_eq!(known.selected_members, 2);
+        assert_eq!(known.unfinished_members, 1);
+        assert!(
+            known
+                .no_progress_ms
+                .is_some_and(|idle| idle >= 3_000 && idle < known.elapsed_ms)
+        );
+    }
 
     #[test]
     fn distinct_reviewed_slices_cover_only_their_approved_pieces() -> io::Result<()> {

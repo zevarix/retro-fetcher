@@ -422,6 +422,19 @@ impl FetcherWindow {
     }
 
     fn render_review_action(&self, loaded: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let needs_sources =
+            !self.uses_single_download(cx) && !self.catalog_context.can_start_download;
+        let label = if !loaded || !needs_sources {
+            "Review download"
+        } else if self.catalogs_overview_visible() {
+            "Review catalog sources"
+        } else if !self.preferences.has_configured_discovery() {
+            "Set up sources"
+        } else if self.find_checks_torrents() {
+            "Find and check torrents"
+        } else {
+            "Find candidates"
+        };
         let reason = if self.busy() {
             "Finish or stop the current operation before reviewing the download.".to_owned()
         } else if !loaded {
@@ -432,6 +445,8 @@ impl FetcherWindow {
             "Review the included files and choose a download folder.".to_owned()
         } else if self.uses_single_download(cx) {
             "Review the saved catalog and its download folder.".to_owned()
+        } else if needs_sources {
+            "Find or review catalog sources before reviewing the download.".to_owned()
         } else {
             format!(
                 "Review all {} catalogs together before download.",
@@ -442,13 +457,19 @@ impl FetcherWindow {
             .child(div().flex_1().min_w_0().text_sm().child(reason))
             .child(
                 Button::new("review-download")
-                    .label("Review download")
+                    .label(label)
                     .custom(plan_action(cx))
                     .disabled(self.busy() || !loaded || !self.preferences_ready())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.uses_single_download(cx) {
                             this.plan_stage = PlanStage::Download;
                             cx.notify();
+                        } else if !this.catalog_context.can_start_download {
+                            if this.catalogs_overview_visible() {
+                                this.review_batch_sources(cx);
+                            } else {
+                                this.search(cx);
+                            }
                         } else {
                             this.prepare_batch_download(cx);
                         }
@@ -463,15 +484,23 @@ impl FetcherWindow {
         let check = self.batch_flow.destination_check.as_ref().filter(|check| {
             Some(&check.folder) == input_path(&self.batch_destination, cx).as_ref()
         });
+        let needs_sources = !self.catalog_context.can_start_download;
         v_flex().p_4().pr_6().gap_3().min_w_0()
             .child(div().text_sm().text_color(cx.theme().muted_foreground)
                 .child("This download uses the reviewed catalog regions and source choices below."))
             .when_some(self.batch_flow.review_error.as_ref(), |view, error| view.child(
                 setup_card(cx).child(div().font_semibold().child("Download review needs attention"))
                     .child(div().text_sm().child(display_text(error)))
-                    .child(Button::new("retry-download-review").small().label("Review again")
-                        .disabled(self.busy() || !self.preferences_ready())
-                        .on_click(cx.listener(|this, _, _, cx| this.prepare_batch_download(cx))))))
+                    .child(Button::new("retry-download-review").small()
+                        .label(if needs_sources { "Review sources" } else { "Review again" })
+                        .disabled(self.busy() || (!needs_sources && !self.preferences_ready()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.catalog_context.can_start_download {
+                                this.prepare_batch_download(cx);
+                            } else {
+                                this.review_batch_sources(cx);
+                            }
+                        })))))
             .when(self.batch_flow.review.is_none() && self.batch_flow.review_error.is_none(), |view|
                 view.child(div().text_sm().child(if self.busy() {
                     "Preparing the complete batch review…"

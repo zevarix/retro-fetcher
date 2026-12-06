@@ -7,6 +7,7 @@ const HISTORY_LIMIT: usize = 60;
 pub(crate) struct TransferHistory {
     pub(crate) bytes_received: u64,
     pub(crate) samples: VecDeque<RateSample>,
+    pub(crate) peak_bytes_per_second: Option<u64>,
     interval: Option<(Instant, u64)>,
 }
 
@@ -40,12 +41,14 @@ impl TransferHistory {
             return false;
         }
         let rate = u128::from(bytes) * 1_000_000_000 / interval.as_nanos();
+        let rate = u64::try_from(rate).unwrap_or(u64::MAX);
+        self.peak_bytes_per_second = Some(self.peak_bytes_per_second.unwrap_or(0).max(rate));
         if self.samples.len() == HISTORY_LIMIT {
             self.samples.pop_front();
         }
         self.samples.push_back(RateSample {
             elapsed: now.saturating_duration_since(started),
-            bytes_per_second: u64::try_from(rate).unwrap_or(u64::MAX),
+            bytes_per_second: rate,
         });
         self.interval = Some((now, self.bytes_received));
         true
@@ -82,11 +85,19 @@ mod tests {
         let start = Instant::now();
         let mut history = TransferHistory::default();
         history.start(start);
+        history.observe(Some(0), 4096);
         for second in 1..=70 {
             assert!(history.sample(start, start + Duration::from_secs(second), false));
         }
         assert_eq!(history.samples.len(), HISTORY_LIMIT);
         assert_eq!(history.samples.front().unwrap().elapsed.as_secs(), 11);
         assert_eq!(history.samples.back().unwrap().elapsed.as_secs(), 70);
+        assert!(
+            history
+                .samples
+                .iter()
+                .all(|sample| sample.bytes_per_second == 0)
+        );
+        assert_eq!(history.peak_bytes_per_second, Some(4096));
     }
 }

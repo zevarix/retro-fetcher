@@ -306,6 +306,19 @@ impl PlanOverview {
                 h_flex()
                     .gap_1()
                     .flex_wrap()
+                    .child(div().text_xs().font_semibold().child("State:"))
+                    .child(
+                        Button::new("clear-plan-filter")
+                            .small()
+                            .label("All states")
+                            .accessibility_label("Show all plan states")
+                            .selected(filter.is_none())
+                            .toggled(filter.is_none())
+                            .disabled(retry_disabled)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_plan_filter(None, cx);
+                            })),
+                    )
                     .children(segments.into_iter().map(|(status, count, _)| {
                         Button::new(status.label())
                             .small()
@@ -314,26 +327,10 @@ impl PlanOverview {
                             .toggled(filter == Some(status))
                             .disabled(count == 0 || retry_disabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.plan_filter =
-                                    (this.plan_filter != Some(status)).then_some(status);
-                                this.page = 0;
-                                this.refresh_page(cx);
+                                let filter = (this.plan_filter != Some(status)).then_some(status);
+                                this.set_plan_filter(filter, cx);
                             }))
-                    }))
-                    .when(filter.is_some(), |bar| {
-                        bar.child(
-                            Button::new("clear-plan-filter")
-                                .small()
-                                .label("Clear")
-                                .accessibility_label("Show all plan rows")
-                                .disabled(retry_disabled)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.plan_filter = None;
-                                    this.page = 0;
-                                    this.refresh_page(cx);
-                                })),
-                        )
-                    }),
+                    })),
             )
     }
 
