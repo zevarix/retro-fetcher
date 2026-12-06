@@ -533,6 +533,7 @@ pub(crate) struct ActivityQueue {
     metadata: Option<Arc<QueueMetadata>>,
     states: Vec<QueueRowState>,
     members: HashMap<TransferKey, MemberProgress>,
+    member_ordinals: HashMap<TransferKey, Vec<usize>>,
     counts: QueueCounts,
     failures: FailureGroups,
     query: String,
@@ -577,15 +578,19 @@ impl ActivityQueue {
         self.metadata = Some(seed.metadata);
         self.states = seed.states;
         self.members.clear();
+        self.member_ordinals.clear();
         *self.sorted.get_mut() = SortedRows::default();
         self.counts = QueueCounts {
             total: self.states.len(),
             ..QueueCounts::default()
         };
         self.failures = FailureGroups::default();
-        for state in &self.states {
+        for (index, state) in self.states.iter().enumerate() {
             *self.counts.bucket(state.phase) += 1;
             self.failures.add(state);
+            if let Some(key) = state.transfer {
+                self.member_ordinals.entry(key).or_default().push(index + 1);
+            }
         }
         self.rebuild_filters();
     }
@@ -627,6 +632,8 @@ impl ActivityQueue {
             let Some(previous) = self.states.get_mut(index) else {
                 continue;
             };
+            let previous_transfer = previous.transfer;
+            let next_transfer = state.transfer;
             let changed_phase = previous.phase != state.phase;
             self.failures.remove(previous);
             self.failures.add(&state);
@@ -652,15 +659,30 @@ impl ActivityQueue {
                     self.base_matches[index] && self.filter.matches(previous.phase),
                 );
             }
+            if previous_transfer != next_transfer {
+                let ordinal = index + 1;
+                if let Some(key) = previous_transfer
+                    && let Some(rows) = self.member_ordinals.get_mut(&key)
+                {
+                    if let Some(position) = rows.iter().position(|row| *row == ordinal) {
+                        rows.swap_remove(position);
+                    }
+                    if rows.is_empty() {
+                        self.member_ordinals.remove(&key);
+                    }
+                }
+                if let Some(key) = next_transfer {
+                    self.member_ordinals.entry(key).or_default().push(ordinal);
+                }
+            }
         }
         self.members.extend(update.members);
-        if !changed_members.is_empty() {
-            order_changed.extend(self.states.iter().enumerate().filter_map(|(index, state)| {
-                state
-                    .transfer
-                    .filter(|key| changed_members.contains(key))
-                    .map(|_| index + 1)
-            }));
+        // Member byte deltas identify only their aliases; there is no reason to
+        // scan unrelated component states on each progress tick.
+        for key in changed_members {
+            if let Some(rows) = self.member_ordinals.get(&key) {
+                order_changed.extend(rows.iter().copied());
+            }
         }
         self.refresh_sorted_changes(&order_changed, visibility_changed);
         self.revision = self.revision.saturating_add(1);
@@ -2176,5 +2198,116 @@ mod tests {
         assert_eq!(last.len(), 200);
         assert_eq!(last.last().unwrap().row, 1);
         assert_eq!(last.last().unwrap().origin, selected);
+    }
+    #[test]
+    fn numeric_member_sort_tracks_alias_rebinding_and_discards_old_run_indexes() {
+        let mut initial = seed(1_000, 1);
+        for state in &mut initial.states {
+            state.phase = QueuePhase::Active;
+            state.bytes = Some((5, 100));
+        }
+        let shared = (7, 11);
+        let rebound = (7, 12);
+        for ordinal in [1, 501, 1_000] {
+            initial.states[ordinal - 1].transfer = Some(shared);
+        }
+        let identity = initial.identity.clone();
+        let mut queue = ActivityQueue::default();
+        queue.replace(initial);
+        queue.begin_attempt(1);
+        queue.set_sort(Some(TableSort {
+            column: 2,
+            descending: false,
+        }));
+        queue.visible_rows(0, 200);
+        let update = |sequence, rows, members| QueueUpdate {
+            identity: identity.clone(),
+            attempt: 1,
+            sequence,
+            seed: None,
+            rows,
+            members,
+        };
+        assert!(queue.apply(update(
+            1,
+            Vec::new(),
+            vec![(
+                shared,
+                MemberProgress {
+                    received: 10,
+                    total: 100
+                }
+            )]
+        )));
+        assert_eq!(
+            queue
+                .visible_rows(997, 3)
+                .iter()
+                .map(|row| row.row)
+                .collect::<Vec<_>>(),
+            vec![1, 501, 1_000]
+        );
+
+        let mut changed = queue.states[500].clone();
+        changed.transfer = Some(rebound);
+        assert!(queue.apply(update(
+            2,
+            vec![(500, changed)],
+            vec![
+                (
+                    shared,
+                    MemberProgress {
+                        received: 20,
+                        total: 100
+                    }
+                ),
+                (
+                    rebound,
+                    MemberProgress {
+                        received: 1,
+                        total: 100
+                    }
+                ),
+            ]
+        )));
+        assert_eq!(queue.visible_rows(0, 1)[0].row, 501);
+        assert_eq!(
+            queue
+                .visible_rows(998, 2)
+                .iter()
+                .map(|row| row.row)
+                .collect::<Vec<_>>(),
+            vec![1, 1_000]
+        );
+        assert_eq!(queue.row(501).unwrap().bytes, Some((1, 100)));
+        assert_eq!(queue.member_ordinals[&shared], vec![1, 1_000]);
+
+        let mut detached = queue.states[999].clone();
+        detached.transfer = None;
+        detached.bytes = Some((2, 100));
+        assert!(queue.apply(update(
+            3,
+            vec![(999, detached)],
+            vec![(
+                shared,
+                MemberProgress {
+                    received: 30,
+                    total: 100
+                }
+            )]
+        )));
+        assert_eq!(
+            queue
+                .visible_rows(0, 2)
+                .iter()
+                .map(|row| row.row)
+                .collect::<Vec<_>>(),
+            vec![501, 1_000]
+        );
+        assert_eq!(queue.member_ordinals[&shared], vec![1]);
+        queue.replace(seed(2, 2));
+        assert!(queue.member_ordinals.is_empty());
+        assert!(queue.members.is_empty());
+        assert_eq!(queue.visible_rows(0, 10).len(), 2);
     }
 }
