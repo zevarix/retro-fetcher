@@ -195,6 +195,7 @@ impl FetcherWindow {
                     }
                     let _ = this.finish(&output);
                     this.batch_flow.finish_operation(operation);
+                    this.sync_catalog_browser(cx);
                     if !this.batch_flow.last_run.as_ref().is_some_and(|last| {
                         last.folder == folder && last.fingerprint == fingerprint
                     }) {
@@ -345,6 +346,7 @@ impl FetcherWindow {
                     }
                 }
                 this.refresh_activity_page(cx);
+                this.sync_catalog_browser(cx);
                 if refresh_handoff {
                     this.qualify_batch_handoff(None, cx);
                 }
