@@ -1,13 +1,14 @@
 //! Frozen multi-catalog runs, separate from the editable catalog tray.
 
+use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use super::source_checks::local_locator_review;
 use super::{
-    BatchEstimate, BatchSession, DownloadReporter, DownloadSelection, PartialRestartReview,
-    Session, SourcePreferences, WorkspaceStatus,
+    BatchEstimate, BatchRowId, BatchSession, DownloadReporter, DownloadSelection,
+    PartialRestartReview, RowOutcome, Session, SourcePreferences, SourceReview, WorkspaceStatus,
 };
 use crate::download::{self, BatchVerifiedHandoff, DesktopDestination, DownloadPaths};
 use crate::plan::ProviderLocator;
@@ -18,6 +19,46 @@ use crate::run_plan::{ReviewedPlan, RunView, save_batch};
 pub struct BatchRun {
     definition: ReviewedPlan,
     fingerprint: Option<String>,
+}
+
+/// Borrowed component metadata from one immutable reviewed run. The ordinal is
+/// one-based across all catalogs; origin retains the catalog-local identity.
+/// This is a presentation view, never a replacement execution plan.
+#[derive(Clone, Copy)]
+pub struct ReviewedRunRow<'a> {
+    pub row: usize,
+    pub origin: BatchRowId,
+    pub catalog: Option<&'a str>,
+    pub catalog_version: Option<&'a str>,
+    pub set: &'a str,
+    pub name: &'a str,
+    pub provider: Option<&'static str>,
+    pub file_path: Option<&'a str>,
+    pub size: Option<u64>,
+    pub transfer_size: Option<u64>,
+    pub crc32: Option<&'a str>,
+    pub md5: Option<&'a str>,
+    pub sha1: Option<&'a str>,
+    pub sha256: Option<&'a str>,
+    pub outcome: RowOutcome,
+    pub detail: Option<&'static str>,
+    source: Option<&'a ProviderLocator>,
+}
+
+impl ReviewedRunRow<'_> {
+    /// Reuse the core's current local source policy without exposing locators or
+    /// asking presentation code to reproduce manifest and preference checks.
+    pub fn source_review(&self, preferences: &SourcePreferences) -> Option<SourceReview> {
+        self.source
+            .and_then(|source| local_locator_review(source, preferences))
+    }
+
+    pub fn expected_digest(&self) -> Option<(&'static str, &str)> {
+        self.sha256
+            .map(|digest| ("SHA-256", digest))
+            .or_else(|| self.sha1.map(|digest| ("SHA-1", digest)))
+            .or_else(|| self.md5.map(|digest| ("MD5", digest)))
+    }
 }
 
 impl BatchSession {
@@ -76,6 +117,47 @@ impl BatchRun {
 
     pub fn saved_plan_sha256(&self) -> Option<&str> {
         self.fingerprint.as_deref()
+    }
+
+    /// Read the complete frozen run once, including skipped and unresolved
+    /// components. No current editor selection or region filter is applied.
+    pub fn reviewed_rows(&self) -> io::Result<Vec<ReviewedRunRow<'_>>> {
+        let view = self.view()?;
+        Ok(view
+            .rows()
+            .map(|row| {
+                let rom = row.rom;
+                let (outcome, detail) = match row.plan.kind().review_reason(rom) {
+                    _ if rom.skipped => (RowOutcome::Skipped, Some("Skipped by review")),
+                    Some(reason) => (RowOutcome::NeedsReview, Some(reason)),
+                    None if rom.source.is_none() => {
+                        (RowOutcome::Unresolved, Some("Choose a source for this ROM"))
+                    }
+                    None => (RowOutcome::Pending, None),
+                };
+                let source = rom.source.as_ref();
+                let header = &row.plan.catalog().header;
+                ReviewedRunRow {
+                    row: row.ordinal,
+                    origin: row.origin,
+                    catalog: header.name.as_deref(),
+                    catalog_version: header.version.as_deref(),
+                    set: &row.set.name,
+                    name: &rom.name,
+                    provider: source.map(ProviderLocator::provider_name),
+                    file_path: source.map(ProviderLocator::file_path),
+                    size: rom.size,
+                    transfer_size: source.and_then(ProviderLocator::file_size),
+                    crc32: rom.hashes.crc32.as_deref(),
+                    md5: rom.hashes.md5.as_deref(),
+                    sha1: rom.hashes.sha1.as_deref(),
+                    sha256: rom.hashes.sha256.as_deref(),
+                    outcome,
+                    detail,
+                    source,
+                }
+            })
+            .collect())
     }
 
     pub fn estimate(&self) -> io::Result<BatchEstimate> {
@@ -274,6 +356,10 @@ impl BatchRun {
                     number,
                     restart: None,
                 }
+            }
+            DownloadSelection::RetryRows(numbers) => {
+                check_retry_rows(&view, &numbers, preferences)?;
+                download::RunSelection::Rows(numbers)
             }
             DownloadSelection::RestartPartial(review) => {
                 self.check_retry_source(review.row, preferences)?;
@@ -535,5 +621,94 @@ impl SavedRun {
     }
 }
 
+pub(super) fn check_retry_rows(
+    view: &RunView<'_>,
+    numbers: &[usize],
+    preferences: &SourcePreferences,
+) -> io::Result<()> {
+    if numbers.is_empty() || numbers.iter().any(|&row| row == 0 || row > view.len()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Choose rows in the reviewed run",
+        ));
+    }
+    // One validated view and one pass, not a full plan validation/linear lookup
+    // for every component in a large failed/remaining selection.
+    let selected: HashSet<_> = numbers.iter().copied().collect();
+    for row in view.rows().filter(|row| selected.contains(&row.ordinal)) {
+        if let Some(reason) = row.plan.kind().review_reason(row.rom) {
+            return Err(io::Error::other(reason));
+        }
+        let source = row
+            .rom
+            .source
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Choose and approve a source for this row"))?;
+        if let Some(review) = local_locator_review(source, preferences) {
+            return Err(io::Error::other(review.reason()));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reviewed_row_tests {
+    use super::*;
+    use crate::plan::Plan;
+    use crate::run_plan::BatchPlan;
+    use crate::sources::SourceId;
+
+    #[test]
+    fn frozen_rows_keep_all_components_and_catalog_identity() -> io::Result<()> {
+        let mut catalogs = Vec::new();
+        for version in ["one", "two"] {
+            let xml = format!(
+                r#"<datafile><header><name>Same label</name><version>{version}</version></header>
+                <game name="Title"><rom name="shared.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/>
+                <rom name="excluded.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/>
+                <rom name="missing.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/></game></datafile>"#
+            );
+            let mut plan = Plan::from_dat(xml.as_bytes())?;
+            plan.sets_mut()[0].roms[0].source = Some(ProviderLocator::InternetArchive {
+                item_id: "owned-fixture".into(),
+                file_path: "shared.bin".into(),
+                file_size: Some(3),
+                file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+            });
+            plan.sets_mut()[0].roms[1].skipped = true;
+            plan.upgrade();
+            catalogs.push(BatchPlan { plan, region: None });
+        }
+        let run = BatchRun::from_definition(ReviewedPlan::Batch(catalogs), None)?;
+        let rows = run.reviewed_rows()?;
+        assert_eq!(rows.len(), 6);
+        assert_eq!(
+            rows.iter().map(|row| row.row).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5, 6]
+        );
+        assert_eq!(rows[0].name, rows[3].name);
+        assert_ne!(rows[0].origin.catalog, rows[3].origin.catalog);
+        assert_eq!(rows[0].origin.row, rows[3].origin.row);
+        assert_eq!(rows[1].outcome, RowOutcome::Skipped);
+        assert_eq!(rows[2].outcome, RowOutcome::Unresolved);
+        assert_eq!(rows[5].outcome, RowOutcome::Unresolved);
+        assert_eq!(
+            rows[0].expected_digest(),
+            Some(("MD5", "900150983cd24fb0d6963f7d28e17f72"))
+        );
+        let disabled = SourcePreferences::with_enabled_sources(&[]);
+        assert!(rows[0].source_review(&disabled).is_some());
+        let enabled = SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
+        assert!(rows[0].source_review(&enabled).is_none());
+        let view = run.view()?;
+        assert!(check_retry_rows(&view, &[], &enabled).is_err());
+        assert!(check_retry_rows(&view, &[0], &enabled).is_err());
+        assert!(check_retry_rows(&view, &[7], &enabled).is_err());
+        assert!(check_retry_rows(&view, &[3], &enabled).is_err());
+        check_retry_rows(&view, &[4, 1, 4], &enabled)?;
+        Ok(())
+    }
+}
