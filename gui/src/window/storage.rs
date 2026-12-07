@@ -263,6 +263,7 @@ impl FetcherWindow {
             .as_ref()
             .and_then(|runtime| runtime.cache_reader_lease());
         self.storage.start(folder.clone(), action);
+        self.settings_scroll.set_offset(Point::default());
         let check = Arc::new(StorageCheck::default());
         let output = self.begin(Work::Storage(action, Arc::clone(&check)), cx);
         self.sync_catalog_browser(cx);
@@ -319,6 +320,7 @@ impl FetcherWindow {
         };
         let folder = review.folder().to_owned();
         self.storage.start(folder, StorageAction::Apply);
+        self.settings_scroll.set_offset(Point::default());
         let check = Arc::new(StorageCheck::default());
         let output = self.begin(Work::Storage(StorageAction::Apply, Arc::clone(&check)), cx);
         self.sync_catalog_browser(cx);
@@ -613,6 +615,7 @@ impl FetcherWindow {
                         .disabled(page == 0)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.storage.page = this.storage.page.saturating_sub(1);
+                            this.settings_scroll.set_offset(Point::default());
                             cx.notify();
                         })),
                 )
@@ -623,6 +626,7 @@ impl FetcherWindow {
                         .disabled(page + 1 >= pages)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.storage.page = (page + 1).min(pages.saturating_sub(1));
+                            this.settings_scroll.set_offset(Point::default());
                             cx.notify();
                         })),
                 ),
