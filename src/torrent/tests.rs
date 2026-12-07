@@ -1,3 +1,5 @@
+mod stall_acceptance;
+
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{Read, Seek, Write};
