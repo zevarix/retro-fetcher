@@ -758,9 +758,10 @@ pub(super) fn render_storage_progress(progress: &StorageProgress, cx: &App) -> D
 
 #[cfg(test)]
 mod tests {
-    use super::{StorageAction, StorageContents, StorageState, storage_path};
+    use super::{StorageAction, StorageContents, StorageState, progress_detail, storage_path};
     use retro_fetcher::application::{
-        CacheCleanupDisposition, CacheCleanupItemResult, CacheCleanupResult, WorkspaceStorage,
+        CacheCleanupDisposition, CacheCleanupItemResult, CacheCleanupResult, StoragePhase,
+        StorageProgress, WorkspaceStorage,
     };
     use std::io;
     use std::path::{Path, PathBuf};
@@ -773,6 +774,63 @@ mod tests {
             retained: Vec::new(),
             repair_required: Vec::new(),
             active: false,
+        }
+    }
+
+    #[test]
+    fn storage_progress_uses_the_counted_file_and_preserves_byte_meaning() {
+        for (phase, completed_files, total_files, bytes_read, expected) in [
+            (
+                StoragePhase::Inspecting,
+                0,
+                None,
+                0,
+                "0 files inspected · 0 B measured",
+            ),
+            (
+                StoragePhase::Inspecting,
+                1,
+                None,
+                1024,
+                "1 file inspected · 1.0 KiB measured",
+            ),
+            (
+                StoragePhase::Inspecting,
+                2,
+                None,
+                2048,
+                "2 files inspected · 2.0 KiB measured",
+            ),
+            (
+                StoragePhase::Reviewing,
+                0,
+                Some(1),
+                0,
+                "0 of 1 file · 0 B read locally",
+            ),
+            (
+                StoragePhase::Removing,
+                1,
+                Some(1),
+                3072,
+                "1 of 1 file · 3.0 KiB read locally",
+            ),
+            (
+                StoragePhase::Revalidating,
+                1,
+                Some(2),
+                4096,
+                "1 of 2 files · 4.0 KiB read locally",
+            ),
+        ] {
+            let progress = StorageProgress {
+                phase,
+                completed_files,
+                total_files,
+                bytes_read,
+                total_bytes: None,
+            };
+            assert_eq!(progress_detail(&progress), expected);
         }
     }
 
