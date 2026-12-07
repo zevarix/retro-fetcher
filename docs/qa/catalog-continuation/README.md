@@ -68,3 +68,16 @@ Regression scenario for [#182](https://github.com/zevarix/retro-fetcher/issues/1
 6. Compare the earlier approved workspace before and after the exercise; its approval, result records and payloads must remain unchanged.
 
 The issue records exact candidate revisions and native evidence as qualification proceeds. This checklist does not itself claim a passing native run.
+
+## Approved batch reopening
+
+Regression scenario for [#184](https://github.com/zevarix/retro-fetcher/issues/184):
+
+| Workspace state | Expected native reopening and next step |
+| --- | --- |
+| All selected files verified; other components lack sources | Open download folder lands on recorded Activity. Verified outcomes and partial Handoff remain visible; Prepare remaining sources creates or reuses the separate draft. |
+| A selected file was stopped or failed | Recorded Activity exposes the recovery review. Review the actual remaining selected files before applying recovery; completed work is retained. |
+| User opens Plan's frozen Download review for an existing run | The action says Review remaining files and explains that it reviews recorded outcomes and remaining selected downloads. It does not promise an immediate fresh transfer. |
+| Fresh unapproved draft | Ordinary source review and Start download guidance remain available after the destination check. |
+
+Inspect both platforms, including a compact window. Compare the original approved payloads and records before and after read-only reopening. Exact revisions and passing evidence belong in the issue/PR qualification record; this checklist is not a runtime pass claim.

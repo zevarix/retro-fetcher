@@ -453,9 +453,17 @@ impl FetcherWindow {
         })
     }
 
+    pub(super) fn batch_start_guidance(&self, cx: &App) -> &'static str {
+        if self.batch_resume_available(cx) {
+            "Review recorded outcomes and selected files that still need downloading."
+        } else {
+            "Ready to start the reviewed download."
+        }
+    }
+
     pub(super) fn batch_start_label(&self, cx: &App) -> &'static str {
         if self.batch_resume_available(cx) {
-            "Resume download"
+            "Review remaining files"
         } else if self.batch_sharing_enabled(cx) {
             "Download and share"
         } else {
