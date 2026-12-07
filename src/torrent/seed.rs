@@ -25,6 +25,7 @@ use ledger::{
     ApprovedMembers, Reservation, ReserveOutcome, SeedLedger, VerifiedBlock, VerifiedMemberRange,
 };
 pub use ledger::{RatioLimit, SeedHold, SeedIntent, SeedSnapshot};
+pub(crate) use ledger::{UploadReaderLease, open_cache_reader_lock};
 
 use super::{
     MAX_METADATA_BYTES, METADATA_TIMEOUT, TorrentFile, invalid,
@@ -269,12 +270,30 @@ impl Drop for VerifiedSeed {
     }
 }
 
-pub(super) fn saved_snapshot(directory: &Path, info_hash: &str) -> io::Result<SeedSnapshot> {
-    SeedLedger::saved_snapshot(directory, info_hash)
+pub(super) async fn saved_snapshot(
+    directory: &Path,
+    info_hash: &str,
+    readers: Option<&super::TorrentCacheLease>,
+    cancelled: &CancellationToken,
+) -> io::Result<SeedSnapshot> {
+    let read = || SeedLedger::saved_snapshot(directory, info_hash);
+    match readers {
+        Some(readers) => readers.admit_metadata(info_hash, cancelled, read).await,
+        None => read(),
+    }
 }
 
-pub(super) fn pause_saved(directory: &Path, info_hash: &str) -> io::Result<SeedSnapshot> {
-    SeedLedger::pause_saved(directory, info_hash)
+pub(super) async fn pause_saved(
+    directory: &Path,
+    info_hash: &str,
+    readers: Option<&super::TorrentCacheLease>,
+    cancelled: &CancellationToken,
+) -> io::Result<SeedSnapshot> {
+    let pause = || SeedLedger::pause_saved(directory, info_hash);
+    match readers {
+        Some(readers) => readers.admit_metadata(info_hash, cancelled, pause).await,
+        None => pause(),
+    }
 }
 
 pub(crate) async fn start_with_options(
@@ -387,25 +406,36 @@ pub(crate) async fn start_with_options(
     let members = ApprovedMembers::new(members, storage.minimum_request_bytes()?)?;
     abort_if_superseded()?;
     let state = settings.state_root.join(&hash);
-    let mut ledger = if state.try_exists()? {
-        match &desktop {
-            Some(desktop) if desktop.enabled => SeedLedger::open_expanding(
-                &state,
-                &hash,
-                members,
-                &desktop.original_member_indices,
-            )?,
-            _ => SeedLedger::open(&state, &hash, members)?,
-        }
-    } else {
-        let can_initialize = match &desktop {
-            Some(desktop) => desktop.enabled && desktop.initialize,
-            None => approved.iter().all(|member| member.receipt.fresh),
+    let open_ledger = || {
+        let ledger = if state.try_exists()? {
+            match &desktop {
+                Some(desktop) if desktop.enabled => SeedLedger::open_expanding(
+                    &state,
+                    &hash,
+                    members,
+                    &desktop.original_member_indices,
+                )?,
+                _ => SeedLedger::open(&state, &hash, members)?,
+            }
+        } else {
+            let can_initialize = match &desktop {
+                Some(desktop) => desktop.enabled && desktop.initialize,
+                None => approved.iter().all(|member| member.receipt.fresh),
+            };
+            if !can_initialize {
+                return Err(invalid("A new sharing job needs a fresh verified download"));
+            }
+            SeedLedger::initialize(&state, &hash, members, settings.ratio_limit)?
         };
-        if !can_initialize {
-            return Err(invalid("A new sharing job needs a fresh verified download"));
-        }
-        SeedLedger::initialize(&state, &hash, members, settings.ratio_limit)?
+        let reader = ledger.cache_reader_lease();
+        Ok((ledger, reader))
+    };
+    let mut ledger = match desktop
+        .as_ref()
+        .and_then(|options| options.store.cache_readers())
+    {
+        Some(readers) => readers.admit_reader(&hash, &cancelled, open_ledger).await?,
+        None => open_ledger()?.0,
     };
     let mut snapshot = ledger.snapshot();
     if let Some(desktop) = &desktop {

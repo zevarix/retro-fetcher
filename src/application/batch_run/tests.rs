@@ -872,6 +872,7 @@ fn remaining_source_draft_preserves_the_completed_workspace_and_downloads_only_n
         DownloadSelection::All,
         &AtomicBool::new(false),
         DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_torrent_completed: None,
             on_progress: Some(&mut |event| {

@@ -565,6 +565,69 @@ impl TransferIdentity {
     }
 }
 
+/// Enumerate only paths derived from a reviewed source and its owned checkpoint.
+pub(crate) fn owned_cache_entries(
+    source: &ProviderLocator,
+    cache: &Path,
+) -> io::Result<Vec<(PathBuf, bool)>> {
+    let identity = TransferIdentity::from_source(source)?;
+    let paths = CachePaths::new(cache, &identity.key);
+    let mut entries = Vec::new();
+    if open_existing_file(&paths.complete)?.is_some() && identity.digest.is_some() {
+        entries.push((paths.complete, false));
+    }
+    let partial = open_existing_file(&paths.partial)?;
+    let marker = read_resume_marker(&paths.state, &identity.key)?;
+    if partial.is_some() && marker.is_none() {
+        return Err(unknown_checkpoint_owner());
+    }
+    if partial.is_some() {
+        entries.push((paths.partial, true));
+    }
+    if marker.is_some() {
+        entries.push((paths.state, true));
+    }
+    Ok(entries)
+}
+
+pub(crate) fn verify_completed_cache(
+    source: &ProviderLocator,
+    path: &Path,
+    stopped: &AtomicBool,
+    observe: impl FnMut(u64) -> io::Result<()>,
+) -> io::Result<Option<[u8; 32]>> {
+    let identity = TransferIdentity::from_source(source)?;
+    if identity.digest.is_none() {
+        return Err(unknown_checkpoint_owner());
+    }
+    let mut file = open_existing_file(path)?.ok_or_else(unknown_checkpoint_owner)?;
+    if file.metadata()?.len() != identity.size {
+        return Err(invalid_data("Cached transfer size changed"));
+    }
+    if let Some(TransferDigest::ArchiveMd5(expected)) = &identity.digest {
+        let mut hashes = Payload::new(CacheChecksums {
+            md5: Md5::new(),
+            sha256: Sha256::new(),
+        });
+        hashes.read_from(&mut file, identity.size, stopped, observe)?;
+        if !hex::encode(hashes.output.md5.finalize()).eq_ignore_ascii_case(expected) {
+            return Err(invalid_data(
+                "Transfer MD5 disagrees with the Internet Archive listing",
+            ));
+        }
+        return Ok(Some(hashes.output.sha256.finalize().into()));
+    }
+    verify_file_observed(&mut file, &identity, stopped, observe)?;
+    match identity.digest {
+        Some(TransferDigest::GithubSha256(expected) | TransferDigest::ManifestSha256(expected)) => {
+            let mut digest = [0; 32];
+            hex::decode_to_slice(expected, &mut digest).map_err(io::Error::other)?;
+            Ok(Some(digest))
+        }
+        _ => Ok(None),
+    }
+}
+
 struct CachePaths {
     complete: PathBuf,
     partial: PathBuf,
@@ -786,6 +849,21 @@ impl<W: Write> Payload<W> {
 
 struct Checksum<D>(D);
 
+struct CacheChecksums {
+    md5: Md5,
+    sha256: Sha256,
+}
+impl Write for CacheChecksums {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.md5.update(bytes);
+        self.sha256.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl<D: Digest> Write for Checksum<D> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0.update(bytes);
@@ -802,6 +880,15 @@ fn verify_file(
     identity: &TransferIdentity,
     stopped: &AtomicBool,
 ) -> io::Result<()> {
+    verify_file_observed(file, identity, stopped, |_| Ok(()))
+}
+
+fn verify_file_observed(
+    file: &mut File,
+    identity: &TransferIdentity,
+    stopped: &AtomicBool,
+    observe: impl FnMut(u64) -> io::Result<()>,
+) -> io::Result<()> {
     match &identity.digest {
         Some(TransferDigest::ArchiveMd5(expected)) => verify_checksum::<Md5>(
             file,
@@ -809,6 +896,7 @@ fn verify_file(
             expected,
             "Transfer MD5 disagrees with the Internet Archive listing",
             stopped,
+            observe,
         ),
         Some(TransferDigest::GithubSha256(expected)) => verify_checksum::<Sha256>(
             file,
@@ -816,6 +904,7 @@ fn verify_file(
             expected,
             "Transfer SHA-256 disagrees with the GitHub release listing",
             stopped,
+            observe,
         ),
         Some(TransferDigest::ManifestSha256(expected)) => verify_checksum::<Sha256>(
             file,
@@ -823,6 +912,7 @@ fn verify_file(
             expected,
             "Transfer SHA-256 disagrees with the local HTTPS manifest",
             stopped,
+            observe,
         ),
         None => {
             if file.metadata()?.len() != identity.size {
@@ -841,10 +931,11 @@ fn verify_checksum<D: Digest>(
     expected: &str,
     mismatch: &str,
     stopped: &AtomicBool,
+    observe: impl FnMut(u64) -> io::Result<()>,
 ) -> io::Result<()> {
     file.rewind()?;
     let mut verification = Payload::new(Checksum(D::new()));
-    verification.read_from(&mut *file, size, stopped, |_| Ok(()))?;
+    verification.read_from(&mut *file, size, stopped, observe)?;
     if !hex::encode(verification.output.0.finalize()).eq_ignore_ascii_case(expected) {
         return Err(invalid_data(mismatch));
     }
@@ -1388,6 +1479,22 @@ mod tests {
 
     const ARCHIVE: TransferCapability = TransferCapability::InternetArchiveFile;
     const GITHUB: TransferCapability = TransferCapability::GithubReleaseAsset;
+
+    #[test]
+    fn cache_sha256_is_from_the_same_observation_as_the_provider_md5() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = archive_source("owned.bin");
+        let identity = TransferIdentity::from_source(&source)?;
+        let path = CachePaths::new(directory.path(), &identity.key).complete;
+        fs::write(&path, b"abc")?;
+        let proof = verify_completed_cache(&source, &path, &AtomicBool::new(false), |count| {
+            assert_eq!(count, 3);
+            fs::write(&path, b"xyz")
+        })?;
+        assert_eq!(proof, Some(Sha256::digest(b"abc").into()));
+        assert_eq!(fs::read(path)?, b"xyz");
+        Ok(())
+    }
 
     fn restart_partial(source: &ProviderLocator, cache: &DirectoryAnchor) -> io::Result<()> {
         super::restart_partial(source, cache, review_checkpoint(source, cache)?)

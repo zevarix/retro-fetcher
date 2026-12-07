@@ -23,7 +23,10 @@ use crate::directory::DirectoryAnchor;
 use crate::download::portable_relative_path;
 
 pub(crate) mod batch_download;
+mod cache_lease;
 pub(crate) mod catalog_batch;
+pub(crate) use cache_lease::CacheReadGuard;
+pub use cache_lease::TorrentCacheLease;
 pub(crate) mod diagnostics;
 mod piece_coverage;
 mod piece_review;
@@ -111,6 +114,21 @@ fn inspect_listing(
         session.stop().await;
         result
     })
+}
+
+pub(crate) fn owned_cache_member(cache: &Path, source: &TorrentFile) -> io::Result<Option<File>> {
+    let cache = DirectoryAnchor::open(cache)?;
+    storage::verify_cache_owner(&cache, source)?;
+    match storage::open_owned_member(&cache, source) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+pub(crate) fn sharing_cache_references(
+    root: &Path,
+) -> io::Result<std::collections::BTreeSet<String>> {
+    seed_jobs::cache_references(root).map_err(io::Error::other)
 }
 
 pub(crate) struct VerifiedTorrentMember {
@@ -566,7 +584,9 @@ pub(crate) fn reopen_cache_member(
     cache: &DirectoryAnchor,
     source: &TorrentFile,
 ) -> io::Result<File> {
-    storage::open_seed_member(cache, source)
+    // Publication recovery may encounter an interrupted repair. The caller
+    // decides whether this owned, size-bounded checkpoint is complete enough.
+    storage::open_owned_member(cache, source)
 }
 
 fn selected_file(listing: &ListOnlyResponse, index: usize) -> io::Result<TorrentFile> {

@@ -343,6 +343,7 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
         &[],
         &AtomicBool::new(false),
         download::DownloadReporter {
+            storage_readers: None,
             output: &mut diagnostics,
             on_torrent_completed: None,
             on_progress: Some(&mut |event| match event {
@@ -401,6 +402,7 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
         &[],
         &stopped,
         download::DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_torrent_completed: None,
             on_progress: Some(&mut |event| {
@@ -453,6 +455,7 @@ fn verifies_healthy_members_before_a_stalled_sibling() -> anyhow::Result<()> {
         &[],
         &AtomicBool::new(false),
         download::DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_torrent_completed: None,
             on_progress: None,
@@ -1702,6 +1705,7 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
             selection,
             &stopped,
             application::DownloadReporter {
+                storage_readers: None,
                 output: &mut io::sink(),
                 on_progress: Some(&mut |event| {
                     if let application::DownloadProgress::Torrent(status) = event {

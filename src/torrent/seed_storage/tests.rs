@@ -9,6 +9,102 @@ use crate::plan::{Hashes, Rom};
 use crate::torrent::{runtime, start_session, storage::batch::BatchStaging};
 
 #[test]
+fn published_original_serves_verified_pieces_after_raw_cache_retirement() -> anyhow::Result<()> {
+    const PIECE: usize = 16 * 1024;
+    let temporary = tempfile::tempdir()?;
+    let workspace_path = temporary.path().join(".retro-fetcher");
+    let downloads = workspace_path.join("downloads");
+    fs::create_dir_all(&downloads)?;
+    let contents = vec![37_u8; 2 * PIECE];
+    let mut metainfo = format!(
+        "d4:infod6:lengthi{}e4:name10:member.bin12:piece lengthi{PIECE}e6:pieces40:",
+        contents.len()
+    )
+    .into_bytes();
+    for bytes in contents.chunks(PIECE) {
+        metainfo.extend_from_slice(&Sha1::digest(bytes));
+    }
+    metainfo.extend(b"ee");
+    let listing = runtime()?.block_on(async {
+        let session = start_session(&downloads, None).await?;
+        let result = session
+            .add_torrent(
+                AddTorrent::from_bytes(metainfo),
+                Some(AddTorrentOptions {
+                    list_only: true,
+                    ..Default::default()
+                }),
+            )
+            .await?;
+        session.stop().await;
+        let AddTorrentResponse::ListOnly(listing) = result else {
+            anyhow::bail!("Expected fixture metadata")
+        };
+        Ok::<_, anyhow::Error>(listing)
+    })?;
+    let workspace = SeedWorkspace::open(&workspace_path)?;
+    let source = selected_file(&listing, 0)?;
+    let mut staging = BatchStaging::new(&workspace.cache, &listing)?;
+    staging.admit(&source)?;
+    let raw = downloads
+        .join(format!("torrent-{}-0", source.info_hash))
+        .join("member.partial");
+    fs::write(&raw, &contents)?;
+    staging.sync()?;
+    drop(staging);
+    let original = temporary.path().join(&source.path);
+    fs::write(&original, &contents)?;
+    fs::create_dir(workspace_path.join("published-torrents"))?;
+    fs::write(
+        workspace_path
+            .join("published-torrents")
+            .join(format!("{}-0.sha256", source.info_hash)),
+        Sha256::digest(&contents),
+    )?;
+    let rom = Rom {
+        name: "member.bin".into(),
+        size: Some(contents.len() as u64),
+        hashes: Hashes {
+            sha256: Some(hex::encode(Sha256::digest(&contents))),
+            ..Default::default()
+        },
+        merge: None,
+        status: None,
+        source: None,
+        skipped: false,
+        evidence: None,
+    };
+    let receipt = TorrentReceipt {
+        member: TorrentMemberVerification::from_range(
+            &(0..contents.len() as u64),
+            PIECE as u64,
+            contents.len() as u64,
+        ),
+        fresh: true,
+    };
+    let approved = [ApprovedSeedMember {
+        workspace: &workspace_path,
+        source: &source,
+        receipt: &receipt,
+        rom: &rom,
+    }];
+    let (factory, _) = SeedStorageFactory::open(&listing, &approved, workspace)?;
+    fs::remove_file(&raw)?;
+    assert_eq!(factory.0.read_piece(0)?, contents[..PIECE]);
+    assert_eq!(factory.0.read_piece(1)?, contents[PIECE..]);
+    assert!(!raw.exists());
+    let mut changed = contents;
+    changed[0] ^= 0xff;
+    fs::write(&original, changed)?;
+    assert!(factory.0.read_piece(0).is_err());
+    assert!(
+        SeedStorageFactory::open(&listing, &approved, SeedWorkspace::open(&workspace_path)?)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn shares_a_large_selection_while_download_storage_can_open() -> anyhow::Result<()> {
     const MEMBERS: usize = 1902;
     const PIECE: usize = 16 * 1024;

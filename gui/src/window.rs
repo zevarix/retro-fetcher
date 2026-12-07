@@ -54,6 +54,7 @@ mod plan_flow;
 mod plan_overview;
 mod recovery;
 mod sharing;
+mod storage;
 mod torrent_activity;
 mod torrent_review;
 
@@ -121,6 +122,7 @@ enum Work {
     CheckWorkspace(PathBuf),
     VerifyHandoff,
     VerifyBatchHandoff(Arc<HandoffCheck>),
+    Storage(storage::StorageAction, Arc<storage::StorageCheck>),
     Download {
         folder: PathBuf,
         stop: Arc<AtomicBool>,
@@ -176,6 +178,10 @@ impl Work {
                 "Stopping Handoff check"
             }
             Self::VerifyBatchHandoff(_) => "Checking verified files",
+            Self::Storage(_, check) if check.stopped.load(Ordering::Relaxed) => {
+                "Stopping storage operation"
+            }
+            Self::Storage(action, _) => action.label(),
             Self::Download { action, .. } => action.running_label(),
         }
     }
@@ -188,6 +194,7 @@ impl Work {
             | Self::SearchAndCheckTorrents(stop)
             | Self::FindRemainingSources(stop) => Some(stop),
             Self::VerifyBatchHandoff(check) => Some(&check.stopped),
+            Self::Storage(_, check) => Some(&check.stopped),
             _ => None,
         }
     }
@@ -279,6 +286,7 @@ pub(crate) struct FetcherWindow {
     batch_sharing_page: Option<plan_flow::BatchSharingPage>,
     plan_scroll: ScrollHandle,
     download_setup_scroll: ScrollHandle,
+    settings_scroll: ScrollHandle,
     row_details_scroll: ScrollHandle,
     torrent_review_page: Option<TorrentReviewPage>,
     torrent_files_scroll: ScrollHandle,
@@ -292,6 +300,7 @@ pub(crate) struct FetcherWindow {
     preferences_read_failed: bool,
     saving_preferences: bool,
     sharing: sources::SharingInputs,
+    storage: storage::StorageState,
     sharing_runtime: Option<DesktopSharing>,
     sharing_view: DesktopSharingView,
     reviewed_sharing: Vec<SharingPayload>,
@@ -543,6 +552,7 @@ impl FetcherWindow {
             batch_sharing_page: None,
             plan_scroll,
             download_setup_scroll: ScrollHandle::new(),
+            settings_scroll: ScrollHandle::new(),
             row_details_scroll: ScrollHandle::new(),
             torrent_review_page: None,
             torrent_files_scroll: ScrollHandle::new(),
@@ -556,6 +566,7 @@ impl FetcherWindow {
             preferences_read_failed: false,
             saving_preferences: false,
             sharing: sources::SharingInputs::new(window, cx),
+            storage: storage::StorageState::default(),
             sharing_runtime: None,
             sharing_view: DesktopSharingView::default(),
             reviewed_sharing: Vec::new(),
@@ -1510,7 +1521,10 @@ impl FetcherWindow {
             self.download_activity = None;
             self.torrent_activity_selection = torrent_activity::Selection::default();
         }
-        if !matches!(work, Work::SelectCatalog | Work::VerifyBatchHandoff(_)) {
+        if !matches!(
+            work,
+            Work::SelectCatalog | Work::VerifyBatchHandoff(_) | Work::Storage(..)
+        ) {
             self.error = None;
             self.workspace_error = None;
             self.restart_review = None;
@@ -1833,6 +1847,7 @@ impl FetcherWindow {
                             .unwrap_or_default();
                         let handoff_changed = match this.work.as_ref() {
                             Some(Work::VerifyBatchHandoff(check)) => check.take_changed(),
+                            Some(Work::Storage(_, check)) => check.take_changed(),
                             _ => false,
                         };
                         let elapsed_changed = this.elapsed != elapsed;
@@ -1841,7 +1856,10 @@ impl FetcherWindow {
                             // Local hash counters do not change table rows. Keep
                             // the existing timer, but avoid re-projecting the page
                             // on every Handoff chunk or elapsed-second update.
-                            if update.queue_changed || this.active_handoff_progress().is_none() {
+                            if update.queue_changed
+                                || (this.active_handoff_progress().is_none()
+                                    && !matches!(this.work, Some(Work::Storage(..))))
+                            {
                                 this.refresh_activity_page(cx);
                             }
                             cx.notify();
@@ -2573,6 +2591,7 @@ impl FetcherWindow {
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.work.as_ref();
         let handoff_progress = self.active_handoff_progress();
+        let storage_progress = self.active_storage_progress();
         let status = active.map_or_else(
             || {
                 if cfg!(target_os = "macos") && self.picker_open {
@@ -2594,6 +2613,20 @@ impl FetcherWindow {
                             handoff_view::progress_title(progress)
                         },
                         handoff_view::progress_detail(progress),
+                        self.elapsed,
+                    )
+                } else if let Some(progress) = &storage_progress {
+                    let stopping = work
+                        .stop_flag()
+                        .is_some_and(|stop| stop.load(Ordering::Relaxed));
+                    format!(
+                        "{} · {} · {}s",
+                        if stopping {
+                            work.label(self.is_archive_review(cx))
+                        } else {
+                            progress.phase.label()
+                        },
+                        storage::progress_detail(progress),
                         self.elapsed,
                     )
                 } else {

@@ -360,6 +360,7 @@ fn sharing_registration_binds_the_claimed_origin_to_the_saved_run() -> io::Resul
     let review = SavedRun::open_plan(&approval.plan_path)?.saved_seed_addition(&approval)?;
     let (registration, mut pending) = mpsc::channel(1);
     let sharing = DesktopSharing {
+        cache_readers: Default::default(),
         command: mpsc::channel(1).0,
         registration,
         configuration: watch::channel(Configuration {
@@ -769,6 +770,7 @@ fn measure_owned_sharing_registration_backpressure() -> io::Result<()> {
     let mut jobs = BTreeMap::new();
     let (registration, mut receive) = mpsc::channel(COMMAND_CAPACITY);
     let sharing = DesktopSharing {
+        cache_readers: Default::default(),
         command: mpsc::channel(1).0,
         registration,
         configuration: config.0,

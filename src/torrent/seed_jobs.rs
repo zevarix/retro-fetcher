@@ -64,6 +64,7 @@ pub(crate) struct SavedSeedJob {
 /// Registrations are immutable. Authorization and accounting remain with the
 /// reviewed plan, verified workspace and existing seed ledger.
 pub(crate) struct SeedJobStore {
+    cache_readers: Option<super::TorrentCacheLease>,
     #[cfg(windows)]
     root: DirectoryAnchor,
     #[cfg(unix)]
@@ -72,7 +73,68 @@ pub(crate) struct SeedJobStore {
     directory: File,
 }
 
+/// Inspect existing registrations, including paused and cross-workspace additions.
+/// No directory, registration, ledger or lock file is created by inspection.
+pub(crate) fn cache_references(root: &Path) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    let store = match SeedJobStore::open_existing(root) {
+        Ok(store) => store,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut protected = std::collections::BTreeSet::new();
+    for hash in store.list_hashes()? {
+        let job = store.load(&hash)?;
+        protected.insert(job.info_hash);
+        for addition in store.load_additions(&hash)? {
+            protected.insert(addition.info_hash);
+        }
+    }
+    store.verify_root()?;
+    Ok(protected)
+}
+
 impl SeedJobStore {
+    pub(crate) fn open_existing(root: &Path) -> io::Result<Self> {
+        let root = std::path::absolute(root)?;
+        let metadata = fs::symlink_metadata(&root)?;
+        if !metadata.is_dir() || is_link(&metadata) {
+            return Err(invalid("Sharing state must be a real directory"));
+        }
+        #[cfg(windows)]
+        let root = DirectoryAnchor::open(&root)?;
+        #[cfg(unix)]
+        let directory = {
+            use rustix::fs::{Mode, OFlags, open};
+            File::from(open(
+                &root,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?)
+        };
+        let store = Self {
+            root,
+            #[cfg(unix)]
+            directory,
+            cache_readers: None,
+        };
+        store.verify_root()?;
+        Ok(store)
+    }
+
+    pub(crate) fn claim_existing_manager(&self) -> io::Result<Option<File>> {
+        let (file, length) = match self.open_private(MANAGER_LOCK) {
+            Ok(value) => value,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if length != 0 {
+            return Err(invalid("Invalid torrent sharing manager lock"));
+        }
+        file.try_lock().map_err(|error| io::Error::new(io::ErrorKind::WouldBlock, format!("Another Retro Fetcher window owns sharing; its cache reader version is unknown. Cache retained. {error}")))?;
+        self.verify_root()?;
+        Ok(Some(file))
+    }
+
     /// The parent is existing private app state. Windows inherits its ACL.
     pub(crate) fn open(root: &Path) -> anyhow::Result<Self> {
         let root = std::path::absolute(root)?;
@@ -103,6 +165,7 @@ impl SeedJobStore {
         };
         let store = Self {
             root,
+            cache_readers: None,
             #[cfg(unix)]
             directory,
         };
@@ -125,6 +188,14 @@ impl SeedJobStore {
         return self.root.path();
         #[cfg(unix)]
         &self.root
+    }
+
+    pub(crate) fn set_cache_readers(&mut self, readers: super::TorrentCacheLease) {
+        self.cache_readers = Some(readers);
+    }
+
+    pub(crate) fn cache_readers(&self) -> Option<&super::TorrentCacheLease> {
+        self.cache_readers.as_ref()
     }
 
     /// One desktop manager owns live sharing and controls for this state root.

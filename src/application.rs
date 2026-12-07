@@ -1,5 +1,14 @@
 //! Shared plan and source operations for the desktop presentation.
 
+pub use crate::torrent::TorrentCacheLease;
+
+pub use crate::download::{
+    CacheCleanupDisposition, CacheCleanupEntry, CacheCleanupItemResult, CacheCleanupResult,
+    CacheCleanupReview, StorageCategory, StoragePhase, StorageProgress, StorageUsage,
+    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_workspace_storage,
+    review_workspace_cache_cleanup, review_workspace_cache_cleanup_with_readers,
+};
+
 mod batch_review;
 mod batch_run;
 mod catalog_batch;
@@ -729,6 +738,7 @@ impl Session {
             selection,
             stopped,
             DownloadReporter {
+                storage_readers: None,
                 output,
                 on_torrent_completed: Some(on_torrent_completed),
                 on_progress: None,
@@ -867,6 +877,7 @@ impl Session {
             selection,
             stopped,
             DownloadReporter {
+                storage_readers: None,
                 output,
                 on_torrent_completed: None,
                 on_progress: None,
@@ -901,6 +912,7 @@ impl Session {
             DownloadSelection::RestartPartial(Box::new(review)),
             stopped,
             DownloadReporter {
+                storage_readers: None,
                 output,
                 on_torrent_completed: None,
                 on_progress: None,
@@ -1446,6 +1458,7 @@ mod tests {
                 DownloadSelection::All,
                 &AtomicBool::new(stop),
                 DownloadReporter {
+                    storage_readers: None,
                     output: &mut io::sink(),
                     on_torrent_completed: None,
                     on_progress: None,

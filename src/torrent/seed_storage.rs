@@ -79,7 +79,15 @@ struct SeedMember {
 impl SeedMember {
     fn open(&self) -> io::Result<File> {
         self.workspace.root.verify_current()?;
-        let file = super::storage::open_seed_member(&self.workspace.cache, &self.source)?;
+        let file = match crate::download::open_published_torrent(
+            self.workspace.root.path(),
+            &self.source,
+            false,
+            &AtomicBool::new(false),
+        )? {
+            Some(file) => file,
+            None => super::storage::open_seed_member(&self.workspace.cache, &self.source)?,
+        };
         self.workspace.root.verify_current()?;
         Ok(file)
     }
@@ -149,7 +157,14 @@ impl SeedStorageFactory {
                 source: source.clone(),
             };
             let format = ArchiveFormat::for_member(&source.path, &rom.name);
-            let mut package = PreparedDownload::from_file(member.open()?, format, &stopped)?;
+            let file = crate::download::open_published_torrent(
+                member.workspace.root.path(),
+                source,
+                true,
+                &stopped,
+            )?
+            .map_or_else(|| member.open(), Ok)?;
+            let mut package = PreparedDownload::from_file(file, format, &stopped)?;
             package.write_verified(rom, &mut io::sink(), &stopped, &mut seven_zip_budget)?;
             files[source.index].member = Some(member);
         }
