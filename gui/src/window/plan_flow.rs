@@ -922,13 +922,18 @@ impl FetcherWindow {
         } else {
             "Start download"
         };
+        let guidance = if single {
+            "Ready to start the reviewed download."
+        } else {
+            self.batch_start_guidance(cx)
+        };
         action_bar(cx)
             .child(
-                div().flex_1().min_w_0().text_sm().child(
-                    reason
-                        .clone()
-                        .unwrap_or_else(|| "Ready to start the reviewed download.".into()),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .child(reason.clone().unwrap_or_else(|| guidance.into())),
             )
             .child(
                 Button::new("start-download")
