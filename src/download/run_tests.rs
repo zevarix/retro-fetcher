@@ -39,6 +39,60 @@ fn source(index: u64) -> io::Result<ProviderLocator> {
 }
 
 #[test]
+fn a_completed_http_cache_is_retired_after_output_and_handoff_verification() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let source = ProviderLocator::InternetArchive {
+        item_id: "synthetic-owned".into(),
+        file_path: "owned.bin".into(),
+        file_size: Some(3),
+        file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+    };
+    let plans = [catalog(
+        temporary.path(),
+        1,
+        "owned.bin",
+        b"abc",
+        source.clone(),
+    )?];
+    let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+    let output = temporary.path().join("output");
+    let layout = DesktopDestination::prepare(&output)?;
+    let approved =
+        approve_workspace_run(&layout.workspace, BorrowedPlan::Batch(&plans), None)?.unwrap();
+    let workspace = Workspace::open(&layout.workspace, &approved.fingerprint)?;
+    transfer::cache_fixture(&source, &workspace.cache, b"abc")?;
+    let unrelated = workspace.cache.path().join("unrelated.bin");
+    fs::write(&unrelated, b"preserve")?;
+    drop(workspace);
+    run_selection_view_at(
+        &run,
+        &approved.fingerprint,
+        DownloadPaths {
+            workspace: &layout.workspace,
+            output: Some(&output),
+        },
+        RunSelection::All,
+        &[],
+        &AtomicBool::new(false),
+        DownloadReporter {
+            storage_readers: None,
+            output: &mut io::sink(),
+            on_progress: None,
+            on_torrent_completed: None,
+        },
+    )?;
+    assert_eq!(fs::read(output.join("owned.bin"))?, b"abc");
+    assert_eq!(fs::read(&unrelated)?, b"preserve");
+    assert!(
+        transfer::owned_cache_entries(&source, &layout.workspace.join("downloads"))?.is_empty()
+    );
+    let handoff =
+        verified_batch_handoff(&run, &approved.fingerprint, &layout.workspace, |_| Ok(()))?;
+    assert_eq!(handoff.verified_rows, 1);
+    Ok(())
+}
+
+#[test]
 fn mixed_download_failure_retains_only_the_successful_strict_handoff_snapshot() -> io::Result<()> {
     let temporary = tempfile::tempdir()?;
     let plans = [

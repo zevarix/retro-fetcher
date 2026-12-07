@@ -135,6 +135,20 @@ fn review(fixture: &Fixture, discard: bool) -> io::Result<CacheCleanupReview> {
     )
 }
 
+fn silent_progress(stopped: &AtomicBool) -> Progress<'_, impl FnMut(StorageProgress)> {
+    Progress {
+        stopped,
+        observe: |_| {},
+        value: StorageProgress {
+            phase: StoragePhase::Removing,
+            completed_files: 0,
+            total_files: Some(1),
+            bytes_read: 0,
+            total_bytes: None,
+        },
+    }
+}
+
 #[test]
 fn reviewed_cleanup_removes_only_exact_redundant_cache() -> io::Result<()> {
     let fixture = fixture(1, true)?;
@@ -216,6 +230,41 @@ fn stale_bytes_or_identity_reject_the_whole_review_before_removal() -> io::Resul
         assert!(apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |_| {}).is_err());
         assert!(fixture.raw.iter().all(|path| path.exists()));
     }
+    Ok(())
+}
+
+#[test]
+fn a_same_inode_write_at_the_last_progress_boundary_is_not_erased() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let reviewed = review(&fixture, false)?;
+    let mut attempted = false;
+    let mut changed = false;
+    let result = apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |event| {
+        if !attempted
+            && event.phase == StoragePhase::Removing
+            && event.bytes_read == 6
+            && event.completed_files == 0
+        {
+            attempted = true;
+            changed = fs::write(&fixture.raw[0], b"xyz").is_ok();
+        }
+    })?;
+    assert!(attempted);
+    if changed {
+        assert_eq!(
+            fs::read(&fixture.raw[0])?,
+            b"xyz",
+            "An unexpected write must survive cleanup"
+        );
+    } else {
+        assert!(
+            !fixture.raw[0].exists(),
+            "The protected original cache may be removed"
+        );
+    }
+    assert_eq!(result.items.len(), 1);
+    assert_eq!(fs::read(&fixture.originals[0])?, b"abc");
+    assert_eq!(fs::read(&fixture.verified[0])?, b"abc");
     Ok(())
 }
 
@@ -470,14 +519,38 @@ fn a_last_instant_replacement_is_restored_instead_of_unlinked() -> io::Result<()
     let fixture = fixture(1, true)?;
     let expected = identity_for(&fixture.raw[0])?;
     let previous = fixture.raw[0].with_file_name("previous.partial");
-    let error = remove_owned_at_boundary(&fixture.raw[0], expected, || {
-        fs::rename(&fixture.raw[0], &previous)?;
-        fs::write(&fixture.raw[0], b"unrelated sentinel")
-    })
+    let error = remove_owned_at_boundary(
+        &fixture.raw[0],
+        expected,
+        Sha256::digest(b"abc").into(),
+        &mut silent_progress(&AtomicBool::new(false)),
+        || {
+            fs::rename(&fixture.raw[0], &previous)?;
+            fs::write(&fixture.raw[0], b"unrelated sentinel")
+        },
+    )
     .unwrap_err();
     assert!(error.to_string().contains("restored"));
     assert_eq!(fs::read(&fixture.raw[0])?, b"unrelated sentinel");
     assert_eq!(fs::read(previous)?, b"abc");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_same_inode_edit_before_staging_is_restored_with_its_changed_bytes() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let expected = identity_for(&fixture.raw[0])?;
+    let error = remove_owned_at_boundary(
+        &fixture.raw[0],
+        expected,
+        Sha256::digest(b"abc").into(),
+        &mut silent_progress(&AtomicBool::new(false)),
+        || fs::write(&fixture.raw[0], b"xyz"),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("restored"));
+    assert_eq!(fs::read(&fixture.raw[0])?, b"xyz");
     Ok(())
 }
 
@@ -486,17 +559,23 @@ fn a_last_instant_replacement_is_restored_instead_of_unlinked() -> io::Result<()
 fn native_deletion_handle_blocks_last_instant_replacement() -> io::Result<()> {
     let fixture = fixture(1, true)?;
     let expected = identity_for(&fixture.raw[0])?;
-    remove_owned_at_boundary(&fixture.raw[0], expected, || {
-        assert!(
-            fs::rename(
-                &fixture.raw[0],
-                fixture.raw[0].with_file_name("replacement.partial")
-            )
-            .is_err()
-        );
-        assert!(fs::write(&fixture.raw[0], b"unrelated sentinel").is_err());
-        Ok(())
-    })?;
+    remove_owned_at_boundary(
+        &fixture.raw[0],
+        expected,
+        Sha256::digest(b"abc").into(),
+        &mut silent_progress(&AtomicBool::new(false)),
+        || {
+            assert!(
+                fs::rename(
+                    &fixture.raw[0],
+                    fixture.raw[0].with_file_name("replacement.partial")
+                )
+                .is_err()
+            );
+            assert!(fs::write(&fixture.raw[0], b"unrelated sentinel").is_err());
+            Ok(())
+        },
+    )?;
     assert!(!fixture.raw[0].exists());
     assert_eq!(fs::read(&fixture.originals[0])?, b"abc");
     Ok(())

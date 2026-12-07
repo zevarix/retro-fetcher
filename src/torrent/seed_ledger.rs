@@ -965,7 +965,9 @@ impl Store {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            options.mode(0o600).custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+            );
         }
         #[cfg(windows)]
         {
@@ -973,7 +975,9 @@ impl Store {
             // Keep other seed instances able to open for the lock check while
             // preventing replacement of the file holding the active lock.
             const FILE_SHARE_READ_WRITE: u32 = 0x3;
-            options.share_mode(FILE_SHARE_READ_WRITE);
+            options.share_mode(FILE_SHARE_READ_WRITE).custom_flags(
+                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+            );
         }
         if !initialize {
             require_private_file(&fs::symlink_metadata(&lock_path)?)?;

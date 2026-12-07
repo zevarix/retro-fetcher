@@ -311,7 +311,8 @@ pub fn review_workspace_cache_cleanup_with_readers(
         } else {
             None
         };
-        let qualified_digest = match qualify_candidate(&workspace, &candidate, &mut progress) {
+        let qualified_digest = match qualify_candidate(&workspace, &candidate, true, &mut progress)
+        {
             Ok(digest) => digest,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) => {
@@ -424,7 +425,7 @@ pub fn apply_workspace_cache_cleanup(
     }
     // Reject a stale review before any removal. Recheck again at each effect.
     for file in &review.files {
-        let _reader_guard = revalidate(&review, file, &mut progress)?;
+        let _reader_guard = revalidate(&review, file, true, &mut progress)?;
         progress.value.completed_files += 1;
         progress.report();
     }
@@ -448,7 +449,7 @@ pub fn apply_workspace_cache_cleanup(
             break;
         }
         let entry = &review.entries[index];
-        let removal = revalidate(&review, file, &mut progress).and_then(|reader_guard| {
+        let removal = revalidate(&review, file, false, &mut progress).and_then(|reader_guard| {
             review.workspace.verify_current()?;
             if let Some(cache) = &review.cache {
                 cache.verify_current()?;
@@ -457,7 +458,12 @@ pub fn apply_workspace_cache_cleanup(
             if let Some(guard) = &reader_guard {
                 guard.verify()?;
             }
-            remove_owned(&file.candidate.path, file.identity)
+            remove_owned(
+                &file.candidate.path,
+                file.identity,
+                file.digest,
+                &mut progress,
+            )
         });
         let item = match removal {
             Ok(()) => item_result(entry, CacheCleanupDisposition::Removed, None),
@@ -571,7 +577,12 @@ pub(super) fn retire_completed_cache(
                 None
             };
             let expected = identity_for(&candidate.path)?;
-            qualify_candidate(&workspace.root, &candidate, &mut progress)?;
+            let verify_raw = !matches!(candidate.source, ProviderLocator::BitTorrent(_));
+            let expected_digest =
+                qualify_candidate(&workspace.root, &candidate, verify_raw, &mut progress)?
+                    .ok_or_else(|| {
+                        io::Error::other("The completed cache has no retained byte proof")
+                    })?;
             workspace.verify_root()?;
             workspace.cache.verify_current()?;
             recovery::verify_plan(&workspace.root, fingerprint)?;
@@ -579,7 +590,7 @@ pub(super) fn retire_completed_cache(
             if let Some(guard) = &reader_guard {
                 guard.verify()?;
             }
-            remove_owned(&candidate.path, expected)
+            remove_owned(&candidate.path, expected, expected_digest, &mut progress)
         })();
         result.items.push(match outcome {
             Ok(()) => item_result(&entry, CacheCleanupDisposition::Removed, None),
@@ -611,6 +622,7 @@ fn item_result(
 fn revalidate<F: FnMut(StorageProgress)>(
     review: &CacheCleanupReview,
     file: &FileReview,
+    verify_raw: bool,
     progress: &mut Progress<'_, F>,
 ) -> io::Result<Option<torrent::CacheReadGuard>> {
     progress.check()?;
@@ -653,9 +665,11 @@ fn revalidate<F: FnMut(StorageProgress)>(
             "A cleanup candidate changed. Review cleanup again",
         ));
     }
-    let actual = match qualify_candidate(&review.workspace, &file.candidate, progress)? {
+    let actual = match qualify_candidate(&review.workspace, &file.candidate, verify_raw, progress)?
+    {
         Some(digest) => digest,
-        None => digest(&mut current, progress)?,
+        None if verify_raw => digest(&mut current, progress)?,
+        None => file.digest,
     };
     if actual != file.digest || identity_for(&file.candidate.path)? != file.identity {
         return Err(io::Error::other(
@@ -973,6 +987,7 @@ fn source_states(
 fn qualify_candidate<F: FnMut(StorageProgress)>(
     workspace: &DirectoryAnchor,
     candidate: &Candidate,
+    verify_raw: bool,
     progress: &mut Progress<'_, F>,
 ) -> io::Result<Option<[u8; 32]>> {
     let stopped = progress.stopped;
@@ -1013,7 +1028,11 @@ fn qualify_candidate<F: FnMut(StorageProgress)>(
             })?;
             let mut raw = torrent::owned_cache_member(&workspace.path().join("downloads"), source)?
                 .ok_or_else(|| io::Error::other("The reviewed torrent cache is missing"))?;
-            let raw_digest = digest(&mut raw, progress)?;
+            let raw_digest = if verify_raw {
+                digest(&mut raw, progress)?
+            } else {
+                expected
+            };
             if raw_digest != expected {
                 return Err(io::Error::other(
                     "The cache differs from the published original; retained for review",
@@ -1023,16 +1042,31 @@ fn qualify_candidate<F: FnMut(StorageProgress)>(
         }
         _ => {
             let mut read = 0;
-            let digest = transfer::verify_completed_cache(
-                &candidate.source,
-                &candidate.path,
-                stopped,
-                |total| {
-                    let count = total.saturating_sub(read);
-                    read = total;
-                    progress.read(usize::try_from(count).map_err(io::Error::other)?)
-                },
-            )?;
+            let digest = if verify_raw {
+                transfer::verify_completed_cache(
+                    &candidate.source,
+                    &candidate.path,
+                    stopped,
+                    |total| {
+                        let count = total.saturating_sub(read);
+                        read = total;
+                        progress.read(usize::try_from(count).map_err(io::Error::other)?)
+                    },
+                )?
+            } else {
+                if !transfer::owned_cache_entries(
+                    &candidate.source,
+                    &workspace.path().join("downloads"),
+                )?
+                .iter()
+                .any(|(path, incomplete)| !incomplete && path == &candidate.path)
+                {
+                    return Err(io::Error::other(
+                        "The completed transfer no longer has its reviewed owner",
+                    ));
+                }
+                None
+            };
             if candidate.verified.is_empty() {
                 return Err(io::Error::other(
                     "This transfer has no retained verified files",
@@ -1219,13 +1253,20 @@ fn digest<F: FnMut(StorageProgress)>(
     }
     Ok(hash.finalize().into())
 }
-fn remove_owned(path: &Path, expected: Identity) -> io::Result<()> {
-    remove_owned_at_boundary(path, expected, || Ok(()))
-}
-
-fn remove_owned_at_boundary(
+fn remove_owned<F: FnMut(StorageProgress)>(
     path: &Path,
     expected: Identity,
+    expected_digest: [u8; 32],
+    progress: &mut Progress<'_, F>,
+) -> io::Result<()> {
+    remove_owned_at_boundary(path, expected, expected_digest, progress, || Ok(()))
+}
+
+fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
+    path: &Path,
+    expected: Identity,
+    expected_digest: [u8; 32],
+    progress: &mut Progress<'_, F>,
     before_effect: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let parent = path
@@ -1245,7 +1286,7 @@ fn remove_owned_at_boundary(
         };
         // The actual deletion handle denies concurrent writes, renames and
         // replacement. Delete this qualified object, never a later pathname.
-        let file = fs::OpenOptions::new()
+        let mut file = fs::OpenOptions::new()
             .access_mode(FILE_GENERIC_READ | DELETE)
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -1257,6 +1298,12 @@ fn remove_owned_at_boundary(
         }
         anchor.verify_current()?;
         before_effect()?;
+        if digest(&mut file, progress)? != expected_digest {
+            return Err(io::Error::other(
+                "Cache bytes changed before removal; the file was retained",
+            ));
+        }
+        progress.check()?;
         let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
         // SAFETY: file owns the live DELETE-capable handle. The initialized
         // disposition has the native layout/size and stays live for this call.
@@ -1305,7 +1352,7 @@ fn remove_owned_at_boundary(
         )
         .map_err(io::Error::from)?;
         let qualification = (|| {
-            let file = File::from(openat(
+            let mut file = File::from(openat(
                 quarantine_directory.as_file(),
                 "candidate",
                 OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -1316,6 +1363,10 @@ fn remove_owned_at_boundary(
                     "Cache file identity changed before removal",
                 ));
             }
+            if digest(&mut file, progress)? != expected_digest {
+                return Err(io::Error::other("Cache bytes changed before removal"));
+            }
+            progress.check()?;
             anchor.verify_current()?;
             quarantine_anchor.verify_current()
         })();
@@ -1336,14 +1387,18 @@ fn remove_owned_at_boundary(
             });
             if restored.is_ok() {
                 let _ = fs::remove_dir(&quarantine);
-                return Err(io::Error::other(format!(
-                    "{error}. The changed file was restored; review cleanup again"
-                )));
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{error}. The file was restored; review cleanup again"),
+                ));
             }
-            return Err(io::Error::other(format!(
-                "{error}. The file was preserved at {:?}; restore it after reviewing the changed cache path",
-                quarantine.join("candidate")
-            )));
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "{error}. The file was preserved at {:?}; restore it after reviewing the changed cache path",
+                    quarantine.join("candidate")
+                ),
+            ));
         }
         unlinkat(quarantine_directory.as_file(), "candidate", AtFlags::empty()).map_err(|error| io::Error::other(format!("Could not remove the reviewed cache file: {error}. Its bytes are preserved at {:?}", quarantine.join("candidate"))))?;
         // Empty cleanup directories are disposable; never recurse into one.

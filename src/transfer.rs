@@ -604,6 +604,19 @@ pub(crate) fn verify_completed_cache(
     if file.metadata()?.len() != identity.size {
         return Err(invalid_data("Cached transfer size changed"));
     }
+    if let Some(TransferDigest::ArchiveMd5(expected)) = &identity.digest {
+        let mut hashes = Payload::new(CacheChecksums {
+            md5: Md5::new(),
+            sha256: Sha256::new(),
+        });
+        hashes.read_from(&mut file, identity.size, stopped, observe)?;
+        if !hex::encode(hashes.output.md5.finalize()).eq_ignore_ascii_case(expected) {
+            return Err(invalid_data(
+                "Transfer MD5 disagrees with the Internet Archive listing",
+            ));
+        }
+        return Ok(Some(hashes.output.sha256.finalize().into()));
+    }
     verify_file_observed(&mut file, &identity, stopped, observe)?;
     match identity.digest {
         Some(TransferDigest::GithubSha256(expected) | TransferDigest::ManifestSha256(expected)) => {
@@ -835,6 +848,21 @@ impl<W: Write> Payload<W> {
 }
 
 struct Checksum<D>(D);
+
+struct CacheChecksums {
+    md5: Md5,
+    sha256: Sha256,
+}
+impl Write for CacheChecksums {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.md5.update(bytes);
+        self.sha256.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 impl<D: Digest> Write for Checksum<D> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -1451,6 +1479,22 @@ mod tests {
 
     const ARCHIVE: TransferCapability = TransferCapability::InternetArchiveFile;
     const GITHUB: TransferCapability = TransferCapability::GithubReleaseAsset;
+
+    #[test]
+    fn cache_sha256_is_from_the_same_observation_as_the_provider_md5() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = archive_source("owned.bin");
+        let identity = TransferIdentity::from_source(&source)?;
+        let path = CachePaths::new(directory.path(), &identity.key).complete;
+        fs::write(&path, b"abc")?;
+        let proof = verify_completed_cache(&source, &path, &AtomicBool::new(false), |count| {
+            assert_eq!(count, 3);
+            fs::write(&path, b"xyz")
+        })?;
+        assert_eq!(proof, Some(Sha256::digest(b"abc").into()));
+        assert_eq!(fs::read(path)?, b"xyz");
+        Ok(())
+    }
 
     fn restart_partial(source: &ProviderLocator, cache: &DirectoryAnchor) -> io::Result<()> {
         super::restart_partial(source, cache, review_checkpoint(source, cache)?)
