@@ -87,3 +87,7 @@ Inspect both platforms, including a compact window. Compare the original approve
 Regression scenario for [#190](https://github.com/zevarix/retro-fetcher/issues/190):
 
 Inspect one-catalog and multiple-catalog plans, Activity, Handoff and the existing-run summary. Exactly one uses **catalog** or **component**; zero and multiple values use the plural. In recovery review, check one eligible component, one preserved verified component, and zero/multiple excluded components. For a grouped failure, inspect the affected-component label too. Counts, row identity, recovery scope and file outcomes remain unchanged.
+
+The retry-scope banner and shared-transfer active-component count must also use
+singular for one. In a stopped run with one eligible retry and one preserved
+verified component, inspect both the banner and the right-side recovery review.

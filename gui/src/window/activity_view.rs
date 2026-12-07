@@ -455,8 +455,8 @@ impl FetcherWindow {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(if counts.active + counts.verifying > 0 {
                                     format!(
-                                        "Shared transfers · {} active components · {} verifying",
-                                        counts.active, counts.verifying
+                                        "Shared transfers · {} · {} verifying",
+                                        count_label(counts.active, "active component", "active components"), counts.verifying
                                     )
                                 } else {
                                     "Preparing approved transfers".to_owned()
@@ -495,11 +495,27 @@ impl FetcherWindow {
 
     fn render_activity_filters(&self, cx: &mut Context<Self>) -> Div {
         if let Some(review) = self.batch_flow.recovery.as_ref() {
-            return h_flex().flex_shrink_0().min_w_0().gap_2().py_1()
+            return h_flex()
+                .flex_shrink_0()
+                .min_w_0()
+                .gap_2()
+                .py_1()
                 .child(div().font_semibold().text_sm().child("Retry scope"))
-                .child(div().flex_1().min_w_0().text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("All {} eligible components are listed below. Original filters are held for this review.", review.runnable.len())));
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "Retry includes {}. Original filters are held for this review.",
+                            count_label(
+                                review.runnable.len(),
+                                "eligible component",
+                                "eligible components"
+                            )
+                        )),
+                );
         }
         let queue = &self.batch_flow.queue;
         let selected_catalog = queue.catalog_filter();
