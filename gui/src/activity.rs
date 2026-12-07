@@ -165,8 +165,12 @@ impl ActivityWriter {
     }
 
     pub(crate) fn report_download(&self, progress: DownloadProgress<'_>) {
+        let observed_at = Instant::now();
         if let Ok(mut buffer) = self.0.lock() {
-            buffer.download.get_or_insert_default().report(progress);
+            buffer
+                .download
+                .get_or_insert_default()
+                .report(progress, observed_at);
             if let Some(queue) = &mut buffer.queue {
                 queue.report(progress);
             }
@@ -185,13 +189,6 @@ impl ActivityWriter {
 
     pub(crate) fn snapshot(&self, last_revision: u64) -> Option<ActivitySnapshot> {
         let mut buffer = self.0.try_lock().ok()?;
-        if buffer
-            .download
-            .as_mut()
-            .is_some_and(|download| download.sample_rate(Instant::now(), false))
-        {
-            buffer.revision = buffer.revision.saturating_add(1);
-        }
         if buffer.revision == last_revision {
             return None;
         }
@@ -284,20 +281,12 @@ impl DownloadActivity {
         self.verified + self.skipped + self.review + self.failed
     }
 
-    fn sample_rate(&mut self, now: Instant, finished: bool) -> bool {
-        self.phase != DownloadPhase::Finalizing
-            && self
-                .started
-                .is_some_and(|started| self.history.sample(started, now, finished))
-    }
-
-    fn report(&mut self, progress: DownloadProgress<'_>) {
+    fn report(&mut self, progress: DownloadProgress<'_>, observed_at: Instant) {
         match progress {
             DownloadProgress::Started { rows } => {
                 self.rows = rows;
-                let now = Instant::now();
-                self.started = Some(now);
-                self.history.start(now);
+                self.started = Some(observed_at);
+                self.history.start(observed_at);
             }
             DownloadProgress::RowStarted {
                 row,
@@ -326,8 +315,11 @@ impl DownloadActivity {
             } => {
                 self.phase = DownloadPhase::Transferring;
                 if let Some(row) = &mut self.current {
-                    self.history
-                        .observe(row.bytes.map(|(previous, _)| previous), received);
+                    self.history.observe(
+                        row.bytes.map(|(previous, _)| previous),
+                        received,
+                        observed_at,
+                    );
                     row.bytes = Some((received, total));
                     row.rate = rate;
                 }
@@ -340,12 +332,24 @@ impl DownloadActivity {
             }
             DownloadProgress::TorrentBatch(event) => {
                 self.torrents.report(event, &mut self.history);
-                if matches!(event, TorrentBatchProgress::Transfer { .. }) {
+                if let TorrentBatchProgress::Transfer { stats, .. } = event
+                    && matches!(
+                        stats.state,
+                        retro_fetcher::application::TorrentBatchState::Downloading
+                            | retro_fetcher::application::TorrentBatchState::WaitingForPieces
+                    )
+                    && stats.observed_at.is_some_and(|at| {
+                        observed_at
+                            .checked_duration_since(at)
+                            .is_some_and(|age| age < transfer_history::FRESH_FOR)
+                    })
+                {
                     self.phase = DownloadPhase::Transferring;
                 }
             }
             DownloadProgress::Verifying => self.phase = DownloadPhase::Verifying,
             DownloadProgress::RowFinished { outcome, detail } => {
+                self.history.finish_direct();
                 if let Some(row) = &mut self.current {
                     row.outcome = Some(outcome);
                     let log = self
@@ -368,7 +372,6 @@ impl DownloadActivity {
                 }
             }
             DownloadProgress::Finalizing => {
-                self.sample_rate(Instant::now(), true);
                 self.phase = DownloadPhase::Finalizing;
             }
         }

@@ -38,6 +38,9 @@ impl TorrentBatchState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TorrentBatchStats {
     pub state: TorrentBatchState,
+    /// Time of the live engine observation, before bounded event delivery.
+    /// Absent during preparation or terminal transitions without a new sample.
+    pub observed_at: Option<Instant>,
     pub received: u64,
     pub total: u64,
     pub downloaded_this_run: u64,
@@ -52,6 +55,7 @@ impl TorrentBatchStats {
         Self {
             state,
             total,
+            observed_at: None,
             received: 0,
             downloaded_this_run: 0,
             down_bytes_per_second: 0,
@@ -63,6 +67,7 @@ impl TorrentBatchStats {
 
     fn finish(&mut self, state: TorrentBatchState) {
         self.state = state;
+        self.observed_at = None;
         self.down_bytes_per_second = 0;
         self.up_bytes_per_second = 0;
         self.connected = 0;
@@ -474,6 +479,7 @@ impl GroupJob<'_> {
         loop {
             check_stopped(self.cancel)?;
             let snapshot = job.stats();
+            let observed_at = Instant::now();
             observation.live = snapshot.live.as_ref().map(|live| LiveObservation {
                 received_bytes: live.snapshot.fetched_bytes,
                 connected_peers: live.snapshot.peer_stats.live,
@@ -518,6 +524,7 @@ impl GroupJob<'_> {
             } else {
                 TorrentBatchState::Downloading
             };
+            stats.observed_at = snapshot.live.as_ref().map(|_| observed_at);
             if let Some(live) = snapshot.live {
                 stats.down_bytes_per_second = live.download_speed.as_bytes();
                 stats.up_bytes_per_second = live.upload_speed.as_bytes();

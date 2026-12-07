@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use gpui_base::{Disableable, StyledExt};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::progress::Progress;
@@ -113,10 +115,12 @@ fn parent_row(
             .unwrap_or_else(|| "Torrent".into())
     });
     let received = group.stats.map_or(0, |stats| stats.received);
-    let status = state_label(group, stopped);
+    let now = Instant::now();
+    let status = state_label(group, stopped, now);
     let status_line = if let Some(stats) = group.stats {
         let remaining = group.total.saturating_sub(received);
-        let eta = if stats.down_bytes_per_second > 0
+        let eta = if group.has_current_stats(now)
+            && stats.down_bytes_per_second > 0
             && remaining > 0
             && stats.state == TorrentBatchState::Downloading
         {
@@ -128,13 +132,10 @@ fn parent_row(
             String::new()
         };
         format!(
-            "{status} · {} / {} · ↓ {}/s · ↑ {}/s · {} peers · {} seeders{eta}",
+            "{status} · {} / {} observed file bytes · {}{eta}",
             format_bytes(received),
             format_bytes(group.total),
-            format_bytes(stats.down_bytes_per_second),
-            format_bytes(stats.up_bytes_per_second),
-            stats.connected,
-            stats.seeders
+            network_status(group, now)
         )
     } else {
         format!("{status} · {}", format_bytes(group.total))
@@ -178,7 +179,7 @@ fn parent_row(
 
 fn files(group: &TorrentGroup, page: usize, stopped: bool, cx: &Context<FetcherWindow>) -> Div {
     let theme = cx.theme();
-    let state = state_label(group, stopped);
+    let state = state_label(group, stopped, Instant::now());
     v_flex()
         .min_w_0()
         .p_2()
@@ -301,12 +302,41 @@ fn percent(received: u64, total: u64) -> f32 {
     }
 }
 
-fn state_label(group: &TorrentGroup, stopped: bool) -> &'static str {
+pub(super) fn state_label(group: &TorrentGroup, stopped: bool, now: Instant) -> &'static str {
     match group.stats.map(|stats| stats.state) {
         Some(TorrentBatchState::Finished) if group.failed > 0 => "Check file results",
+        Some(TorrentBatchState::Downloading | TorrentBatchState::WaitingForPieces)
+            if !group.has_current_stats(now) =>
+        {
+            "Transfer update delayed"
+        }
         Some(state) => state.label(),
         None if stopped => "Not started",
         None => "Queued",
+    }
+}
+
+/// Expired observations cannot supply a current rate, peer count or ETA.
+pub(super) fn network_status(group: &TorrentGroup, now: Instant) -> String {
+    if group.has_current_stats(now) {
+        let stats = group.stats.expect("a current observation has statistics");
+        format!(
+            "Download {}/s · Upload {}/s · {} peers · {} seeders",
+            format_bytes(stats.down_bytes_per_second),
+            format_bytes(stats.up_bytes_per_second),
+            stats.connected,
+            stats.seeders
+        )
+    } else {
+        group.observation_age(now).map_or_else(
+            || "Current speed and peer counts unavailable".to_owned(),
+            |age| {
+                format!(
+                    "Last observed {} ago · current speed and peer counts unavailable",
+                    clock(age.as_secs())
+                )
+            },
+        )
     }
 }
 
@@ -322,6 +352,7 @@ pub(super) fn render_component_transfer(
     let group = activity.groups.get(group_id)?;
     let member = group.files.get(&member_id);
     let stats = group.stats;
+    let now = Instant::now();
     let received = stats.map_or(0, |stats| stats.received);
     let stopped = phase == DownloadPhase::Stopped;
     let done = matches!(
@@ -345,7 +376,7 @@ pub(super) fn render_component_transfer(
             .child(
                 div()
                     .text_color(cx.theme().muted_foreground)
-                    .child(state_label(group, stopped)),
+                    .child(state_label(group, stopped, now)),
             )
             .child(
                 Progress::new("activity-selected-torrent-progress")
@@ -354,37 +385,31 @@ pub(super) fn render_component_transfer(
                     .value(percent(received, group.total)),
             )
             .child(div().child(format!(
-                "{} / {}",
+                "{} / {} observed verified file bytes",
                 format_bytes(received),
                 format_bytes(group.total)
             )))
             .when_some(stats, |view, stats| {
-                view.child(div().child(format!(
-                    "{} peers · {} seeders",
-                    stats.connected, stats.seeders
-                )))
-                .child(div().child(format!(
-                    "Download {}/s · Upload {}/s",
-                    format_bytes(stats.down_bytes_per_second),
-                    format_bytes(stats.up_bytes_per_second)
-                )))
-                .when(!done, |view| {
-                    view.child(div().text_color(cx.theme().muted_foreground).child(
-                        if stats.state == TorrentBatchState::Downloading
-                            && stats.down_bytes_per_second > 0
-                            && received < group.total
-                        {
-                            format!(
-                                "Torrent ETA {}",
-                                clock(
-                                    (group.total - received).div_ceil(stats.down_bytes_per_second)
+                view.child(div().whitespace_normal().child(network_status(group, now)))
+                    .when(!done, |view| {
+                        view.child(div().text_color(cx.theme().muted_foreground).child(
+                            if group.has_current_stats(now)
+                                && stats.state == TorrentBatchState::Downloading
+                                && stats.down_bytes_per_second > 0
+                                && received < group.total
+                            {
+                                format!(
+                                    "Torrent ETA {}",
+                                    clock(
+                                        (group.total - received)
+                                            .div_ceil(stats.down_bytes_per_second)
+                                    )
                                 )
-                            )
-                        } else {
-                            "Torrent ETA unknown".to_owned()
-                        },
-                    ))
-                })
+                            } else {
+                                "Torrent ETA unknown".to_owned()
+                            },
+                        ))
+                    })
             })
             .when_some(member, |view, member| {
                 view.child(div().text_color(cx.theme().muted_foreground).child(format!(
@@ -400,4 +425,50 @@ pub(super) fn render_component_transfer(
                     .child("Run transfer totals count this torrent once."),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{network_status, state_label};
+    use crate::activity::TorrentGroup;
+    use retro_fetcher::application::{TorrentBatchState, TorrentBatchStats};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn stale_shared_observations_do_not_present_live_speed_peers_or_phase() {
+        let at = Instant::now();
+        let mut group = TorrentGroup {
+            stats: Some(TorrentBatchStats {
+                state: TorrentBatchState::Downloading,
+                observed_at: Some(at),
+                received: 100,
+                total: 200,
+                downloaded_this_run: 100,
+                down_bytes_per_second: 1_024,
+                up_bytes_per_second: 0,
+                connected: 16,
+                seeders: 16,
+            }),
+            ..TorrentGroup::default()
+        };
+        assert_eq!(state_label(&group, false, at), "Downloading");
+        assert!(network_status(&group, at).contains("16 peers"));
+        assert!(network_status(&group, at).contains("1.0 KiB/s"));
+        let stale = at + Duration::from_secs(3);
+        assert_eq!(state_label(&group, false, stale), "Transfer update delayed");
+        let message = network_status(&group, stale);
+        assert!(message.contains("Last observed 00:03 ago"));
+        assert!(message.contains("current speed and peer counts unavailable"));
+        assert!(!message.contains("16 peers"));
+        assert!(!message.contains("1.0 KiB/s"));
+        group.stats.as_mut().unwrap().observed_at = None;
+        group.stats.as_mut().unwrap().state = TorrentBatchState::CheckingFiles;
+        assert_eq!(state_label(&group, false, stale), "Checking files");
+        assert_eq!(
+            network_status(&group, stale),
+            "Current speed and peer counts unavailable"
+        );
+        group.stats.as_mut().unwrap().state = TorrentBatchState::Finished;
+        assert_eq!(state_label(&group, false, stale), "Finished");
+    }
 }

@@ -208,16 +208,16 @@ fn render_history(activity: &DownloadActivity, done: bool, cx: &App) -> Div {
         .iter()
         .map(|sample| sample.bytes_per_second)
         .max();
-    let current = history.samples.back();
+    let current_rate = history.current_rate(Instant::now());
     let rate = if done {
         history.peak_bytes_per_second.map_or_else(
             || "No rate samples".into(),
-            |rate| format!("Peak speed {}/s", format_bytes(rate)),
+            |rate| format!("Peak observed speed {}/s", format_bytes(rate)),
         )
     } else {
-        current.map_or_else(
-            || "Measuring speed…".into(),
-            |sample| format!("{}/s", format_bytes(sample.bytes_per_second)),
+        current_rate.map_or_else(
+            || "Current speed unavailable".into(),
+            |rate| format!("{}/s", format_bytes(rate)),
         )
     };
     let eta = activity
@@ -277,7 +277,7 @@ fn render_history(activity: &DownloadActivity, done: bool, cx: &App) -> Div {
                 }),
         )
         .when_else(
-            history.samples.len() >= 2,
+            history.samples.len() >= 2 && (done || current_rate.is_some()),
             |panel| {
                 let samples: Vec<_> = history.samples.iter().copied().collect();
                 let first = samples[0].elapsed.as_secs();
@@ -317,7 +317,7 @@ fn render_history(activity: &DownloadActivity, done: bool, cx: &App) -> Div {
                         .child(if done {
                             "The run ended before a trend could be measured."
                         } else {
-                            "Collecting samples across the queue."
+                            "Waiting for current transfer observations."
                         }),
                 )
             },
@@ -367,6 +367,7 @@ pub(super) fn format_bytes(bytes: u64) -> String {
 /// Show physical torrent progress separately from logical catalog outcomes.
 /// At most three parent jobs are active; preparing phases have no invented percent.
 pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Div {
+    let now = Instant::now();
     let active = activity.torrents.active_groups.iter().filter_map(|&index| {
         let group = activity.torrents.groups.get(index)?;
         Some((index, group, group.stats?))
@@ -379,7 +380,8 @@ pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Di
                 stats.state,
                 TorrentBatchState::FindingMetadata | TorrentBatchState::CheckingFiles
             );
-            let waiting = stats.state == TorrentBatchState::WaitingForPieces;
+            let waiting =
+                stats.state == TorrentBatchState::WaitingForPieces && group.has_current_stats(now);
             let color = if waiting {
                 cx.theme().warning
             } else {
@@ -388,7 +390,7 @@ pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Di
             let label = if waiting && stats.connected == 0 {
                 "Waiting for peers"
             } else {
-                stats.state.label()
+                super::torrent_activity::state_label(group, false, now)
             };
             v_flex()
                 .min_w_0()
@@ -404,13 +406,7 @@ pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Di
                                 || format!("Shared transfer {}", index + 1).into(),
                                 |name| display_text(name),
                             ),
-                        ))
-                        .when(!preparing, |line| {
-                            line.child(div().flex_shrink_0().child(format!(
-                                "{} peers · {} seeders",
-                                stats.connected, stats.seeders
-                            )))
-                        }),
+                        )),
                 )
                 .child(
                     Progress::new(("activity-parent-progress", index))
@@ -427,20 +423,16 @@ pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Di
                 .child(
                     div()
                         .text_color(cx.theme().muted_foreground)
+                        .whitespace_normal()
                         .child(if preparing {
                             "Preparing the shared transfer; file progress begins after checks."
                                 .to_owned()
                         } else {
                             format!(
-                                "{} / {} verified file bytes · {}/s received{}",
+                                "{} / {} observed verified file bytes · {}",
                                 format_bytes(stats.received),
                                 format_bytes(stats.total),
-                                format_bytes(stats.down_bytes_per_second),
-                                if waiting {
-                                    " · waiting for more verified pieces"
-                                } else {
-                                    ""
-                                }
+                                super::torrent_activity::network_status(group, now)
                             )
                         }),
                 )
@@ -463,15 +455,16 @@ pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
         .iter()
         .map(|sample| sample.bytes_per_second)
         .max();
+    let current_rate = history.current_rate(Instant::now());
     let rate = if done {
         history.peak_bytes_per_second.map_or_else(
             || "No rate samples".to_owned(),
-            |rate| format!("Peak speed {}/s", format_bytes(rate)),
+            |rate| format!("Peak observed speed {}/s", format_bytes(rate)),
         )
     } else {
-        history.samples.back().map_or_else(
-            || "Measuring speed…".to_owned(),
-            |sample| format!("{}/s", format_bytes(sample.bytes_per_second)),
+        current_rate.map_or_else(
+            || "Current speed unavailable".to_owned(),
+            |rate| format!("{}/s", format_bytes(rate)),
         )
     };
     let eta = activity
@@ -520,7 +513,7 @@ pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
                 ),
         )
         .when_else(
-            history.samples.len() >= 2,
+            history.samples.len() >= 2 && (done || current_rate.is_some()),
             |line| {
                 let samples: Vec<_> = history.samples.iter().copied().collect();
                 line.child(
@@ -545,7 +538,7 @@ pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
                         .child(if done {
                             "No transfer trend was measured."
                         } else {
-                            "Collecting real transfer samples…"
+                            "Waiting for current transfer observations."
                         }),
                 )
             },
