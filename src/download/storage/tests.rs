@@ -349,6 +349,125 @@ fn collection_review_reads_each_payload_once_per_freshness_boundary() -> io::Res
 }
 
 #[test]
+fn stop_during_original_recheck_is_not_retried() -> io::Result<()> {
+    for phase in [StoragePhase::Reviewing, StoragePhase::Revalidating] {
+        let fixture = fixture(2, true)?;
+        let approval = fs::read(fixture.workspace.join("reviewed-plan.json"))?;
+        let stopped = AtomicBool::new(false);
+        let mut observed = 0;
+        let mut progress = |event: StorageProgress| {
+            if event.phase == phase {
+                observed = event.bytes_read;
+                // Bound this regression even if a writer retries Interrupted.
+                assert!(observed <= 3, "A canceled read notification was retried");
+                if observed > 0 {
+                    stopped.store(true, Ordering::Relaxed);
+                }
+            }
+        };
+        let result = if phase == StoragePhase::Reviewing {
+            review_workspace_cache_cleanup(
+                &fixture.folder,
+                Some(&fixture.sharing),
+                false,
+                &stopped,
+                &mut progress,
+            )
+            .map(|_| ())
+        } else {
+            apply_workspace_cache_cleanup(review(&fixture, false)?, &stopped, &mut progress)
+                .map(|_| ())
+        };
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(observed, 3);
+        for path in fixture
+            .raw
+            .iter()
+            .chain(&fixture.originals)
+            .chain(&fixture.verified)
+        {
+            assert_eq!(fs::read(path)?, b"abc");
+        }
+        assert_eq!(
+            fs::read(fixture.workspace.join("reviewed-plan.json"))?,
+            approval
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn stop_during_retained_file_recheck_is_not_retried() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let stopped = AtomicBool::new(false);
+    let mut progress = Progress {
+        stopped: &stopped,
+        observe: |event: StorageProgress| {
+            // HTTP cleanup verifies retained Handoff bytes through this sink.
+            assert_eq!(
+                event.bytes_read, 3,
+                "A canceled read notification was retried"
+            );
+            stopped.store(true, Ordering::Relaxed);
+        },
+        value: StorageProgress {
+            phase: StoragePhase::Revalidating,
+            completed_files: 0,
+            total_files: Some(1),
+            bytes_read: 0,
+            total_bytes: None,
+        },
+    };
+    let error = verification::write_verified(
+        &fixture.verified[0],
+        &fixture.plan.sets()[0].roms[0],
+        &mut ProgressSink(&mut progress),
+        &stopped,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(progress.value.bytes_read, 3);
+    assert_eq!(fs::read(&fixture.verified[0])?, b"abc");
+    assert_eq!(fs::read(&fixture.raw[0])?, b"abc");
+    Ok(())
+}
+
+#[test]
+fn stop_during_recheck_after_one_removal_keeps_an_accurate_partial_result() -> io::Result<()> {
+    let fixture = fixture(2, true)?;
+    let reviewed = review(&fixture, false)?;
+    let stopped = AtomicBool::new(false);
+    let mut observed = 0;
+    let result = apply_workspace_cache_cleanup(reviewed, &stopped, |event| {
+        if event.phase == StoragePhase::Removing {
+            observed = event.bytes_read;
+            assert!(observed <= 9, "A canceled read notification was retried");
+            if observed == 9 {
+                assert_eq!(event.completed_files, 1);
+                stopped.store(true, Ordering::Relaxed);
+            }
+        }
+    })?;
+    assert!(result.stopped);
+    assert_eq!(observed, 9);
+    assert_eq!(result.items.len(), 2);
+    assert_eq!(
+        result.items[0].disposition,
+        CacheCleanupDisposition::Removed
+    );
+    assert_eq!(
+        result.items[1].disposition,
+        CacheCleanupDisposition::Retained
+    );
+    assert!(!fixture.raw[0].exists());
+    assert_eq!(fs::read(&fixture.raw[1])?, b"abc");
+    for path in fixture.originals.iter().chain(&fixture.verified) {
+        assert_eq!(fs::read(path)?, b"abc");
+    }
+    Ok(())
+}
+
+#[test]
 fn stop_after_one_removal_preserves_an_accurate_partial_result() -> io::Result<()> {
     let fixture = fixture(2, true)?;
     let reviewed = review(&fixture, false)?;
