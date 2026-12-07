@@ -1531,8 +1531,8 @@ fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
             .prefix(".retro-fetcher-cleanup-")
             .tempdir_in(parent)?
             .keep();
-        let _empty_directory = EmptyDirectory(quarantine.clone());
         let quarantine_anchor = DirectoryAnchor::open(&quarantine)?;
+        let _empty_directory = EmptyDirectory(quarantine_anchor.reopen()?);
         let quarantine_directory = same_file::Handle::from_path(&quarantine)?;
         before_effect()?;
         anchor.verify_current()?;
@@ -1599,13 +1599,15 @@ fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
 }
 
 #[cfg(unix)]
-struct EmptyDirectory(PathBuf);
+struct EmptyDirectory(DirectoryAnchor);
 
 #[cfg(unix)]
 impl Drop for EmptyDirectory {
     fn drop(&mut self) {
         // Never recursively clean up: an interrupted or changed staged payload
         // remains available with the recovery path reported to the caller.
-        let _ = fs::remove_dir(&self.0);
+        if self.0.verify_current().is_ok() {
+            let _ = fs::remove_dir(self.0.path());
+        }
     }
 }

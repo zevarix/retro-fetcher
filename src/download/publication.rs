@@ -184,6 +184,9 @@ impl Publication {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
         };
+        if file.metadata()?.len() < source.size {
+            return Ok(false);
+        }
         self.publish(&source.path, &mut file, Some(record), stopped)?;
         Ok(true)
     }

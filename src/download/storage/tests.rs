@@ -576,6 +576,47 @@ fn an_error_before_staging_leaves_no_empty_cleanup_directory() -> io::Result<()>
 
 #[cfg(unix)]
 #[test]
+fn a_replaced_empty_quarantine_directory_is_not_removed() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let reviewed = review(&fixture, false)?;
+    let parent = fixture.raw[0].parent().unwrap();
+    let mut replacement = None;
+    let result = apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |event| {
+        if replacement.is_none()
+            && event.phase == StoragePhase::Removing
+            && event.bytes_read == 6
+            && event.completed_files == 0
+        {
+            let quarantine = fs::read_dir(parent)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".retro-fetcher-cleanup-")
+                })
+                .unwrap();
+            fs::rename(&quarantine, parent.join("moved-cleanup")).unwrap();
+            fs::create_dir(&quarantine).unwrap();
+            replacement = Some(quarantine);
+        }
+    })?;
+    assert_ne!(
+        result.items[0].disposition,
+        CacheCleanupDisposition::Removed
+    );
+    assert_eq!(fs::read(&fixture.raw[0])?, b"abc");
+    assert!(
+        replacement.as_ref().unwrap().is_dir(),
+        "A replacement directory is outside cleanup ownership"
+    );
+    assert_eq!(fs::read_dir(replacement.unwrap())?.count(), 0);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn a_write_through_a_held_raw_handle_is_retained_after_staging() -> io::Result<()> {
     let fixture = fixture(1, true)?;
     let reviewed = review(&fixture, false)?;
@@ -752,6 +793,24 @@ fn completion_retires_duplicate_and_rebuilds_handoff_from_the_original() -> io::
         unreachable!()
     };
     assert!(!publication.recover_torrent(source, &cache, &stopped)?);
+    // A stopped repair can leave a shorter, still-owned checkpoint. The next
+    // retry must reach transfer continuation rather than require seed length.
+    fs::write(&fixture.raw[0], b"a")?;
+    assert!(!publication.recover_torrent(source, &cache, &stopped)?);
+    assert_eq!(fs::read(&fixture.raw[0])?, b"a");
+    assert!(!fixture.originals[0].exists());
+    fs::write(&fixture.raw[0], b"abc")?;
+    assert!(publication.recover_torrent(source, &cache, &stopped)?);
+    assert_eq!(fs::read(&fixture.originals[0])?, b"abc");
+    fs::remove_file(&fixture.originals[0])?;
+    fs::write(&fixture.raw[0], b"oversized")?;
+    assert!(
+        publication
+            .recover_torrent(source, &cache, &stopped)
+            .is_err()
+    );
+    assert_eq!(fs::read(&fixture.raw[0])?, b"oversized");
+    assert!(!fixture.originals[0].exists());
     assert_eq!(fs::read(&fixture.verified[0])?, b"abc");
     Ok(())
 }

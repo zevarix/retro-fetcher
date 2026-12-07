@@ -584,7 +584,9 @@ pub(crate) fn reopen_cache_member(
     cache: &DirectoryAnchor,
     source: &TorrentFile,
 ) -> io::Result<File> {
-    storage::open_seed_member(cache, source)
+    // Publication recovery may encounter an interrupted repair. The caller
+    // decides whether this owned, size-bounded checkpoint is complete enough.
+    storage::open_owned_member(cache, source)
 }
 
 fn selected_file(listing: &ListOnlyResponse, index: usize) -> io::Result<TorrentFile> {
