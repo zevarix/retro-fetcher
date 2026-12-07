@@ -31,3 +31,22 @@ diagnostic control is not a production fix.
 The original4096 callback-record budget was exhausted during normal native
 picker setup before Retry. The16384 cap preserves that setup plus the critical
 run while retaining a finite diagnostic log; queue behavior is unchanged.
+
+## Optional animation-stop intervention
+
+The baseline leaves RETRO_FETCHER_TRACE_STOP_ANIMATIONS unset. To run the explicit
+intervention on a separate faithful test copy, set it to1 in addition to
+RETRO_FETCHER_TRACE_ACTIVITY=1. The existing root-render callback stops this
+process's nonessential animation once after12seconds of monotonic elapsed time
+in an active batch download. It records diagnostic-animation-stop, the operation,
+elapsed milliseconds and previous reduced-motion state. It adds no timer,
+input, main-queue dispatch, task completion or filesystem effect; the operating
+system preference is unchanged. GPUI's setter requests a normal window refresh
+through the current update's existing effect list.
+
+Use the same binary for baseline and intervention. A useful positive result is
+previously queued foreground work draining immediately after the recorded
+animation-stop boundary while no input, process sampling, or new task probe
+occurs. A normal-completing baseline, already reduced motion, or an exhausted
+log budget is inconclusive. This flag is diagnostic evidence, not a production
+fix and not an automatic fallback.

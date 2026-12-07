@@ -1,9 +1,9 @@
 //! Temporary, opt-in #187 lifecycle diagnostics. Never records user content.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::{FetcherWindow, Work};
 
@@ -17,6 +17,8 @@ struct Trace {
     observer_second: AtomicU64,
     render_second: AtomicU64,
     renders: AtomicU64,
+    stop_animations: bool,
+    animation_stop_applied: AtomicBool,
     render_state: Mutex<Option<RenderState>>,
 }
 
@@ -40,6 +42,9 @@ fn trace() -> Option<&'static Trace> {
                 observer_second: AtomicU64::new(0),
                 render_second: AtomicU64::new(0),
                 renders: AtomicU64::new(0),
+                stop_animations: std::env::var_os("RETRO_FETCHER_TRACE_STOP_ANIMATIONS").as_deref()
+                    == Some(std::ffi::OsStr::new("1")),
+                animation_stop_applied: AtomicBool::new(false),
                 render_state: Mutex::new(None),
             })
         })
@@ -107,11 +112,32 @@ impl Drop for TaskLifetime {
 impl FetcherWindow {
     /// Always capture lifecycle transitions, even when the terminal render
     /// shares a second with the last progress render.
-    pub(super) fn trace_render(&self) {
+    pub(super) fn trace_render(&self, cx: &mut gpui_kit::Context<Self>) {
         let Some(trace) = trace() else {
             return;
         };
         trace.renders.fetch_add(1, Ordering::Relaxed);
+        if trace.stop_animations
+            && matches!(self.work, Some(Work::Download { .. }))
+            && self.batch_flow.is_downloading()
+            && let Some(started) = self.started
+            && started.elapsed() >= Duration::from_secs(12)
+            && !trace.animation_stop_applied.swap(true, Ordering::Relaxed)
+        {
+            record(
+                "diagnostic-animation-stop",
+                format_args!(
+                    "op={:?} busy_ms={} previous_reduced={}",
+                    self.batch_flow.trace_operation(),
+                    started.elapsed().as_millis(),
+                    cx.reduce_motion(),
+                ),
+            );
+            // This is an explicit diagnostic intervention in the existing
+            // render callback. It changes only this process's motion state.
+            // No timer, task, native input, or main-queue wakeup is added.
+            cx.set_reduce_motion(true);
+        }
         let state = RenderState {
             operation: self.batch_flow.trace_operation(),
             work: self.work.as_ref().map(std::mem::discriminant),
