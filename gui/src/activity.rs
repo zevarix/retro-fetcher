@@ -295,11 +295,13 @@ impl DownloadActivity {
     }
 
     fn report(&mut self, progress: DownloadProgress<'_>, observed_at: Instant) {
+        if !matches!(progress, DownloadProgress::Storage(_)) {
+            self.storage_progress = None;
+        }
         match progress {
             DownloadProgress::Started { rows } => {
                 self.rows = rows;
                 self.handoff_progress = None;
-                self.storage_progress = None;
                 self.started = Some(observed_at);
                 self.history.start(observed_at);
             }
@@ -312,7 +314,6 @@ impl DownloadActivity {
             } => {
                 self.phase = DownloadPhase::Preparing;
                 self.handoff_progress = None;
-                self.storage_progress = None;
                 self.current = Some(DownloadRow {
                     index: row,
                     name: name.into(),
@@ -391,16 +392,19 @@ impl DownloadActivity {
             DownloadProgress::Finalizing => {
                 self.phase = DownloadPhase::Finalizing;
                 self.handoff_progress = None;
-                self.storage_progress = None;
             }
             DownloadProgress::Storage(progress) => {
-                self.phase = DownloadPhase::Finalizing;
+                self.phase = if progress.phase == retro_fetcher::application::StoragePhase::Reusing
+                {
+                    DownloadPhase::Verifying
+                } else {
+                    DownloadPhase::Finalizing
+                };
                 self.handoff_progress = None;
                 self.storage_progress = Some(progress);
             }
             DownloadProgress::Handoff(progress) => {
                 self.phase = DownloadPhase::Finalizing;
-                self.storage_progress = None;
                 self.handoff_progress = Some(progress.clone());
             }
             // The worker retains this result separately and checks the saved
@@ -437,6 +441,48 @@ mod tests {
         assert!(next.download.is_none());
         assert!(next.queue.is_none());
         assert!(writer.snapshot(next.revision).is_none());
+    }
+
+    #[test]
+    fn cached_original_checks_do_not_mask_the_next_transfer_or_verification() {
+        let now = Instant::now();
+        let mut activity = DownloadActivity::default();
+        activity.report(DownloadProgress::Started { rows: 1 }, now);
+        activity.report(
+            DownloadProgress::RowStarted {
+                row: 1,
+                origin: None,
+                name: "owned.bin",
+                source: None,
+                expected_digest: None,
+            },
+            now,
+        );
+        let reuse = StorageProgress {
+            phase: retro_fetcher::application::StoragePhase::Reusing,
+            completed_files: 0,
+            total_files: Some(1),
+            bytes_read: 1024,
+            total_bytes: Some(4096),
+        };
+        activity.report(DownloadProgress::Storage(reuse), now);
+        assert!(activity.phase == DownloadPhase::Verifying);
+        assert_eq!(activity.storage_progress, Some(reuse));
+        assert_eq!(activity.history.bytes_received, 0);
+        activity.report(
+            DownloadProgress::Transferring {
+                received: 512,
+                total: 4096,
+                rate: None,
+            },
+            now,
+        );
+        assert!(activity.phase == DownloadPhase::Transferring);
+        assert_eq!(activity.storage_progress, None);
+        activity.report(DownloadProgress::Storage(reuse), now);
+        activity.report(DownloadProgress::Verifying, now);
+        assert_eq!(activity.storage_progress, None);
+        assert_eq!(activity.verified, 0);
     }
 
     #[test]

@@ -21,7 +21,10 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
             .map_or("Preparing download", |row| {
                 transfer_status(row, activity.phase)
             }),
-        DownloadPhase::Verifying => "Verifying file",
+        DownloadPhase::Verifying => activity
+            .storage_progress
+            .as_ref()
+            .map_or("Verifying file", |progress| progress.phase.label()),
         DownloadPhase::Finalizing => activity
             .storage_progress
             .as_ref()
@@ -32,13 +35,14 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
         DownloadPhase::Failed if activity.processed() == activity.rows => "Finished with failures",
         DownloadPhase::Failed => "Download stopped on error",
     };
-    let done = matches!(
-        activity.phase,
-        DownloadPhase::Finalizing
-            | DownloadPhase::Finished
-            | DownloadPhase::Stopped
-            | DownloadPhase::Failed
-    );
+    let done = activity.storage_progress.is_some()
+        || matches!(
+            activity.phase,
+            DownloadPhase::Finalizing
+                | DownloadPhase::Finished
+                | DownloadPhase::Stopped
+                | DownloadPhase::Failed
+        );
     let processed = activity.processed();
     let remaining = activity.rows.saturating_sub(processed);
     let color = if activity.failed > 0 {
@@ -105,7 +109,9 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
             )
         })
         .when_some(
-            activity.storage_progress.as_ref().filter(|_| activity.phase == DownloadPhase::Finalizing),
+            activity.storage_progress.as_ref().filter(|_| {
+                matches!(activity.phase, DownloadPhase::Verifying | DownloadPhase::Finalizing)
+            }),
             |panel, progress| panel.child(super::storage::render_storage_progress(progress, cx)),
         )
         .child(render_history(activity, done, cx))
@@ -450,13 +456,14 @@ pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Di
 /// physical-transfer history, not a sum of logical component rows.
 pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
     let history = &activity.history;
-    let done = matches!(
-        activity.phase,
-        DownloadPhase::Finalizing
-            | DownloadPhase::Finished
-            | DownloadPhase::Stopped
-            | DownloadPhase::Failed
-    );
+    let done = activity.storage_progress.is_some()
+        || matches!(
+            activity.phase,
+            DownloadPhase::Finalizing
+                | DownloadPhase::Finished
+                | DownloadPhase::Stopped
+                | DownloadPhase::Failed
+        );
     let peak = history
         .samples
         .iter()
