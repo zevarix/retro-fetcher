@@ -36,6 +36,13 @@ pub(super) struct ContinuationConflict {
 }
 
 impl SourceContinuation {
+    pub(super) fn origin_summary(&self) -> String {
+        format!(
+            "Earlier run · {} needed sources",
+            count_label(self.components, "component", "components"),
+        )
+    }
+
     fn matches(&self, folder: &std::path::Path, fingerprint: &str) -> bool {
         self.folder == folder && self.fingerprint == fingerprint
     }
@@ -323,9 +330,7 @@ impl FetcherWindow {
         let continuation = self.batch_flow.continuation.as_ref()?;
         Some(v_flex().p_3().gap_1().border_1().border_color(cx.theme().border)
             .rounded(cx.theme().radius).bg(plan_card(cx))
-            .child(div().text_sm().font_semibold().child(format!(
-                "Plan for remaining files · {} components", continuation.components,
-            )))
+            .child(div().text_sm().font_semibold().child(continuation.origin_summary()))
             .child(div().text_xs().child("This new plan searches files without a previous source. Earlier selections stay in the original run and are skipped here. Failed or stopped files still use Retry in Activity."))
             .child(div().text_xs().child("Review the new source choices and choose a new download folder. The earlier approval, results and output are preserved.")))
     }
