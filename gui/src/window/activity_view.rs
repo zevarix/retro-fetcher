@@ -307,6 +307,13 @@ impl FetcherWindow {
     ) -> Div {
         let (transfer_finished, transfer_count) = counts.transfer_progress();
         let handoff_progress = self.active_handoff_progress();
+        let storage_progress = self
+            .batch_flow
+            .activity
+            .as_ref()
+            .filter(|_| self.batch_flow.is_downloading())
+            .and_then(|activity| activity.storage_progress.as_ref());
+        let status = storage_progress.map_or(status, |progress| progress.phase.label());
         let remaining = counts.queued + counts.active + counts.verifying + counts.not_attempted;
         let error = self
             .batch_flow
@@ -393,13 +400,16 @@ impl FetcherWindow {
             .when_some(handoff_progress.as_ref(), |view, progress| {
                 view.child(super::handoff_view::render_handoff_progress(progress, cx))
             })
+            .when_some(storage_progress, |view, progress| {
+                view.child(super::storage::render_storage_progress(progress, cx))
+            })
             .when_some(self.batch_flow.activity.as_ref(), |view, activity| {
                 view.when_some(
                     activity
                         .current
                         .as_ref()
                         .filter(|row| {
-                            handoff_progress.is_none()
+                            handoff_progress.is_none() && storage_progress.is_none()
                                 && (!self.batch_flow.is_downloading() || row.outcome.is_none())
                         }),
                     |view, row| {
@@ -442,7 +452,7 @@ impl FetcherWindow {
                 )
                 .when(
                     self.batch_flow.is_downloading()
-                        && handoff_progress.is_none()
+                        && handoff_progress.is_none() && storage_progress.is_none()
                         && activity
                             .current
                             .as_ref()
@@ -463,7 +473,7 @@ impl FetcherWindow {
                         )
                     },
                 )
-                .when(self.batch_flow.is_downloading() && handoff_progress.is_none(), |view| {
+                .when(self.batch_flow.is_downloading() && handoff_progress.is_none() && storage_progress.is_none(), |view| {
                     view.child(download_activity::render_batch_progress(activity, cx))
                 })
                 .child(download_activity::render_compact(activity, cx))

@@ -300,6 +300,10 @@ impl FetcherWindow {
             cx,
         );
         self.refresh_activity_page(cx);
+        let storage_readers = self
+            .sharing_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.cache_reader_lease());
         let preferences = self.preferences.clone();
         let mut writer = output.clone();
         let progress = writer.clone();
@@ -310,7 +314,11 @@ impl FetcherWindow {
                 &preferences,
                 &stopped,
                 &mut writer,
-                BatchAttempt { operation, sharing },
+                BatchAttempt {
+                    operation,
+                    sharing,
+                    storage_readers,
+                },
                 |event| progress.report_download(event),
             )
         });
@@ -481,6 +489,7 @@ fn execute_recovery(
                     .as_ref()
                     .map(|_| &mut completed as &mut dyn FnMut(CompletedTorrent)),
                 on_progress: Some(&mut report),
+                storage_readers: attempt.storage_readers.clone(),
             },
         )
     })();
@@ -687,6 +696,7 @@ mod tests {
             BatchAttempt {
                 operation: 1,
                 sharing: None,
+                storage_readers: None,
             },
             |_| panic!("A changed retry scope must not execute"),
         );

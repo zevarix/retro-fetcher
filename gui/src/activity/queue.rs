@@ -1333,6 +1333,7 @@ impl QueueReporter {
             },
             DownloadProgress::Torrent(_)
             | DownloadProgress::Finalizing
+            | DownloadProgress::Storage(_)
             | DownloadProgress::Handoff(_)
             | DownloadProgress::HandoffQualified(_) => {}
         }

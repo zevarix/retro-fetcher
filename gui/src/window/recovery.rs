@@ -178,6 +178,10 @@ impl FetcherWindow {
         } else {
             None
         };
+        let storage_readers = self
+            .sharing_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.cache_reader_lease());
         let legacy_plan_path = self.saved_plan_path.clone();
         self.run_session(
             Work::Download {
@@ -234,6 +238,7 @@ impl FetcherWindow {
                         output,
                         on_torrent_completed: share.is_some().then_some(&mut on_torrent_completed),
                         on_progress: Some(&mut |event| progress.report_download(event)),
+                        storage_readers,
                     },
                 )
             },
