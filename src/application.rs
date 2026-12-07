@@ -50,8 +50,9 @@ pub use crate::discovery_diagnostics::{
 };
 use crate::download::{self, DesktopDestination, DownloadPaths};
 pub use crate::download::{
-    CompletedTorrent, DownloadProgress, DownloadReporter, DownloadSelection, PartialRestartReview,
-    RecoveryFailure, RowOutcome, TransferRate, VerifiedHandoff, WorkspaceRow, WorkspaceStatus,
+    CompletedTorrent, DownloadProgress, DownloadReporter, DownloadSelection, HandoffPhase,
+    HandoffProgress, PartialRestartReview, RecoveryFailure, RowOutcome, TransferRate,
+    VerifiedHandoff, WorkspaceRow, WorkspaceStatus,
 };
 use crate::edgeemu::{self, EdgeEmu, EdgeEmuAsset, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};

@@ -39,6 +39,178 @@ fn source(index: u64) -> io::Result<ProviderLocator> {
 }
 
 #[test]
+fn mixed_download_failure_retains_only_the_successful_strict_handoff_snapshot() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let plans = [
+        catalog(temporary.path(), 1, "good.bin", b"abc", source(1)?)?,
+        catalog(temporary.path(), 2, "bad.bin", b"xyz", source(1)?)?,
+    ];
+    let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+    let folder = temporary.path().join("workspace");
+    let saved = approve_workspace_run(&folder, BorrowedPlan::Batch(&plans), None)?.unwrap();
+    let workspace = Workspace::open(&folder, &saved.fingerprint)?;
+    transfer::checkpoint_fixture(&source(1)?, &workspace.cache, b"abc")?;
+    drop(workspace);
+    let stopped = AtomicBool::new(false);
+    let mut snapshots = Vec::new();
+    let mut progress = Vec::new();
+    let mut visited = Vec::new();
+    let error = run_selection_view_at(
+        &run,
+        &saved.fingerprint,
+        DownloadPaths {
+            workspace: &folder,
+            output: None,
+        },
+        RunSelection::All,
+        &[],
+        &stopped,
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |event| match event {
+                DownloadProgress::RowStarted { row, .. } => {
+                    assert_eq!(row, visited.len() + 1);
+                    visited.push(row);
+                }
+                DownloadProgress::Handoff(value) => progress.push(value.clone()),
+                DownloadProgress::HandoffQualified(value) => snapshots.push(value.clone()),
+                _ => {}
+            }),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Some files could not be verified")
+    );
+    assert_eq!(visited, [1, 2]);
+    assert_eq!(snapshots.len(), 1);
+    let snapshot = &snapshots[0];
+    assert_eq!(snapshot.plan_sha256, saved.fingerprint);
+    assert_eq!((snapshot.verified_rows, snapshot.remaining_rows), (1, 1));
+    assert_eq!(snapshot.verified_origins, [run.row(1).unwrap().origin]);
+    assert_eq!(snapshot.catalogs[0].verified_row_indices, [1]);
+    assert!(snapshot.catalogs[1].verified_row_indices.is_empty());
+    let finalizing = progress.last().unwrap();
+    assert_eq!(finalizing.phase, HandoffPhase::Finalizing);
+    assert_eq!(
+        (finalizing.completed_files, finalizing.total_files),
+        (1, Some(1))
+    );
+    assert_eq!(
+        (finalizing.bytes_read, finalizing.total_bytes),
+        (3, Some(3))
+    );
+    assert_eq!(
+        *snapshot,
+        verified_batch_handoff(&run, &saved.fingerprint, &folder, |_| Ok(()))?
+    );
+    let status = workspace_status_view(&run, &saved.fingerprint, &folder)?;
+    assert_eq!(status.rows[0].outcome, RowOutcome::Verified);
+    assert_eq!(status.rows[1].outcome, RowOutcome::Failed);
+    Ok(())
+}
+
+#[test]
+fn final_handoff_rejects_changed_approval_missing_and_replaced_outputs() -> io::Result<()> {
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        MissingFile,
+        ReplacedFile,
+        PlanBefore,
+        PlanAfter,
+        MarkerBefore,
+        MarkerAfter,
+    }
+    for change in [
+        Change::MissingFile,
+        Change::ReplacedFile,
+        Change::PlanBefore,
+        Change::PlanAfter,
+        Change::MarkerBefore,
+        Change::MarkerAfter,
+    ] {
+        let temporary = tempfile::tempdir()?;
+        let plans = [catalog(
+            temporary.path(),
+            1,
+            "good.bin",
+            b"abc",
+            source(1)?,
+        )?];
+        let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+        let folder = temporary.path().join("workspace");
+        let saved = approve_workspace_run(&folder, BorrowedPlan::Batch(&plans), None)?.unwrap();
+        let workspace = Workspace::open(&folder, &saved.fingerprint)?;
+        let output = workspace
+            .verified
+            .path()
+            .join(run_relative(&run.row(1).unwrap()).unwrap());
+        fs::create_dir_all(output.parent().unwrap())?;
+        fs::write(&output, b"abc")?;
+        drop(workspace);
+        let stopped = AtomicBool::new(false);
+        let mut changed = false;
+        let mut qualified = false;
+        let error = run_selection_view_at(
+            &run,
+            &saved.fingerprint,
+            DownloadPaths { workspace: &folder, output: None },
+            RunSelection::All,
+            &[],
+            &stopped,
+            DownloadReporter {
+                output: &mut io::sink(),
+                on_torrent_completed: None,
+                on_progress: Some(&mut |event| {
+                    let before = matches!(event, DownloadProgress::Finalizing);
+                    let after = matches!(event, DownloadProgress::Handoff(value) if value.phase == HandoffPhase::Finalizing);
+                    let change_now = match change {
+                        Change::PlanAfter | Change::MarkerAfter => after,
+                        _ => before,
+                    };
+                    if change_now && !changed {
+                        match change {
+                            Change::MissingFile => fs::remove_file(&output).unwrap(),
+                            Change::ReplacedFile => {
+                                fs::remove_file(&output).unwrap();
+                                fs::write(&output, b"bad").unwrap();
+                            }
+                            Change::PlanBefore | Change::PlanAfter => fs::write(&saved.path, b"{}").unwrap(),
+                            Change::MarkerBefore | Change::MarkerAfter => fs::write(folder.join("reviewed-plan.sha256"), "0".repeat(64)).unwrap(),
+                        }
+                        changed = true;
+                    }
+                    qualified |= matches!(event, DownloadProgress::HandoffQualified(_));
+                }),
+            },
+        ).unwrap_err();
+        assert!(changed, "case {change:?}: mutation boundary was reached");
+        assert!(!qualified, "case {change:?}: {error}");
+        match change {
+            Change::MissingFile => {
+                assert!(
+                    error.to_string().contains("verified file is missing"),
+                    "{error}"
+                );
+                assert!(!output.exists());
+            }
+            Change::ReplacedFile => {
+                assert!(
+                    error.to_string().contains("failed import qualification"),
+                    "{error}"
+                );
+                assert_eq!(fs::read(&output)?, b"bad");
+            }
+            _ => assert_eq!(fs::read(&output)?, b"abc"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_results()
 -> io::Result<()> {
     let temporary = tempfile::tempdir()?;
@@ -71,6 +243,7 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
     let mut visited = Vec::new();
     let mut transferring = HashSet::new();
     let mut current = 0;
+    let mut final_handoffs = Vec::new();
     let error = run_selection_view_at(
         &run,
         fingerprint,
@@ -104,6 +277,7 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
                     assert!(detail.unwrap().contains("SHA-256 mismatch"));
                     stopped.store(true, Ordering::Relaxed);
                 }
+                DownloadProgress::HandoffQualified(handoff) => final_handoffs.push(handoff.clone()),
                 _ => {}
             }),
         },
@@ -112,6 +286,10 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
     assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     assert_eq!(visited, [1, 3]);
     assert_eq!(transferring, HashSet::from([1]));
+    assert!(
+        final_handoffs.is_empty(),
+        "A stopped final scan cannot qualify a snapshot"
+    );
 
     let reopened = open_workspace_run(&folder)?;
     assert_eq!(reopened.fingerprint, *fingerprint);
@@ -169,6 +347,7 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
                     assert_eq!(origin, Some(run.row(row).unwrap().origin));
                     retried.push(row);
                 }
+                DownloadProgress::HandoffQualified(handoff) => final_handoffs.push(handoff.clone()),
                 _ => {}
             }),
         },
@@ -202,6 +381,11 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
     );
     let handoff = verified_batch_handoff(&reopened_run, fingerprint, &folder, |_| Ok(()))?;
     assert_eq!((handoff.verified_rows, handoff.remaining_rows), (3, 0));
+    assert_eq!(
+        final_handoffs.as_slice(),
+        std::slice::from_ref(&handoff),
+        "Selective recovery carries a whole-batch final snapshot"
+    );
     assert_eq!(handoff.catalogs[1].verified_row_indices, [2]);
     assert_eq!(
         handoff.verified_origins,

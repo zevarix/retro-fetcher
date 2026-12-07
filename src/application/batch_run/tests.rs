@@ -132,6 +132,41 @@ fn observed_handoff_tracks_empty_partial_full_changed_and_missing_output() -> io
 }
 
 #[test]
+fn typed_handoff_progress_counts_current_files_without_changing_catalog_outcomes() -> io::Result<()>
+{
+    let fixture = HandoffFixture::new()?;
+    fixture.write_outputs(4)?;
+    let mut progress = Vec::new();
+    let handoff = fixture.run.verified_handoff_with_progress(
+        &fixture.destination,
+        &AtomicBool::new(false),
+        |value| {
+            progress.push(value.clone());
+            Ok(())
+        },
+    )?;
+    assert_eq!(handoff, fixture.inspect()?);
+    assert_eq!((handoff.verified_rows, handoff.remaining_rows), (4, 2));
+    let finalizing = progress.last().unwrap();
+    assert_eq!(finalizing.phase, download::HandoffPhase::Finalizing);
+    assert_eq!(
+        (finalizing.completed_files, finalizing.total_files),
+        (4, Some(4))
+    );
+    assert_eq!(
+        (finalizing.bytes_read, finalizing.total_bytes),
+        (12, Some(12))
+    );
+    assert!(
+        progress
+            .iter()
+            .filter_map(|value| value.current_path.as_ref())
+            .all(|path| path.is_relative())
+    );
+    Ok(())
+}
+
+#[test]
 fn observed_handoff_stops_before_empty_scan_and_during_file_inspection() -> io::Result<()> {
     let fixture = HandoffFixture::new()?;
     let saved = fs::read(&fixture.saved)?;
