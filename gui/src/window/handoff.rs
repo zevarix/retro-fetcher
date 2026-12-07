@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -8,7 +9,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{ReviewRow, Session, VerifiedHandoff};
+use retro_fetcher::application::{HandoffProgress, ReviewRow, Session, VerifiedHandoff};
 
 use crate::review::display_text;
 
@@ -30,6 +31,57 @@ pub(super) enum HandoffAction {
 }
 
 impl FetcherWindow {
+    pub(super) fn batch_handoff_visible(&self) -> bool {
+        self.show_batch_handoff
+            && (self.batch_flow.is_downloading() || self.batch_flow.last_run.is_some())
+    }
+
+    pub(super) fn active_handoff_progress(&self) -> Option<HandoffProgress> {
+        match self.work.as_ref()? {
+            Work::VerifyBatchHandoff(check) => {
+                let review = self.current_batch_handoff()?;
+                Arc::ptr_eq(check, &review.check)
+                    .then(|| review.progress())
+                    .flatten()
+            }
+            Work::Download { .. } => {
+                let activity = if self.batch_flow.is_downloading() {
+                    self.batch_flow.activity.as_ref()
+                } else {
+                    self.download_activity.as_ref()
+                }?;
+                activity.handoff_progress.clone()
+            }
+            _ => None,
+        }
+    }
+
+    /// Only the current completed worker may supply this display snapshot.
+    /// A failed status read, late Stop or mismatched run keeps the fresh check.
+    pub(super) fn complete_batch_handoff(
+        &mut self,
+        completed: Option<BatchHandoffReview>,
+        stopped: &AtomicBool,
+        cx: &mut Context<Self>,
+    ) {
+        self.batch_handoff = self.batch_flow.last_run.as_ref().and_then(|run| {
+            completed.and_then(|review| {
+                review.completed_for_current(&run.folder, &run.fingerprint, stopped)
+            })
+        });
+        self.show_batch_handoff = true;
+        if let Some(review) = self.current_batch_handoff()
+            && let BatchHandoffStatus::Checked(result) = &review.state
+        {
+            self.status = format!(
+                "Handoff checked: {} verified, {} remaining",
+                result.verified_rows, result.remaining_rows
+            );
+        } else {
+            self.qualify_batch_handoff(None, cx);
+        }
+    }
+
     pub(super) fn current_batch_handoff(&self) -> Option<&BatchHandoffReview> {
         let review = self.batch_handoff.as_ref()?;
         let current = self.batch_flow.last_run.as_ref()?;
@@ -93,8 +145,8 @@ impl FetcherWindow {
         let job = cx.background_spawn(async move {
             super::batch_flow::check_stopped(&worker_check.stopped)?;
             let run = super::batch_recovery::open_activity_run(&key.workspace, &key.fingerprint)?;
-            run.verified_handoff_observed(&key.workspace, &worker_check.stopped, |path| {
-                worker_check.inspecting(path)
+            run.verified_handoff_with_progress(&key.workspace, &worker_check.stopped, |progress| {
+                worker_check.observe(progress)
             })
         });
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -213,7 +265,7 @@ impl FetcherWindow {
     }
 
     pub(super) fn render_handoff(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.show_batch_handoff && self.batch_flow.last_run.is_some() {
+        if self.batch_handoff_visible() {
             return self.render_batch_handoff(cx).into_any_element();
         }
         let has_workspace = input_path(&self.workspace, cx).is_some();

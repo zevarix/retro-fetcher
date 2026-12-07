@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::SharedString;
 use retro_fetcher::application::{
-    DiscoveryProgress, DownloadProgress, RowOutcome, Session, SourcePreferences,
+    DiscoveryProgress, DownloadProgress, HandoffProgress, RowOutcome, Session, SourcePreferences,
     TorrentBatchProgress, TorrentDownloadStatus, TransferRate, WorkspaceStatus,
 };
 
@@ -261,6 +261,7 @@ pub(crate) struct DownloadActivity {
     pub(crate) history: TransferHistory,
     pub(crate) torrents: TorrentActivity,
     pub(crate) log: Option<Arc<RunLog>>,
+    pub(crate) handoff_progress: Option<HandoffProgress>,
     started: Option<Instant>,
 }
 
@@ -285,6 +286,7 @@ impl DownloadActivity {
         match progress {
             DownloadProgress::Started { rows } => {
                 self.rows = rows;
+                self.handoff_progress = None;
                 self.started = Some(observed_at);
                 self.history.start(observed_at);
             }
@@ -374,6 +376,89 @@ impl DownloadActivity {
             DownloadProgress::Finalizing => {
                 self.phase = DownloadPhase::Finalizing;
             }
+            DownloadProgress::Handoff(progress) => {
+                self.phase = DownloadPhase::Finalizing;
+                self.handoff_progress = Some(progress.clone());
+            }
+            // The worker retains this result separately and checks the saved
+            // run again before the GUI may install it. Progress is not readiness.
+            DownloadProgress::HandoffQualified(_) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use retro_fetcher::application::{BatchVerifiedHandoff, HandoffPhase};
+
+    #[test]
+    fn local_handoff_reads_do_not_change_transfer_bytes_or_recorded_outcomes() {
+        let now = Instant::now();
+        let mut activity = DownloadActivity::default();
+        activity.report(DownloadProgress::Started { rows: 4 }, now);
+        activity.report(
+            DownloadProgress::RowStarted {
+                row: 1,
+                origin: None,
+                name: "owned.bin",
+                source: None,
+                expected_digest: None,
+            },
+            now,
+        );
+        activity.report(
+            DownloadProgress::Transferring {
+                received: 64,
+                total: 64,
+                rate: None,
+            },
+            now,
+        );
+        activity.report(
+            DownloadProgress::RowFinished {
+                outcome: RowOutcome::Verified,
+                detail: None,
+            },
+            now,
+        );
+        let received = activity.history.bytes_received;
+        let progress = HandoffProgress {
+            phase: HandoffPhase::Finalizing,
+            completed_files: 1,
+            total_files: Some(1),
+            bytes_read: 1024 * 1024,
+            total_bytes: Some(1024 * 1024),
+            current_path: Some("owned.bin".into()),
+        };
+        activity.report(DownloadProgress::Handoff(&progress), now);
+        let qualified = BatchVerifiedHandoff {
+            folder: "owned/verified".into(),
+            plan_sha256: "owned-fingerprint".into(),
+            catalogs: Vec::new(),
+            verified_rows: 1,
+            remaining_rows: 3,
+            verified_origins: Vec::new(),
+        };
+        activity.report(DownloadProgress::HandoffQualified(&qualified), now);
+        assert_eq!(activity.history.bytes_received, received);
+        assert_eq!(
+            (
+                activity.rows,
+                activity.verified,
+                activity.failed,
+                activity.review
+            ),
+            (4, 1, 0, 0)
+        );
+        assert_eq!(activity.handoff_progress, Some(progress));
+        assert!(
+            activity.phase == DownloadPhase::Finalizing,
+            "Only the worker completion ends this phase"
+        );
+        assert_eq!(
+            activity.current.unwrap().outcome,
+            Some(RowOutcome::Verified)
+        );
     }
 }
