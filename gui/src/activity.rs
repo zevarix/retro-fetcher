@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::SharedString;
 use retro_fetcher::application::{
     DiscoveryProgress, DownloadProgress, HandoffProgress, RowOutcome, Session, SourcePreferences,
-    TorrentBatchProgress, TorrentDownloadStatus, TransferRate, WorkspaceStatus,
+    StorageProgress, TorrentBatchProgress, TorrentDownloadStatus, TransferRate, WorkspaceStatus,
 };
 
 use crate::review::{CoverageFilter, display_text};
@@ -273,6 +273,7 @@ pub(crate) struct DownloadActivity {
     pub(crate) torrents: TorrentActivity,
     pub(crate) log: Option<Arc<RunLog>>,
     pub(crate) handoff_progress: Option<HandoffProgress>,
+    pub(crate) storage_progress: Option<StorageProgress>,
     started: Option<Instant>,
 }
 
@@ -298,6 +299,7 @@ impl DownloadActivity {
             DownloadProgress::Started { rows } => {
                 self.rows = rows;
                 self.handoff_progress = None;
+                self.storage_progress = None;
                 self.started = Some(observed_at);
                 self.history.start(observed_at);
             }
@@ -309,6 +311,8 @@ impl DownloadActivity {
                 ..
             } => {
                 self.phase = DownloadPhase::Preparing;
+                self.handoff_progress = None;
+                self.storage_progress = None;
                 self.current = Some(DownloadRow {
                     index: row,
                     name: name.into(),
@@ -386,9 +390,17 @@ impl DownloadActivity {
             }
             DownloadProgress::Finalizing => {
                 self.phase = DownloadPhase::Finalizing;
+                self.handoff_progress = None;
+                self.storage_progress = None;
+            }
+            DownloadProgress::Storage(progress) => {
+                self.phase = DownloadPhase::Finalizing;
+                self.handoff_progress = None;
+                self.storage_progress = Some(progress);
             }
             DownloadProgress::Handoff(progress) => {
                 self.phase = DownloadPhase::Finalizing;
+                self.storage_progress = None;
                 self.handoff_progress = Some(progress.clone());
             }
             // The worker retains this result separately and checks the saved
@@ -428,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn local_handoff_reads_do_not_change_transfer_bytes_or_recorded_outcomes() {
+    fn local_finalization_reads_do_not_change_transfer_bytes_or_recorded_outcomes() {
         let now = Instant::now();
         let mut activity = DownloadActivity::default();
         activity.report(DownloadProgress::Started { rows: 4 }, now);
@@ -486,6 +498,22 @@ mod tests {
             ),
             (4, 1, 0, 0)
         );
+        assert_eq!(activity.handoff_progress, Some(progress.clone()));
+        let storage = StorageProgress {
+            phase: retro_fetcher::application::StoragePhase::Removing,
+            completed_files: 1,
+            total_files: Some(2),
+            bytes_read: 4 * 1024 * 1024,
+            total_bytes: None,
+        };
+        activity.report(DownloadProgress::Storage(storage), now);
+        assert_eq!(activity.storage_progress, Some(storage));
+        assert_eq!(activity.handoff_progress, None);
+        assert_eq!(activity.history.bytes_received, received);
+        assert_eq!(activity.verified, 1);
+        assert_eq!(activity.failed, 0);
+        activity.report(DownloadProgress::Handoff(&progress), now);
+        assert_eq!(activity.storage_progress, None);
         assert_eq!(activity.handoff_progress, Some(progress));
         assert!(
             activity.phase == DownloadPhase::Finalizing,

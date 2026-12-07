@@ -355,6 +355,7 @@ impl FetcherWindow {
                     .min_h_0()
                     .gap_4()
                     .pr_3()
+                    .child(self.render_storage(cx))
                     .child(
                         v_flex()
                             .gap_1()

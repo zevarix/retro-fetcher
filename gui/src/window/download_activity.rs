@@ -22,7 +22,10 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
                 transfer_status(row, activity.phase)
             }),
         DownloadPhase::Verifying => "Verifying file",
-        DownloadPhase::Finalizing => "Checking workspace",
+        DownloadPhase::Finalizing => activity
+            .storage_progress
+            .as_ref()
+            .map_or("Checking workspace", |progress| progress.phase.label()),
         DownloadPhase::Finished if activity.review > 0 => "Needs review",
         DownloadPhase::Finished => "Download finished",
         DownloadPhase::Stopped => "Download stopped",
@@ -101,6 +104,10 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
                     ),
             )
         })
+        .when_some(
+            activity.storage_progress.as_ref().filter(|_| activity.phase == DownloadPhase::Finalizing),
+            |panel, progress| panel.child(super::storage::render_storage_progress(progress, cx)),
+        )
         .child(render_history(activity, done, cx))
         .when_some(activity.current.as_ref(), |panel, row| {
             let fetching = !done
