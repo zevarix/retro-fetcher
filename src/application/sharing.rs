@@ -30,6 +30,13 @@ pub struct TorrentShareReview {
     pub members: Vec<TorrentShareMember>,
 }
 
+/// A completed row claimed by the bounded sharing-registration worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SharingCompletion {
+    pub row: usize,
+    pub origin: Option<BatchRowId>,
+}
+
 pub(crate) struct VerifiedSeedRows {
     workspace: PathBuf,
     members: Vec<(TorrentFile, Rom, TorrentReceipt)>,
@@ -78,20 +85,6 @@ impl Session {
             &RunView::new(BorrowedPlan::Single(self.effective_plan()))?,
             self.reviewed_fingerprint()?,
             approval,
-        )
-    }
-
-    pub(crate) fn verified_sharing_completion(
-        &self,
-        approval: &SavedSeedApproval,
-        recent_row: usize,
-    ) -> io::Result<Option<TorrentShareReview>> {
-        verified_sharing_completion(
-            &RunView::new(BorrowedPlan::Single(self.effective_plan()))?,
-            self.reviewed_fingerprint()?,
-            &approval.workspace,
-            approval,
-            recent_row,
         )
     }
 
@@ -156,24 +149,50 @@ impl SavedRun {
         }
     }
 
+    /// Qualify one bounded group against the current workspace and receipt view.
+    ///
+    /// The caller groups only identical approvals. Every claimed identity is
+    /// checked before receipt filtering; a stale or missing receipt cannot hide
+    /// a mismatched origin. No observation is retained for a later group.
+    pub(crate) fn verified_sharing_completions(
+        &self,
+        approval: &SavedSeedApproval,
+        completions: &[SharingCompletion],
+    ) -> io::Result<Option<TorrentShareReview>> {
+        if completions.is_empty() {
+            return Ok(None);
+        }
+        let workspace = match self {
+            Self::Single(_) => approval.workspace.clone(),
+            Self::Batch(run) => run.bound_workspace(&approval.workspace)?.workspace,
+        };
+        verified_sharing_completions(
+            &self.view()?,
+            self.reviewed_fingerprint()?,
+            &workspace,
+            approval,
+            completions,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn verified_sharing_completion(
         &self,
         approval: &SavedSeedApproval,
         recent_row: usize,
     ) -> io::Result<Option<TorrentShareReview>> {
-        match self {
-            Self::Single(session) => session.verified_sharing_completion(approval, recent_row),
-            Self::Batch(run) => {
-                let layout = run.bound_workspace(&approval.workspace)?;
-                verified_sharing_completion(
-                    &run.view()?,
-                    run.reviewed_fingerprint()?,
-                    &layout.workspace,
-                    approval,
-                    recent_row,
-                )
-            }
-        }
+        let view = self.view()?;
+        let origin = view
+            .row(recent_row)
+            .filter(|_| view.is_batch())
+            .map(|row| row.origin);
+        self.verified_sharing_completions(
+            approval,
+            &[SharingCompletion {
+                row: recent_row,
+                origin,
+            }],
+        )
     }
 
     pub(crate) fn prepare_verified_seed_rows(
@@ -266,22 +285,37 @@ fn saved_seed_addition(
     Ok(review)
 }
 
-fn verified_sharing_completion(
+fn verified_sharing_completions(
     view: &RunView<'_>,
     fingerprint: &str,
     workspace: &Path,
     approval: &SavedSeedApproval,
-    recent_row: usize,
+    completions: &[SharingCompletion],
 ) -> io::Result<Option<TorrentShareReview>> {
     let mut review = saved_seed_addition(view, fingerprint, approval)?;
+    let approved: HashMap<_, _> = review
+        .members
+        .iter()
+        .map(|member| (member.row, member.origin))
+        .collect();
+    for completion in completions {
+        if approved.get(&completion.row) != Some(&completion.origin) {
+            return Err(io::Error::other(
+                "Torrent completion differs from its saved catalog row",
+            ));
+        }
+    }
     let receipts =
         download::workspace_torrent_receipts_view(view, fingerprint, workspace, &approval.rows)?;
-    if !receipts
-        .get(&recent_row)
-        .is_some_and(|receipt| receipt.fresh)
-    {
+    if !completions.iter().any(|completion| {
+        receipts
+            .get(&completion.row)
+            .is_some_and(|receipt| receipt.fresh)
+    }) {
         return Ok(None);
     }
+    // Keep the existing cumulative approval: older verified receipts can join
+    // the union, but only a freshly verified claimed row triggers an addition.
     review
         .members
         .retain(|member| receipts.contains_key(&member.row));
@@ -340,3 +374,6 @@ fn prepare_verified_seed_rows(
         members,
     })
 }
+
+#[cfg(test)]
+mod tests;

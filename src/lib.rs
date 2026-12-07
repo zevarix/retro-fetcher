@@ -19,6 +19,8 @@ mod plan;
 mod run_plan;
 mod source_suggestions;
 pub mod sources;
+#[cfg(test)]
+mod test_work;
 mod torrent;
 mod transfer;
 mod verification;

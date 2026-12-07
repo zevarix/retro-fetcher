@@ -24,7 +24,7 @@ pub use catalog_batch::{
 pub use minerva_review::TorrentBatchReview;
 pub use regions::Region;
 use regions::RegionSelection;
-pub(crate) use sharing::VerifiedSeedRows;
+pub(crate) use sharing::{SharingCompletion, VerifiedSeedRows};
 pub use sharing::{TorrentShareMember, TorrentShareReview};
 mod source_checks;
 

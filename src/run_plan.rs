@@ -97,6 +97,8 @@ pub(crate) enum ReviewedPlan {
 
 impl ReviewedPlan {
     pub(crate) fn read_with_fingerprint(input: impl Read) -> io::Result<(Self, String)> {
+        #[cfg(test)]
+        crate::test_work::record(|work| work.fingerprint_reads += 1);
         let bytes = read_metadata_bytes(input)?;
         #[derive(Deserialize)]
         struct Kind {
@@ -123,6 +125,8 @@ impl ReviewedPlan {
     }
 
     pub(crate) fn open_with_fingerprint(path: &Path) -> io::Result<(Self, String)> {
+        #[cfg(test)]
+        crate::test_work::record(|work| work.plan_opens += 1);
         Self::read_with_fingerprint(File::open(path)?)
     }
 
