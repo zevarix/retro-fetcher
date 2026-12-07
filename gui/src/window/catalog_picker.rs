@@ -114,7 +114,16 @@ impl CatalogContext {
         active_ready: usize,
         active_title: Option<SharedString>,
     ) -> (usize, Option<SharedString>) {
-        (active_ready, active_title)
+        // All keeps a single editor attached for later catalog navigation.
+        // Present its combined snapshot and explicit scope in the sidebar.
+        if !self.catalogs.is_empty() && self.selection == BatchSelection::All {
+            (
+                self.ready_sources(),
+                Some(format!("All catalogs · {}", self.catalogs.len()).into()),
+            )
+        } else {
+            (active_ready, active_title)
+        }
     }
 
     pub(super) fn ready_sources(&self) -> usize {
