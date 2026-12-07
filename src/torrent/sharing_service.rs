@@ -302,9 +302,18 @@ impl DesktopSharing {
                         "Torrent sharing is busy",
                     ));
                 }
-                self.registration
+                #[cfg(test)]
+                let waiting = std::time::Instant::now();
+                let result = self
+                    .registration
                     .blocking_send(registration)
-                    .map_err(|_| io::Error::other("Torrent sharing is unavailable"))
+                    .map_err(|_| io::Error::other("Torrent sharing is unavailable"));
+                #[cfg(test)]
+                crate::test_work::record(|work| {
+                    work.backpressured_registrations += 1;
+                    work.admission_wait += waiting.elapsed();
+                });
+                result
             }
         }
     }

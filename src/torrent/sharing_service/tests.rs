@@ -542,6 +542,7 @@ fn exercise_completion_wave(coalesce: bool) -> io::Result<serde_json::Value> {
                         plan_opens: 1,
                         fingerprint_reads: 2,
                         receipt_scans: 1,
+                        ..Default::default()
                     }
                 );
                 work.plan_opens += observed.plan_opens;
@@ -717,5 +718,152 @@ fn registration_drain_is_bounded_and_keeps_work_after_channel_close() -> io::Res
         receive.try_recv(),
         Err(mpsc::error::TryRecvError::Disconnected)
     ));
+    Ok(())
+}
+
+#[test]
+#[ignore = "owned native backpressure measurement; run explicitly in an optimized profile"]
+fn measure_owned_sharing_registration_backpressure() -> io::Result<()> {
+    let mode = std::env::var("RF_SHARING_MEASUREMENT").unwrap_or_else(|_| "batched".into());
+    let coalesce = match mode.as_str() {
+        "batched" => true,
+        "per_completion" => false,
+        _ => {
+            return Err(io::Error::other(
+                "Choose batched or per_completion measurement",
+            ));
+        }
+    };
+    let directory = tempfile::tempdir()?;
+    let catalogs = vec![BatchPlan {
+        plan: catalog("owned backpressure", &(0..1706).collect::<Vec<_>>())?,
+        region: None,
+    }];
+    let approval = saved_fixture(directory.path(), "wave", BorrowedPlan::Batch(&catalogs))?;
+    let review = SavedRun::open_plan(&approval.plan_path)?.saved_seed_addition(&approval)?;
+    let mut records = read_records(&approval)?;
+    for (index, record) in records.iter_mut().enumerate() {
+        let offset = u64::try_from(index).unwrap() * 3;
+        record["torrent_member"] = serde_json::to_value(TorrentMemberVerification::from_range(
+            &(offset..offset + 3),
+            3,
+            5118,
+        ))
+        .map_err(io::Error::other)?;
+    }
+    write_records(&approval, &records)?;
+    let store =
+        Arc::new(SeedJobStore::open(&directory.path().join("sharing")).map_err(io::Error::other)?);
+    let config = watch::channel(Configuration {
+        settings: DesktopSharingSettings {
+            enabled: true,
+            bytes_per_second: None,
+            ratio_limit: None,
+        },
+        pacing: None,
+        bind: (Ipv4Addr::LOCALHOST, 0).into(),
+        discover: false,
+        generation: CancellationToken::new(),
+    });
+    let view = Arc::new(Mutex::new(DesktopSharingView::default()));
+    let mut jobs = BTreeMap::new();
+    let (registration, mut receive) = mpsc::channel(COMMAND_CAPACITY);
+    let sharing = DesktopSharing {
+        command: mpsc::channel(1).0,
+        registration,
+        configuration: config.0,
+        events: view.clone(),
+        closed: Arc::new(AtomicBool::new(false)),
+    };
+    let producer_approval = approval.clone();
+    let elapsed = std::time::Instant::now();
+    let producer = std::thread::spawn(move || -> io::Result<_> {
+        crate::test_work::take();
+        for member in &review.members[374..] {
+            sharing.register_verified(
+                &producer_approval.plan_path,
+                &producer_approval.plan_fingerprint,
+                &producer_approval.workspace,
+                &review,
+                CompletedTorrent {
+                    row: member.row,
+                    origin: member.origin,
+                    info_hash: producer_approval.info_hash.clone(),
+                    metainfo: Bytes::from_static(b"owned fixture metadata"),
+                },
+            )?;
+        }
+        Ok(crate::test_work::take())
+    });
+    let mut completed = Vec::new();
+    let mut validations = 0;
+    let mut work = crate::test_work::SharingWork::default();
+    let mut validation_time = Duration::ZERO;
+    let mut persistence_time = Duration::ZERO;
+    let outcome = (|| -> io::Result<()> {
+        while let Some(first) = receive.blocking_recv() {
+            let batches = if coalesce {
+                take_registration_batches(first, &mut receive)
+            } else {
+                vec![RegistrationBatch::new(first)]
+            };
+            for batch in batches {
+                validations += 1;
+                completed.extend(batch.completions.iter().map(|item| item.row));
+                crate::test_work::take();
+                let started = std::time::Instant::now();
+                let review = verified_registration_batch(&batch)?.expect("fresh receipt view");
+                validation_time += started.elapsed();
+                let observed = crate::test_work::take();
+                work.plan_opens += observed.plan_opens;
+                work.fingerprint_reads += observed.fingerprint_reads;
+                work.receipt_scans += observed.receipt_scans;
+                let started = std::time::Instant::now();
+                save_approval(
+                    CheckedRegistration {
+                        registration: batch.first,
+                        review,
+                        existing_indices: None,
+                    },
+                    &mut jobs,
+                    &config.1,
+                    true,
+                    &store,
+                    &view,
+                )
+                .map_err(io::Error::other)?;
+                persistence_time += started.elapsed();
+            }
+        }
+        Ok(())
+    })();
+    // Release a producer even if a fixture unexpectedly fails validation.
+    drop(receive);
+    let producer_work = producer
+        .join()
+        .map_err(|_| io::Error::other("Owned producer panicked"))??;
+    outcome?;
+    let seconds = elapsed.elapsed().as_secs_f64();
+    assert_eq!(completed, (375..=1706).collect::<Vec<_>>());
+    assert_eq!(work.plan_opens, validations);
+    assert_eq!(work.fingerprint_reads, validations * 2);
+    assert_eq!(work.receipt_scans, validations);
+    let reloaded = store.load(&approval.info_hash).map_err(io::Error::other)?;
+    assert_eq!(reloaded.rows, (1..=1706).collect::<Vec<_>>());
+    println!(
+        "{}",
+        serde_json::json!({
+            "fixture": "registration_backpressure",
+            "mode": mode, "completions": 1332, "approved_members": 1706,
+            "validation_batches": validations, "saved_plan_opens": work.plan_opens,
+            "fingerprint_reads_including_bound_snapshot": work.fingerprint_reads,
+            "receipt_scans": work.receipt_scans,
+            "backpressured_registrations": producer_work.backpressured_registrations,
+            "blocked_admission_seconds": producer_work.admission_wait.as_secs_f64(),
+            "validation_seconds": validation_time.as_secs_f64(),
+            "persistence_seconds": persistence_time.as_secs_f64(),
+            "execution_seconds": seconds,
+        })
+    );
     Ok(())
 }
