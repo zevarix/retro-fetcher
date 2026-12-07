@@ -16,6 +16,7 @@ struct Trace {
     tasks: AtomicU64,
     observer_second: AtomicU64,
     render_second: AtomicU64,
+    renders: AtomicU64,
     render_state: Mutex<Option<RenderState>>,
 }
 
@@ -38,6 +39,7 @@ fn trace() -> Option<&'static Trace> {
                 tasks: AtomicU64::new(0),
                 observer_second: AtomicU64::new(0),
                 render_second: AtomicU64::new(0),
+                renders: AtomicU64::new(0),
                 render_state: Mutex::new(None),
             })
         })
@@ -109,6 +111,7 @@ impl FetcherWindow {
         let Some(trace) = trace() else {
             return;
         };
+        trace.renders.fetch_add(1, Ordering::Relaxed);
         let state = RenderState {
             operation: self.batch_flow.trace_operation(),
             work: self.work.as_ref().map(std::mem::discriminant),
@@ -129,13 +132,13 @@ impl FetcherWindow {
     }
 
     pub(super) fn trace_lifecycle(&self, event: &'static str) {
-        if trace().is_none() {
+        let Some(trace) = trace() else {
             return;
-        }
+        };
         record(
             event,
             format_args!(
-                "op={:?} work={:?} started={} elapsed={} live_elapsed={:?} batch_download={} batch_rev={} single_rev={} writer={} task_handle={} observer_handle={}",
+                "op={:?} work={:?} started={} elapsed={} live_elapsed={:?} batch_download={} batch_rev={} single_rev={} writer={} task_handle={} observer_handle={} renders={} runloop={}",
                 self.batch_flow.trace_operation(),
                 self.work.as_ref().map(|work| work.label(false)),
                 self.started.is_some(),
@@ -147,7 +150,27 @@ impl FetcherWindow {
                 self.active_activity_writer.is_some(),
                 self._task.is_some(),
                 self._activity_task.is_some(),
+                trace.renders.load(Ordering::Relaxed),
+                run_loop_mode(),
             ),
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+fn run_loop_mode() -> &'static str {
+    let Some(mode) = objc2_foundation::NSRunLoop::currentRunLoop().currentMode() else {
+        return "none";
+    };
+    match mode.to_string().as_str() {
+        "kCFRunLoopDefaultMode" | "NSDefaultRunLoopMode" => "default",
+        "NSEventTrackingRunLoopMode" => "tracking",
+        "NSModalPanelRunLoopMode" => "modal",
+        _ => "other",
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_loop_mode() -> &'static str {
+    "not-macos"
 }

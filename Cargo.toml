@@ -1,6 +1,6 @@
 [workspace]
 members = ["gui"]
-exclude = ["third_party/librqbit"]
+exclude = ["third_party/librqbit", "diagnostics/187/gpui-pre-apple"]
 default-members = ["."]
 resolver = "3"
 
@@ -46,3 +46,7 @@ rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+# Temporary isolated issue187 diagnostics; never merge into production.
+[patch.crates-io]
+gpui-pre-apple = { path = "diagnostics/187/gpui-pre-apple" }

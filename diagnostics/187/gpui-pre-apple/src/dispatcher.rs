@@ -17,6 +17,9 @@ use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::{NSActivityOptions, NSObjectProtocol, NSProcessInfo, NSString, NSThread};
 use std::{ffi::c_void, ptr::NonNull, time::Duration};
 
+#[path = "activity_dispatch_trace.rs"]
+mod activity_dispatch_trace;
+
 pub struct AppleDispatcher;
 
 impl AppleDispatcher {
@@ -51,7 +54,11 @@ impl PlatformDispatcher for AppleDispatcher {
     fn dispatch_on_main_thread(&self, runnable: RunnableVariant, _priority: Priority) {
         let context = runnable.into_raw().as_ptr() as *mut c_void;
         unsafe {
-            DispatchQueue::main().exec_async_f(context, trampoline);
+            if let Some(envelope) = activity_dispatch_trace::wrap(context) {
+                DispatchQueue::main().exec_async_f(envelope, activity_dispatch_trace::run);
+            } else {
+                DispatchQueue::main().exec_async_f(context, trampoline);
+            }
         }
     }
 
