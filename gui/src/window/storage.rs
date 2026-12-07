@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -726,7 +725,7 @@ fn render_storage_status(
     } else {
         h_flex()
             .gap_2()
-            .child(Spinner::new().small())
+            .child(crate::busy::spinner("storage-pending", None))
             .child(action.label())
     }
 }
@@ -738,7 +737,10 @@ pub(super) fn render_storage_progress(progress: &StorageProgress, cx: &App) -> D
         .child(
             h_flex()
                 .gap_2()
-                .child(Spinner::new().small().color(cx.theme().primary))
+                .child(crate::busy::spinner(
+                    "storage-progress-spinner",
+                    Some(cx.theme().primary),
+                ))
                 .child(div().font_semibold().child(Text::new(
                     "storage-progress-phase".into(),
                     progress.phase.label().into(),

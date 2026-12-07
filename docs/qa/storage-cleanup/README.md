@@ -39,3 +39,24 @@ sharing manager must retain its cache until its lease is released and a fresh
 review is accepted. Stop must report any removals already completed and preserve
 the rest. Use the shared core's gated synthetic fixture generator where useful;
 fixture setup checks do not replace native visual and functional acceptance.
+
+## Busy progress and Stop delivery
+
+Use an isolated synthetic fixture large enough to keep inspection or cleanup
+active for several seconds. Inspect the initial busy label before the first
+measurement, the live phase/count/byte display, and the determinate file bar when
+a total is known. The two Storage spinners use the same paced indicator as the
+main workflow; the file-progress value remains the measured file fraction.
+
+Observe a complete operation without extra input, process sampling, or an action
+intended to stimulate repaint. Phase/count/elapsed changes and the terminal
+result must arrive while the window remains open. An animating spinner alone
+does not establish that progress or completion delivery works.
+
+For cleanup, first Stop during read-only validation and verify that no candidate
+was removed. In a separate reviewed attempt, Stop after at least one removal;
+the terminal result must accurately list completed removals and retained files.
+Compare the final directory inventory and hashes with the baseline. Capture and
+personally inspect active, stopping and settled states on Windows and macOS,
+including a compact window. Preserve all original/Handoff files and prior
+approval, result and sharing records.
