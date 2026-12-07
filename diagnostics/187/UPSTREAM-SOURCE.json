@@ -1,0 +1,110 @@
+{
+  "purpose": "Temporary opt-in Retro Fetcher issue187 dispatch diagnostics; not a production dependency change.",
+  "crate": "gpui-pre-apple",
+  "version": "0.3.15",
+  "source": "crates.io",
+  "archive_sha256": "37ade52bf2059ba94ee7f28717c7ebf08a826aca63c9a0590bd40564ed9fce09",
+  "zed_revision": "a36d4850f3c087bfef8a3552e2e15d72d97efdf4",
+  "files": [
+    {
+      "path": "Cargo.lock",
+      "bytes": 121961,
+      "sha256": "1f42406e913c50eb138b69edec7ca2885afe3cf1f8c99a1961dad7a90c35ad29"
+    },
+    {
+      "path": "Cargo.toml",
+      "bytes": 7392,
+      "sha256": "983b7410f056d72e97445848c8df779e067053a2507f819fc6d96dd580709489"
+    },
+    {
+      "path": "Cargo.toml.orig",
+      "bytes": 2990,
+      "sha256": "a9380df2e016af410490ca548bad1f45e4d33c1f1bb34acbc6bcacbac9c159c2"
+    },
+    {
+      "path": "LICENSE-APACHE",
+      "bytes": 10768,
+      "sha256": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
+    },
+    {
+      "path": "build.rs",
+      "bytes": 8435,
+      "sha256": "5cb7de174e0ef0d9e7fde557d4ea9700022bdaddd262deaf5f7e2fc383f5b24d"
+    },
+    {
+      "path": "src/dispatcher.rs",
+      "bytes": 7007,
+      "sha256": "21ec54613d48cd3c419f2f694f75460d1019491c2406a7ed4dfa3374c84824cf"
+    },
+    {
+      "path": "src/display_link.rs",
+      "bytes": 10058,
+      "sha256": "48fe7fc0d9148374ae5d5ce0435847f9f46a3350563e1321ca67a877b08ddce4"
+    },
+    {
+      "path": "src/gpui_apple.rs",
+      "bytes": 1321,
+      "sha256": "699d1bb1676ad55b8edca5020896b00c31c3de901a677227a102cdfcb5960563"
+    },
+    {
+      "path": "src/keychain.rs",
+      "bytes": 10046,
+      "sha256": "636ce5b08fe6e939dfef73fafc3be719b21b35da356a7d7053afe4dbf4d6f71c"
+    },
+    {
+      "path": "src/metal_atlas.rs",
+      "bytes": 19847,
+      "sha256": "0889f2ff0ec3091bc0749ea629b4c87eab2c6253f84cb459693895a48dcb1e73"
+    },
+    {
+      "path": "src/metal_renderer.rs",
+      "bytes": 70160,
+      "sha256": "1a0f32f6bfe8f815bf13d7399b9c6b0c036ca49e7a8c2d8df67e74f45bdd1419"
+    },
+    {
+      "path": "src/open_type.rs",
+      "bytes": 6559,
+      "sha256": "bc827c157fdce50125b158adb595b665d82f38b62fc6b3a9693c65abae640453"
+    },
+    {
+      "path": "src/process_info.rs",
+      "bytes": 5647,
+      "sha256": "533288f7707bfeaeea53f753d25c7af676235ebff57910bb79331f68492be139"
+    },
+    {
+      "path": "src/shaders.metal",
+      "bytes": 54849,
+      "sha256": "bb86d60f6e04c4ecf0994da41a9dfa4eb169679c6c93482b08fc956a28c292ec"
+    },
+    {
+      "path": "src/text_system.rs",
+      "bytes": 40045,
+      "sha256": "5f59742a4396eeec97b06ed8515967713c67f37b74996c8631495015515c0732"
+    },
+    {
+      "path": "vendor/gpui/src/color.rs",
+      "bytes": 30454,
+      "sha256": "4292aa1a2bbc56b653aaef0702726325f8efb93f16226320519e257c3ba8a839"
+    },
+    {
+      "path": "vendor/gpui/src/geometry.rs",
+      "bytes": 124501,
+      "sha256": "38e761ff4bb379e3d7b79ddc2761490fa6ff11be7caccbc10893f4cacc3cf4be"
+    },
+    {
+      "path": "vendor/gpui/src/platform.rs",
+      "bytes": 146277,
+      "sha256": "b5b96bdf1a6a8d9b0180de52ce2a495e7a5cf0beb9a8147321e3582a70e3f736"
+    },
+    {
+      "path": "vendor/gpui/src/scene.rs",
+      "bytes": 51319,
+      "sha256": "429fe7fa22dbd100206eecd8ed574c9b3302504e4501489fcf3eca3c4a8cf52d"
+    },
+    {
+      "path": "vendor/gpui/src/window.rs",
+      "bytes": 445145,
+      "sha256": "14c517ca5a60c5292c03820d3f7f371ed99716d039de3b917a384030bee7c53e"
+    }
+  ]
+}
