@@ -16,7 +16,7 @@ use gpui_kit::*;
 use retro_fetcher::application::{
     CacheCleanupDisposition, CacheCleanupResult, CacheCleanupReview, StoragePhase, StorageProgress,
     WorkspaceStorage, apply_workspace_cache_cleanup, inspect_workspace_storage,
-    review_workspace_cache_cleanup,
+    review_workspace_cache_cleanup_with_readers,
 };
 
 use crate::picker::{self, OpenKind};
@@ -258,6 +258,10 @@ impl FetcherWindow {
             .as_deref()
             .and_then(Path::parent)
             .map(|parent| parent.join("torrent-sharing"));
+        let readers = self
+            .sharing_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.cache_reader_lease());
         self.storage.start(folder.clone(), action);
         let check = Arc::new(StorageCheck::default());
         let output = self.begin(Work::Storage(action, Arc::clone(&check)), cx);
@@ -273,9 +277,10 @@ impl FetcherWindow {
                 )
                 .map(StorageContents::Inventory),
                 StorageAction::ReviewCompleted | StorageAction::ReviewIncomplete => {
-                    review_workspace_cache_cleanup(
+                    review_workspace_cache_cleanup_with_readers(
                         &folder,
                         sharing_root.as_deref(),
+                        readers,
                         action == StorageAction::ReviewIncomplete,
                         &worker.stopped,
                         |progress| worker.observe(progress),
