@@ -418,16 +418,41 @@ fn stop_during_retained_file_recheck_is_not_retried() -> io::Result<()> {
             total_bytes: None,
         },
     };
-    let error = verification::write_verified(
-        &fixture.verified[0],
-        &fixture.plan.sets()[0].roms[0],
-        &mut ProgressSink(&mut progress),
-        &stopped,
-    )
-    .unwrap_err();
+    let error = progress
+        .verify_file(&fixture.verified[0], &fixture.plan.sets()[0].roms[0])
+        .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     assert_eq!(progress.value.bytes_read, 3);
     assert_eq!(fs::read(&fixture.verified[0])?, b"abc");
+    assert_eq!(fs::read(&fixture.raw[0])?, b"abc");
+    Ok(())
+}
+
+#[test]
+fn original_recheck_preserves_the_observer_error() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let Some(ProviderLocator::BitTorrent(source)) = &fixture.plan.sets()[0].roms[0].source else {
+        unreachable!()
+    };
+    let mut observed = 0;
+    let error = super::super::publication::open_published_torrent_observed(
+        &fixture.workspace,
+        source,
+        true,
+        &AtomicBool::new(false),
+        |count| {
+            observed += count;
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "The fixture observer rejected this read",
+            ))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(error.to_string(), "The fixture observer rejected this read");
+    assert_eq!(observed, 3);
+    assert_eq!(fs::read(&fixture.originals[0])?, b"abc");
     assert_eq!(fs::read(&fixture.raw[0])?, b"abc");
     Ok(())
 }
@@ -442,7 +467,7 @@ fn stop_during_recheck_after_one_removal_keeps_an_accurate_partial_result() -> i
         if event.phase == StoragePhase::Removing {
             observed = event.bytes_read;
             assert!(observed <= 9, "A canceled read notification was retried");
-            if observed == 9 {
+            if observed == 9 && !stopped.load(Ordering::Relaxed) {
                 assert_eq!(event.completed_files, 1);
                 stopped.store(true, Ordering::Relaxed);
             }

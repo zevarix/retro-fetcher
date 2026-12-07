@@ -243,6 +243,16 @@ impl<F: FnMut(StorageProgress)> Progress<'_, F> {
         self.report();
         self.check()
     }
+
+    fn verify_file(&mut self, path: &Path, rom: &Rom) -> io::Result<()> {
+        let stopped = self.stopped;
+        let mut sink = ProgressSink {
+            progress: self,
+            write_error: None,
+        };
+        let result = verification::write_verified(path, rom, &mut sink, stopped);
+        sink.write_error.map_or(result, Err)
+    }
 }
 
 pub fn inspect_workspace_storage(
@@ -1175,7 +1185,7 @@ fn qualify_candidate<F: FnMut(StorageProgress)>(
             }
             for (path, rom) in &candidate.verified {
                 retained.push(RetainedFile::open(retained_root, path, &parents)?);
-                verification::write_verified(path, rom, &mut ProgressSink(progress), stopped)?;
+                progress.verify_file(path, rom)?;
             }
             digest
         }
@@ -1192,16 +1202,21 @@ fn sharing_references(root: Option<&Path>) -> io::Result<Option<BTreeSet<String>
     root.map(torrent::sharing_cache_references).transpose()
 }
 
-struct ProgressSink<'a, 'b, F>(&'a mut Progress<'b, F>);
+struct ProgressSink<'a, 'b, F> {
+    progress: &'a mut Progress<'b, F>,
+    write_error: Option<io::Error>,
+}
 impl<F: FnMut(StorageProgress)> Write for ProgressSink<'_, '_, F> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.read(bytes.len())?;
-        Ok(bytes.len())
-    }
-    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        // This sink only reports an already-read chunk. Interrupted means Stop,
-        // not transient I/O: retrying would report the same bytes forever.
-        self.0.read(bytes.len())
+        self.progress
+            .read(bytes.len())
+            .map(|()| bytes.len())
+            .map_err(|error| {
+                // write_all retries Interrupted. Restore the actual observer or
+                // Stop error after leaving that retry loop.
+                self.write_error = Some(error);
+                io::Error::other("Storage progress could not continue")
+            })
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
