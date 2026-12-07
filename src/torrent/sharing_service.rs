@@ -80,6 +80,7 @@ pub struct DesktopSharing {
     configuration: watch::Sender<Configuration>,
     events: Arc<Mutex<DesktopSharingView>>,
     closed: Arc<AtomicBool>,
+    cache_readers: Arc<Mutex<Option<super::TorrentCacheLease>>>,
 }
 
 enum Command {
@@ -205,10 +206,22 @@ impl DesktopSharing {
         let closed = Arc::new(AtomicBool::new(false));
         let view = events.clone();
         let finished = closed.clone();
+        let cache_readers = Arc::new(Mutex::new(None));
+        let reader_state = cache_readers.clone();
         std::thread::Builder::new()
             .name("torrent-sharing".into())
             .spawn(move || {
-                let result = sharing_runtime(&root, configurations, receive, approvals, &view);
+                let result = sharing_runtime(
+                    &root,
+                    configurations,
+                    receive,
+                    approvals,
+                    &view,
+                    &reader_state,
+                );
+                if let Ok(mut readers) = reader_state.lock() {
+                    *readers = None;
+                }
                 if let Err(error) = result {
                     set_service_error(&view, error);
                 }
@@ -220,6 +233,7 @@ impl DesktopSharing {
             configuration,
             events,
             closed,
+            cache_readers,
         })
     }
 
@@ -228,6 +242,15 @@ impl DesktopSharing {
             .lock()
             .map(|events| events.clone())
             .unwrap_or_default()
+    }
+
+    /// Keep the actual native manager lease while retiring redundant cache.
+    /// No capability is returned until this process owns sharing exclusively.
+    pub fn cache_reader_lease(&self) -> Option<super::TorrentCacheLease> {
+        if self.is_closed() {
+            return None;
+        }
+        self.cache_readers.lock().ok()?.clone()
     }
 
     pub fn configure(&self, settings: DesktopSharingSettings) -> io::Result<()> {
@@ -347,13 +370,20 @@ fn sharing_runtime(
     commands: mpsc::Receiver<Command>,
     registrations: mpsc::Receiver<Box<PendingRegistration>>,
     view: &Arc<Mutex<DesktopSharingView>>,
+    cache_readers: &Arc<Mutex<Option<super::TorrentCacheLease>>>,
 ) -> anyhow::Result<()> {
     let parent = root
         .parent()
         .ok_or_else(|| io::Error::other("Sharing storage needs a local app directory"))?;
     std::fs::create_dir_all(parent)?;
-    let store = Arc::new(SeedJobStore::open(root)?);
-    let _manager = store.claim_manager()?;
+    let mut store = SeedJobStore::open(root)?;
+    let manager = super::TorrentCacheLease::from_manager(root, store.claim_manager()?, true)?;
+    *cache_readers
+        .lock()
+        .map_err(|_| io::Error::other("Sharing reader lease is unavailable"))? =
+        Some(manager.clone());
+    store.set_cache_readers(manager);
+    let store = Arc::new(store);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()

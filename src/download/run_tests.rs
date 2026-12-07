@@ -66,6 +66,7 @@ fn mixed_download_failure_retains_only_the_successful_strict_handoff_snapshot() 
         &[],
         &stopped,
         DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_torrent_completed: None,
             on_progress: Some(&mut |event| match event {
@@ -161,7 +162,7 @@ fn final_handoff_rejects_changed_approval_missing_and_replaced_outputs() -> io::
             RunSelection::All,
             &[],
             &stopped,
-            DownloadReporter {
+            DownloadReporter { storage_readers: None,
                 output: &mut io::sink(),
                 on_torrent_completed: None,
                 on_progress: Some(&mut |event| {
@@ -255,6 +256,7 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
         &[],
         &stopped,
         DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_torrent_completed: None,
             on_progress: Some(&mut |event| match event {
@@ -339,6 +341,7 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
         &[],
         &stopped,
         DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_torrent_completed: None,
             on_progress: Some(&mut |event| match event {
@@ -451,6 +454,7 @@ fn batch_execution_requires_the_exact_persisted_definition_before_effects() -> i
             &[],
             &AtomicBool::new(true),
             DownloadReporter {
+                storage_readers: None,
                 output: &mut io::sink(),
                 on_progress: None,
                 on_torrent_completed: None,
@@ -506,6 +510,7 @@ fn publication_conflicts_fail_before_workspace_creation() -> io::Result<()> {
             &[],
             &AtomicBool::new(true),
             DownloadReporter {
+                storage_readers: None,
                 output: &mut io::sink(),
                 on_progress: None,
                 on_torrent_completed: None,
@@ -548,6 +553,7 @@ fn shared_output_accumulates_digest_constraints_before_any_effects() -> io::Resu
         &[],
         &AtomicBool::new(true),
         DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_progress: None,
             on_torrent_completed: None,
@@ -614,6 +620,7 @@ fn torrent_publication_uses_the_raw_member_path() -> io::Result<()> {
         &[],
         &AtomicBool::new(true),
         DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_progress: None,
             on_torrent_completed: None,
@@ -655,6 +662,7 @@ fn bulk_retry_rejects_unrunnable_and_restart_only_rows_before_writing() -> io::R
             &[],
             &AtomicBool::new(false),
             DownloadReporter {
+                storage_readers: None,
                 output: &mut io::sink(),
                 on_torrent_completed: None,
                 on_progress: Some(&mut |_| panic!("Rejected recovery must not start")),
@@ -726,6 +734,7 @@ fn torrent_queue_identifies_every_requested_component_alias() -> io::Result<()> 
     let mut physical = Vec::new();
     queued.report_waiting(
         &mut DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_torrent_completed: None,
             on_progress: Some(&mut |event| match event {

@@ -594,7 +594,8 @@ pub(crate) fn verify_completed_cache(
     source: &ProviderLocator,
     path: &Path,
     stopped: &AtomicBool,
-) -> io::Result<()> {
+    observe: impl FnMut(u64) -> io::Result<()>,
+) -> io::Result<Option<[u8; 32]>> {
     let identity = TransferIdentity::from_source(source)?;
     if identity.digest.is_none() {
         return Err(unknown_checkpoint_owner());
@@ -603,7 +604,15 @@ pub(crate) fn verify_completed_cache(
     if file.metadata()?.len() != identity.size {
         return Err(invalid_data("Cached transfer size changed"));
     }
-    verify_file(&mut file, &identity, stopped)
+    verify_file_observed(&mut file, &identity, stopped, observe)?;
+    match identity.digest {
+        Some(TransferDigest::GithubSha256(expected) | TransferDigest::ManifestSha256(expected)) => {
+            let mut digest = [0; 32];
+            hex::decode_to_slice(expected, &mut digest).map_err(io::Error::other)?;
+            Ok(Some(digest))
+        }
+        _ => Ok(None),
+    }
 }
 
 struct CachePaths {
@@ -843,6 +852,15 @@ fn verify_file(
     identity: &TransferIdentity,
     stopped: &AtomicBool,
 ) -> io::Result<()> {
+    verify_file_observed(file, identity, stopped, |_| Ok(()))
+}
+
+fn verify_file_observed(
+    file: &mut File,
+    identity: &TransferIdentity,
+    stopped: &AtomicBool,
+    observe: impl FnMut(u64) -> io::Result<()>,
+) -> io::Result<()> {
     match &identity.digest {
         Some(TransferDigest::ArchiveMd5(expected)) => verify_checksum::<Md5>(
             file,
@@ -850,6 +868,7 @@ fn verify_file(
             expected,
             "Transfer MD5 disagrees with the Internet Archive listing",
             stopped,
+            observe,
         ),
         Some(TransferDigest::GithubSha256(expected)) => verify_checksum::<Sha256>(
             file,
@@ -857,6 +876,7 @@ fn verify_file(
             expected,
             "Transfer SHA-256 disagrees with the GitHub release listing",
             stopped,
+            observe,
         ),
         Some(TransferDigest::ManifestSha256(expected)) => verify_checksum::<Sha256>(
             file,
@@ -864,6 +884,7 @@ fn verify_file(
             expected,
             "Transfer SHA-256 disagrees with the local HTTPS manifest",
             stopped,
+            observe,
         ),
         None => {
             if file.metadata()?.len() != identity.size {
@@ -882,10 +903,11 @@ fn verify_checksum<D: Digest>(
     expected: &str,
     mismatch: &str,
     stopped: &AtomicBool,
+    observe: impl FnMut(u64) -> io::Result<()>,
 ) -> io::Result<()> {
     file.rewind()?;
     let mut verification = Payload::new(Checksum(D::new()));
-    verification.read_from(&mut *file, size, stopped, |_| Ok(()))?;
+    verification.read_from(&mut *file, size, stopped, observe)?;
     if !hex::encode(verification.output.0.finalize()).eq_ignore_ascii_case(expected) {
         return Err(invalid_data(mismatch));
     }

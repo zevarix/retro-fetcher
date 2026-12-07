@@ -166,7 +166,7 @@ impl Publication {
         source: &TorrentFile,
         cache: &DirectoryAnchor,
         stopped: &AtomicBool,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let record = self.record(source)?;
         let expected = record.digest.ok_or_else(|| io::Error::other(
             "The original torrent file has no publication receipt. Check the download workspace.",
@@ -177,10 +177,15 @@ impl Publication {
             for parent in parents {
                 parent.verify_current()?;
             }
-            return Ok(());
+            return Ok(true);
         }
-        let mut file = crate::torrent::reopen_cache_member(cache, source)?;
-        self.publish(&source.path, &mut file, Some(record), stopped)
+        let mut file = match crate::torrent::reopen_cache_member(cache, source) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        self.publish(&source.path, &mut file, Some(record), stopped)?;
+        Ok(true)
     }
 
     fn record(&self, source: &TorrentFile) -> io::Result<Receipt> {
@@ -350,6 +355,17 @@ pub(crate) fn open_published_torrent(
     verify_bytes: bool,
     stopped: &AtomicBool,
 ) -> io::Result<Option<File>> {
+    open_published_torrent_observed(workspace, source, verify_bytes, stopped, |_| Ok(()))
+        .map(|published| published.map(|(file, _)| file))
+}
+
+pub(super) fn open_published_torrent_observed(
+    workspace: &Path,
+    source: &TorrentFile,
+    verify_bytes: bool,
+    stopped: &AtomicBool,
+    observe: impl FnMut(usize) -> io::Result<()>,
+) -> io::Result<Option<(File, [u8; 32])>> {
     source.validate()?;
     let workspace: PathBuf = workspace.components().collect();
     if workspace
@@ -397,7 +413,12 @@ pub(crate) fn open_published_torrent(
         ));
     }
     if verify_bytes
-        && copy_digest(&mut file, &mut io::sink(), stopped, super::MAX_FILE_BYTES)? != expected
+        && copy_digest(
+            &mut file,
+            &mut ObservedSink(observe),
+            stopped,
+            super::MAX_FILE_BYTES,
+        )? != expected
     {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -411,7 +432,18 @@ pub(crate) fn open_published_torrent(
         parent.verify_current()?;
     }
     file.rewind()?;
-    Ok(Some(file))
+    Ok(Some((file, expected)))
+}
+
+struct ObservedSink<F>(F);
+impl<F: FnMut(usize) -> io::Result<()>> Write for ObservedSink<F> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        (self.0)(bytes.len())?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
