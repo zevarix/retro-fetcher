@@ -91,3 +91,13 @@ Inspect one-catalog and multiple-catalog plans, Activity, Handoff and the existi
 The retry-scope banner and shared-transfer active-component count must also use
 singular for one. In a stopped run with one eligible retry and one preserved
 verified component, inspect both the banner and the right-side recovery review.
+
+Storage also needs zero, one and multiple-file observations: inventory category
+cards, the exact removal review summary, the incomplete-data warning, and live
+progress with both known and unknown totals. Expect **1 file**, **1 incomplete
+file**, **1 file inspected**, and **0 of 1 file / 1 of 1 file**; zero and multiple
+use **files**. The count preceding **of** remains completed work, while the noun
+agrees with the total. Inventory bytes remain **measured** and later validation
+bytes remain **read locally**; only the cleanup result reports removed bytes.
+These wording checks do not change cleanup scope or establish the separate
+busy-indicator responsiveness gate in #187.

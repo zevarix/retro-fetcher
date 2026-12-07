@@ -22,6 +22,7 @@ use retro_fetcher::application::{
 use crate::picker::{self, OpenKind};
 use crate::review::display_text;
 
+use super::batch::count_label;
 use super::download_activity::format_bytes;
 use super::{FetcherWindow, Work, input_path};
 
@@ -134,8 +135,8 @@ impl StorageState {
                                 .into()
                         } else {
                             format!(
-                                "{} files · {} selected for removal. Review the paths and consequences below.",
-                                review.entries().len(),
+                                "{} · {} selected for removal. Review the paths and consequences below.",
+                                count_label(review.entries().len(), "file", "files"),
                                 format_bytes(review.bytes())
                             )
                         }
@@ -456,7 +457,9 @@ impl FetcherWindow {
                     h_flex().gap_2()
                         .child(div().flex_1().text_sm().child(usage.category.label()))
                         .child(div().text_sm().child(format!(
-                            "{} files · {}", usage.files, format_bytes(usage.bytes)
+                            "{} · {}",
+                            count_label(usage.files, "file", "files"),
+                            format_bytes(usage.bytes)
                         )))
                 })))
                 .when(inventory.active, |card| {
@@ -489,7 +492,8 @@ impl FetcherWindow {
                     ))
                     .when(incomplete > 0, |card| {
                         card.child(div().text_sm().text_color(cx.theme().warning).child(format!(
-                            "{incomplete} incomplete files are selected. Removing them discards their download progress; continuing requires downloading them again."
+                            "{} selected for removal. This discards saved download progress; continuing requires downloading the data again.",
+                            count_label(incomplete, "incomplete file", "incomplete files")
                         )))
                     })
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
@@ -708,8 +712,15 @@ fn cleanup_summary(result: &CacheCleanupResult) -> String {
 
 pub(super) fn progress_detail(progress: &StorageProgress) -> String {
     let counts = match progress.total_files {
-        Some(total) => format!("{} of {total} files", progress.completed_files),
-        None => format!("{} files inspected", progress.completed_files),
+        Some(total) => format!(
+            "{} of {}",
+            progress.completed_files,
+            count_label(total, "file", "files")
+        ),
+        None => format!(
+            "{} inspected",
+            count_label(progress.completed_files, "file", "files")
+        ),
     };
     let bytes = format!(
         " · {} {}",
