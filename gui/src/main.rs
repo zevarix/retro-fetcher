@@ -3,6 +3,7 @@
 mod activity;
 mod activity_table;
 mod batch_workflow;
+mod busy;
 mod catalog_browser;
 mod catalog_document;
 mod picker;
