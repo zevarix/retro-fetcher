@@ -9,6 +9,8 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 
+use tokio_util::sync::CancellationToken;
+
 use super::seed_jobs::SeedJobStore;
 use crate::directory::DirectoryAnchor;
 
@@ -19,19 +21,33 @@ struct ManagerLease {
     root: DirectoryAnchor,
     lock: File,
     published_readers: bool,
-    readers: Mutex<HashMap<String, Weak<super::seed::UploadReaderLease>>>,
+    admission: Mutex<Admission>,
 }
 
-pub(crate) struct CacheReadGuard {
+#[derive(Default)]
+struct Admission {
+    readers: HashMap<String, Weak<super::seed::UploadReaderLease>>,
+    cleanups: HashMap<String, Weak<Cleanup>>,
+}
+
+pub(crate) struct CacheReadGuard(Arc<Cleanup>);
+
+struct Cleanup {
     lease: TorrentCacheLease,
     upload: Option<UploadGuard>,
     directory: Option<DirectoryAnchor>,
     hash_path: std::path::PathBuf,
+    finished: CancellationToken,
 }
 
 enum UploadGuard {
     Exclusive(File),
     Current(Arc<super::seed::UploadReaderLease>),
+}
+
+enum ReaderAdmission<T> {
+    Opened(T),
+    Waiting(CancellationToken),
 }
 
 impl TorrentCacheLease {
@@ -44,7 +60,7 @@ impl TorrentCacheLease {
             root: DirectoryAnchor::open(root)?,
             lock,
             published_readers,
-            readers: Mutex::new(HashMap::new()),
+            admission: Mutex::new(Admission::default()),
         }));
         lease.verify()?;
         Ok(lease)
@@ -86,6 +102,20 @@ impl TorrentCacheLease {
 
     pub(crate) fn guard(&self, hash: &str) -> io::Result<CacheReadGuard> {
         self.verify()?;
+        let mut admission = self
+            .0
+            .admission
+            .lock()
+            .map_err(|_| io::Error::other("Sharing reader ownership is unavailable"))?;
+        admission
+            .cleanups
+            .retain(|_, cleanup| cleanup.strong_count() != 0);
+        if admission.cleanups.contains_key(hash) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Another current cleanup is checking this torrent; cache retained",
+            ));
+        }
         let path = self.0.root.path().join(hash);
         let directory = match DirectoryAnchor::open(&path) {
             Ok(directory) => Some(directory),
@@ -100,13 +130,8 @@ impl TorrentCacheLease {
                         if error.kind() == io::ErrorKind::WouldBlock
                             && self.0.published_readers =>
                     {
-                        let reader = self
-                            .0
+                        let reader = admission
                             .readers
-                            .lock()
-                            .map_err(|_| {
-                                io::Error::other("Sharing reader ownership is unavailable")
-                            })?
                             .get(hash)
                             .and_then(Weak::upgrade)
                             .ok_or(error)?;
@@ -119,18 +144,37 @@ impl TorrentCacheLease {
         } else {
             None
         };
-        let guard = CacheReadGuard {
+        let guard = CacheReadGuard(Arc::new(Cleanup {
             lease: self.clone(),
             upload,
             directory,
             hash_path: path,
-        };
+            finished: CancellationToken::new(),
+        }));
         guard.verify()?;
+        admission
+            .cleanups
+            .insert(hash.to_owned(), Arc::downgrade(&guard.0));
         Ok(guard)
     }
 
+    #[cfg(test)]
     pub(super) fn register_reader(
         &self,
+        hash: &str,
+        reader: &Arc<super::seed::UploadReaderLease>,
+    ) -> io::Result<()> {
+        let mut admission = self
+            .0
+            .admission
+            .lock()
+            .map_err(|_| io::Error::other("Sharing reader ownership is unavailable"))?;
+        self.record_reader(&mut admission, hash, reader)
+    }
+
+    fn record_reader(
+        &self,
+        admission: &mut Admission,
         hash: &str,
         reader: &Arc<super::seed::UploadReaderLease>,
     ) -> io::Result<()> {
@@ -141,19 +185,102 @@ impl TorrentCacheLease {
             ));
         }
         reader.verify_path(&self.0.root.path().join(hash))?;
-        let mut readers = self
-            .0
+        admission
             .readers
+            .retain(|_, reader| reader.strong_count() != 0);
+        admission
+            .readers
+            .insert(hash.to_owned(), Arc::downgrade(reader));
+        Ok(())
+    }
+
+    /// Only a live cleanup owned by this manager can defer seed admission.
+    /// Native locks held by other callers retain their existing fail-closed
+    /// behavior. No manager mutex is held while waiting or checking payloads.
+    pub(super) async fn admit_reader<T>(
+        &self,
+        hash: &str,
+        cancelled: &CancellationToken,
+        open: impl FnOnce() -> io::Result<(T, Arc<super::seed::UploadReaderLease>)>,
+    ) -> io::Result<T> {
+        self.admit(hash, cancelled, || {
+            open().map(|(value, reader)| (value, Some(reader)))
+        })
+        .await
+    }
+
+    pub(super) async fn admit_metadata<T>(
+        &self,
+        hash: &str,
+        cancelled: &CancellationToken,
+        action: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.admit(hash, cancelled, || action().map(|value| (value, None)))
+            .await
+    }
+
+    async fn admit<T>(
+        &self,
+        hash: &str,
+        cancelled: &CancellationToken,
+        open: impl FnOnce() -> io::Result<(T, Option<Arc<super::seed::UploadReaderLease>>)>,
+    ) -> io::Result<T> {
+        let mut open = Some(open);
+        loop {
+            if cancelled.is_cancelled() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Torrent sharing Settings changed",
+                ));
+            }
+            match self.try_admit(hash, &mut open)? {
+                ReaderAdmission::Opened(value) => return Ok(value),
+                ReaderAdmission::Waiting(finished) => {
+                    tokio::select! {
+                        biased;
+                        () = cancelled.cancelled() => {},
+                        () = finished.cancelled() => {},
+                    }
+                }
+            }
+        }
+    }
+
+    fn try_admit<T, F>(&self, hash: &str, open: &mut Option<F>) -> io::Result<ReaderAdmission<T>>
+    where
+        F: FnOnce() -> io::Result<(T, Option<Arc<super::seed::UploadReaderLease>>)>,
+    {
+        self.verify()?;
+        let mut admission = self
+            .0
+            .admission
             .lock()
             .map_err(|_| io::Error::other("Sharing reader ownership is unavailable"))?;
-        readers.retain(|_, reader| reader.strong_count() != 0);
-        readers.insert(hash.to_owned(), Arc::downgrade(reader));
-        Ok(())
+        if let Some(cleanup) = admission.cleanups.get(hash).and_then(Weak::upgrade) {
+            cleanup.verify()?;
+            return Ok(ReaderAdmission::Waiting(cleanup.finished.clone()));
+        }
+        // Hold admission only across native ledger acquisition and registration
+        // of that exact live lock. Qualification and async work happen outside.
+        let open = open
+            .take()
+            .ok_or_else(|| io::Error::other("Sharing admission was already consumed"))?;
+        let (value, reader) = open()?;
+        if let Some(reader) = reader {
+            self.record_reader(&mut admission, hash, &reader)?;
+        }
+        Ok(ReaderAdmission::Opened(value))
     }
 }
 
 impl CacheReadGuard {
     pub(crate) fn verify(&self) -> io::Result<()> {
+        self.0.verify()
+    }
+}
+
+impl Cleanup {
+    fn verify(&self) -> io::Result<()> {
         self.lease.verify()?;
         if let Some(directory) = &self.directory {
             directory.verify_current()?;
@@ -177,6 +304,15 @@ impl CacheReadGuard {
             }
         }
         Ok(())
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        // A waiter must not wake until this cleanup has released its own native
+        // upload guard. Observers retain only the cancellation token.
+        self.upload = None;
+        self.finished.cancel();
     }
 }
 

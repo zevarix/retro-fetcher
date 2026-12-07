@@ -4,10 +4,11 @@
 //! rechecks identities, ownership, retained outputs and sharing references.
 //! Unknown files and all user-visible/Handoff/approval/history data are retained.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
@@ -20,6 +21,10 @@ use crate::{torrent, transfer, verification};
 
 const MAX_STORAGE_FILES: usize = 1_000_000;
 const MAX_STORAGE_DEPTH: usize = 64;
+// Keep a cleanup candidate's complete retained proof below desktop descriptor
+// limits. Shared parent anchors count once, regardless of collection size.
+const MAX_RETAINED_FILES: usize = 64;
+const MAX_RETAINED_DIRECTORIES: usize = 32;
 
 #[cfg(test)]
 mod tests;
@@ -136,6 +141,41 @@ struct FileReview {
     identity: Identity,
     digest: [u8; 32],
     parents: Vec<(PathBuf, Identity)>,
+}
+
+struct Qualification {
+    digest: Option<[u8; 32]>,
+    retained: Vec<RetainedFile>,
+}
+
+struct CandidateGuard {
+    reader: Option<torrent::CacheReadGuard>,
+    qualification: Qualification,
+}
+
+impl CandidateGuard {
+    fn verify(&self) -> io::Result<()> {
+        if let Some(reader) = &self.reader {
+            reader.verify()?;
+        }
+        verify_retained(&self.qualification.retained)
+    }
+}
+
+struct RetainedFile {
+    path: PathBuf,
+    file: File,
+    identity: Identity,
+    version: FileVersion,
+    parents: Vec<Arc<DirectoryAnchor>>,
+}
+
+#[derive(Eq, PartialEq)]
+struct FileVersion {
+    bytes: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    changed: (i64, i64),
 }
 pub struct CacheCleanupReview {
     folder: PathBuf,
@@ -311,9 +351,8 @@ pub fn review_workspace_cache_cleanup_with_readers(
         } else {
             None
         };
-        let qualified_digest = match qualify_candidate(&workspace, &candidate, true, &mut progress)
-        {
-            Ok(digest) => digest,
+        let qualification = match qualify_candidate(&workspace, &candidate, true, &mut progress) {
+            Ok(qualification) => qualification,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) => {
                 retained.push(format!(
@@ -333,10 +372,11 @@ pub fn review_workspace_cache_cleanup_with_readers(
             .as_ref()
             .ok_or_else(|| io::Error::other("The transfer cache is missing"))?;
         let parents = parent_facts(cache.path(), &candidate.path)?;
-        let digest = match qualified_digest {
+        let digest = match qualification.digest {
             Some(digest) => digest,
             None => digest(&mut file, &mut progress)?,
         };
+        verify_retained(&qualification.retained)?;
         workspace.verify_current()?;
         cache.verify_current()?;
         if identity != identity_for(&candidate.path)? {
@@ -449,19 +489,18 @@ pub fn apply_workspace_cache_cleanup(
             break;
         }
         let entry = &review.entries[index];
-        let removal = revalidate(&review, file, false, &mut progress).and_then(|reader_guard| {
+        let removal = revalidate(&review, file, false, &mut progress).and_then(|guard| {
             review.workspace.verify_current()?;
             if let Some(cache) = &review.cache {
                 cache.verify_current()?;
             }
             progress.check()?;
-            if let Some(guard) = &reader_guard {
-                guard.verify()?;
-            }
+            guard.verify()?;
             remove_owned(
                 &file.candidate.path,
                 file.identity,
                 file.digest,
+                &guard.qualification.retained,
                 &mut progress,
             )
         });
@@ -578,11 +617,11 @@ pub(super) fn retire_completed_cache(
             };
             let expected = identity_for(&candidate.path)?;
             let verify_raw = !matches!(candidate.source, ProviderLocator::BitTorrent(_));
-            let expected_digest =
-                qualify_candidate(&workspace.root, &candidate, verify_raw, &mut progress)?
-                    .ok_or_else(|| {
-                        io::Error::other("The completed cache has no retained byte proof")
-                    })?;
+            let qualification =
+                qualify_candidate(&workspace.root, &candidate, verify_raw, &mut progress)?;
+            let expected_digest = qualification.digest.ok_or_else(|| {
+                io::Error::other("The completed cache has no retained byte proof")
+            })?;
             workspace.verify_root()?;
             workspace.cache.verify_current()?;
             recovery::verify_plan(&workspace.root, fingerprint)?;
@@ -590,7 +629,13 @@ pub(super) fn retire_completed_cache(
             if let Some(guard) = &reader_guard {
                 guard.verify()?;
             }
-            remove_owned(&candidate.path, expected, expected_digest, &mut progress)
+            remove_owned(
+                &candidate.path,
+                expected,
+                expected_digest,
+                &qualification.retained,
+                &mut progress,
+            )
         })();
         result.items.push(match outcome {
             Ok(()) => item_result(&entry, CacheCleanupDisposition::Removed, None),
@@ -624,7 +669,7 @@ fn revalidate<F: FnMut(StorageProgress)>(
     file: &FileReview,
     verify_raw: bool,
     progress: &mut Progress<'_, F>,
-) -> io::Result<Option<torrent::CacheReadGuard>> {
+) -> io::Result<CandidateGuard> {
     progress.check()?;
     review.workspace.verify_current()?;
     if let Some(cache) = &review.cache {
@@ -665,8 +710,9 @@ fn revalidate<F: FnMut(StorageProgress)>(
             "A cleanup candidate changed. Review cleanup again",
         ));
     }
-    let actual = match qualify_candidate(&review.workspace, &file.candidate, verify_raw, progress)?
-    {
+    let qualification =
+        qualify_candidate(&review.workspace, &file.candidate, verify_raw, progress)?;
+    let actual = match qualification.digest {
         Some(digest) => digest,
         None if verify_raw => digest(&mut current, progress)?,
         None => file.digest,
@@ -676,7 +722,12 @@ fn revalidate<F: FnMut(StorageProgress)>(
             "A cleanup candidate changed. Review cleanup again",
         ));
     }
-    Ok(reader_guard)
+    let guard = CandidateGuard {
+        reader: reader_guard,
+        qualification,
+    };
+    guard.verify()?;
+    Ok(guard)
 }
 
 fn inspect(
@@ -989,7 +1040,7 @@ fn qualify_candidate<F: FnMut(StorageProgress)>(
     candidate: &Candidate,
     verify_raw: bool,
     progress: &mut Progress<'_, F>,
-) -> io::Result<Option<[u8; 32]>> {
+) -> io::Result<Qualification> {
     let stopped = progress.stopped;
     verification::check_stopped(stopped)?;
     if candidate.incomplete {
@@ -1012,10 +1063,52 @@ fn qualify_candidate<F: FnMut(StorageProgress)>(
                 }
             }
         }
-        return Ok(None);
+        return Ok(Qualification {
+            digest: None,
+            retained: Vec::new(),
+        });
     }
+    let retained_root = match &candidate.source {
+        ProviderLocator::BitTorrent(_) => workspace
+            .path()
+            .parent()
+            .ok_or_else(|| io::Error::other("The original download folder is unavailable"))?,
+        _ => workspace.path(),
+    };
+    let retained_paths = match &candidate.source {
+        ProviderLocator::BitTorrent(source) => vec![retained_root.join(&source.path)],
+        _ => candidate
+            .verified
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect(),
+    };
+    if retained_paths.len() > MAX_RETAINED_FILES {
+        return Err(io::Error::other(
+            "This archive requires more than 64 simultaneous retained-file checks; its cache is retained and final outputs are preserved",
+        ));
+    }
+    let mut parent_paths = BTreeSet::new();
+    for path in &retained_paths {
+        parent_paths.extend(ancestor_paths(retained_root, path)?);
+    }
+    if parent_paths.len() > MAX_RETAINED_DIRECTORIES {
+        return Err(io::Error::other(
+            "The retained outputs span too many directories to protect safely in one cleanup step; cache retained",
+        ));
+    }
+    let parents = parent_paths
+        .into_iter()
+        .map(|path| DirectoryAnchor::open(&path).map(|anchor| (path, Arc::new(anchor))))
+        .collect::<io::Result<BTreeMap<_, _>>>()?;
+    let mut retained = Vec::new();
     let proof = match &candidate.source {
         ProviderLocator::BitTorrent(source) => {
+            retained.push(RetainedFile::open(
+                retained_root,
+                &retained_paths[0],
+                &parents,
+            )?);
             let (_published, expected) = super::publication::open_published_torrent_observed(
                 workspace.path(),
                 source,
@@ -1073,13 +1166,18 @@ fn qualify_candidate<F: FnMut(StorageProgress)>(
                 ));
             }
             for (path, rom) in &candidate.verified {
+                retained.push(RetainedFile::open(retained_root, path, &parents)?);
                 verification::write_verified(path, rom, &mut ProgressSink(progress), stopped)?;
             }
             digest
         }
     };
     workspace.verify_current()?;
-    Ok(proof)
+    verify_retained(&retained)?;
+    Ok(Qualification {
+        digest: proof,
+        retained,
+    })
 }
 
 fn sharing_references(root: Option<&Path>) -> io::Result<Option<BTreeSet<String>>> {
@@ -1211,23 +1309,112 @@ fn directory_identity(path: &Path) -> io::Result<Identity> {
     Ok(observed)
 }
 fn parent_facts(root: &Path, file: &Path) -> io::Result<Vec<(PathBuf, Identity)>> {
+    ancestor_paths(root, file)?
+        .into_iter()
+        .map(|path| directory_identity(&path).map(|identity| (path, identity)))
+        .collect()
+}
+
+fn ancestor_paths(root: &Path, file: &Path) -> io::Result<Vec<PathBuf>> {
     let relative = file
         .parent()
         .and_then(|parent| parent.strip_prefix(root).ok())
         .ok_or_else(|| io::Error::other("Cleanup file is outside its cache"))?;
     let mut path = root.to_owned();
-    let mut facts = vec![(path.clone(), directory_identity(&path)?)];
+    let mut facts = vec![path.clone()];
     for part in relative.components() {
         path.push(part);
-        facts.push((path.clone(), directory_identity(&path)?));
+        facts.push(path.clone());
     }
     Ok(facts)
 }
+
+impl FileVersion {
+    fn read(file: &File) -> io::Result<Self> {
+        let metadata = file.metadata()?;
+        Ok(Self {
+            bytes: metadata.len(),
+            modified: metadata.modified()?,
+            #[cfg(unix)]
+            changed: {
+                use std::os::unix::fs::MetadataExt;
+                (metadata.ctime(), metadata.ctime_nsec())
+            },
+        })
+    }
+}
+
+impl RetainedFile {
+    fn open(
+        root: &Path,
+        path: &Path,
+        anchors: &BTreeMap<PathBuf, Arc<DirectoryAnchor>>,
+    ) -> io::Result<Self> {
+        let parents = ancestor_paths(root, path)?
+            .into_iter()
+            .map(|path| {
+                anchors.get(&path).cloned().ok_or_else(|| {
+                    io::Error::other("Retained output is outside its qualified parent directories")
+                })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+            };
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?
+        };
+        #[cfg(unix)]
+        let file = open_owned(path)?;
+        let identity = identity(&file)?;
+        if identity.links != 1 || identity_for(path)? != identity {
+            return Err(io::Error::other(
+                "The retained output is linked or changed; cache retained",
+            ));
+        }
+        let retained = Self {
+            path: path.to_owned(),
+            version: FileVersion::read(&file)?,
+            file,
+            identity,
+            parents,
+        };
+        retained.verify()?;
+        Ok(retained)
+    }
+
+    fn verify(&self) -> io::Result<()> {
+        for parent in &self.parents {
+            parent.verify_current()?;
+        }
+        if identity(&self.file)? != self.identity
+            || identity_for(&self.path)? != self.identity
+            || FileVersion::read(&self.file)? != self.version
+        {
+            return Err(io::Error::other(
+                "The retained output changed during cleanup; cache retained",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn verify_retained(retained: &[RetainedFile]) -> io::Result<()> {
+    retained.iter().try_for_each(RetainedFile::verify)
+}
+
 fn digest<F: FnMut(StorageProgress)>(
     file: &mut File,
     progress: &mut Progress<'_, F>,
 ) -> io::Result<[u8; 32]> {
     file.rewind()?;
+    let version = FileVersion::read(file)?;
     let size = file.metadata()?.len();
     if size > super::MAX_FILE_BYTES {
         return Err(io::Error::other("Cache file exceeds the supported size"));
@@ -1248,7 +1435,7 @@ fn digest<F: FnMut(StorageProgress)>(
         hash.update(&bytes[..count]);
         progress.read(count)?;
     }
-    if total != size {
+    if total != size || FileVersion::read(file)? != version {
         return Err(io::Error::other("Cache file changed while reading"));
     }
     Ok(hash.finalize().into())
@@ -1257,15 +1444,19 @@ fn remove_owned<F: FnMut(StorageProgress)>(
     path: &Path,
     expected: Identity,
     expected_digest: [u8; 32],
+    retained: &[RetainedFile],
     progress: &mut Progress<'_, F>,
 ) -> io::Result<()> {
-    remove_owned_at_boundary(path, expected, expected_digest, progress, || Ok(()))
+    remove_owned_at_boundary(path, expected, expected_digest, retained, progress, || {
+        Ok(())
+    })
 }
 
 fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
     path: &Path,
     expected: Identity,
     expected_digest: [u8; 32],
+    retained: &[RetainedFile],
     progress: &mut Progress<'_, F>,
     before_effect: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
@@ -1304,6 +1495,7 @@ fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
             ));
         }
         progress.check()?;
+        verify_retained(retained)?;
         let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
         // SAFETY: file owns the live DELETE-capable handle. The initialized
         // disposition has the native layout/size and stays live for this call.
@@ -1339,6 +1531,7 @@ fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
             .prefix(".retro-fetcher-cleanup-")
             .tempdir_in(parent)?
             .keep();
+        let _empty_directory = EmptyDirectory(quarantine.clone());
         let quarantine_anchor = DirectoryAnchor::open(&quarantine)?;
         let quarantine_directory = same_file::Handle::from_path(&quarantine)?;
         before_effect()?;
@@ -1367,6 +1560,7 @@ fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
                 return Err(io::Error::other("Cache bytes changed before removal"));
             }
             progress.check()?;
+            verify_retained(retained)?;
             anchor.verify_current()?;
             quarantine_anchor.verify_current()
         })();
@@ -1386,7 +1580,6 @@ fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
                 )
             });
             if restored.is_ok() {
-                let _ = fs::remove_dir(&quarantine);
                 return Err(io::Error::new(
                     error.kind(),
                     format!("{error}. The file was restored; review cleanup again"),
@@ -1401,8 +1594,18 @@ fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
             ));
         }
         unlinkat(quarantine_directory.as_file(), "candidate", AtFlags::empty()).map_err(|error| io::Error::other(format!("Could not remove the reviewed cache file: {error}. Its bytes are preserved at {:?}", quarantine.join("candidate"))))?;
-        // Empty cleanup directories are disposable; never recurse into one.
-        let _ = fs::remove_dir(&quarantine);
         Ok(())
+    }
+}
+
+#[cfg(unix)]
+struct EmptyDirectory(PathBuf);
+
+#[cfg(unix)]
+impl Drop for EmptyDirectory {
+    fn drop(&mut self) {
+        // Never recursively clean up: an interrupted or changed staged payload
+        // remains available with the recovery path reported to the caller.
+        let _ = fs::remove_dir(&self.0);
     }
 }

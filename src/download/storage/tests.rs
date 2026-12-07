@@ -269,6 +269,42 @@ fn a_same_inode_write_at_the_last_progress_boundary_is_not_erased() -> io::Resul
 }
 
 #[test]
+fn a_changed_retained_original_cannot_authorize_cache_removal() -> io::Result<()> {
+    for boundary in [3, 6] {
+        let fixture = fixture(1, true)?;
+        let reviewed = review(&fixture, false)?;
+        let mut attempted = false;
+        let mut changed = false;
+        let result = apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |event| {
+            if !attempted
+                && event.phase == StoragePhase::Removing
+                && event.bytes_read == boundary
+                && event.completed_files == 0
+            {
+                attempted = true;
+                changed = fs::write(&fixture.originals[0], b"xyz").is_ok();
+            }
+        })?;
+        assert!(attempted);
+        if changed {
+            assert_eq!(
+                fs::read(&fixture.raw[0])?,
+                b"abc",
+                "The only remaining verified original must survive cleanup"
+            );
+            assert_eq!(fs::read(&fixture.originals[0])?, b"xyz");
+            assert_ne!(
+                result.items[0].disposition,
+                CacheCleanupDisposition::Removed
+            );
+        } else {
+            assert_eq!(fs::read(&fixture.originals[0])?, b"abc");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn collection_review_reads_each_payload_once_per_freshness_boundary() -> io::Result<()> {
     let fixture = fixture(128, true)?;
     let mut reviewed_bytes = 0;
@@ -515,6 +551,59 @@ fn approval_without_transfer_directories_has_an_empty_read_only_review() -> io::
 
 #[cfg(unix)]
 #[test]
+fn an_error_before_staging_leaves_no_empty_cleanup_directory() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let expected = identity_for(&fixture.raw[0])?;
+    let result = remove_owned_at_boundary(
+        &fixture.raw[0],
+        expected,
+        Sha256::digest(b"abc").into(),
+        &[],
+        &mut silent_progress(&AtomicBool::new(false)),
+        || Err(io::Error::other("fixture before movement")),
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read(&fixture.raw[0])?, b"abc");
+    assert!(
+        fs::read_dir(fixture.raw[0].parent().unwrap())?.all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".retro-fetcher-cleanup-"))
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_through_a_held_raw_handle_is_retained_after_staging() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let reviewed = review(&fixture, false)?;
+    let mut writer = fs::OpenOptions::new().write(true).open(&fixture.raw[0])?;
+    let mut changed = false;
+    let result = apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |event| {
+        if !changed
+            && event.phase == StoragePhase::Removing
+            && event.bytes_read == 6
+            && event.completed_files == 0
+        {
+            writer.write_all(b"xyz").unwrap();
+            writer.sync_all().unwrap();
+            changed = true;
+        }
+    })?;
+    assert!(changed);
+    assert_ne!(
+        result.items[0].disposition,
+        CacheCleanupDisposition::Removed
+    );
+    assert_eq!(fs::read(&fixture.raw[0])?, b"xyz");
+    assert_eq!(fs::read(&fixture.originals[0])?, b"abc");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn a_last_instant_replacement_is_restored_instead_of_unlinked() -> io::Result<()> {
     let fixture = fixture(1, true)?;
     let expected = identity_for(&fixture.raw[0])?;
@@ -523,6 +612,7 @@ fn a_last_instant_replacement_is_restored_instead_of_unlinked() -> io::Result<()
         &fixture.raw[0],
         expected,
         Sha256::digest(b"abc").into(),
+        &[],
         &mut silent_progress(&AtomicBool::new(false)),
         || {
             fs::rename(&fixture.raw[0], &previous)?;
@@ -545,6 +635,7 @@ fn a_same_inode_edit_before_staging_is_restored_with_its_changed_bytes() -> io::
         &fixture.raw[0],
         expected,
         Sha256::digest(b"abc").into(),
+        &[],
         &mut silent_progress(&AtomicBool::new(false)),
         || fs::write(&fixture.raw[0], b"xyz"),
     )
@@ -563,6 +654,7 @@ fn native_deletion_handle_blocks_last_instant_replacement() -> io::Result<()> {
         &fixture.raw[0],
         expected,
         Sha256::digest(b"abc").into(),
+        &[],
         &mut silent_progress(&AtomicBool::new(false)),
         || {
             assert!(

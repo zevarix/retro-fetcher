@@ -104,6 +104,118 @@ fn cleanup_needs_live_upload_ownership_and_pins_it_beyond_the_seed_lifetime() ->
     Ok(())
 }
 
+#[test]
+fn current_seed_admission_waits_for_its_cleanup_and_can_be_cancelled() -> anyhow::Result<()> {
+    use crate::torrent::{TorrentCacheLease, seed_jobs::SeedJobStore};
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    use tokio_util::sync::CancellationToken;
+
+    let root = private_state()?;
+    let sharing = root.path().join("sharing");
+    let store = SeedJobStore::open(&sharing)?;
+    let manager = TorrentCacheLease::from_manager(&sharing, store.claim_manager()?, true)?;
+    let path = sharing.join(INFO_HASH);
+    drop(SeedLedger::initialize(
+        &path,
+        INFO_HASH,
+        fixture_members(),
+        None,
+    )?);
+    crate::torrent::runtime()?.block_on(async {
+        let cancelled = CancellationToken::new();
+        let cleanup = manager.guard(INFO_HASH)?;
+        let open = || {
+            let ledger = current_ledger(&path)?;
+            let reader = ledger.cache_reader_lease();
+            Ok((ledger, reader))
+        };
+        let mut admission = std::pin::pin!(manager.admit_reader(INFO_HASH, &cancelled, open));
+        assert!(matches!(admission.as_mut().poll(&mut Context::from_waker(Waker::noop())), Poll::Pending), "A proven current cleanup must postpone startup instead of failing its native lock");
+        cleanup.verify()?;
+        drop(cleanup);
+        let ledger = admission.await?;
+        assert_eq!(ledger.snapshot().confirmed_payload_bytes, 0);
+        let pinned = manager.guard(INFO_HASH)?;
+        drop(ledger);
+        drop(pinned);
+
+        let cleanup = manager.guard(INFO_HASH)?;
+        let mut admission = std::pin::pin!(manager.admit_reader(INFO_HASH, &cancelled, open));
+        assert!(matches!(admission.as_mut().poll(&mut Context::from_waker(Waker::noop())), Poll::Pending));
+        cancelled.cancel();
+        let error = admission.await.err().expect("Settings cancellation must interrupt admission");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        cleanup.verify()?;
+        drop(cleanup);
+
+        // The expired local cleanup observation must not hide a new standalone
+        // native lock owner or turn its collision into an indefinite wait.
+        let outside = current_ledger(&path)?;
+        let current = CancellationToken::new();
+        let mut admission = std::pin::pin!(manager.admit_reader(INFO_HASH, &current, open));
+        assert!(matches!(admission.as_mut().poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::WouldBlock));
+        drop(outside);
+        Ok::<_, anyhow::Error>(())
+    })
+}
+
+#[test]
+fn current_metadata_admission_preserves_the_saved_pause_operation() -> anyhow::Result<()> {
+    use crate::torrent::{TorrentCacheLease, seed_jobs::SeedJobStore};
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    use tokio_util::sync::CancellationToken;
+
+    let root = private_state()?;
+    let sharing = root.path().join("sharing");
+    let store = SeedJobStore::open(&sharing)?;
+    let manager = TorrentCacheLease::from_manager(&sharing, store.claim_manager()?, true)?;
+    let path = sharing.join(INFO_HASH);
+    drop(SeedLedger::initialize(
+        &path,
+        INFO_HASH,
+        fixture_members(),
+        None,
+    )?);
+    crate::torrent::runtime()?.block_on(async {
+        let cancelled = CancellationToken::new();
+        let cleanup = manager.guard(INFO_HASH)?;
+        let mut paused = std::pin::pin!(super::super::pause_saved(
+            &path,
+            INFO_HASH,
+            Some(&manager),
+            &cancelled
+        ));
+        assert!(matches!(
+            paused
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ));
+        cleanup.verify()?;
+        drop(cleanup);
+        assert_eq!(paused.await?.intent, SeedIntent::Paused);
+
+        let cleanup = manager.guard(INFO_HASH)?;
+        let mut snapshot = std::pin::pin!(super::super::saved_snapshot(
+            &path,
+            INFO_HASH,
+            Some(&manager),
+            &cancelled
+        ));
+        assert!(matches!(
+            snapshot
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ));
+        drop(cleanup);
+        assert_eq!(snapshot.await?.intent, SeedIntent::Paused);
+        Ok::<_, anyhow::Error>(())
+    })
+}
+
 fn reserve(ledger: &mut SeedLedger, offset: u64, count: u32) -> io::Result<Reservation> {
     match ledger.reserve(VerifiedBlock::new(offset, count)?)? {
         ReserveOutcome::Reserved(reservation) => Ok(reservation),

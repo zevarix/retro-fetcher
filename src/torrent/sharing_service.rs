@@ -702,7 +702,7 @@ async fn run_job(
                         }
                         publish(&view, &state);
                     } else if state.snapshot.is_some() && state.state != TorrentShareState::Stopped {
-                        match super::seed::pause_saved(&store.root().join(&job.info_hash), &job.info_hash) {
+                        match super::seed::pause_saved(&store.root().join(&job.info_hash), &job.info_hash, store.cache_readers(), &config.generation).await {
                             Ok(snapshot) => state.update(snapshot, config.settings.enabled),
                             Err(error) => state.failed(TorrentShareState::NeedsReview, error),
                         }
@@ -837,7 +837,14 @@ async fn start_job(
 ) {
     if state.snapshot.is_none() {
         let ledger = store.root().join(&job.info_hash);
-        match super::seed::saved_snapshot(&ledger, &job.info_hash) {
+        match super::seed::saved_snapshot(
+            &ledger,
+            &job.info_hash,
+            store.cache_readers(),
+            &config.generation,
+        )
+        .await
+        {
             Ok(snapshot) => state.snapshot = Some(snapshot),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
