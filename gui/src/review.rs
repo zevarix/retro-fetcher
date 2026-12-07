@@ -115,18 +115,28 @@ impl RowStatus {
     fn from_row(row: &ReviewRow<'_>) -> Self {
         if row.skipped {
             Self::Skipped
-        } else if row.ambiguity.is_some() {
-            Self::Ambiguous
-        } else if row.has_minerva_candidates {
-            Self::Minerva
-        } else if row.has_edge_emu_candidates {
-            Self::EdgeEmu
         } else if row.warning
             || row.source_review.is_some()
             || row.discovery_needs_review
             || (row.provider.is_some() && row.review_reason.is_some())
         {
             Self::NeedsReview
+        } else if row.ambiguity.is_some() {
+            Self::Ambiguous
+        } else if row.provider.is_none()
+            && row.unresolved_discovery == Some(UnresolvedDiscovery::Deferred)
+        {
+            // A retained candidate can still be waiting for its bounded
+            // metadata check. Keep that work visible in the matching filter.
+            Self::Deferred
+        } else if row.provider.is_none()
+            && row.unresolved_discovery == Some(UnresolvedDiscovery::Unchecked)
+        {
+            Self::Unchecked
+        } else if row.has_minerva_candidates {
+            Self::Minerva
+        } else if row.has_edge_emu_candidates {
+            Self::EdgeEmu
         } else if row.provider.is_none() {
             match row.unresolved_discovery {
                 Some(UnresolvedDiscovery::NoMatch) => Self::NoMatch,
@@ -641,6 +651,74 @@ mod sorting_tests {
         );
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].0.index, Some(1));
+        assert_eq!(
+            ReviewEntry::from(filtered.into_iter().next().unwrap().0)
+                .status
+                .label(),
+            "Search deferred"
+        );
+    }
+
+    #[test]
+    fn metadata_candidates_keep_deferred_filters_without_hiding_explicit_review() {
+        let rows: Vec<_> = (0..5)
+            .map(|index| {
+                let mut row = row(index, "owned-metadata.bin", 3);
+                row.provider = None;
+                row.has_minerva_candidates = true;
+                row.review_reason = Some("Torrent metadata has not been checked");
+                row.unresolved_discovery = Some(UnresolvedDiscovery::Deferred);
+                match index {
+                    1 => row.unresolved_discovery = Some(UnresolvedDiscovery::Unchecked),
+                    2 => {
+                        row.discovery_needs_review = true;
+                        row.review_reason =
+                            Some("The selected torrent crosses a reviewed boundary");
+                    }
+                    3 => {
+                        row.warning = true;
+                        row.review_reason = Some("The catalog marks this component as a bad dump");
+                    }
+                    4 => {
+                        row.unresolved_discovery = None;
+                        row.review_reason =
+                            Some("Choose a torrent member after reviewing metadata");
+                    }
+                    _ => {}
+                }
+                row
+            })
+            .collect();
+        let mut coverage = ReviewCoverage::default();
+        for row in &rows {
+            coverage.record(row);
+        }
+        assert_eq!(
+            (coverage.deferred, coverage.unchecked, coverage.needs_review),
+            (1, 1, 3)
+        );
+        assert!(matches!(
+            RowStatus::from_row(&rows[2]),
+            RowStatus::NeedsReview
+        ));
+        assert!(matches!(
+            RowStatus::from_row(&rows[3]),
+            RowStatus::NeedsReview
+        ));
+        assert!(matches!(RowStatus::from_row(&rows[4]), RowStatus::Minerva));
+        let filtered = ordered_review_rows(
+            rows.into_iter(),
+            Some(CoverageFilter::Deferred),
+            None,
+            false,
+            |_| None,
+        );
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].0.index, Some(0));
+        assert!(
+            filtered[0].0.has_minerva_candidates,
+            "candidate inspection remains available"
+        );
         assert_eq!(
             ReviewEntry::from(filtered.into_iter().next().unwrap().0)
                 .status
