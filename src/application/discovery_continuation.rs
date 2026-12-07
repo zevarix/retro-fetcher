@@ -39,7 +39,7 @@ impl SourceReadiness {
         self.components += 1;
         if row.skipped {
             self.skipped += 1;
-        } else if row.warning {
+        } else if row.warning || row.discovery_needs_review {
             self.needs_review += 1;
         } else if row.source_review.is_some() {
             self.source_review += 1;
@@ -75,6 +75,7 @@ impl Session {
         self.review_rows().any(|row| {
             !row.skipped
                 && !row.warning
+                && !row.discovery_needs_review
                 && row.provider.is_none()
                 && matches!(
                     row.unresolved_discovery,
@@ -113,6 +114,7 @@ impl Session {
             if let Some(index) = row.index
                 && !row.skipped
                 && !row.warning
+                && !row.discovery_needs_review
                 && row.provider.is_none()
                 && matches!(
                     row.unresolved_discovery,
