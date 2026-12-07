@@ -415,18 +415,18 @@ pub(super) fn open_published_torrent_observed(
             "The published torrent file changed size; preserve it and review the destination",
         ));
     }
-    if verify_bytes
-        && copy_digest(
-            &mut file,
-            &mut ObservedSink(observe),
-            stopped,
-            super::MAX_FILE_BYTES,
-        )? != expected
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "The published torrent file no longer matches its publication receipt",
-        ));
+    if verify_bytes {
+        let mut sink = ObservedSink {
+            observe,
+            write_error: None,
+        };
+        let result = copy_digest(&mut file, &mut sink, stopped, super::MAX_FILE_BYTES);
+        if sink.write_error.map_or(result, Err)? != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "The published torrent file no longer matches its publication receipt",
+            ));
+        }
     }
     state.verify_current()?;
     publication.root.verify_current()?;
@@ -438,11 +438,20 @@ pub(super) fn open_published_torrent_observed(
     Ok(Some((file, expected)))
 }
 
-struct ObservedSink<F>(F);
+struct ObservedSink<F> {
+    observe: F,
+    write_error: Option<io::Error>,
+}
 impl<F: FnMut(usize) -> io::Result<()>> Write for ObservedSink<F> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        (self.0)(bytes.len())?;
-        Ok(bytes.len())
+        (self.observe)(bytes.len())
+            .map(|()| bytes.len())
+            .map_err(|error| {
+                // write_all retries Interrupted. Restore the actual observer or
+                // Stop error after leaving that retry loop.
+                self.write_error = Some(error);
+                io::Error::other("Publication progress could not continue")
+            })
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())

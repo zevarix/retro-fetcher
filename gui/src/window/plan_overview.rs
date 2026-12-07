@@ -2,7 +2,6 @@ use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonCustomVariant};
 use gpui_kit::component::chart::BarChart;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
 };
@@ -116,11 +115,14 @@ pub(super) fn render_discovery(
             )
         })
         .child(
-            Progress::new("discovery-progress")
-                .with_size(px(8.))
-                .accessibility_label("Discovery progress")
-                .loading(value.is_none())
-                .value(value.unwrap_or(0.)),
+            crate::busy::progress(
+                "discovery-progress",
+                "Discovery progress",
+                value,
+                px(8.),
+                None,
+                cx,
+            ),
         )
 }
 

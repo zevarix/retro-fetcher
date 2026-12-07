@@ -10,7 +10,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::DataTable;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
@@ -342,7 +341,7 @@ impl FetcherWindow {
                     .min_w_0()
                     .gap_2()
                     .when(self.batch_flow.is_downloading(), |view| view.child(
-                        Spinner::new().small().color(cx.theme().primary)))
+                        crate::busy::spinner("activity-run-spinner", Some(cx.theme().primary))))
                     .child(
                         div()
                             .font_semibold()
