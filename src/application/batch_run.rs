@@ -108,6 +108,120 @@ impl BatchRun {
         ))
     }
 
+    /// Count eligible rows that this frozen approval never assigned a source.
+    /// Failed or stopped selected transfers belong to this run's Retry flow.
+    pub fn remaining_source_count(&self) -> io::Result<usize> {
+        Ok(self
+            .view()?
+            .rows()
+            .filter(|row| {
+                !row.rom.skipped
+                    && row.rom.source.is_none()
+                    && row.plan.kind().review_reason(row.rom).is_none()
+                    && download::portable_relative_path(&row.rom.name).is_some()
+            })
+            .count())
+    }
+
+    /// Prepare new source discovery without changing this run or its workspace.
+    ///
+    /// The full catalog order, row identities and region scope survive. Previously
+    /// selected rows are excluded from the new draft regardless of their recorded
+    /// outcome: this does not claim those files still exist. The new sources need
+    /// a separate review and destination; old transfer failures still use Retry.
+    pub fn remaining_sources_draft(&self) -> io::Result<BatchSession> {
+        if self.remaining_source_count()? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "This run has no eligible rows waiting for a source. Retry its unfinished selected transfers instead.",
+            ));
+        }
+        let ReviewedPlan::Batch(catalogs) = &self.definition else {
+            return Err(io::Error::other(
+                "A batch is required for source continuation",
+            ));
+        };
+        let mut remaining = catalogs.clone();
+        for catalog in &mut remaining {
+            for rom in catalog
+                .plan
+                .sets_mut()
+                .iter_mut()
+                .flat_map(|set| &mut set.roms)
+            {
+                if rom.source.is_some() {
+                    rom.skipped = true;
+                    rom.source = None;
+                    rom.evidence = None;
+                }
+            }
+            // Every old selected target is now excluded. The new source-less rows
+            // have no approved torrent identity or boundary coverage to inherit.
+            catalog.plan.clear_torrent_piece_review();
+            catalog.plan.upgrade();
+        }
+        BatchSession::from_definition(ReviewedPlan::Batch(remaining), None)
+    }
+
+    /// Retain new source choices made in the matching draft before continuing.
+    /// Changes to the original reviewed scope must be handled separately.
+    pub fn remaining_sources_draft_from(&self, draft: &BatchSession) -> io::Result<BatchSession> {
+        if self.remaining_source_count()? == 0 {
+            return self.remaining_sources_draft();
+        }
+        let ReviewedPlan::Batch(original) = &self.definition else {
+            return Err(io::Error::other(
+                "A batch is required for source continuation",
+            ));
+        };
+        if original.len() != draft.catalogs().len() {
+            return Err(continuation_changed());
+        }
+        let mut result = BatchSession::new();
+        for (frozen, current) in original.iter().zip(draft.catalogs()) {
+            let session = current.session();
+            if frozen.region.as_deref() != session.region().map(super::Region::label) {
+                return Err(continuation_changed());
+            }
+            let mut expected = frozen.plan.clone();
+            let mut observed = session.effective_plan().clone();
+            expected.clear_torrent_piece_review();
+            observed.clear_torrent_piece_review();
+            let mut excluded = HashSet::new();
+            for (index, (prior, candidate)) in expected
+                .sets_mut()
+                .iter_mut()
+                .flat_map(|set| &mut set.roms)
+                .zip(observed.sets_mut().iter_mut().flat_map(|set| &mut set.roms))
+                .enumerate()
+            {
+                if prior.source.is_some() {
+                    excluded.insert(index);
+                } else if !prior.skipped
+                    && prior.review_reason().is_none()
+                    && download::portable_relative_path(&prior.name).is_some()
+                {
+                    // Only the newly chosen locator/evidence and a narrower skip
+                    // choice may differ; DAT identity, hashes and rows must match.
+                    candidate.source = None;
+                    candidate.evidence = prior.evidence;
+                    candidate.skipped = prior.skipped;
+                }
+            }
+            expected.upgrade();
+            observed.upgrade();
+            if expected != observed {
+                return Err(continuation_changed());
+            }
+            let mut continued = session.worker_copy();
+            continued.fingerprint = None;
+            continued.exclude_rows(&excluded)?;
+            result.add_session(continued)?;
+        }
+        result.snapshot()?;
+        Ok(result)
+    }
+
     pub fn catalog_count(&self) -> usize {
         match &self.definition {
             ReviewedPlan::Batch(catalogs) => catalogs.len(),
@@ -658,6 +772,13 @@ impl SavedRun {
             Self::Batch(run) => run.export_workspace_csv(workspace, path),
         }
     }
+}
+
+fn continuation_changed() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "The draft no longer matches the original catalog scope. Save it separately before preparing remaining sources.",
+    )
 }
 
 pub(super) fn check_retry_rows(

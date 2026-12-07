@@ -3,6 +3,7 @@
 mod batch_review;
 mod batch_run;
 mod catalog_batch;
+mod discovery_continuation;
 mod minerva_batch;
 mod minerva_review;
 #[cfg(test)]
@@ -21,6 +22,7 @@ pub use catalog_batch::{
     BatchCatalog, BatchFingerprint, BatchReviewRow, BatchRowId, BatchSelection, BatchSession,
     BatchSnapshot, BatchSummary, CatalogId, CatalogWorkToken,
 };
+pub use discovery_continuation::SourceReadiness;
 pub use minerva_review::TorrentBatchReview;
 pub use regions::Region;
 use regions::RegionSelection;
@@ -570,15 +572,16 @@ impl Session {
             preferences,
             true,
             DiscoveryReporting {
-                record: &mut |note| {
+                record: &mut |row, note| {
                     if let SearchNote::SavedSourceCheck(outcome) = note {
-                        checked.record_search_check(evidence.len(), outcome);
+                        checked.record_search_check(row, outcome);
                     }
                     evidence.push(note);
                 },
                 output,
                 diagnostics: &mut self.discovery_diagnostics,
                 control,
+                selection: None,
             },
             providers,
         );
@@ -1144,6 +1147,7 @@ impl<'a> ReviewRow<'a> {
             Some(
                 SearchNote::Review(reason)
                 | SearchNote::Unchecked(reason)
+                | SearchNote::Deferred(reason)
                 | SearchNote::NoMatch(reason),
             ) => (None, Some(*reason), None),
             Some(SearchNote::Ambiguous(ambiguity)) => {
@@ -1151,11 +1155,13 @@ impl<'a> ReviewRow<'a> {
             }
             Some(SearchNote::Minerva(listing)) => (
                 None,
-                Some(
-                    listing
-                        .review_reason
-                        .unwrap_or("MiNERVA candidates await review"),
-                ),
+                Some(listing.review_reason.unwrap_or(
+                    if listing.candidates.len() == 1 && !listing.truncated {
+                        "Torrent metadata has not been checked"
+                    } else {
+                        "MiNERVA candidates await review"
+                    },
+                )),
                 None,
             ),
             Some(SearchNote::EdgeEmu(_)) => (None, Some("EdgeEmu candidates await review"), None),
@@ -1164,7 +1170,11 @@ impl<'a> ReviewRow<'a> {
             }
             None | Some(SearchNote::SavedSourceCheck(Err(_))) => (None, None, None),
         };
-        let intrinsic_review = kind.review_reason(rom);
+        let intrinsic_review = kind.review_reason(rom).or_else(|| {
+            crate::download::portable_relative_path(&rom.name)
+                .is_none()
+                .then_some("This file name cannot be used as a portable output path")
+        });
         Self {
             index: Some(index),
             skipped: rom.skipped,
@@ -1196,6 +1206,17 @@ impl<'a> ReviewRow<'a> {
             discovery_needs_review: matches!(note, Some(SearchNote::Review(_))),
             unresolved_discovery: match note {
                 Some(SearchNote::NoMatch(_)) => Some(UnresolvedDiscovery::NoMatch),
+                Some(SearchNote::Deferred(_)) => Some(UnresolvedDiscovery::Deferred),
+                Some(SearchNote::Minerva(listing)) if listing.deferred => {
+                    Some(UnresolvedDiscovery::Deferred)
+                }
+                Some(SearchNote::Minerva(listing))
+                    if !listing.truncated
+                        && listing.review_reason.is_none()
+                        && listing.candidates.len() == 1 =>
+                {
+                    Some(UnresolvedDiscovery::Unchecked)
+                }
                 Some(SearchNote::Unchecked(_)) => Some(UnresolvedDiscovery::Unchecked),
                 None if source.is_none() => Some(UnresolvedDiscovery::Unchecked),
                 _ => None,

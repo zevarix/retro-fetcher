@@ -44,6 +44,7 @@ mod batch_flow;
 mod batch_recovery;
 mod catalog;
 mod catalog_picker;
+mod continuation;
 mod document;
 mod download_activity;
 mod handoff;
@@ -103,6 +104,7 @@ enum Work {
     Suggest,
     Search(Arc<AtomicBool>),
     SearchAndCheckTorrents(Arc<AtomicBool>),
+    FindRemainingSources(Arc<AtomicBool>),
     Compare,
     FindMinerva,
     Choose,
@@ -114,6 +116,7 @@ enum Work {
     ExportPlan,
     ExportCsv,
     PrepareBatch,
+    PrepareRemainingSources,
     CheckBatchDestination,
     CheckWorkspace(PathBuf),
     VerifyHandoff,
@@ -147,12 +150,14 @@ impl Work {
             Self::Download { stop, .. }
             | Self::CheckTorrent(stop)
             | Self::SearchAndCheckTorrents(stop)
+            | Self::FindRemainingSources(stop)
                 if stop.load(Ordering::Relaxed) =>
             {
                 "Stopping"
             }
             Self::CheckTorrent(_) => "Checking torrent metadata",
             Self::SearchAndCheckTorrents(_) => "Finding and checking torrents",
+            Self::FindRemainingSources(_) => "Finding remaining sources",
             Self::Skip(true) if archive_review => "Excluding file",
             Self::Skip(false) if archive_review => "Including file",
             Self::Skip(true) => "Skipping row",
@@ -163,6 +168,7 @@ impl Work {
             Self::ExportPlan => "Exporting plan",
             Self::ExportCsv => "Exporting review CSV",
             Self::PrepareBatch => "Reviewing download batch",
+            Self::PrepareRemainingSources => "Preparing plan for remaining files",
             Self::CheckBatchDestination => "Checking download folder",
             Self::CheckWorkspace(_) => "Reading workspace outcomes",
             Self::VerifyHandoff => "Rechecking verified files",
@@ -179,7 +185,8 @@ impl Work {
             Self::Download { stop, .. }
             | Self::CheckTorrent(stop)
             | Self::Search(stop)
-            | Self::SearchAndCheckTorrents(stop) => Some(stop),
+            | Self::SearchAndCheckTorrents(stop)
+            | Self::FindRemainingSources(stop) => Some(stop),
             Self::VerifyBatchHandoff(check) => Some(&check.stopped),
             _ => None,
         }
@@ -192,6 +199,7 @@ impl Work {
                 | Self::Suggest
                 | Self::Search(_)
                 | Self::SearchAndCheckTorrents(_)
+                | Self::FindRemainingSources(_)
                 | Self::Compare
                 | Self::FindMinerva
                 | Self::CheckSources
@@ -305,6 +313,7 @@ pub(crate) struct FetcherWindow {
     activity_revision: u64,
     active_activity_writer: Option<ActivityWriter>,
     discovery_progress: DiscoveryProgress,
+    discovery_catalog: Option<Arc<str>>,
     download_activity: Option<DownloadActivity>,
     torrent_activity_selection: torrent_activity::Selection,
     show_activity_log: bool,
@@ -568,6 +577,7 @@ impl FetcherWindow {
             activity_revision: 0,
             active_activity_writer: None,
             discovery_progress: DiscoveryProgress::LoadingSources,
+            discovery_catalog: None,
             download_activity: None,
             torrent_activity_selection: torrent_activity::Selection::default(),
             show_activity_log: false,
@@ -708,6 +718,8 @@ impl FetcherWindow {
                         this.catalog_context = opened.context;
                         this.session = opened.session;
                         this.catalog_views.clear();
+                        this.batch_flow.continuation = None;
+                        this.batch_flow.continuation_conflict = None;
                         this.clear_catalog_view(cx);
                         this.document_path = Some(opened.saved_path.clone());
                         this.set_catalog_document_input(
@@ -833,10 +845,11 @@ impl FetcherWindow {
         };
         let first = session.is_none();
         let output = self.begin(Work::AddCatalog, cx);
+        let preferences = self.preferences.clone();
         let job = cx.background_spawn(async move {
             let result = Session::open_dat(&path)
                 .and_then(|added| document.admit_session(added, &mut session));
-            let context = catalog_picker::CatalogContext::from_document(&document);
+            let context = catalog_picker::CatalogContext::from_document(&document, &preferences);
             (document, context, session, path, result)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -881,6 +894,7 @@ impl FetcherWindow {
 
     fn open_saved_plan(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let output = self.begin(Work::Open, cx);
+        let preferences = self.preferences.clone();
         let job = cx.background_spawn(async move {
             let result = match BatchSession::open_plan(&path) {
                 Ok(batch) => CatalogDocument::from_batch(batch),
@@ -896,7 +910,8 @@ impl FetcherWindow {
                 }
             };
             let result = result.map(|(document, session)| {
-                let context = catalog_picker::CatalogContext::from_document(&document);
+                let context =
+                    catalog_picker::CatalogContext::from_document(&document, &preferences);
                 (document, context, session)
             });
             (path, result)
@@ -912,6 +927,8 @@ impl FetcherWindow {
                         this.catalog_context = context;
                         this.session = session;
                         this.catalog_views.clear();
+                        this.batch_flow.continuation = None;
+                        this.batch_flow.continuation_conflict = None;
                         this.clear_catalog_view(cx);
                         this.invalidate_batch_review(
                             "Review the opened plan before downloading.".into(),
@@ -974,11 +991,12 @@ impl FetcherWindow {
         let mut document = std::mem::take(&mut self.catalog_document);
         let mut session = self.session.take();
         let output = self.begin(Work::ExportPlan, cx);
+        let preferences = self.preferences.clone();
         let job = cx.background_spawn(async move {
             let result = document
                 .sync_active(&mut session)
                 .and_then(|()| document.batch().export_plan(&path));
-            let context = catalog_picker::CatalogContext::from_document(&document);
+            let context = catalog_picker::CatalogContext::from_document(&document, &preferences);
             (document, context, session, result)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -1195,12 +1213,20 @@ impl FetcherWindow {
     }
 
     fn retry_discovery(&mut self, cx: &mut Context<Self>) {
+        if self
+            .plan_overview
+            .as_ref()
+            .is_some_and(|overview| overview.has_remaining_discovery())
+        {
+            self.find_remaining_sources(self.catalog_document.active_id(), cx);
+            return;
+        }
         match self.last_discovery_scope.clone() {
             Some(DiscoveryScope::ConfiguredSources) => self.search(cx),
             Some(DiscoveryScope::InternetArchiveItems(items)) => {
                 self.search_archive_items(items, cx)
             }
-            None => {}
+            None => self.search(cx),
         }
     }
 
@@ -1461,8 +1487,12 @@ impl FetcherWindow {
             self.activity_revision = 0;
             self.show_activity_log = false;
         }
-        if matches!(work, Work::Search(_) | Work::SearchAndCheckTorrents(_)) {
+        if matches!(
+            work,
+            Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::FindRemainingSources(_)
+        ) {
             self.discovery_progress = DiscoveryProgress::LoadingSources;
+            self.discovery_catalog = None;
             self.show_download_results = false;
             self.discovery_log = None;
             self.activity_filter = None;
@@ -1570,9 +1600,9 @@ impl FetcherWindow {
                         .and_then(|session| session.workspace_status(&folder));
                     status.map(|status| WorkspaceReview { folder, status })
                 });
-            let context = catalog_document
-                .as_ref()
-                .map(catalog_picker::CatalogContext::from_document);
+            let context = catalog_document.as_ref().map(|document| {
+                catalog_picker::CatalogContext::from_document(document, &approval_preferences)
+            });
             let approval = approval.map(|approval| {
                 let check = catalog_document
                     .as_ref()
@@ -1664,7 +1694,9 @@ impl FetcherWindow {
                                 this.status = "Item review ready".into()
                             }
                             (Some(Work::Search(_)), Ok(())) => {
-                                this.status = "Candidate review ready".into()
+                                this.status = this
+                                    .catalog_context
+                                    .discovery_status(this.catalog_document.active_id());
                             }
                             (Some(Work::Search(_)), Err(error))
                                 if error.kind() == io::ErrorKind::Interrupted =>
@@ -1672,7 +1704,9 @@ impl FetcherWindow {
                                 this.status = "Discovery stopped".into()
                             }
                             (Some(Work::SearchAndCheckTorrents(_)), Ok(())) => {
-                                this.status = "Torrent batch review ready".into();
+                                this.status = this
+                                    .catalog_context
+                                    .discovery_status(this.catalog_document.active_id());
                             }
                             (Some(Work::SearchAndCheckTorrents(_)), Err(error))
                                 if error.kind() == io::ErrorKind::Interrupted =>
@@ -1862,6 +1896,9 @@ impl FetcherWindow {
         if let Some(discovery) = snapshot.discovery {
             self.discovery_progress = discovery;
         }
+        if let Some(catalog) = snapshot.discovery_catalog {
+            self.discovery_catalog = Some(catalog);
+        }
         ActivityUpdate {
             changed: true,
             queue_changed: false,
@@ -2049,7 +2086,9 @@ impl FetcherWindow {
             })
             .filter(|download| download.rows > 0)
             .map(|download| (download.processed(), download.rows)),
-            Some(Work::Search(_) | Work::SearchAndCheckTorrents(_)) => self
+            Some(
+                Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::FindRemainingSources(_),
+            ) => self
                 .discovery_progress
                 .rows()
                 .filter(|rows| rows.total > 0)
@@ -2188,6 +2227,9 @@ impl FetcherWindow {
                                 } else {
                                     this.section = section;
                                     this.restart_review = None;
+                                    if section == Section::Plan {
+                                        this.refresh_catalog_readiness(cx);
+                                    }
                                     cx.notify();
                                 }
                             }))
@@ -2727,7 +2769,7 @@ fn read_download_workspace(
                 .ok_or_else(|| io::Error::other("The approved batch has no saved identity"))?
                 .to_owned();
             let draft = BatchSession::open_plan(&saved_path)?;
-            let approval = BatchApproval::restore(run, &draft)?;
+            let approval = BatchApproval::restore(run, &draft, preferences)?;
             let check = approval
                 .run()
                 .check_draft(&draft, preferences)
@@ -2745,7 +2787,7 @@ fn read_download_workspace(
                 DownloadPhase::Finished,
             )?;
             let (document, session) = CatalogDocument::from_batch(draft)?;
-            let context = catalog_picker::CatalogContext::from_document(&document);
+            let context = catalog_picker::CatalogContext::from_document(&document, preferences);
             Ok(OpenedDownload {
                 document,
                 context,

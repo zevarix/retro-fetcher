@@ -292,6 +292,9 @@ impl FetcherWindow {
                     )
                     .child(self.render_activity_inspector(cx)),
             )
+            .when_some(self.render_continuation_conflict(cx), |view, notice| {
+                view.child(notice)
+            })
             .child(self.render_activity_actions(counts, running, cx))
             .into_any_element()
     }
@@ -975,6 +978,7 @@ impl FetcherWindow {
             .min_w_0()
             .gap_2()
             .pt_2()
+            .flex_wrap()
             .border_t_1()
             .border_color(cx.theme().border)
             .when_else(
@@ -1060,6 +1064,19 @@ impl FetcherWindow {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.begin_batch_recovery(BatchRecoveryKind::Remaining, cx)
                                 })),
+                        )
+                    })
+                    .when(!running && self.can_prepare_remaining_sources(), |bar| {
+                        bar.child(
+                            Button::new("activity-prepare-remaining-sources")
+                                .small()
+                                .label("Prepare remaining sources…")
+                                .disabled(self.busy())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.prepare_remaining_sources(cx)
+                                    }),
+                                ),
                         )
                     })
                     .when(!running, |bar| {

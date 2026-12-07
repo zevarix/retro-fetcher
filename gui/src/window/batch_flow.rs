@@ -39,6 +39,8 @@ pub(super) struct BatchFlowState {
     pub(super) queue: ActivityQueue,
     pub(super) recovery: Option<BatchRecoveryReview>,
     pub(super) recovery_error: Option<String>,
+    pub(super) continuation: Option<super::continuation::SourceContinuation>,
+    pub(super) continuation_conflict: Option<super::continuation::ContinuationConflict>,
     pub(super) activity_lines: Vec<String>,
     pub(super) activity_revision: u64,
     pub(super) activity_folder: Option<PathBuf>,
@@ -116,10 +118,22 @@ pub(super) enum BatchOperation {
     Prepare,
     ReviewRecovery,
     CheckDestination,
+    PrepareRemainingSources,
     Download,
 }
 
 impl BatchFlowState {
+    pub(super) fn clear_prepared_download(&mut self) {
+        self.approval = None;
+        self.review = None;
+        self.review_error = None;
+        self.destination_check = None;
+        self.reviewed_preferences = None;
+        self.recovery = None;
+        self.recovery_error = None;
+        self.continuation_conflict = None;
+    }
+
     pub(super) fn is_downloading(&self) -> bool {
         matches!(self.operation, Some((_, BatchOperation::Download)))
     }
@@ -227,7 +241,7 @@ impl FetcherWindow {
                     BatchDestinationCheck { folder, error }
                 },
             );
-            let context = CatalogContext::from_document(&document);
+            let context = CatalogContext::from_document(&document, &preferences);
             (
                 document,
                 active,
@@ -543,7 +557,7 @@ impl FetcherWindow {
                     handoff: None,
                 },
             };
-            let context = CatalogContext::from_document(&document);
+            let context = CatalogContext::from_document(&document, &preferences);
             (document, active, context, execution)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -946,6 +960,76 @@ mod tests {
             approval.run().saved_plan_sha256(),
             Some(fingerprint.as_str())
         );
+        assert_eq!(fs::read(snapshot)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn new_plan_clears_download_approval_but_keeps_the_opened_run_and_activity() -> io::Result<()> {
+        let owned = tempfile::tempdir()?;
+        let (draft, preferences, _) = reviewed_fixture(owned.path())?;
+        let mut approval = BatchApproval::prepare(&draft, &preferences)?;
+        let folder = owned.path().join("original-download");
+        let (_, snapshot) = approval
+            .run_mut()
+            .approve_download_destination(&folder, &preferences)?;
+        let original = fs::read(&snapshot)?;
+        let fingerprint = approval.run().saved_plan_sha256().unwrap().to_owned();
+        let review = approval.review();
+        let status = approval.run().workspace_status(&folder);
+        let mut writer = ActivityWriter::default();
+        let mut seeded = false;
+        seed_bound_batch_activity(
+            approval.run(),
+            &folder,
+            1,
+            &AtomicBool::new(false),
+            &mut writer,
+            &mut seeded,
+        )?;
+        assert!(seeded);
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        assert!(queue.apply(writer.snapshot(0).unwrap().queue.unwrap()));
+        let remaining = approval.run().remaining_sources_draft_from(&draft)?;
+        assert_eq!(remaining.summary().skipped, 2);
+        assert_eq!(remaining.summary().with_sources, 0);
+        assert_eq!(remaining.summary().without_sources, 2);
+        let mut state = BatchFlowState {
+            approval: Some(approval),
+            review: Some(Arc::clone(&review)),
+            destination_check: Some(super::BatchDestinationCheck {
+                folder: folder.clone(),
+                error: None,
+            }),
+            reviewed_preferences: Some(preferences),
+            last_run: Some(super::BatchRunResult::opened(
+                folder.clone(),
+                fingerprint.clone(),
+                Arc::clone(&review),
+                status,
+            )),
+            queue,
+            activity_lines: vec!["Original run retained".into()],
+            activity_folder: Some(folder.clone()),
+            ..Default::default()
+        };
+        state.clear_prepared_download();
+        assert!(state.approval.is_none());
+        assert!(state.review.is_none());
+        assert!(state.destination_check.is_none());
+        assert!(state.reviewed_preferences.is_none());
+        let retained = state.last_run.unwrap();
+        assert_eq!(retained.folder, folder);
+        assert_eq!(retained.fingerprint, fingerprint);
+        assert!(Arc::ptr_eq(&retained.review, &review));
+        assert!(retained.status.is_ok());
+        assert_eq!(
+            state.queue.identity(),
+            Some((folder.as_path(), fingerprint.as_str()))
+        );
+        assert_eq!(state.activity_lines, ["Original run retained"]);
+        assert_eq!(state.activity_folder.as_ref(), Some(&folder));
         assert_eq!(fs::read(snapshot)?, original);
         Ok(())
     }

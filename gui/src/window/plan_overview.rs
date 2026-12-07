@@ -9,7 +9,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
-    DiscoveryDiagnostic, DiscoveryProgress, Region, Session, SourcePreferences,
+    DiscoveryDiagnostic, DiscoveryProgress, Region, Session, SourcePreferences, SourceReadiness,
 };
 
 use super::FetcherWindow;
@@ -22,6 +22,7 @@ pub(super) struct PlanOverview {
     regions: Vec<Region>,
     region: Option<Region>,
     coverage: ReviewCoverage,
+    readiness: SourceReadiness,
     diagnostics: Vec<DiscoveryDiagnostic>,
     size: u128,
     unknown_sizes: usize,
@@ -132,6 +133,7 @@ impl PlanOverview {
             regions: session.regions().to_vec(),
             region: session.region(),
             coverage: ReviewCoverage::default(),
+            readiness: session.source_readiness(preferences),
             diagnostics: session.discovery_diagnostics().to_vec(),
             size: 0,
             unknown_sizes: 0,
@@ -157,6 +159,14 @@ impl PlanOverview {
 
     pub(super) fn count(&self, filter: CoverageFilter) -> usize {
         self.coverage.count(filter)
+    }
+
+    pub(super) fn has_remaining_discovery(&self) -> bool {
+        self.readiness.remaining_discovery() > 0
+    }
+
+    pub(super) fn has_deferred_search(&self) -> bool {
+        self.readiness.deferred > 0
     }
 
     pub(super) fn render_region(
@@ -228,18 +238,24 @@ impl PlanOverview {
                 rgb(if dark { 0x9d9992 } else { 0x827d73 }).into(),
             ),
             (
+                CoverageFilter::Deferred,
+                self.coverage.deferred,
+                rgb(if dark { 0xc4ac74 } else { 0x92732e }).into(),
+            ),
+            (
                 CoverageFilter::Skipped,
                 self.coverage.skipped,
                 rgb(if dark { 0x777169 } else { 0xbdb4a9 }).into(),
             ),
         ];
         let announcement = format!(
-            "{}. {count} ROMs. Selected sources {}. Needs review {}. No match {}. Unchecked {}. Skipped {}.",
+            "{}. {count} ROMs. Selected sources {}. Needs review {}. No match {}. Unchecked {}. Search deferred {}. Skipped {}.",
             self.name.as_deref().unwrap_or("Plan coverage"),
             self.coverage.selected,
             self.coverage.needs_review,
             self.coverage.no_match,
             self.coverage.unchecked,
+            self.coverage.deferred,
             self.coverage.skipped,
         );
         v_flex()
@@ -332,6 +348,27 @@ impl PlanOverview {
                             }))
                     })),
             )
+            .when(self.coverage.unchecked > 0 || self.coverage.deferred > 0, |view| {
+                view.child(div().text_xs().text_color(cx.theme().muted_foreground).child(
+                    if self.coverage.deferred > 0 {
+                        "Search deferred rows still need a completed check. Continue search keeps current selections and checks the remaining rows."
+                    } else {
+                        "Unchecked rows have no recorded search result. They may still have available sources."
+                    },
+                ))
+            })
+            .when_some(self.diagnostics.first(), |view, diagnostic| {
+                view.child(h_flex().gap_2().flex_wrap()
+                    .child(div().flex_1().min_w_0().text_xs().child(format!(
+                        "{}: {}. See Catalog info for source details.",
+                        diagnostic.source.definition().name, diagnostic.problem.label(),
+                    )))
+                    .child(Button::new("continue-source-checks").small()
+                        .label("Retry remaining checks").disabled(retry_disabled || !self.has_remaining_discovery())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.find_remaining_sources(this.catalog_document.active_id(), cx);
+                        }))))
+            })
     }
 
     /// Optional catalog evidence shares the inspector's bounded scroll area.
@@ -420,13 +457,30 @@ impl PlanOverview {
                     }))
                     .child(
                         Button::new("retry-plan-discovery")
-                            .label("Retry discovery")
+                            .label(if self.has_remaining_discovery() {
+                                "Retry remaining checks"
+                            } else {
+                                "Retry discovery"
+                            })
                             .small()
                             .disabled(retry_disabled)
                             .on_click(cx.listener(|this, _, _, cx| this.retry_discovery(cx))),
                     )
             })
     }
+}
+
+pub(super) fn readiness_summary(readiness: SourceReadiness) -> String {
+    format!(
+        "{} ready · {} source checks · {} unchecked · {} deferred · {} no match · {} need review · {} skipped",
+        readiness.ready,
+        readiness.source_review,
+        readiness.unchecked,
+        readiness.deferred,
+        readiness.no_match,
+        readiness.needs_review,
+        readiness.skipped,
+    )
 }
 
 pub(super) fn plan_background(cx: &App) -> Hsla {

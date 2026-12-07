@@ -33,6 +33,7 @@ struct ActivityBuffer {
     download: Option<DownloadActivity>,
     queue: Option<QueueReporter>,
     discovery: Option<DiscoveryProgress>,
+    discovery_catalog: Option<Arc<str>>,
 }
 
 pub(crate) struct ActivitySnapshot {
@@ -41,6 +42,7 @@ pub(crate) struct ActivitySnapshot {
     pub(crate) download: Option<DownloadActivity>,
     pub(crate) queue: Option<QueueUpdate>,
     pub(crate) discovery: Option<DiscoveryProgress>,
+    pub(crate) discovery_catalog: Option<Arc<str>>,
 }
 
 #[derive(Clone)]
@@ -187,6 +189,14 @@ impl ActivityWriter {
         }
     }
 
+    pub(crate) fn report_discovery_catalog(&self, label: String) {
+        if let Ok(mut buffer) = self.0.lock() {
+            buffer.discovery_catalog = Some(label.into());
+            buffer.discovery = Some(DiscoveryProgress::LoadingSources);
+            buffer.revision = buffer.revision.saturating_add(1);
+        }
+    }
+
     pub(crate) fn snapshot(&self, last_revision: u64) -> Option<ActivitySnapshot> {
         let mut buffer = self.0.try_lock().ok()?;
         if buffer.revision == last_revision {
@@ -202,6 +212,7 @@ impl ActivityWriter {
             download: buffer.download.clone(),
             queue: buffer.queue.as_mut().and_then(QueueReporter::take_update),
             discovery: buffer.discovery,
+            discovery_catalog: buffer.discovery_catalog.clone(),
         })
     }
 }
@@ -391,6 +402,30 @@ impl DownloadActivity {
 mod tests {
     use super::*;
     use retro_fetcher::application::{BatchVerifiedHandoff, HandoffPhase};
+
+    #[test]
+    fn catalog_progress_changes_are_observable_without_transfer_events() {
+        let writer = ActivityWriter::default();
+        writer.report_discovery_catalog("Catalog 1 of 2 · Owned A".into());
+        let first = writer.snapshot(0).unwrap();
+        assert_eq!(
+            first.discovery_catalog.as_deref(),
+            Some("Catalog 1 of 2 · Owned A")
+        );
+        writer.report_discovery_catalog("Catalog 2 of 2 · Owned B".into());
+        let next = writer.snapshot(first.revision).unwrap();
+        assert_eq!(
+            next.discovery_catalog.as_deref(),
+            Some("Catalog 2 of 2 · Owned B")
+        );
+        assert!(matches!(
+            next.discovery,
+            Some(DiscoveryProgress::LoadingSources)
+        ));
+        assert!(next.download.is_none());
+        assert!(next.queue.is_none());
+        assert!(writer.snapshot(next.revision).is_none());
+    }
 
     #[test]
     fn local_handoff_reads_do_not_change_transfer_bytes_or_recorded_outcomes() {

@@ -425,6 +425,35 @@ impl Session {
         Ok(())
     }
 
+    /// Exclude a group without repeatedly rebuilding torrent coverage per row.
+    pub(super) fn exclude_rows(&mut self, rows: &HashSet<usize>) -> io::Result<()> {
+        let count: usize = self.plan.sets().iter().map(|set| set.roms.len()).sum();
+        if rows.iter().any(|row| *row >= count) {
+            return Err(invalid_row());
+        }
+        let mut changed = Vec::new();
+        for (row, rom) in self
+            .plan
+            .sets_mut()
+            .iter_mut()
+            .flat_map(|set| &mut set.roms)
+            .enumerate()
+        {
+            if rows.contains(&row) && !rom.skipped {
+                self.minerva_review.set_excluded(row, rom, true);
+                skip(rom, true);
+                changed.push(row);
+            }
+        }
+        if !changed.is_empty() {
+            for row in changed {
+                self.forget_row(row);
+            }
+            self.mark_selection_changed()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn select_only(&mut self, keep: &HashSet<usize>) -> io::Result<()> {
         let count = self
             .plan
@@ -635,6 +664,7 @@ mod tests {
                     origin: minerva::CandidateOrigin::Directory,
                 }],
                 truncated: true,
+                deferred: false,
                 review_reason: None,
             })));
         assert!(preferences.set_enabled(SourceId::MinervaCustom, true));

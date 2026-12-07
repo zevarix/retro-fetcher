@@ -485,10 +485,18 @@ impl BatchSession {
 
     fn read_plan(input: impl Read) -> io::Result<Self> {
         let (definition, fingerprint) = ReviewedPlan::read_with_fingerprint(input)?;
+        Self::from_definition(definition, Some(fingerprint))
+    }
+
+    pub(super) fn from_definition(
+        definition: ReviewedPlan,
+        fingerprint: Option<String>,
+    ) -> io::Result<Self> {
+        definition.as_borrowed().validate()?;
         let mut batch = Self::new();
         match definition {
             ReviewedPlan::Single(plan) => {
-                batch.add_session(Session::new(plan, Some(fingerprint)))?;
+                batch.add_session(Session::new(plan, fingerprint))?;
             }
             ReviewedPlan::Batch(catalogs) => {
                 // The shared reader already checked the complete batch's

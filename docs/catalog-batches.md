@@ -1,8 +1,40 @@
 # Run several catalogs together
 
-The shared Rust core and CLI can retain several DAT or FixDAT catalogs in one reviewed run. Each catalog keeps its original content identity, version, set names, component hashes, selected sources, and region scope. A batch uses one workspace and transfer cache, with separate verification and outcomes for every catalog component.
+The desktop and CLI share a Rust core that retains several DAT or FixDAT catalogs in one reviewed run. Each catalog keeps its original content identity, version, set names, component hashes, selected sources, and region scope. A batch uses one workspace and transfer cache, with separate verification and outcomes for every catalog component.
 
-The native catalog tray and redesigned Plan, Activity, and Handoff screens are tracked by [#147](https://github.com/zevarix/retro-fetcher/issues/147), [#148](https://github.com/zevarix/retro-fetcher/issues/148), [#149](https://github.com/zevarix/retro-fetcher/issues/149), and [#150](https://github.com/zevarix/retro-fetcher/issues/150). Their visual reference is the [preserved HTML mockup](design/2026-12-05-catalog-desktop-redesign/original.html) and its [required corrections](design/2026-12-05-catalog-desktop-redesign/README.md).
+## Discover sources in the desktop
+
+Adding a catalog supplies the expected files and their verification metadata. Source discovery then finds files that can enter Download review. Open **Catalogs in plan** to compare readiness across every catalog, including catalogs that have no selected sources.
+
+| State | Meaning and next action |
+| --- | --- |
+| Selected sources | Files with an eligible source for Download review. The actual bytes still need verification. |
+| Unchecked | Search has not established a result in the current review. Check sources again. An imported plan may have no saved discovery history. |
+| Search deferred | A bounded provider search reached its limit. Use **Continue search** to check more entries while retaining earlier choices. |
+| No match | The checked source listings had no compatible match. Review another source or scope. |
+| Needs review | A candidate needs a choice or another check, or the DAT itself requires review. Open the file details for the reason. |
+| Source review | A selected source needs attention under the current source settings. Resolve that source issue before starting its transfer. |
+| Skipped | The file is outside the selected download. |
+
+Use **Find remaining sources** to check unfinished catalogs in one operation. The progress identifies the catalog being checked. Stop retains completed search work; start the remaining search again to continue. Individual catalog cards also offer **Find sources** or **Continue search**. Source failures remain visible, with **Retry remaining checks** for a recoverable check.
+
+Each search keeps the existing provider request, time and candidate limits. A completed search pass can leave deferred entries or source problems. Its completion message reports the catalog's actual readiness. It does not mean every file is ready to download.
+
+**Review selected download** supports a partial batch. The review shows which catalogs and files are selected and which entries still need discovery or review. Selected transfer progress covers that approved subset; the full catalog coverage can remain incomplete.
+
+Portable plans retain selected sources, skips, catalog identity and region scope. They do not retain all transient provider-search notes. After reopening, a source-less row with no retained search evidence is **Unchecked**; search it again to establish current availability.
+
+## Prepare files that still need sources
+
+After a partial run, open **Activity** or **Retro Distro handoff** and choose **Prepare remaining sources…**. This also works after reopening the original approved download folder.
+
+The app creates a new plan for entries that had no selected source in the original approval. Previously selected entries are skipped in this plan, preserving the original catalog order, row identities and regions. Failed or stopped transfers that already had sources remain available through the original run's **Retry** flow. This source-selection step makes no claim about whether an earlier file is still present; Handoff and Retry retain their current-file checks.
+
+Use **Find remaining sources**, inspect the resulting choices, then choose **Review selected download**. Choose a new download folder for the new approval. The original folder, approved plan, results and completed output stay intact. A changed source set cannot replace the original workspace's frozen approval.
+
+Preparing again from the same run keeps a continuation plan already in progress. If the current draft has unrelated scope changes, the app offers a choice to keep it or start a new plan. Export an edited draft when you want to retain a portable copy before replacing it.
+
+This flow does not combine old and new output folders or copy previous completed files into the new destination. Review each verified folder through the ordinary Handoff workflow.
 
 ## Compose and approve a batch
 

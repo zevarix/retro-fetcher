@@ -50,6 +50,44 @@ impl Session {
         )
     }
 
+    /// Continue unresolved catalog lookups and check their exact torrent metadata.
+    /// Earlier selections and candidate reviews remain intact between bounded passes.
+    pub fn find_and_check_remaining_minerva(
+        &mut self,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+        control: DiscoveryControl<'_>,
+    ) -> io::Result<()> {
+        if !preferences.is_enabled(SourceId::BitTorrentMagnet)
+            || preferences.minerva_scopes().next().is_none()
+        {
+            return Err(io::Error::other(
+                "Enable a MiNERVA catalog and BitTorrent magnet links to check torrent metadata",
+            ));
+        }
+        control.check_stopped()?;
+        let DiscoveryControl {
+            stopped,
+            on_progress,
+        } = control;
+        self.search_remaining_observed(
+            preferences,
+            output,
+            DiscoveryControl {
+                stopped,
+                on_progress: &mut *on_progress,
+            },
+        )?;
+        self.check_minerva_batch(
+            output,
+            DiscoveryControl {
+                stopped,
+                on_progress,
+            },
+            |groups, output, completed| catalog_batch::inspect(groups, stopped, output, completed),
+        )
+    }
+
     fn check_minerva_batch<W: Write>(
         &mut self,
         output: &mut W,
@@ -60,13 +98,22 @@ impl Session {
         (control.on_progress)(DiscoveryProgress::CheckingTorrentMetadata);
         let mut groups = CatalogGroups::new();
         let mut queued = 0;
+        let eligible_rows: HashSet<_> = self
+            .review_rows()
+            .filter(|row| !row.skipped && !row.warning && row.provider.is_none())
+            .filter_map(|row| row.index)
+            .collect();
         for (row, note) in self.evidence.iter_mut().enumerate() {
+            if !eligible_rows.contains(&row) {
+                continue;
+            }
             let SearchNote::Minerva(listing) = note else {
                 continue;
             };
-            if listing.truncated {
+            if listing.truncated || (listing.review_reason.is_some() && !listing.deferred) {
                 continue;
             }
+            listing.deferred = false;
             let [candidate] = listing.candidates.as_slice() else {
                 listing.review_reason = Some("Several MiNERVA candidates need individual review.");
                 continue;
@@ -80,6 +127,7 @@ impl Session {
                     && !groups.contains_key(&candidate.info_hash))
             {
                 listing.review_reason = Some(BATCH_LIMIT);
+                listing.deferred = true;
                 continue;
             }
             groups
@@ -105,7 +153,16 @@ impl Session {
             };
             for members in groups.values() {
                 for member in members {
-                    checks.entry(member.row).or_insert(Err(reason));
+                    if let std::collections::btree_map::Entry::Vacant(entry) =
+                        checks.entry(member.row)
+                    {
+                        entry.insert(Err(reason));
+                        if let Some(SearchNote::Minerva(listing)) =
+                            self.evidence.get_mut(member.row)
+                        {
+                            listing.deferred = true;
+                        }
+                    }
                 }
             }
         }
@@ -160,6 +217,7 @@ impl Session {
                 }
                 Err(reason) => {
                     listing.review_reason = Some(reason);
+                    listing.deferred |= reason == BATCH_LIMIT;
                     continue;
                 }
             };
@@ -176,6 +234,7 @@ impl Session {
                 checked_rows.insert(row);
             } else {
                 listing.review_reason = Some(BATCH_LIMIT);
+                listing.deferred = true;
             }
         }
         if !checked_rows.is_empty() {
@@ -233,6 +292,7 @@ mod tests {
                 scope: "no-intro".into(),
                 candidates,
                 truncated,
+                deferred: false,
                 review_reason: truncated
                     .then_some("Incomplete results. Review candidates individually."),
             }))
@@ -306,6 +366,52 @@ mod tests {
         assert!(rows[5].has_minerva_candidates);
         assert!(!session.can_download());
         assert_eq!(progress, [DiscoveryProgress::CheckingTorrentMetadata]);
+        assert_eq!(
+            rows[4].unresolved_discovery,
+            Some(super::super::UnresolvedDiscovery::Deferred)
+        );
+        assert!(session.has_remaining_discovery());
+        let first_source = session.plan.sets()[0].roms[0].source.clone();
+        session.check_minerva_batch(
+            &mut io::sink(),
+            DiscoveryControl {
+                stopped: &AtomicBool::new(false),
+                on_progress: &mut |_| {},
+            },
+            |groups, _, results| {
+                let members = &groups[&hash];
+                assert_eq!(
+                    members.iter().map(|member| member.row).collect::<Vec<_>>(),
+                    [4]
+                );
+                results.insert(
+                    4,
+                    Ok(CheckedMember {
+                        file: TorrentFile {
+                            info_hash: hash.clone(),
+                            index: 18,
+                            path: members[0].path.clone(),
+                            size: 16,
+                        },
+                        companions: Vec::new(),
+                        transfer_bytes: 16,
+                    }),
+                );
+                Ok(())
+            },
+        )?;
+        assert_eq!(session.plan.sets()[0].roms[0].source, first_source);
+        assert!(
+            session
+                .review_rows()
+                .nth(1)
+                .unwrap()
+                .review_reason
+                .unwrap()
+                .contains("boundary pieces")
+        );
+        assert!(session.review_rows().nth(4).unwrap().provider.is_some());
+        assert!(!session.has_remaining_discovery());
         Ok(())
     }
 

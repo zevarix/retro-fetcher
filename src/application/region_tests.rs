@@ -191,6 +191,34 @@ fn region_never_approves_an_excluded_torrent_target_as_a_companion() -> io::Resu
             [first.clone(), second.clone()]
         );
 
+        if dependent {
+            let saved = root.path().join("reopened-boundary-plan.json");
+            session.export_plan(&saved)?;
+            let mut reopened = Session::open_plan(&saved)?;
+            reopened.set_region(Some(reopened.regions()[1]))?;
+            let preferences = SourcePreferences::with_enabled_sources(&[]);
+            let readiness = reopened.source_readiness(&preferences);
+            assert_eq!(readiness.needs_review, 1);
+            assert_eq!((readiness.unchecked, readiness.deferred), (0, 0));
+            assert!(!reopened.has_remaining_discovery());
+            reopened.search_remaining_observed(
+                &preferences,
+                &mut io::sink(),
+                DiscoveryControl {
+                    stopped: &AtomicBool::new(false),
+                    on_progress: &mut |_| {
+                        panic!("A known region/boundary review must not start discovery")
+                    },
+                },
+            )?;
+            assert!(
+                reopened
+                    .review_rows()
+                    .next()
+                    .unwrap()
+                    .discovery_needs_review
+            );
+        }
         session.set_region(Some(session.regions()[1]))?;
         if dependent {
             assert!(!session.can_start_download());

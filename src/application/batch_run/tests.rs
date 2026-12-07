@@ -736,3 +736,295 @@ fn approved_region_round_trip_keeps_frozen_torrent_review_and_scope() -> io::Res
     assert!(view.row(2).unwrap().rom.source.is_none());
     Ok(())
 }
+
+#[test]
+fn remaining_source_draft_preserves_the_completed_workspace_and_downloads_only_new_work()
+-> io::Result<()> {
+    use crate::directory::DirectoryAnchor;
+    use crate::internet_archive::{ItemListing, ListedFile};
+    use crate::transfer;
+
+    let root = tempfile::tempdir()?;
+    let preferences =
+        SourcePreferences::from_internet_archive_items(true, vec!["owned-fixture".into()])?;
+    let make = |name: &str, selected: bool| -> io::Result<Session> {
+        let dat = format!(
+            "<datafile><header><name>{name}</name></header><game name='Fixture (USA)'><rom name='{name}.bin' size='3' md5='900150983cd24fb0d6963f7d28e17f72'/></game></datafile>"
+        );
+        let mut plan = Plan::from_dat(dat.as_bytes())?;
+        if selected {
+            plan.sets_mut()[0].roms[0].source = Some(ProviderLocator::InternetArchive {
+                item_id: "owned-fixture".into(),
+                file_path: format!("{name}.bin"),
+                file_size: Some(3),
+                file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+            });
+            plan.upgrade();
+        }
+        Ok(Session::new(plan, None))
+    };
+    let mut batch = BatchSession::new();
+    let ids = batch.add_sessions(vec![make("first", true)?, make("second", false)?])?;
+    let mut old = batch.prepare_run(&preferences)?;
+    let old_destination = root.path().join("original");
+    let (old_workspace, old_saved) =
+        old.approve_download_destination(&old_destination, &preferences)?;
+    let seed = |run: &BatchRun, workspace: &Path, ordinal: usize| -> io::Result<()> {
+        fs::write(
+            workspace.join("reviewed-plan.sha256"),
+            run.reviewed_fingerprint()?,
+        )?;
+        let cache = workspace.join("downloads");
+        fs::create_dir_all(&cache)?;
+        let anchor = DirectoryAnchor::open(&cache)?;
+        transfer::cache_fixture(run.reviewed_source(ordinal)?, &anchor, b"abc")
+    };
+    seed(&old, &old_workspace, 1)?;
+    old.download(
+        &old_destination,
+        &preferences,
+        &AtomicBool::new(false),
+        &mut io::sink(),
+    )?;
+    let old_plan_bytes = fs::read(&old_saved)?;
+    let old_status = old.workspace_status(&old_destination)?;
+    assert_eq!(
+        old_status
+            .rows
+            .iter()
+            .map(|row| row.outcome)
+            .collect::<Vec<_>>(),
+        [RowOutcome::Verified, RowOutcome::Unresolved]
+    );
+    let old_handoff = old.verified_handoff(&old_destination)?;
+    assert_eq!(
+        (old_handoff.verified_rows, old_handoff.remaining_rows),
+        (1, 1)
+    );
+    let old_output = old_handoff
+        .folder
+        .join(download::run_relative(&old.view()?.row(1).unwrap()).unwrap());
+    assert_eq!(fs::read(&old_output)?, b"abc");
+
+    // Reopening takes the same public path as Activity, rather than trusting a
+    // caller's retained receipt or replacing the existing reviewed definition.
+    let (reopened, _) = BatchRun::open_workspace(&old_destination)?;
+    let mut remaining = reopened.remaining_sources_draft()?;
+    assert_eq!(reopened.remaining_source_count()?, 1);
+    assert_eq!(
+        remaining
+            .catalogs()
+            .iter()
+            .map(|catalog| catalog.id())
+            .collect::<Vec<_>>(),
+        ids
+    );
+    assert!(
+        remaining.catalogs()[0]
+            .session()
+            .review_rows()
+            .next()
+            .unwrap()
+            .skipped
+    );
+    assert!(
+        !remaining.catalogs()[1]
+            .session()
+            .review_rows()
+            .next()
+            .unwrap()
+            .skipped
+    );
+
+    let (token, mut next_catalog) = remaining.begin_catalog_work(ids[1])?;
+    next_catalog.search_with(&preferences, &mut io::sink(), |item| {
+        Ok(ItemListing {
+            item_id: item.into(),
+            files: vec![ListedFile {
+                path: "second.bin".into(),
+                size: Some(3),
+                md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+                sha1: None,
+                crc32: None,
+            }],
+        })
+    })?;
+    assert!(remaining.complete_catalog_work(token, next_catalog)?);
+    let mut next = remaining.prepare_run(&preferences)?;
+    assert_eq!(next.estimate()?.selected, 1);
+    assert!(
+        next.check_download_destination(&old_destination, &preferences)
+            .is_err()
+    );
+    assert!(
+        next.approve_download_destination(&old_destination, &preferences)
+            .is_err()
+    );
+    assert_eq!(fs::read(&old_saved)?, old_plan_bytes);
+
+    let next_destination = root.path().join("continued");
+    let (next_workspace, _) = next.approve_download_destination(&next_destination, &preferences)?;
+    seed(&next, &next_workspace, 2)?;
+    let mut transferred = Vec::new();
+    next.download_observed(
+        &next_destination,
+        &preferences,
+        DownloadSelection::All,
+        &AtomicBool::new(false),
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |event| {
+                if let crate::application::DownloadProgress::RowStarted {
+                    row,
+                    source: Some(_),
+                    ..
+                } = event
+                {
+                    transferred.push(row);
+                }
+            }),
+        },
+    )?;
+    assert_eq!(transferred, [2]);
+    let status = next.workspace_status(&next_destination)?;
+    assert_eq!(
+        status
+            .rows
+            .iter()
+            .map(|row| row.outcome)
+            .collect::<Vec<_>>(),
+        [RowOutcome::Skipped, RowOutcome::Verified]
+    );
+    assert_eq!(
+        status.rows[1].origin,
+        Some(BatchRowId {
+            catalog: ids[1],
+            row: 0
+        })
+    );
+    assert_eq!(old.workspace_status(&old_destination)?, old_status);
+    assert_eq!(old.verified_handoff(&old_destination)?, old_handoff);
+    assert_eq!(fs::read(&old_saved)?, old_plan_bytes);
+    assert_eq!(fs::read(&old_output)?, b"abc");
+    Ok(())
+}
+
+#[test]
+fn remaining_source_draft_keeps_new_choices_but_rejects_changed_prior_scope() -> io::Result<()> {
+    let (mut batch, ids) = draft()?;
+    let (token, mut second) = batch.begin_catalog_work(ids[1])?;
+    for rom in second
+        .plan
+        .sets_mut()
+        .iter_mut()
+        .flat_map(|set| &mut set.roms)
+    {
+        rom.source = None;
+    }
+    second = Session::new(second.plan, None);
+    assert!(batch.complete_catalog_work(token, second)?);
+    let run = batch.prepare_run(&preferences())?;
+    let original = run.definition.clone();
+
+    let (token, mut second) = batch.begin_catalog_work(ids[1])?;
+    let choice = catalog("two")?.plan.sets()[0].roms[0].source.clone();
+    second.plan.sets_mut()[0].roms[0].source = choice.clone();
+    second.checked_sources.record_search_check(0, Ok(()));
+    second.mark_selection_changed()?;
+    assert!(batch.complete_catalog_work(token, second)?);
+    let continued = run.remaining_sources_draft_from(&batch)?;
+    assert_eq!(
+        continued.catalogs()[1].session().plan.sets()[0].roms[0].source,
+        choice
+    );
+    assert_eq!(
+        continued.catalogs()[1]
+            .session()
+            .source_readiness(&preferences())
+            .ready,
+        1
+    );
+    assert!(
+        continued.catalogs()[0]
+            .session()
+            .review_rows()
+            .all(|row| row.skipped)
+    );
+    assert_eq!(run.definition, original);
+
+    let (token, mut first) = batch.begin_catalog_work(ids[0])?;
+    first.plan.sets_mut()[0].roms[0].size = Some(4);
+    assert!(batch.complete_catalog_work(token, first)?);
+    assert!(run.remaining_sources_draft_from(&batch).is_err());
+    let (token, mut first) = batch.begin_catalog_work(ids[0])?;
+    first.plan.sets_mut()[0].roms[0].size = Some(3);
+    first.plan.sets_mut()[0].roms[0].source = None;
+    assert!(batch.complete_catalog_work(token, first)?);
+    assert!(run.remaining_sources_draft_from(&batch).is_err());
+
+    let mut wrong_order = BatchSession::new();
+    wrong_order.add_sessions(vec![catalog("two")?, catalog("one")?, catalog("three")?])?;
+    assert!(run.remaining_sources_draft_from(&wrong_order).is_err());
+    let mut changed_region = BatchSession::from_definition(original.clone(), None)?;
+    let region = changed_region.catalogs()[1].session().regions()[0];
+    changed_region.set_region(ids[1], Some(region))?;
+    assert!(run.remaining_sources_draft_from(&changed_region).is_err());
+    assert_eq!(run.definition, original);
+    Ok(())
+}
+
+#[test]
+fn remaining_sources_preserve_region_skips_and_never_inherit_torrent_approval() -> io::Result<()> {
+    let mut selected = catalog("torrent")?;
+    let target = TorrentFile {
+        info_hash: "a".repeat(40),
+        index: 0,
+        path: "first.zip".into(),
+        size: 3,
+    };
+    selected.plan.sets_mut()[0].roms[0].source = Some(ProviderLocator::BitTorrent(target.clone()));
+    selected.plan.sets_mut()[1].roms[0].source = None;
+    selected.plan.set_torrent_piece_review(
+        vec![target.clone()],
+        vec![TorrentFile {
+            index: 1,
+            path: "neighbor.zip".into(),
+            ..target
+        }],
+    )?;
+    selected.plan.upgrade();
+    let mut batch = BatchSession::new();
+    batch.add_session(Session::new(selected.plan, None))?;
+    let mut preferences = preferences();
+    preferences.set_enabled(SourceId::BitTorrentMagnet, true);
+    let run = batch.prepare_run(&preferences)?;
+    let remaining = run.remaining_sources_draft()?;
+    assert_eq!(run.remaining_source_count()?, 1);
+    let session = remaining.catalogs()[0].session();
+    assert!(session.plan.sets()[0].roms[0].skipped);
+    assert!(session.plan.torrent_piece_targets().is_empty());
+    assert!(session.plan.torrent_piece_companions().is_empty());
+    assert!(!session.plan.sets()[1].roms[0].skipped);
+    assert!(!session.can_start_download());
+
+    let mut constrained = catalog("region")?;
+    constrained.plan.sets_mut()[0].roms[0].source = None;
+    constrained.plan.sets_mut()[1].roms[0].source = None;
+    let usa = constrained
+        .regions()
+        .iter()
+        .copied()
+        .find(|region| region.label() == "USA")
+        .unwrap();
+    constrained.set_region(Some(usa))?;
+    let id = batch.add_session(constrained)?;
+    let frozen = batch.snapshot()?.into_catalogs();
+    let run = BatchRun::from_definition(ReviewedPlan::Batch(frozen), None)?;
+    let continued = run.remaining_sources_draft()?;
+    let session = continued.catalog(id).unwrap().session();
+    assert_eq!(session.region(), Some(usa));
+    assert_eq!(session.review_rows().count(), 1);
+    assert!(session.effective_plan().sets()[1].roms[0].skipped);
+    Ok(())
+}

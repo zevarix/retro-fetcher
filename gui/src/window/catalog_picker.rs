@@ -13,11 +13,12 @@ use gpui_kit::*;
 use retro_fetcher::application::DiscoveryProgress;
 use retro_fetcher::application::{
     BatchEstimate, BatchSelection, BatchSummary, CatalogId, PartialRestartReview, Session,
+    SourcePreferences, SourceReadiness,
 };
 
 use super::handoff::HandoffReview;
 use super::plan_flow::PlanStage;
-use super::plan_overview::{PlanOverview, plan_card};
+use super::plan_overview::{PlanOverview, plan_card, readiness_summary};
 use super::recovery::WorkspaceReview;
 use super::sharing::SharingPayload;
 use super::torrent_activity;
@@ -36,18 +37,24 @@ pub(super) struct CatalogContext {
     pub(super) can_start_download: bool,
     selection: BatchSelection,
     summary: BatchSummary,
+    preferences: Option<SourcePreferences>,
 }
 
 pub(super) struct CatalogContextRow {
     id: CatalogId,
     title: String,
     origin: String,
-    rows: usize,
+    readiness: SourceReadiness,
+    remaining_discovery: bool,
+    region: &'static str,
 }
 
 impl CatalogContext {
-    pub(super) fn from_document(document: &CatalogDocument) -> Self {
-        let catalogs = document
+    pub(super) fn from_document(
+        document: &CatalogDocument,
+        preferences: &SourcePreferences,
+    ) -> Self {
+        let catalogs: Vec<_> = document
             .batch()
             .catalogs()
             .iter()
@@ -74,23 +81,65 @@ impl CatalogContext {
                     id: catalog.id(),
                     title: name.unwrap_or("Untitled catalog").to_owned(),
                     origin,
-                    rows: session.review_rows().count(),
+                    readiness: session.source_readiness(preferences),
+                    remaining_discovery: session.has_remaining_discovery(),
+                    region: session
+                        .region()
+                        .map_or("All regions", |region| region.label()),
                 }
             })
             .collect();
-        // Eligibility follows the core's effective region, source, skip and
-        // file-identity rules. Compute it on the metadata worker, not on repaint.
-        let can_start_download = document
-            .batch()
-            .catalogs()
-            .iter()
-            .any(|catalog| catalog.session().can_start_download());
+        // Readiness includes current source preferences and pending checks;
+        // a saved proposal alone cannot advertise an eligible download.
+        let can_start_download = catalogs.iter().any(|catalog| catalog.readiness.ready > 0);
         Self {
             catalogs,
             can_start_download,
             selection: document.selection(),
             summary: document.summary(),
+            preferences: Some(preferences.clone()),
         }
+    }
+
+    pub(super) fn remaining_catalogs(&self) -> usize {
+        self.catalogs
+            .iter()
+            .filter(|catalog| catalog.remaining_discovery)
+            .count()
+    }
+
+    pub(super) fn ready_sources(&self) -> usize {
+        self.catalogs
+            .iter()
+            .map(|catalog| catalog.readiness.ready)
+            .sum()
+    }
+
+    pub(super) fn discovery_status(&self, id: Option<CatalogId>) -> String {
+        self.catalogs
+            .iter()
+            .find(|catalog| Some(catalog.id) == id)
+            .map_or_else(
+                || "Search finished. Review the source results.".into(),
+                |catalog| {
+                    let next = if catalog.readiness.remaining_discovery() > 0 {
+                        "Continue discovery for unchecked or deferred rows."
+                    } else if catalog.readiness.source_review + catalog.readiness.needs_review > 0 {
+                        "Review the remaining source issues."
+                    } else if catalog.readiness.no_match > 0 {
+                        "Rows without a match remain outside the download."
+                    } else if catalog.readiness.ready > 0 {
+                        "Review the selected download."
+                    } else {
+                        "No files are selected for download."
+                    };
+                    format!(
+                        "{} · Search finished · {}. {next}",
+                        display_text(&catalog.title),
+                        readiness_summary(catalog.readiness)
+                    )
+                },
+            )
     }
 
     fn source_review_target(&self, active: Option<CatalogId>) -> Option<CatalogId> {
@@ -149,6 +198,15 @@ pub(super) struct CatalogReviewState {
 }
 
 impl FetcherWindow {
+    pub(super) fn refresh_catalog_readiness(&mut self, cx: &mut Context<Self>) {
+        if !self.busy()
+            && !self.catalog_context.catalogs.is_empty()
+            && self.catalog_context.preferences.as_ref() != Some(&self.preferences)
+        {
+            self.select_catalog_context(self.catalog_document.selection(), cx);
+        }
+    }
+
     /// Return to source review without changing the batch or an approved run.
     pub(super) fn review_batch_sources(&mut self, cx: &mut Context<Self>) {
         if self.busy() {
@@ -271,6 +329,7 @@ impl FetcherWindow {
         let mut document = std::mem::take(&mut self.catalog_document);
         let mut session = self.session.take();
         let first = session.is_none();
+        let preferences = self.preferences.clone();
         let job = cx.background_spawn(async move {
             let result = document
                 .admit_verified(verified, &mut session)
@@ -287,7 +346,7 @@ impl FetcherWindow {
             } else {
                 None
             };
-            let context = CatalogContext::from_document(&document);
+            let context = CatalogContext::from_document(&document, &preferences);
             (document, context, session, result, presentation)
         });
         self._catalog_admission_task = Some(cx.spawn(async move |this, cx| {
@@ -348,12 +407,13 @@ impl FetcherWindow {
         let mut document = std::mem::take(&mut self.catalog_document);
         let mut session = self.session.take();
         let output = self.begin(Work::SelectCatalog, cx);
+        let preferences = self.preferences.clone();
         let job = cx.background_spawn(async move {
             let result = match selection {
                 BatchSelection::All => document.select_all(&mut session),
                 BatchSelection::Catalog(id) => document.select_catalog(id, &mut session),
             };
-            let context = CatalogContext::from_document(&document);
+            let context = CatalogContext::from_document(&document, &preferences);
             (document, context, session, result)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -501,6 +561,7 @@ impl FetcherWindow {
             .pr_6()
             .gap_3()
             .min_w_0()
+            .when_some(self.render_continuation_notice(cx), |view, notice| view.child(notice))
             .child(
                 div()
                     .text_size(px(28.))
@@ -512,15 +573,25 @@ impl FetcherWindow {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(format!(
-                        "{} catalogs · {} components · {} with selected sources",
-                        summary.catalogs, summary.components, summary.with_sources
+                            "{} catalogs · {} of {} included components ready · {} skipped",
+                            summary.catalogs, self.catalog_context.ready_sources(), summary.components.saturating_sub(summary.skipped), summary.skipped,
                     )),
             )
             .child(
                 div()
                     .text_sm()
-                    .child("Select a catalog to review its region, sources and files."),
+                    .child("Review each catalog's coverage. A selected download can leave components that still need sources or review."),
             )
+            .when(self.catalog_context.remaining_catalogs() > 0, |view| {
+                view.child(h_flex().gap_2().flex_wrap()
+                    .child(div().text_sm().flex_1().min_w_0().child(format!(
+                        "{} catalogs still have rows to search.", self.catalog_context.remaining_catalogs(),
+                    )))
+                    .child(Button::new("find-remaining-catalog-sources")
+                        .label("Find remaining sources")
+                        .disabled(self.busy() || !self.preferences_ready())
+                        .on_click(cx.listener(|this, _, _, cx| this.find_remaining_sources(None, cx)))))
+            })
             .children(self.catalog_context.catalogs.iter().map(|catalog| {
                 let id = catalog.id;
                 let title = display_text(&catalog.title);
@@ -549,9 +620,18 @@ impl FetcherWindow {
                             .child(
                                 div()
                                     .text_xs()
-                                    .child(format!("{} review rows", catalog.rows)),
-                            ),
+                                    .child(format!("{} · {} components", catalog.region, catalog.readiness.components)),
+                            )
+                            .child(div().text_xs().child(readiness_summary(catalog.readiness))),
                     )
+                    .when(catalog.remaining_discovery, |view| view.child(
+                        Button::new(SharedString::from(format!("find-catalog-{id}")))
+                            .label(if catalog.readiness.deferred > 0 { "Continue search" } else { "Find sources" })
+                            .small()
+                            .accessibility_label(format!("Find remaining sources for {title}"))
+                            .disabled(self.busy() || !self.preferences_ready())
+                            .on_click(cx.listener(move |this, _, _, cx| this.find_remaining_sources(Some(id), cx)))
+                    ))
                     .child(
                         Button::new(SharedString::from(format!("review-catalog-{id}")))
                             .label("Review")
@@ -787,8 +867,17 @@ mod tests {
         document.select_catalog(second, &mut active)?;
         document.select_all(&mut active)?;
 
-        let context = CatalogContext::from_document(&document);
+        let preferences = SourcePreferences::default();
+        let context = CatalogContext::from_document(&document, &preferences);
         assert!(!context.can_start_download);
+        assert_eq!(context.ready_sources(), 0);
+        assert_eq!(context.remaining_catalogs(), 2);
+        let completion = context.discovery_status(Some(first));
+        assert!(completion.starts_with("Owned 1 · Search finished"));
+        assert!(completion.contains("0 ready"));
+        assert!(completion.contains("1 unchecked"));
+        assert!(completion.contains("Continue discovery"));
+        assert!(!completion.contains("review ready"));
         assert_eq!(context.selection, BatchSelection::All);
         let target = context.source_review_target(document.active_id()).unwrap();
         assert_eq!(target, second);
@@ -815,7 +904,7 @@ mod tests {
         let mut preferences = SourcePreferences::default();
         preferences.set_enabled(SourceId::InternetArchiveItems, true);
 
-        let context = CatalogContext::from_document(&document);
+        let context = CatalogContext::from_document(&document, &preferences);
         assert_eq!(context.selection, BatchSelection::Catalog(first));
         assert!(
             context.can_start_download,
@@ -823,10 +912,19 @@ mod tests {
         );
         assert!(BatchApproval::prepare(document.batch(), &preferences).is_ok());
 
+        let mut disabled = preferences.clone();
+        disabled.set_enabled(SourceId::InternetArchiveItems, false);
+        let disabled_context = CatalogContext::from_document(&document, &disabled);
+        assert!(!disabled_context.can_start_download);
+        assert_eq!(disabled_context.ready_sources(), 0);
+        assert_eq!(disabled_context.catalogs[1].readiness.source_review, 1);
+        assert_eq!(context.catalogs[0].readiness.unchecked, 1);
+        assert_eq!(context.catalogs[2].readiness.needs_review, 1);
+
         document.select_catalog(ready, &mut active)?;
         active.as_mut().unwrap().set_skipped(0, true)?;
         document.sync_active(&mut active)?;
-        let context = CatalogContext::from_document(&document);
+        let context = CatalogContext::from_document(&document, &preferences);
         assert_eq!(
             context.summary.with_sources, 1,
             "the hashless source is still selected"
@@ -840,15 +938,51 @@ mod tests {
         active.as_mut().unwrap().set_skipped(0, false)?;
         document.sync_active(&mut active)?;
         assert!(
-            !CatalogContext::from_document(&document).can_start_download,
+            !CatalogContext::from_document(&document, &preferences).can_start_download,
             "including a skipped DAT row does not restore its cleared source"
         );
 
         document.admit_session(catalog(owned.path(), '4', true, true)?, &mut active)?;
         document.select_all(&mut active)?;
-        assert!(CatalogContext::from_document(&document).can_start_download);
+        assert!(CatalogContext::from_document(&document, &preferences).can_start_download);
         assert!(BatchApproval::prepare(document.batch(), &preferences).is_ok());
         assert_eq!(document.summary().catalogs, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn large_unchecked_catalog_cannot_inherit_another_catalogs_readiness() -> io::Result<()> {
+        let owned = tempfile::tempdir()?;
+        let mut document = CatalogDocument::new();
+        let mut active = None;
+        let ready = document.admit_session(catalog(owned.path(), '1', true, true)?, &mut active)?;
+        let unchecked =
+            document.admit_session(catalog(owned.path(), '2', false, true)?, &mut active)?;
+        let mut preferences = SourcePreferences::default();
+        preferences.set_enabled(SourceId::InternetArchiveItems, true);
+        let mut context = CatalogContext::from_document(&document, &preferences);
+        let row = context
+            .catalogs
+            .iter_mut()
+            .find(|row| row.id == unchecked)
+            .unwrap();
+        // The presentation regression depends on coverage, not catalog payloads.
+        row.readiness = retro_fetcher::application::SourceReadiness {
+            components: 4572,
+            unchecked: 4544,
+            needs_review: 28,
+            ..Default::default()
+        };
+        let completed = context.discovery_status(Some(ready));
+        assert!(completed.starts_with("Owned 1 · Search finished"));
+        assert!(completed.contains("1 ready"));
+        let inspected = context.discovery_status(Some(unchecked));
+        assert!(inspected.starts_with("Owned 2 · Search finished"));
+        assert!(inspected.contains("0 ready"));
+        assert!(inspected.contains("4544 unchecked"));
+        assert!(inspected.contains("28 need review"));
+        assert!(inspected.contains("Continue discovery"));
+        assert!(!inspected.contains("review ready"));
         Ok(())
     }
 }
