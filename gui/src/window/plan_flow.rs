@@ -222,8 +222,8 @@ impl FetcherWindow {
         v_flex().flex_1().min_h_0().min_w_0().gap_2().px_4().pb_3()
             .when_some(self.batch_flow.continuation.as_ref(), |view, continuation| view.child(
                 div().flex_shrink_0().text_xs().child(format!(
-                    "Plan for remaining files · {} components. Earlier selections stay in the original run.",
-                    continuation.components,
+                    "{}. Earlier selections stay in the original run.",
+                    continuation.origin_summary(),
                 ))))
             .when(archive, |view| view.child(self.render_archive_url_input(cx)))
             .when_some(self.plan_overview.as_ref(), |view, overview| view.child(
