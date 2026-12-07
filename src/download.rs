@@ -9,6 +9,9 @@ mod storage;
 mod workspace_plan;
 
 #[cfg(test)]
+mod acceptance_fixture;
+
+#[cfg(test)]
 mod run_tests;
 
 use std::collections::{HashMap, HashSet};
