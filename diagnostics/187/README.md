@@ -16,7 +16,7 @@ callback entry, and callback exit, then invokes that same original trampoline.
 The queue, priority, runnable, scheduler, timers, wakeups, and app task lifecycle
 are unchanged. Envelopes contain an opaque runnable pointer plus sequence/time;
 no pointer values, collection data, paths, errors, credentials, or payloads are
-logged. Callback records are capped at4096; application records remain capped
+logged. Callback records are capped at16384; application records remain capped
 at2048. The trace-start wall time aligns the two monotonic clocks.
 
 The existing sampled application records now include total root render calls
@@ -27,3 +27,7 @@ Inspect both streams without sampling/attaching to the process until the
 measurement interval has ended: sampling previously coincided with recovery.
 Preserve native screenshots and input timestamps separately. A successful
 diagnostic control is not a production fix.
+
+The original4096 callback-record budget was exhausted during normal native
+picker setup before Retry. The16384 cap preserves that setup plus the critical
+run while retaining a finite diagnostic log; queue behavior is unchanged.

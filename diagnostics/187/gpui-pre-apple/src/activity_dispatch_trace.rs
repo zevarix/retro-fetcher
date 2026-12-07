@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-const MAX_RECORDS: u64 = 4_096;
+const MAX_RECORDS: u64 = 16_384;
 static TRACE: OnceLock<Option<Trace>> = OnceLock::new();
 
 struct Trace {
