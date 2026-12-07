@@ -21,6 +21,7 @@ pub(crate) struct ReviewCoverage {
     pub(crate) needs_review: usize,
     pub(crate) no_match: usize,
     pub(crate) unchecked: usize,
+    pub(crate) deferred: usize,
     pub(crate) skipped: usize,
     pub(crate) warnings: usize,
 }
@@ -32,13 +33,19 @@ impl ReviewCoverage {
             Some(CoverageFilter::NeedsReview) => self.needs_review += 1,
             Some(CoverageFilter::NoMatch) => self.no_match += 1,
             Some(CoverageFilter::Unchecked) => self.unchecked += 1,
+            Some(CoverageFilter::Deferred) => self.deferred += 1,
             Some(CoverageFilter::Skipped) => self.skipped += 1,
             None => self.warnings += 1,
         }
     }
 
     pub(crate) fn total(&self) -> usize {
-        self.selected + self.needs_review + self.no_match + self.unchecked + self.skipped
+        self.selected
+            + self.needs_review
+            + self.no_match
+            + self.unchecked
+            + self.deferred
+            + self.skipped
     }
 
     pub(crate) fn count(&self, filter: CoverageFilter) -> usize {
@@ -47,6 +54,7 @@ impl ReviewCoverage {
             CoverageFilter::NeedsReview => self.needs_review,
             CoverageFilter::NoMatch => self.no_match,
             CoverageFilter::Unchecked => self.unchecked,
+            CoverageFilter::Deferred => self.deferred,
             CoverageFilter::Skipped => self.skipped,
         }
     }
@@ -58,6 +66,7 @@ pub(crate) enum CoverageFilter {
     NeedsReview,
     NoMatch,
     Unchecked,
+    Deferred,
     Skipped,
 }
 
@@ -72,6 +81,7 @@ impl CoverageFilter {
             | RowStatus::NeedsReview => Self::NeedsReview,
             RowStatus::NoMatch => Self::NoMatch,
             RowStatus::Unchecked => Self::Unchecked,
+            RowStatus::Deferred => Self::Deferred,
             RowStatus::Skipped => Self::Skipped,
         })
     }
@@ -82,6 +92,7 @@ impl CoverageFilter {
             Self::NeedsReview => "Needs review",
             Self::NoMatch => "No match",
             Self::Unchecked => "Unchecked",
+            Self::Deferred => "Search deferred",
             Self::Skipped => "Skipped",
         }
     }
@@ -96,6 +107,7 @@ enum RowStatus {
     NeedsReview,
     NoMatch,
     Unchecked,
+    Deferred,
     Skipped,
 }
 
@@ -118,6 +130,7 @@ impl RowStatus {
         } else if row.provider.is_none() {
             match row.unresolved_discovery {
                 Some(UnresolvedDiscovery::NoMatch) => Self::NoMatch,
+                Some(UnresolvedDiscovery::Deferred) => Self::Deferred,
                 Some(UnresolvedDiscovery::Unchecked) | None => Self::Unchecked,
             }
         } else {
@@ -134,6 +147,7 @@ impl RowStatus {
             Self::NeedsReview => "Needs review",
             Self::NoMatch => "No match",
             Self::Unchecked => "Unchecked",
+            Self::Deferred => "Search deferred",
             Self::Skipped => "Skipped",
         }
     }
@@ -147,7 +161,9 @@ impl RowStatus {
                 (0x46321c, 0xffd797),
             ),
             Self::NoMatch => (IconName::X, (0xeae6df, 0x45403b), (0x3e3934, 0xe4ddd4)),
-            Self::Unchecked => (IconName::Circle, (0xf2efea, 0x5b574f), (0x353430, 0xe0d9cc)),
+            Self::Unchecked | Self::Deferred => {
+                (IconName::Circle, (0xf2efea, 0x5b574f), (0x353430, 0xe0d9cc))
+            }
             Self::Skipped => (IconName::Minus, (0xf0ebf2, 0x64556a), (0x3a303d, 0xe1cee5)),
         };
         let (background, foreground) = if dark { dark_colors } else { light };
@@ -337,7 +353,7 @@ fn archive_status(row: &ReviewRow<'_>) -> u8 {
 
 fn status_order(status: RowStatus) -> u8 {
     match status {
-        RowStatus::Unchecked => 0,
+        RowStatus::Unchecked | RowStatus::Deferred => 0,
         RowStatus::NoMatch => 1,
         RowStatus::Ambiguous => 2,
         RowStatus::Minerva => 3,
@@ -582,6 +598,55 @@ mod sorting_tests {
             unresolved_discovery: None,
             warning: false,
         }
+    }
+
+    #[test]
+    fn deferred_unchecked_and_no_match_remain_distinct_review_filters() {
+        let rows: Vec<_> = [
+            UnresolvedDiscovery::Unchecked,
+            UnresolvedDiscovery::Deferred,
+            UnresolvedDiscovery::NoMatch,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, discovery)| {
+            let mut row = row(index, "owned.bin", 3);
+            row.provider = None;
+            row.unresolved_discovery = Some(discovery);
+            row
+        })
+        .collect();
+        let mut coverage = ReviewCoverage::default();
+        for row in &rows {
+            coverage.record(row);
+        }
+        assert_eq!(
+            (
+                coverage.unchecked,
+                coverage.deferred,
+                coverage.no_match,
+                coverage.total()
+            ),
+            (1, 1, 1, 3)
+        );
+        assert!(CoverageFilter::from_row(&rows[0]) == Some(CoverageFilter::Unchecked));
+        assert!(CoverageFilter::from_row(&rows[1]) == Some(CoverageFilter::Deferred));
+        assert!(CoverageFilter::from_row(&rows[2]) == Some(CoverageFilter::NoMatch));
+        let filtered = ordered_review_rows(
+            rows.into_iter(),
+            Some(CoverageFilter::Deferred),
+            None,
+            false,
+            |_| None,
+        );
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].0.index, Some(1));
+        assert_eq!(
+            ReviewEntry::from(filtered.into_iter().next().unwrap().0)
+                .status
+                .label(),
+            "Search deferred"
+        );
     }
 
     #[test]

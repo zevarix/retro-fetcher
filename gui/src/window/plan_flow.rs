@@ -56,6 +56,9 @@ impl FetcherWindow {
                 view.child(self.render_catalog_context(cx))
             })
             .child(self.render_plan_heading(download, loaded, cx))
+            .when_some(self.remaining_search_progress(cx), |view, progress| {
+                view.child(progress)
+            })
             .child(if download {
                 scroll_area(
                     "download-setup-scroll",
@@ -127,6 +130,7 @@ impl FetcherWindow {
                         .label("Back to plan")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.plan_stage = PlanStage::Review;
+                            this.refresh_catalog_readiness(cx);
                             cx.notify();
                         })),
                 )
@@ -216,6 +220,11 @@ impl FetcherWindow {
             _ => None,
         };
         v_flex().flex_1().min_h_0().min_w_0().gap_2().px_4().pb_3()
+            .when_some(self.batch_flow.continuation.as_ref(), |view, continuation| view.child(
+                div().flex_shrink_0().text_xs().child(format!(
+                    "Plan for remaining files · {} components. Earlier selections stay in the original run.",
+                    continuation.components,
+                ))))
             .when(archive, |view| view.child(self.render_archive_url_input(cx)))
             .when_some(self.plan_overview.as_ref(), |view, overview| view.child(
                 overview.render(self.plan_filter, self.show_size_distribution,
@@ -226,9 +235,13 @@ impl FetcherWindow {
                         .disabled(busy || !self.preferences_ready())
                         .on_click(cx.listener(|this, _, _, cx| this.suggest_items(None, cx))))
                     .child(Button::new("find-candidates").small()
-                        .label(if self.find_checks_torrents() { "Find and check torrents" } else { "Find candidates" })
+                        .label(if self.plan_overview.as_ref().is_some_and(|overview| overview.has_deferred_search()) { "Continue search" } else if self.find_checks_torrents() { "Find and check torrents" } else { "Find candidates" })
                         .custom(plan_action(cx)).disabled(busy || !self.preferences_ready())
-                        .on_click(cx.listener(|this, _, _, cx| this.search(cx)))))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.plan_overview.as_ref().is_some_and(|overview| overview.has_remaining_discovery()) {
+                                this.find_remaining_sources(this.catalog_document.active_id(), cx);
+                            } else { this.search(cx); }
+                        }))))
                 .when(has_saved_sources, |bar| bar.child(
                     Button::new("check-saved-sources").small()
                         .label(self.saved_sources_check_label(if archive { "Recheck listing" } else { "Check saved sources" }))
@@ -424,8 +437,17 @@ impl FetcherWindow {
     fn render_review_action(&self, loaded: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let needs_sources =
             !self.uses_single_download(cx) && !self.catalog_context.can_start_download;
+        let remaining_search = if self.catalogs_overview_visible() {
+            self.catalog_context.remaining_catalogs() > 0
+        } else {
+            self.plan_overview
+                .as_ref()
+                .is_some_and(|overview| overview.has_remaining_discovery())
+        };
         let label = if !loaded || !needs_sources {
-            "Review download"
+            "Review selected download"
+        } else if remaining_search && self.preferences.has_configured_discovery() {
+            "Find remaining sources"
         } else if self.catalogs_overview_visible() {
             "Review catalog sources"
         } else if !self.preferences.has_configured_discovery() {
@@ -449,7 +471,8 @@ impl FetcherWindow {
             "Find or review catalog sources before reviewing the download.".to_owned()
         } else {
             format!(
-                "Review all {} catalogs together before download.",
+                "Review {} ready files across {} catalogs. Components without reviewed sources stay outside this download.",
+                self.catalog_context.ready_sources(),
                 self.catalog_context.catalogs.len().max(1)
             )
         };
@@ -460,12 +483,19 @@ impl FetcherWindow {
                     .label(label)
                     .custom(plan_action(cx))
                     .disabled(self.busy() || !loaded || !self.preferences_ready())
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         if this.uses_single_download(cx) {
                             this.plan_stage = PlanStage::Download;
                             cx.notify();
                         } else if !this.catalog_context.can_start_download {
-                            if this.catalogs_overview_visible() {
+                            if remaining_search {
+                                let catalog = if this.catalogs_overview_visible() {
+                                    None
+                                } else {
+                                    this.catalog_document.active_id()
+                                };
+                                this.find_remaining_sources(catalog, cx);
+                            } else if this.catalogs_overview_visible() {
                                 this.review_batch_sources(cx);
                             } else {
                                 this.search(cx);
@@ -486,6 +516,7 @@ impl FetcherWindow {
         });
         let needs_sources = !self.catalog_context.can_start_download;
         v_flex().p_4().pr_6().gap_3().min_w_0()
+            .when_some(self.render_continuation_notice(cx), |view, notice| view.child(notice))
             .child(div().text_sm().text_color(cx.theme().muted_foreground)
                 .child("This download uses the reviewed catalog regions and source choices below."))
             .when_some(self.batch_flow.review_error.as_ref(), |view, error| view.child(
@@ -546,16 +577,16 @@ impl FetcherWindow {
                 review.summary.catalogs
             )))
             .child(div().text_sm().child(format!(
-                "{} selected files · {} unresolved",
-                estimate.selected, estimate.unresolved
+                "{} selected files for this download · {} components outside its transfer scope",
+                estimate.selected, estimate.unresolved.saturating_add(estimate.skipped)
             )))
             .child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(format!(
-                        "{} skipped or outside selected regions",
-                        estimate.skipped
+                        "{} without a selected usable source · {} skipped or outside selected regions",
+                        estimate.unresolved, estimate.skipped
                     )),
             )
             .when(
@@ -582,9 +613,9 @@ impl FetcherWindow {
                     .gap_2()
                     .pr_3()
                     .h(px(if review.catalogs.len() == 1 {
-                        80.
+                        108.
                     } else {
-                        150.
+                        180.
                     }))
                     .children(review.catalogs.iter().map(|catalog| {
                         v_flex()
@@ -621,15 +652,16 @@ impl FetcherWindow {
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(format!(
-                                        "{} · {} components · {} selected sources · {} skipped",
+                                        "{} · {} components · {} ready · {} skipped",
                                         catalog
                                             .region
                                             .map_or("All regions", |region| region.label()),
-                                        catalog.components,
-                                        catalog.with_sources,
-                                        catalog.skipped
+                                        catalog.readiness.components,
+                                        catalog.readiness.ready,
+                                        catalog.readiness.skipped
                                     )),
                             )
+                            .child(div().text_xs().child(plan_overview::readiness_summary(catalog.readiness)))
                             .when_some(catalog.version.as_deref(), |view, version| {
                                 view.child(
                                     div()

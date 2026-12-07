@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use retro_fetcher::application::{
     BatchEstimate, BatchRun, BatchSession, BatchSummary, CatalogId, Region, SourcePreferences,
-    TorrentShareReview,
+    SourceReadiness, TorrentShareReview,
 };
 
 pub(crate) struct BatchApproval {
@@ -25,6 +25,7 @@ pub(crate) struct BatchReview {
     pub(crate) summary: BatchSummary,
     pub(crate) estimate: BatchEstimate,
     pub(crate) sharing: Vec<TorrentShareReview>,
+    pub(crate) remaining_sources: usize,
 }
 
 pub(crate) struct ReviewedCatalog {
@@ -32,9 +33,7 @@ pub(crate) struct ReviewedCatalog {
     pub(crate) name: String,
     pub(crate) version: Option<String>,
     pub(crate) region: Option<Region>,
-    pub(crate) components: usize,
-    pub(crate) with_sources: usize,
-    pub(crate) skipped: usize,
+    pub(crate) readiness: SourceReadiness,
 }
 
 impl BatchApproval {
@@ -48,32 +47,41 @@ impl BatchApproval {
         preferences: &SourcePreferences,
     ) -> io::Result<Self> {
         let run = draft.prepare_run(preferences)?;
-        Self::with_reviewed_run(run, draft)
+        Self::with_reviewed_run(run, draft, preferences)
     }
 
     /// Restore an already reviewed run without replacing its exact saved
     /// identity. Reading an approved workspace does not require its sources to
     /// be currently enabled; the caller checks readiness separately before Start.
-    pub(crate) fn restore(run: BatchRun, draft: &BatchSession) -> io::Result<Self> {
+    pub(crate) fn restore(
+        run: BatchRun,
+        draft: &BatchSession,
+        preferences: &SourcePreferences,
+    ) -> io::Result<Self> {
         if !run.matches_draft(draft) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "The opened workspace does not match the complete catalog draft",
             ));
         }
-        Self::with_reviewed_run(run, draft)
+        Self::with_reviewed_run(run, draft, preferences)
     }
 
-    fn with_reviewed_run(run: BatchRun, draft: &BatchSession) -> io::Result<Self> {
+    fn with_reviewed_run(
+        run: BatchRun,
+        draft: &BatchSession,
+        preferences: &SourcePreferences,
+    ) -> io::Result<Self> {
         let estimate = run.estimate()?;
         let sharing = run.proposed_torrent_sharing(None)?;
+        let remaining_sources = run.remaining_source_count()?;
         let catalogs = draft
             .catalogs()
             .iter()
             .map(|catalog| {
                 let session = catalog.session();
                 let (name, version) = session.catalog_header();
-                let mut reviewed = ReviewedCatalog {
+                ReviewedCatalog {
                     id: catalog.id(),
                     name: name
                         .filter(|name| !name.trim().is_empty())
@@ -81,19 +89,8 @@ impl BatchApproval {
                         .to_owned(),
                     version: version.map(str::to_owned),
                     region: session.region(),
-                    components: 0,
-                    with_sources: 0,
-                    skipped: 0,
-                };
-                for row in session.review_rows().filter(|row| row.index.is_some()) {
-                    reviewed.components += 1;
-                    if row.skipped {
-                        reviewed.skipped += 1;
-                    } else if row.provider.is_some() {
-                        reviewed.with_sources += 1;
-                    }
+                    readiness: session.source_readiness(preferences),
                 }
-                reviewed
             })
             .collect();
         Ok(Self {
@@ -103,6 +100,7 @@ impl BatchApproval {
                 summary: draft.summary(),
                 estimate,
                 sharing,
+                remaining_sources,
             }),
         })
     }
@@ -185,6 +183,7 @@ mod tests {
         assert_eq!(review.summary.components, 6);
         assert_eq!(review.summary.with_sources, 3);
         assert_eq!(review.summary.without_sources, 3);
+        assert_eq!(review.remaining_sources, 3);
         assert_eq!(
             (
                 review.estimate.selected,
@@ -204,7 +203,11 @@ mod tests {
             );
             assert!(reviewed.region.is_none());
             assert_eq!(
-                (reviewed.components, reviewed.with_sources, reviewed.skipped),
+                (
+                    reviewed.readiness.components,
+                    reviewed.readiness.ready,
+                    reviewed.readiness.skipped
+                ),
                 (2, 1, 0)
             );
         }
@@ -289,7 +292,7 @@ mod tests {
         let inspected = reopened_draft.catalogs()[2].id();
         reopened_draft.select(BatchSelection::Catalog(inspected))?;
         preferences.set_enabled(SourceId::InternetArchiveItems, false);
-        let reopened = BatchApproval::restore(run, &reopened_draft)?;
+        let reopened = BatchApproval::restore(run, &reopened_draft, &preferences)?;
         assert_eq!(
             reopened.run().saved_plan_sha256(),
             Some(fingerprint.as_str())
@@ -311,7 +314,7 @@ mod tests {
         let (token, mut edited) = reopened_draft.begin_catalog_work(inspected)?;
         edited.set_skipped(0, true)?;
         assert!(reopened_draft.complete_catalog_work(token, edited)?);
-        let error = BatchApproval::restore(wrong_run, &reopened_draft)
+        let error = BatchApproval::restore(wrong_run, &reopened_draft, &preferences)
             .err()
             .expect("a workspace must not be attached to a different draft");
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);

@@ -92,6 +92,12 @@ impl FetcherWindow {
                 )
             })
             .child(self.render_batch_handoff_status(review, cx))
+            .when(self.can_prepare_remaining_sources(), |view| view.child(
+                h_flex().flex_shrink_0().gap_2().flex_wrap()
+                    .child(div().flex_1().min_w_0().text_xs().child("Components without selected sources need a new source review. The current download remains intact."))
+                    .child(Button::new("handoff-prepare-remaining-sources").small()
+                        .label("Prepare remaining sources…").disabled(self.busy())
+                        .on_click(cx.listener(|this, _, _, cx| this.prepare_remaining_sources(cx))))))
             .map(|view| {
                 if let Some(review) = review
                     && let BatchHandoffStatus::Checked(result) = &review.state
