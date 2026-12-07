@@ -107,8 +107,12 @@ pub(crate) fn progress(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::{cell::Cell, rc::Rc};
+    use super::animation;
+    use gpui_kit::{
+        AnimationExt as _, Context, IntoElement, Render, Styled as _, TestAppContext, Window, div,
+        px, size,
+    };
+    use std::{cell::Cell, rc::Rc, time::Duration};
 
     struct AnimationHost {
         renders: Rc<Cell<usize>>,
