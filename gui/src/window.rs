@@ -2097,7 +2097,7 @@ impl FetcherWindow {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let plan_ready = self.plan_overview.as_ref().map_or_else(
+        let active_plan_ready = self.plan_overview.as_ref().map_or_else(
             || {
                 self.estimate
                     .as_ref()
@@ -2105,6 +2105,9 @@ impl FetcherWindow {
             },
             |overview| overview.count(CoverageFilter::Selected),
         );
+        let (plan_ready, document_title) = self
+            .catalog_context
+            .sidebar_plan_context(active_plan_ready, self.document_title.clone());
         let activity_progress = match self.work.as_ref() {
             Some(Work::Download { .. }) => (if self.batch_flow.is_downloading() {
                 self.batch_flow.activity.as_ref()
@@ -2275,7 +2278,7 @@ impl FetcherWindow {
                     .text_xs()
                     .text_color(secondary_text)
                     .child(div().px_2().child(self.build_label.clone()))
-                    .when_some(self.document_title.as_ref(), |footer, title| {
+                    .when_some(document_title.as_ref(), |footer, title| {
                         footer.child(
                             div()
                                 .id("sidebar-document-title")
