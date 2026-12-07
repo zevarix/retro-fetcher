@@ -418,14 +418,7 @@ impl FetcherWindow {
             card.child(
                 v_flex()
                     .gap_2()
-                    .map(|view| {
-                        if let Some(progress) = check.snapshot() {
-                            view.child(render_storage_progress(&progress, cx))
-                        } else {
-                            view.child(h_flex().gap_2().child(Spinner::new().small())
-                                .child(action.label()))
-                        }
-                    })
+                    .child(render_storage_status(action, check.snapshot().as_ref(), cx))
                     .child(
                         h_flex()
                             .gap_2()
@@ -723,6 +716,21 @@ pub(super) fn progress_detail(progress: &StorageProgress) -> String {
     format!("{counts}{bytes}")
 }
 
+fn render_storage_status(
+    action: StorageAction,
+    progress: Option<&StorageProgress>,
+    cx: &App,
+) -> Div {
+    if let Some(progress) = progress {
+        render_storage_progress(progress, cx)
+    } else {
+        h_flex()
+            .gap_2()
+            .child(Spinner::new().small())
+            .child(action.label())
+    }
+}
+
 pub(super) fn render_storage_progress(progress: &StorageProgress, cx: &App) -> Div {
     v_flex()
         .min_w_0()
@@ -760,10 +768,81 @@ pub(super) fn render_storage_progress(progress: &StorageProgress, cx: &App) -> D
 mod tests {
     use super::{StorageAction, StorageContents, StorageState, storage_path};
     use retro_fetcher::application::{
-        CacheCleanupDisposition, CacheCleanupItemResult, CacheCleanupResult, WorkspaceStorage,
+        CacheCleanupDisposition, CacheCleanupItemResult, CacheCleanupResult, StoragePhase,
+        StorageProgress, WorkspaceStorage,
     };
     use std::io;
     use std::path::{Path, PathBuf};
+
+    struct StorageBusyHost {
+        progress: Option<StorageProgress>,
+        renders: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl gpui_kit::Render for StorageBusyHost {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            super::render_storage_status(StorageAction::Inspect, self.progress.as_ref(), cx)
+        }
+    }
+
+    #[gpui::test]
+    fn storage_busy_states_leave_display_frame_loop_idle(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{px, size};
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        cx.update(gpui_kit::init);
+        let renders = Rc::new(Cell::new(0));
+        let window = cx.open_window(size(px(500.), px(200.)), {
+            let renders = Rc::clone(&renders);
+            move |_, _| StorageBusyHost {
+                progress: None,
+                renders,
+            }
+        });
+        let progress = StorageProgress {
+            phase: StoragePhase::Inspecting,
+            completed_files: 1,
+            total_files: None,
+            bytes_read: 1024,
+            total_bytes: None,
+        };
+        for next in [
+            None,
+            Some(progress),
+            Some(StorageProgress {
+                phase: StoragePhase::Revalidating,
+                total_files: Some(4),
+                ..progress
+            }),
+        ] {
+            window
+                .update(cx, |host, _, cx| {
+                    host.progress = next;
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(
+                window
+                    .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                    .unwrap(),
+                0,
+                "Storage busy states must leave display frames idle between timer ticks",
+            );
+            let before = renders.get();
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            assert!(
+                renders.get() > before,
+                "the Storage indicator must keep animating"
+            );
+        }
+    }
 
     fn inventory() -> WorkspaceStorage {
         WorkspaceStorage {
