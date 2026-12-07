@@ -129,6 +129,14 @@ struct Identity {
     links: u64,
 }
 
+/// A directory's link count can change when its entries change (including
+/// regular files on APFS). Only the native object identifies the parent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DirectoryIdentity {
+    volume: u64,
+    file: u64,
+}
+
 #[derive(Clone)]
 struct Candidate {
     path: PathBuf,
@@ -140,7 +148,7 @@ struct FileReview {
     candidate: Candidate,
     identity: Identity,
     digest: [u8; 32],
-    parents: Vec<(PathBuf, Identity)>,
+    parents: Vec<(PathBuf, DirectoryIdentity)>,
 }
 
 struct Qualification {
@@ -1301,14 +1309,17 @@ fn identity(file: &File) -> io::Result<Identity> {
         links: u64::from(info.nNumberOfLinks),
     })
 }
-fn directory_identity(path: &Path) -> io::Result<Identity> {
+fn directory_identity(path: &Path) -> io::Result<DirectoryIdentity> {
     let anchor = DirectoryAnchor::open(path)?;
     let handle = same_file::Handle::from_path(path)?;
     let observed = identity(handle.as_file())?;
     anchor.verify_current()?;
-    Ok(observed)
+    Ok(DirectoryIdentity {
+        volume: observed.volume,
+        file: observed.file,
+    })
 }
-fn parent_facts(root: &Path, file: &Path) -> io::Result<Vec<(PathBuf, Identity)>> {
+fn parent_facts(root: &Path, file: &Path) -> io::Result<Vec<(PathBuf, DirectoryIdentity)>> {
     ancestor_paths(root, file)?
         .into_iter()
         .map(|path| directory_identity(&path).map(|identity| (path, identity)))
