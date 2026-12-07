@@ -4,7 +4,7 @@
 
 1. In Retro Distro, open **Catalogs → Overview → Collection completeness** for the catalog and scope you want to complete. Use **Preview FixDAT → Save FixDAT…** to save the missing ROM list. Keep the original full DAT that produced the catalog.
 2. In Retro Fetcher, open the FixDAT and review exact sources. If you already have a saved plan from this FixDAT, open it and review its catalog identity and file selections. Choose a workspace and start the reviewed download.
-3. The desktop app records the approved batch when you start a new run. After the download finishes or stops, Handoff automatically checks the current output against that saved batch. Keep the download folder intact so you can reopen and recheck it later.
+3. The desktop app records the approved batch when you start a new run. Its final verification checks the current output against that saved batch and supplies the Handoff result. If the run stops before that check finishes, Handoff checks the output that remains. Keep the download folder intact so you can reopen and recheck it later.
 
 You can also prepare and review the plan from a terminal. Replace `ITEM_ID` with an authorized Internet Archive item ID and `PLAN_SHA256` with the digest from `preview`.
 
@@ -18,7 +18,11 @@ retro-fetcher download "reviewed.json" --workspace "fetch-workspace" --approve P
 
 In the desktop app, choose **View Handoff** in Activity or open **Retro Distro handoff**. The result is populated automatically after a batch finishes, stops, or is reopened with **Open download folder**. Activity keeps the run's recorded results; Handoff checks the files currently present. Selecting another catalog or editing a draft does not change the saved run being checked.
 
-Handoff shows **Checking**, a verified partial or full result, an empty result, or the reason qualification failed. The combined and per-catalog counts describe the exact reviewed batch. A full result means all requested components were verified; a completed FixDAT batch does not establish completeness of a larger original catalog. A partial result can still supply a useful verified folder. Empty, failed, and stopped checks offer no folder to copy or open.
+While Handoff is checking, Activity, the Handoff page and the status bar show its progress. Preparation identifies the current files to check; file and byte totals appear when known. The byte count measures data read for this check, including work within a large file. A file counts as checked only after its size and hashes match. Finalizing completes the saved-run and folder checks before a result is available. These counts describe verification work, not additional network downloads.
+
+Handoff shows a verified partial or full result, an empty result, or the reason qualification failed. The combined and per-catalog counts describe the exact reviewed batch. A full result means all requested components were verified; a completed FixDAT batch does not establish completeness of a larger original catalog. A partial result can still supply a useful verified folder. Empty, failed, and stopped checks offer no folder to copy or open.
+
+The displayed result records the latest completed check. A batch that finishes qualification uses that result directly, without immediately reading every file a second time. External changes after the check can change what is available.
 
 Use **Copy folder path** or **Open folder** for the qualified source folder. These actions check the current files again before using the returned path. This folder can differ from the clean visible download destination. The check is read-only; **Stop** cancels checking without removing verified output. Use **Recheck verified folder** after external changes or a stopped check. Nothing is imported into Retro Distro automatically.
 
