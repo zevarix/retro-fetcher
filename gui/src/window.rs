@@ -780,7 +780,14 @@ impl FetcherWindow {
                         }
                         this.update_sharing_review();
                         this.refresh_page(cx);
-                        this.section = Section::Plan;
+                        // An approved batch already has recorded outcomes. Open
+                        // those outcomes and recovery actions instead of implying
+                        // that the frozen selection is a new download to start.
+                        this.section = if opened_batch {
+                            Section::Activity
+                        } else {
+                            Section::Plan
+                        };
                         this.plan_stage = plan_flow::PlanStage::Download;
                         this.show_batch_activity = opened_batch;
                         this.show_batch_handoff = opened_batch;
