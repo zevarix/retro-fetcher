@@ -176,8 +176,8 @@ impl FetcherWindow {
                         )))
                     })
                     .child(div().child(format!(
-                        "Transfer estimate · {} unique files · {}",
-                        estimate.transfer_files,
+                        "Transfer estimate · {} · {}",
+                        count_label(estimate.transfer_files, "unique file", "unique files"),
                         estimated_bytes(estimate.transfer_bytes, estimate.unknown_transfers),
                     )))
                     .child(div().child(format!(
@@ -431,6 +431,10 @@ impl FetcherWindow {
     }
 }
 
+pub(super) fn count_label(count: usize, singular: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
 pub(super) fn estimated_bytes(known: u128, unknown: usize) -> String {
     let unknown_label = if unknown == 1 { "size" } else { "sizes" };
     if known == 0 && unknown > 0 {
@@ -510,7 +514,14 @@ pub(super) fn workspace_breakdown(
 
 #[cfg(test)]
 mod tests {
-    use super::estimated_bytes;
+    use super::{count_label, estimated_bytes};
+
+    #[test]
+    fn count_labels_use_singular_only_for_one() {
+        assert_eq!(count_label(0, "catalog", "catalogs"), "0 catalogs");
+        assert_eq!(count_label(1, "file", "files"), "1 file");
+        assert_eq!(count_label(2, "file", "files"), "2 files");
+    }
 
     #[test]
     fn estimate_distinguishes_unknown_sizes_from_empty_output() {

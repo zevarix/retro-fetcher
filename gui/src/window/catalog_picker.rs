@@ -16,6 +16,7 @@ use retro_fetcher::application::{
     SourcePreferences, SourceReadiness,
 };
 
+use super::batch::count_label;
 use super::handoff::HandoffReview;
 use super::plan_flow::PlanStage;
 use super::plan_overview::{PlanOverview, plan_card, readiness_summary};
@@ -113,6 +114,27 @@ impl CatalogContext {
             .iter()
             .map(|catalog| catalog.readiness.ready)
             .sum()
+    }
+
+    pub(super) fn review_download_guidance(&self) -> String {
+        let ready_catalogs = self
+            .catalogs
+            .iter()
+            .filter(|catalog| catalog.readiness.ready > 0)
+            .count();
+        format!(
+            "Review {} from {}. Components without reviewed sources stay outside this download.",
+            count_label(self.ready_sources(), "ready file", "ready files"),
+            count_label(ready_catalogs, "catalog", "catalogs"),
+        )
+    }
+
+    pub(super) fn remaining_catalogs_status(&self) -> String {
+        match self.remaining_catalogs() {
+            0 => "No catalogs have rows left to search".into(),
+            1 => "1 catalog still has rows to search".into(),
+            count => format!("{count} catalogs still have rows to search"),
+        }
     }
 
     pub(super) fn discovery_status(&self, id: Option<CatalogId>) -> String {
@@ -573,8 +595,8 @@ impl FetcherWindow {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(format!(
-                            "{} catalogs · {} of {} included components ready · {} skipped",
-                            summary.catalogs, self.catalog_context.ready_sources(), summary.components.saturating_sub(summary.skipped), summary.skipped,
+                            "{} · {} of {} included components ready · {} skipped",
+                            count_label(summary.catalogs, "catalog", "catalogs"), self.catalog_context.ready_sources(), summary.components.saturating_sub(summary.skipped), summary.skipped,
                     )),
             )
             .child(
@@ -585,7 +607,7 @@ impl FetcherWindow {
             .when(self.catalog_context.remaining_catalogs() > 0, |view| {
                 view.child(h_flex().gap_2().flex_wrap()
                     .child(div().text_sm().flex_1().min_w_0().child(format!(
-                        "{} catalogs still have rows to search.", self.catalog_context.remaining_catalogs(),
+                        "{}.", self.catalog_context.remaining_catalogs_status(),
                     )))
                     .child(Button::new("find-remaining-catalog-sources")
                         .label("Find remaining sources")
@@ -872,6 +894,10 @@ mod tests {
         assert!(!context.can_start_download);
         assert_eq!(context.ready_sources(), 0);
         assert_eq!(context.remaining_catalogs(), 2);
+        assert_eq!(
+            context.remaining_catalogs_status(),
+            "2 catalogs still have rows to search"
+        );
         let completion = context.discovery_status(Some(first));
         assert!(completion.starts_with("Owned 1 · Search finished"));
         assert!(completion.contains("0 ready"));
@@ -911,6 +937,14 @@ mod tests {
             "an offscreen eligible catalog is sufficient"
         );
         assert!(BatchApproval::prepare(document.batch(), &preferences).is_ok());
+        assert_eq!(
+            context.review_download_guidance(),
+            "Review 1 ready file from 1 catalog. Components without reviewed sources stay outside this download."
+        );
+        assert_eq!(
+            context.remaining_catalogs_status(),
+            "1 catalog still has rows to search"
+        );
 
         let mut disabled = preferences.clone();
         disabled.set_enabled(SourceId::InternetArchiveItems, false);
@@ -947,6 +981,11 @@ mod tests {
         assert!(CatalogContext::from_document(&document, &preferences).can_start_download);
         assert!(BatchApproval::prepare(document.batch(), &preferences).is_ok());
         assert_eq!(document.summary().catalogs, 4);
+        let continued = CatalogContext::from_document(&document, &preferences);
+        assert_eq!(
+            continued.review_download_guidance(),
+            "Review 1 ready file from 1 catalog. Components without reviewed sources stay outside this download."
+        );
         Ok(())
     }
 
