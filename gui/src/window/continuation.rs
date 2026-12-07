@@ -15,6 +15,7 @@ use crate::activity::ActivityWriter;
 use crate::catalog_document::CatalogDocument;
 use crate::review::display_text;
 
+use super::batch::count_label;
 use super::batch_flow::BatchOperation;
 use super::batch_recovery::open_activity_run;
 use super::catalog_picker::CatalogContext;
@@ -113,12 +114,17 @@ impl FetcherWindow {
                 this.update_sharing_review();
                 this.update_review_rows(cx);
                 let coverage = format!(
-                    "{} ready · {} catalogs still have rows to search",
+                    "{} ready · {}",
                     this.catalog_context.ready_sources(),
-                    this.catalog_context.remaining_catalogs(),
+                    this.catalog_context.remaining_catalogs_status(),
                 );
                 match result {
-                    Ok(count) => this.status = format!("Searched {count} catalogs · {coverage}"),
+                    Ok(count) => {
+                        this.status = format!(
+                            "Searched {} · {coverage}",
+                            count_label(count, "catalog", "catalogs")
+                        )
+                    }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                         this.status = format!("Discovery stopped; checked work kept · {coverage}");
                     }

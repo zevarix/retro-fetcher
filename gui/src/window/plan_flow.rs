@@ -19,7 +19,7 @@ use gpui_kit::*;
 use retro_fetcher::application::{Session, SourceReview};
 use retro_fetcher::sources::SourceId;
 
-use super::batch::{ReviewExport, estimated_bytes, workspace_breakdown};
+use super::batch::{ReviewExport, count_label, estimated_bytes, workspace_breakdown};
 use super::document::full_text_tooltip;
 use super::plan_overview::{self, plan_action, plan_background, plan_card};
 use super::{FetcherWindow, InputKind, Work, has_more_below, input_path, sharing, torrent_review};
@@ -470,11 +470,7 @@ impl FetcherWindow {
         } else if needs_sources {
             "Find or review catalog sources before reviewing the download.".to_owned()
         } else {
-            format!(
-                "Review {} ready files across {} catalogs. Components without reviewed sources stay outside this download.",
-                self.catalog_context.ready_sources(),
-                self.catalog_context.catalogs.len().max(1)
-            )
+            self.catalog_context.review_download_guidance()
         };
         action_bar(cx)
             .child(div().flex_1().min_w_0().text_sm().child(reason))
@@ -573,12 +569,13 @@ impl FetcherWindow {
         let estimate = &review.estimate;
         setup_card(cx)
             .child(div().font_semibold().child(format!(
-                "Reviewed batch · {} catalogs",
-                review.summary.catalogs
+                "Reviewed batch · {}",
+                count_label(review.summary.catalogs, "catalog", "catalogs")
             )))
             .child(div().text_sm().child(format!(
-                "{} selected files for this download · {} components outside its transfer scope",
-                estimate.selected, estimate.unresolved.saturating_add(estimate.skipped)
+                "{} for this download · {} outside its transfer scope",
+                count_label(estimate.selected, "selected file", "selected files"),
+                count_label(estimate.unresolved.saturating_add(estimate.skipped), "component", "components")
             )))
             .child(
                 div()
@@ -593,14 +590,15 @@ impl FetcherWindow {
                 review.summary.needs_review > 0 || review.summary.warnings > 0,
                 |view| {
                     view.child(div().text_sm().child(format!(
-                        "{} rows need source review · {} catalog notes",
-                        review.summary.needs_review, review.summary.warnings
+                        "{} · {}",
+                        count_label(review.summary.needs_review, "row needing source review", "rows needing source review"),
+                        count_label(review.summary.warnings, "catalog note", "catalog notes")
                     )))
                 },
             )
             .child(div().text_sm().child(format!(
-                "Transfer estimate · {} unique files · {}",
-                estimate.transfer_files,
+                "Transfer estimate · {} · {}",
+                count_label(estimate.transfer_files, "unique file", "unique files"),
                 estimated_bytes(estimate.transfer_bytes, estimate.unknown_transfers)
             )))
             .child(workspace_breakdown(
