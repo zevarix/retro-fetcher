@@ -12,7 +12,7 @@ use gpui_kit::*;
 use std::time::Duration;
 
 fn animation(duration: Duration) -> Animation {
-    Animation::new(duration).repeat()
+    Animation::new(duration).repeat().with_max_fps(30.0)
 }
 
 pub(crate) fn spinner(id: impl Into<ElementId>, color: Option<Hsla>) -> impl IntoElement {
