@@ -511,24 +511,52 @@ fn automatic_retirement_without_reader_authority_preserves_raw_cache() -> io::Re
 
 #[test]
 fn unreferenced_incomplete_discard_preserves_ownership_and_all_metadata() -> io::Result<()> {
-    let fixture = fixture(1, false)?;
-    let reviewed = review(&fixture, true)?;
-    let result = apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |_| {})?;
-    assert_eq!(result.items.len(), 2);
-    assert!(
-        result
-            .items
-            .iter()
-            .all(|item| item.disposition == CacheCleanupDisposition::Removed)
-    );
-    assert!(
-        fixture.raw[0]
-            .parent()
-            .unwrap()
-            .with_extension("json")
-            .exists()
-    );
-    assert!(fixture.workspace.join("reviewed-plan.json").exists());
+    for reverse in [false, true] {
+        let fixture = fixture(1, false)?;
+        let mut reviewed = review(&fixture, true)?;
+        if reverse {
+            reviewed.files.reverse();
+            reviewed.entries.reverse();
+        }
+        let result = apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |_| {})?;
+        assert_eq!(result.items.len(), 2);
+        assert!(
+            result
+                .items
+                .iter()
+                .all(|item| item.disposition == CacheCleanupDisposition::Removed),
+            "Unexpected incomplete cleanup result (reverse={reverse}): {result:?}"
+        );
+        assert!(!fixture.raw[0].exists());
+        assert!(!fixture.raw[0].with_file_name("boundary.partial").exists());
+        assert!(
+            fixture.raw[0]
+                .parent()
+                .unwrap()
+                .with_extension("json")
+                .exists()
+        );
+        assert!(fixture.workspace.join("reviewed-plan.json").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn parent_identity_survives_entry_changes_but_rejects_directory_replacement() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let parent = temporary.path().join("owned-cache");
+    fs::create_dir(&parent)?;
+    let expected = directory_identity(&parent)?;
+    fs::write(parent.join("first.partial"), b"first")?;
+    fs::write(parent.join("second.partial"), b"second")?;
+    assert_eq!(directory_identity(&parent)?, expected);
+    fs::remove_file(parent.join("first.partial"))?;
+    assert_eq!(directory_identity(&parent)?, expected);
+    let retained = temporary.path().join("retained-cache");
+    fs::rename(&parent, &retained)?;
+    fs::create_dir(&parent)?;
+    assert_ne!(directory_identity(&parent)?, expected);
+    assert_eq!(fs::read(retained.join("second.partial"))?, b"second");
     Ok(())
 }
 
