@@ -138,6 +138,10 @@ impl BatchFlowState {
         matches!(self.operation, Some((_, BatchOperation::Download)))
     }
 
+    pub(super) fn trace_operation(&self) -> Option<u64> {
+        self.operation.map(|(operation, _)| operation)
+    }
+
     pub(super) fn begin_operation(&mut self, kind: BatchOperation) -> io::Result<u64> {
         let operation = self.next_operation.checked_add(1).ok_or_else(|| {
             io::Error::other("Reopen the window before starting another operation")

@@ -50,6 +50,7 @@ mod download_activity;
 mod handoff;
 mod handoff_state;
 mod handoff_view;
+mod lifecycle_trace;
 mod plan_flow;
 mod plan_overview;
 mod recovery;
@@ -1509,17 +1510,20 @@ impl FetcherWindow {
         self.work = Some(work);
         self.started = Some(Instant::now());
         self.elapsed = 0;
+        self.trace_lifecycle("begin");
         self.observe_activity(reports_activity.then(|| output.clone()), cx);
         cx.notify();
         output
     }
 
     fn finish(&mut self, output: &ActivityWriter) -> Option<Work> {
+        self.trace_lifecycle("finish-enter");
         if !self
             .active_activity_writer
             .as_ref()
             .is_some_and(|current| current.same_stream(output))
         {
+            self.trace_lifecycle("finish-rejected-writer");
             return None;
         }
         self.started = None;
@@ -1527,7 +1531,9 @@ impl FetcherWindow {
             self.update_activity(output);
         }
         self.active_activity_writer = None;
-        self.work.take()
+        let work = self.work.take();
+        self.trace_lifecycle("finish-accepted");
+        work
     }
 
     fn run_session(
@@ -1809,38 +1815,54 @@ impl FetcherWindow {
 
     fn observe_activity(&mut self, output: Option<ActivityWriter>, cx: &mut Context<Self>) {
         let executor = cx.background_executor().clone();
+        let trace_task = lifecycle_trace::next_task();
+        lifecycle_trace::record(
+            "observer-scheduled",
+            format_args!("task={trace_task} writer={}", output.is_some()),
+        );
         self._activity_task = Some(cx.spawn(async move |this, cx| {
+            let _trace_lifetime = lifecycle_trace::TaskLifetime::new(trace_task, "observer");
             loop {
                 executor.timer(Duration::from_millis(120)).await;
-                if !matches!(
-                    this.update(cx, |this, cx| {
-                        let Some(started) = this.started else {
-                            return false;
-                        };
-                        let elapsed = started.elapsed().as_secs();
-                        let update = output
-                            .as_ref()
-                            .map(|output| this.update_activity(output))
-                            .unwrap_or_default();
-                        let handoff_changed = match this.work.as_ref() {
-                            Some(Work::VerifyBatchHandoff(check)) => check.take_changed(),
-                            _ => false,
-                        };
-                        let elapsed_changed = this.elapsed != elapsed;
-                        this.elapsed = elapsed;
-                        if update.changed || handoff_changed || elapsed_changed {
-                            // Local hash counters do not change table rows. Keep
-                            // the existing timer, but avoid re-projecting the page
-                            // on every Handoff chunk or elapsed-second update.
-                            if update.queue_changed || this.active_handoff_progress().is_none() {
-                                this.refresh_activity_page(cx);
-                            }
-                            cx.notify();
+                let sampled = lifecycle_trace::sample(lifecycle_trace::Sample::Observer);
+                if sampled {
+                    lifecycle_trace::record("observer-awake", format_args!("task={trace_task}"));
+                }
+                let observing = this.update(cx, |this, cx| {
+                    let Some(started) = this.started else {
+                        this.trace_lifecycle("observer-no-start");
+                        return false;
+                    };
+                    let elapsed = started.elapsed().as_secs();
+                    let update = output
+                        .as_ref()
+                        .map(|output| this.update_activity(output))
+                        .unwrap_or_default();
+                    let handoff_changed = match this.work.as_ref() {
+                        Some(Work::VerifyBatchHandoff(check)) => check.take_changed(),
+                        _ => false,
+                    };
+                    let elapsed_changed = this.elapsed != elapsed;
+                    this.elapsed = elapsed;
+                    if update.changed || handoff_changed || elapsed_changed {
+                        // Local hash counters do not change table rows. Keep
+                        // the existing timer, but avoid re-projecting the page
+                        // on every Handoff chunk or elapsed-second update.
+                        if update.queue_changed || this.active_handoff_progress().is_none() {
+                            this.refresh_activity_page(cx);
                         }
-                        true
-                    }),
-                    Ok(true)
-                ) {
+                        cx.notify();
+                    }
+                    if sampled {
+                        this.trace_lifecycle("observer-applied");
+                    }
+                    true
+                });
+                if !matches!(observing, Ok(true)) {
+                    lifecycle_trace::record(
+                        "observer-exit",
+                        format_args!("task={trace_task} entity_ok={}", observing.is_ok()),
+                    );
                     break;
                 }
             }
@@ -2720,6 +2742,7 @@ fn has_more_below(scroll: &ScrollHandle) -> bool {
 
 impl Render for FetcherWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.trace_render();
         let content = match self.section {
             Section::BrowseCatalogs => self.catalog_browser.clone().into_any_element(),
             Section::Plan => self.render_plan(cx).into_any_element(),

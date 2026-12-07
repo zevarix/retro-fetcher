@@ -303,8 +303,15 @@ impl FetcherWindow {
         let preferences = self.preferences.clone();
         let mut writer = output.clone();
         let progress = writer.clone();
+        let trace_task = super::lifecycle_trace::next_task();
+        super::lifecycle_trace::record(
+            "retry-scheduled",
+            format_args!("task={trace_task} op={operation}"),
+        );
         let job = cx.background_spawn(async move {
-            execute_recovery(
+            let _trace_lifetime =
+                super::lifecycle_trace::TaskLifetime::new(trace_task, "retry-worker");
+            let execution = execute_recovery(
                 review,
                 batch_review,
                 &preferences,
@@ -312,15 +319,33 @@ impl FetcherWindow {
                 &mut writer,
                 BatchAttempt { operation, sharing },
                 |event| progress.report_download(event),
-            )
+            );
+            super::lifecycle_trace::record(
+                "retry-worker-return",
+                format_args!(
+                    "task={trace_task} op={operation} ok={} saved={} handoff={}",
+                    execution.result.is_ok(),
+                    execution.saved.is_some(),
+                    execution.handoff.is_some(),
+                ),
+            );
+            execution
         });
         self._task = Some(cx.spawn(async move |this, cx| {
+            let _trace_lifetime = super::lifecycle_trace::TaskLifetime::new(trace_task, "retry-ui");
             let execution = job.await;
-            let _ = this.update(cx, |this, cx| {
+            super::lifecycle_trace::record(
+                "retry-ui-awake",
+                format_args!("task={trace_task} op={operation}"),
+            );
+            let applied = this.update(cx, |this, cx| {
+                this.trace_lifecycle("retry-ui-enter");
                 if !this.batch_flow.is_current(operation) {
+                    this.trace_lifecycle("retry-rejected-operation");
                     return;
                 }
                 let Some(Work::Download { stop, .. }) = this.finish(&output) else {
+                    this.trace_lifecycle("retry-rejected-work");
                     return;
                 };
                 this.batch_flow.finish_operation(operation);
@@ -353,8 +378,16 @@ impl FetcherWindow {
                 if refresh_handoff {
                     this.complete_batch_handoff(execution.handoff, &stop, cx);
                 }
+                this.trace_lifecycle("retry-ui-finished");
                 cx.notify();
             });
+            super::lifecycle_trace::record(
+                "retry-ui-update-return",
+                format_args!(
+                    "task={trace_task} op={operation} entity_ok={}",
+                    applied.is_ok()
+                ),
+            );
         }));
     }
 
