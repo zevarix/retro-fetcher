@@ -341,6 +341,79 @@ fn copy_digest(
     Ok(hash.finalize().into())
 }
 
+/// Open a published original without creating state or changing user files.
+/// The receipt binds the original container bytes; seed reads additionally
+/// check every served piece. Legacy workspaces retain their owned cache route.
+pub(crate) fn open_published_torrent(
+    workspace: &Path,
+    source: &TorrentFile,
+    verify_bytes: bool,
+    stopped: &AtomicBool,
+) -> io::Result<Option<File>> {
+    source.validate()?;
+    let workspace: PathBuf = workspace.components().collect();
+    if workspace
+        .file_name()
+        .is_none_or(|name| name != super::desktop_destination::STATE)
+    {
+        return Ok(None);
+    }
+    let Some(output) = workspace.parent() else {
+        return Ok(None);
+    };
+    let state = DirectoryAnchor::open(&workspace)?;
+    let root = DirectoryAnchor::open(output)?;
+    let records = match DirectoryAnchor::open(&workspace.join("published-torrents")) {
+        Ok(records) => records,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let publication = Publication { root, records };
+    let Some(expected) = publication.record(source)?.digest else {
+        return Ok(None);
+    };
+    let relative = output_path(&source.path)?;
+    let mut parents = Vec::new();
+    let mut parent = output.to_owned();
+    if let Some(path) = relative.parent() {
+        for component in path.components() {
+            parent.push(component);
+            match DirectoryAnchor::open(&parent) {
+                Ok(anchor) => parents.push(anchor),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    let mut file = match recovery::open_regular(&output.join(&relative)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if file.metadata()?.len() != source.size {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "The published torrent file changed size; preserve it and review the destination",
+        ));
+    }
+    if verify_bytes
+        && copy_digest(&mut file, &mut io::sink(), stopped, super::MAX_FILE_BYTES)? != expected
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "The published torrent file no longer matches its publication receipt",
+        ));
+    }
+    state.verify_current()?;
+    publication.root.verify_current()?;
+    publication.records.verify_current()?;
+    for parent in parents {
+        parent.verify_current()?;
+    }
+    file.rewind()?;
+    Ok(Some(file))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,6 +483,32 @@ mod tests {
         assert!(!path.exists());
         assert!(output_path("../outside").is_err());
         assert!(output_path(".Retro-Fetcher/internal.txt").is_err());
+        Ok(())
+    }
+    #[test]
+    fn published_original_remains_available_after_raw_cache_removal() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let state = root.path().join(super::super::desktop_destination::STATE);
+        fs::create_dir(&state)?;
+        let publication = Publication::open(root.path(), &state)?;
+        let source = TorrentFile {
+            info_hash: "c".repeat(40),
+            index: 0,
+            path: "Owned/original.bin".into(),
+            size: 3,
+        };
+        let stopped = AtomicBool::new(false);
+        let mut original = tempfile::tempfile_in(&state)?;
+        original.write_all(b"abc")?;
+        publication.publish_torrent(&source, &mut original, &stopped)?;
+        let mut reopened = open_published_torrent(&state, &source, true, &stopped)?.unwrap();
+        let mut bytes = Vec::new();
+        reopened.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, b"abc");
+        drop(reopened);
+        fs::write(root.path().join(&source.path), b"bad")?;
+        assert!(open_published_torrent(&state, &source, true, &stopped).is_err());
+        assert_eq!(fs::read(root.path().join(&source.path))?, b"bad");
         Ok(())
     }
 }

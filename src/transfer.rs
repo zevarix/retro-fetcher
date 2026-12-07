@@ -565,6 +565,47 @@ impl TransferIdentity {
     }
 }
 
+/// Enumerate only paths derived from a reviewed source and its owned checkpoint.
+pub(crate) fn owned_cache_entries(
+    source: &ProviderLocator,
+    cache: &Path,
+) -> io::Result<Vec<(PathBuf, bool)>> {
+    let identity = TransferIdentity::from_source(source)?;
+    let paths = CachePaths::new(cache, &identity.key);
+    let mut entries = Vec::new();
+    if open_existing_file(&paths.complete)?.is_some() && identity.digest.is_some() {
+        entries.push((paths.complete, false));
+    }
+    let partial = open_existing_file(&paths.partial)?;
+    let marker = read_resume_marker(&paths.state, &identity.key)?;
+    if partial.is_some() && marker.is_none() {
+        return Err(unknown_checkpoint_owner());
+    }
+    if partial.is_some() {
+        entries.push((paths.partial, true));
+    }
+    if marker.is_some() {
+        entries.push((paths.state, true));
+    }
+    Ok(entries)
+}
+
+pub(crate) fn verify_completed_cache(
+    source: &ProviderLocator,
+    path: &Path,
+    stopped: &AtomicBool,
+) -> io::Result<()> {
+    let identity = TransferIdentity::from_source(source)?;
+    if identity.digest.is_none() {
+        return Err(unknown_checkpoint_owner());
+    }
+    let mut file = open_existing_file(path)?.ok_or_else(unknown_checkpoint_owner)?;
+    if file.metadata()?.len() != identity.size {
+        return Err(invalid_data("Cached transfer size changed"));
+    }
+    verify_file(&mut file, &identity, stopped)
+}
+
 struct CachePaths {
     complete: PathBuf,
     partial: PathBuf,

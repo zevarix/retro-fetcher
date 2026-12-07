@@ -5,6 +5,7 @@ mod handoff;
 mod publication;
 mod rate;
 mod recovery;
+mod storage;
 mod workspace_plan;
 
 #[cfg(test)]
@@ -28,8 +29,15 @@ pub(crate) use handoff::{
     inspect_run_with_progress as verified_batch_handoff_with_progress,
 };
 use publication::Publication;
+pub(crate) use publication::open_published_torrent;
 use rate::RateMeter;
 pub use rate::TransferRate;
+pub use storage::{
+    CacheCleanupDisposition, CacheCleanupEntry, CacheCleanupItemResult, CacheCleanupResult,
+    CacheCleanupReview, StorageCategory, StoragePhase, StorageProgress, StorageUsage,
+    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_workspace_storage,
+    review_workspace_cache_cleanup,
+};
 pub(crate) use workspace_plan::{
     approve_workspace_plan, approve_workspace_run, open_workspace_plan, open_workspace_run,
     workspace_plan_path,
@@ -179,6 +187,7 @@ pub enum DownloadProgress<'a> {
         detail: Option<&'a str>,
     },
     Finalizing,
+    Storage(StorageProgress),
     /// Current local qualification work, separate from transfer telemetry.
     Handoff(&'a HandoffProgress),
     /// A successful final current-file observation for display. A later import

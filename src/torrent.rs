@@ -113,6 +113,21 @@ fn inspect_listing(
     })
 }
 
+pub(crate) fn owned_cache_member(cache: &Path, source: &TorrentFile) -> io::Result<Option<File>> {
+    let cache = DirectoryAnchor::open(cache)?;
+    storage::verify_cache_owner(&cache, source)?;
+    match storage::open_seed_member(&cache, source) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+pub(crate) fn sharing_cache_references(
+    root: &Path,
+) -> io::Result<std::collections::BTreeSet<String>> {
+    seed_jobs::cache_references(root).map_err(io::Error::other)
+}
+
 pub(crate) struct VerifiedTorrentMember {
     pub(crate) file: File,
     pub(crate) verification: TorrentMemberVerification,

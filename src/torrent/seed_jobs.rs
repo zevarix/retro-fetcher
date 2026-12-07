@@ -72,6 +72,47 @@ pub(crate) struct SeedJobStore {
     directory: File,
 }
 
+/// Inspect existing registrations, including paused and cross-workspace additions.
+/// No directory, registration, ledger or lock file is created by inspection.
+pub(crate) fn cache_references(root: &Path) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    let root = std::path::absolute(root)?;
+    match fs::symlink_metadata(&root) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => return Err(error.into()),
+        Ok(metadata) if !metadata.is_dir() || is_link(&metadata) => {
+            anyhow::bail!("Sharing state must be a real directory")
+        }
+        Ok(_) => {}
+    }
+    #[cfg(windows)]
+    let root = DirectoryAnchor::open(&root)?;
+    #[cfg(unix)]
+    let directory = {
+        use rustix::fs::{Mode, OFlags, open};
+        File::from(open(
+            &root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?)
+    };
+    let store = SeedJobStore {
+        root,
+        #[cfg(unix)]
+        directory,
+    };
+    store.verify_root()?;
+    let mut protected = std::collections::BTreeSet::new();
+    for hash in store.list_hashes()? {
+        let job = store.load(&hash)?;
+        protected.insert(job.info_hash);
+        for addition in store.load_additions(&hash)? {
+            protected.insert(addition.info_hash);
+        }
+    }
+    store.verify_root()?;
+    Ok(protected)
+}
+
 impl SeedJobStore {
     /// The parent is existing private app state. Windows inherits its ACL.
     pub(crate) fn open(root: &Path) -> anyhow::Result<Self> {

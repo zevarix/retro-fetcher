@@ -167,6 +167,19 @@ fn verify_owner(marker: &Path, file: &TorrentFile) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn verify_cache_owner(cache: &DirectoryAnchor, source: &TorrentFile) -> io::Result<()> {
+    source.validate()?;
+    cache.verify_current()?;
+    verify_owner(
+        &cache.path().join(format!(
+            "torrent-{}-{}.json",
+            source.info_hash, source.index
+        )),
+        source,
+    )?;
+    cache.verify_current()
+}
+
 pub(super) fn open_seed_member(cache: &DirectoryAnchor, source: &TorrentFile) -> io::Result<File> {
     source.validate()?;
     let key = format!("torrent-{}-{}", source.info_hash, source.index);

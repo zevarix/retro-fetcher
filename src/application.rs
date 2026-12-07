@@ -1,5 +1,12 @@
 //! Shared plan and source operations for the desktop presentation.
 
+pub use crate::download::{
+    CacheCleanupDisposition, CacheCleanupEntry, CacheCleanupItemResult, CacheCleanupResult,
+    CacheCleanupReview, StorageCategory, StoragePhase, StorageProgress, StorageUsage,
+    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_workspace_storage,
+    review_workspace_cache_cleanup,
+};
+
 mod batch_review;
 mod batch_run;
 mod catalog_batch;
