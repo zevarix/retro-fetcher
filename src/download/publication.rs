@@ -444,6 +444,11 @@ impl<F: FnMut(usize) -> io::Result<()>> Write for ObservedSink<F> {
         (self.0)(bytes.len())?;
         Ok(bytes.len())
     }
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        // This sink only reports an already-read chunk. Interrupted means Stop,
+        // not transient I/O: retrying would report the same bytes forever.
+        (self.0)(bytes.len())
+    }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }

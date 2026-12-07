@@ -1198,6 +1198,11 @@ impl<F: FnMut(StorageProgress)> Write for ProgressSink<'_, '_, F> {
         self.0.read(bytes.len())?;
         Ok(bytes.len())
     }
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        // This sink only reports an already-read chunk. Interrupted means Stop,
+        // not transient I/O: retrying would report the same bytes forever.
+        self.0.read(bytes.len())
+    }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }

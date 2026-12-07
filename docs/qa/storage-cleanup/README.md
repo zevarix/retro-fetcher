@@ -60,3 +60,9 @@ Compare the final directory inventory and hashes with the baseline. Capture and
 personally inspect active, stopping and settled states on Windows and macOS,
 including a compact window. Preserve all original/Handoff files and prior
 approval, result and sharing records.
+
+During either Stop scenario, the local-byte total must settle with the work. A
+recheck may read both the retained output and cache, but it must never repeatedly
+count the same chunk while Stopping. Verify that cancellation during a retained
+original/Handoff recheck returns promptly, preserves the current candidate, and
+keeps any prior removals accurately reported.
