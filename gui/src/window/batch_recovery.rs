@@ -21,6 +21,7 @@ use super::batch_flow::{
     BatchAttempt, BatchOperation, BatchRunResult, check_stopped, phase_for_result,
     reconcile_batch_activity,
 };
+use super::handoff_state::BatchHandoffReview;
 use super::recovery::DownloadAction;
 use super::{FetcherWindow, Section, Work};
 
@@ -319,7 +320,9 @@ impl FetcherWindow {
                 if !this.batch_flow.is_current(operation) {
                     return;
                 }
-                let _ = this.finish(&output);
+                let Some(Work::Download { stop, .. }) = this.finish(&output) else {
+                    return;
+                };
                 this.batch_flow.finish_operation(operation);
                 let phase = phase_for_result(&execution.result);
                 let refresh_handoff = execution.saved.is_some();
@@ -348,7 +351,7 @@ impl FetcherWindow {
                 this.refresh_activity_page(cx);
                 this.sync_catalog_browser(cx);
                 if refresh_handoff {
-                    this.qualify_batch_handoff(None, cx);
+                    this.complete_batch_handoff(execution.handoff, &stop, cx);
                 }
                 cx.notify();
             });
@@ -378,6 +381,7 @@ impl FetcherWindow {
 struct RecoveryExecution {
     result: io::Result<()>,
     saved: Option<BatchRunResult>,
+    handoff: Option<BatchHandoffReview>,
     changed_review: Option<BatchRecoveryReview>,
 }
 
@@ -396,12 +400,14 @@ fn execute_recovery(
             return RecoveryExecution {
                 result: Err(error),
                 saved: None,
+                handoff: None,
                 changed_review: None,
             };
         }
     };
     let mut changed_review = None;
     let mut seeded = false;
+    let mut qualified_handoff = None;
     let mut result = (|| {
         check_stopped(stopped)?;
         let status = run.workspace_status(&review.folder)?;
@@ -457,6 +463,12 @@ fn execute_recovery(
             }
         };
         check_stopped(stopped)?;
+        let mut report = |event: DownloadProgress<'_>| {
+            if let DownloadProgress::HandoffQualified(result) = event {
+                qualified_handoff = Some(result.clone());
+            }
+            on_progress(event);
+        };
         run.download_observed(
             &review.folder,
             preferences,
@@ -468,7 +480,7 @@ fn execute_recovery(
                     .sharing
                     .as_ref()
                     .map(|_| &mut completed as &mut dyn FnMut(CompletedTorrent)),
-                on_progress: Some(&mut on_progress),
+                on_progress: Some(&mut report),
             },
         )
     })();
@@ -476,6 +488,7 @@ fn execute_recovery(
         .as_ref()
         .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted)
         || stopped.load(Ordering::Relaxed);
+    let mut reconciled = false;
     let status = run.workspace_status(&review.folder);
     match &status {
         Ok(status) => {
@@ -490,6 +503,8 @@ fn execute_recovery(
             ) {
                 result = Err(error);
                 output.finish_queue(DownloadPhase::Failed);
+            } else {
+                reconciled = true;
             }
         }
         Err(error) => {
@@ -501,16 +516,19 @@ fn execute_recovery(
             output.finish_queue(phase_for_result(&result));
         }
     }
+    let saved = BatchRunResult {
+        folder: review.folder,
+        fingerprint: review.fingerprint,
+        review: batch_review,
+        status,
+        stopped: was_stopped,
+        restored: false,
+    };
+    let handoff = saved.completed_handoff(qualified_handoff, reconciled, stopped);
     RecoveryExecution {
         result,
-        saved: Some(BatchRunResult {
-            folder: review.folder,
-            fingerprint: review.fingerprint,
-            review: batch_review,
-            status,
-            stopped: was_stopped,
-            restored: false,
-        }),
+        saved: Some(saved),
+        handoff,
         changed_review,
     }
 }

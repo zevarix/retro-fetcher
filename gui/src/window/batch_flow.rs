@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::*;
 use retro_fetcher::application::{
-    BatchRun, BatchSession, CompletedTorrent, DesktopSharing, DesktopSharingSettings,
-    DownloadProgress, DownloadReporter, DownloadSelection, SourcePreferences, WorkspaceStatus,
+    BatchRun, BatchSession, BatchVerifiedHandoff, CompletedTorrent, DesktopSharing,
+    DesktopSharingSettings, DownloadProgress, DownloadReporter, DownloadSelection,
+    SourcePreferences, WorkspaceStatus,
 };
 use retro_fetcher::sources::SourceId;
 
@@ -20,6 +21,7 @@ use crate::picker::{self, OpenKind};
 
 use super::batch_recovery::BatchRecoveryReview;
 use super::catalog_picker::CatalogContext;
+use super::handoff_state::{BatchHandoffReview, HandoffKey};
 use super::plan_flow::PlanStage;
 use super::recovery::DownloadAction;
 use super::torrent_activity;
@@ -66,6 +68,32 @@ pub(super) struct BatchRunResult {
 }
 
 impl BatchRunResult {
+    /// The finalizer's result is reusable only after the saved workspace has
+    /// passed its status/identity read and queue reconciliation. A row failure
+    /// can still leave an authoritative partial result.
+    pub(super) fn completed_handoff(
+        &self,
+        qualified: Option<BatchVerifiedHandoff>,
+        reconciled: bool,
+        stopped: &AtomicBool,
+    ) -> Option<BatchHandoffReview> {
+        if self.restored
+            || self.stopped
+            || stopped.load(Ordering::Relaxed)
+            || !reconciled
+            || self.status.is_err()
+        {
+            return None;
+        }
+        BatchHandoffReview::completed(
+            HandoffKey {
+                workspace: self.folder.clone(),
+                fingerprint: self.fingerprint.clone(),
+            },
+            qualified?,
+        )
+    }
+
     pub(super) fn opened(
         folder: PathBuf,
         fingerprint: String,
@@ -512,6 +540,7 @@ impl FetcherWindow {
                     review_error: Some(error.to_string()),
                     result: Err(error),
                     saved: None,
+                    handoff: None,
                 },
             };
             let context = CatalogContext::from_document(&document);
@@ -523,13 +552,15 @@ impl FetcherWindow {
                 if !this.batch_flow.is_current(operation) {
                     return;
                 }
+                // Keep the batch scope active while the final reporter snapshot
+                // is collected, so it cannot be stored on the inspected catalog.
+                let Some(Work::Download { stop, .. }) = this.finish(&output) else {
+                    return;
+                };
                 this.catalog_document = document;
                 this.session = active;
                 this.catalog_context = context;
                 this.batch_flow.approval = Some(execution.approval);
-                // Keep the batch scope active while the final reporter snapshot
-                // is collected, so it cannot be stored on the inspected catalog.
-                let _ = this.finish(&output);
                 this.batch_flow.finish_operation(operation);
                 if let Some(error) = execution.review_error {
                     this.invalidate_batch_review(error);
@@ -571,7 +602,7 @@ impl FetcherWindow {
                 this.sync_catalog_browser(cx);
                 this.refresh_activity_page(cx);
                 if refresh_handoff {
-                    this.qualify_batch_handoff(None, cx);
+                    this.complete_batch_handoff(execution.handoff, &stop, cx);
                 }
                 cx.notify();
             });
@@ -588,6 +619,7 @@ struct BatchExecution {
     approval: BatchApproval,
     result: io::Result<()>,
     saved: Option<BatchRunResult>,
+    handoff: Option<BatchHandoffReview>,
     review_error: Option<String>,
 }
 
@@ -625,6 +657,7 @@ fn execute_batch(
     let review = approval.review();
     let mut bound = None;
     let mut seeded = false;
+    let mut qualified_handoff = None;
     let mut result = (|| {
         check_stopped(stopped)?;
         let (workspace, plan_path) = approval
@@ -665,6 +698,12 @@ fn execute_batch(
                 let _ = writeln!(&mut diagnostics, "Torrent sharing could not start. {error}");
             }
         };
+        let mut report = |event: DownloadProgress<'_>| {
+            if let DownloadProgress::HandoffQualified(result) = event {
+                qualified_handoff = Some(result.clone());
+            }
+            on_progress(event);
+        };
         approval.run().download_observed(
             &folder,
             preferences,
@@ -675,13 +714,15 @@ fn execute_batch(
                 on_torrent_completed: sharing
                     .as_ref()
                     .map(|_| &mut completed as &mut dyn FnMut(CompletedTorrent)),
-                on_progress: Some(&mut on_progress),
+                on_progress: Some(&mut report),
             },
         )
     })();
-    let stopped = result
+    let was_stopped = result
         .as_ref()
-        .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted);
+        .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted)
+        || stopped.load(Ordering::Relaxed);
+    let mut reconciled = false;
     let saved = bound.map(|fingerprint| {
         let status = approval.run().workspace_status(&folder);
         match &status {
@@ -697,6 +738,8 @@ fn execute_batch(
                 ) {
                     result = Err(error);
                     output.finish_queue(DownloadPhase::Failed);
+                } else {
+                    reconciled = true;
                 }
             }
             Err(error) => {
@@ -725,14 +768,18 @@ fn execute_batch(
             folder,
             fingerprint,
             review,
-            stopped,
+            stopped: was_stopped,
             restored: false,
         }
     });
+    let handoff = saved
+        .as_ref()
+        .and_then(|saved| saved.completed_handoff(qualified_handoff, reconciled, stopped));
     BatchExecution {
         approval,
         result,
         saved,
+        handoff,
         review_error: None,
     }
 }
@@ -1140,6 +1187,199 @@ mod tests {
             (2, 2)
         );
         assert!(!writer.download_started());
+        Ok(())
+    }
+
+    #[test]
+    fn final_handoff_reuse_requires_unchanged_post_status_and_no_late_stop() -> io::Result<()> {
+        #[derive(Clone, Copy, Debug)]
+        enum AfterQualification {
+            Keep,
+            Stop,
+            ChangeSavedPlan,
+        }
+        for after in [
+            AfterQualification::Keep,
+            AfterQualification::Stop,
+            AfterQualification::ChangeSavedPlan,
+        ] {
+            let owned = tempfile::tempdir()?;
+            let (draft, preferences, _) = reviewed_fixture(owned.path())?;
+            let mut approval = BatchApproval::prepare(&draft, &preferences)?;
+            let folder = owned.path().join("download");
+            let (workspace, saved_plan) = approval
+                .run_mut()
+                .approve_download_destination(&folder, &preferences)?;
+            // Model a started owned workspace before seeding current outputs.
+            fs::write(
+                workspace.join("reviewed-plan.sha256"),
+                approval
+                    .run()
+                    .saved_plan_sha256()
+                    .expect("Approved fixture identity"),
+            )?;
+            // These exact owned outputs satisfy the DAT, so the real executor
+            // takes AlreadyVerified without consulting a remote source.
+            for (set, name) in [
+                ("000001-Owned set", "first.bin"),
+                ("000002-Owned set", "second.bin"),
+            ] {
+                let directory = workspace.join("verified").join(set);
+                fs::create_dir_all(&directory)?;
+                fs::write(directory.join(name), b"abc")?;
+            }
+            let stopped = AtomicBool::new(false);
+            let mut qualified_events = 0;
+            let execution = execute_batch(
+                approval,
+                folder,
+                &preferences,
+                &stopped,
+                &mut ActivityWriter::default(),
+                BatchAttempt {
+                    operation: 31,
+                    sharing: None,
+                },
+                |event| {
+                    if let DownloadProgress::HandoffQualified(result) = event {
+                        qualified_events += 1;
+                        assert_eq!((result.verified_rows, result.remaining_rows), (2, 2));
+                        match after {
+                            AfterQualification::Keep => {}
+                            AfterQualification::Stop => stopped.store(true, Ordering::Relaxed),
+                            AfterQualification::ChangeSavedPlan => {
+                                let mut bytes = fs::read(&saved_plan).unwrap();
+                                bytes.push(b'\n');
+                                fs::write(&saved_plan, bytes).unwrap();
+                            }
+                        }
+                    }
+                },
+            );
+            assert_eq!(
+                qualified_events, 1,
+                "case {after:?}: {:?}",
+                execution.result
+            );
+            match after {
+                AfterQualification::Keep => {
+                    execution.result?;
+                    let checked = execution.handoff.expect("The real final check is reused");
+                    assert_eq!(
+                        checked.ready_folder(),
+                        Some(workspace.join("verified").as_path())
+                    );
+                    // A subsequent user action uses the fresh API, even though
+                    // this display snapshot still describes the earlier bytes.
+                    fs::write(
+                        workspace.join("verified/000001-Owned set/first.bin"),
+                        b"abd",
+                    )?;
+                    let error = execution
+                        .approval
+                        .run()
+                        .verified_handoff_with_progress(
+                            &execution.saved.as_ref().unwrap().folder,
+                            &AtomicBool::new(false),
+                            |_| Ok(()),
+                        )
+                        .unwrap_err();
+                    assert!(error.to_string().contains("qualification"));
+                }
+                AfterQualification::Stop => {
+                    assert!(
+                        execution.handoff.is_none(),
+                        "A late Stop cannot install the earlier result"
+                    );
+                }
+                AfterQualification::ChangeSavedPlan => {
+                    assert!(execution.result.is_err());
+                    assert!(execution.saved.unwrap().status.is_err());
+                    assert!(
+                        execution.handoff.is_none(),
+                        "Post-status identity failure prevents reuse"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_rows_keep_a_qualified_partial_handoff_without_another_scan() -> io::Result<()> {
+        let owned = tempfile::tempdir()?;
+        let (_, preferences, _) = reviewed_fixture(owned.path())?;
+        let mut draft = BatchSession::new();
+        for name in ["first", "second"] {
+            let path = owned.path().join(format!("{name}.json"));
+            if name == "second" {
+                let text = fs::read_to_string(&path)?;
+                assert_eq!(text.matches("\"file_size\":3").count(), 1);
+                fs::write(
+                    &path,
+                    text.replace("\"file_size\":3", "\"file_size\":8589934593"),
+                )?;
+            }
+            draft.add_session(Session::open_plan(&path)?)?;
+        }
+        let mut approval = BatchApproval::prepare(&draft, &preferences)?;
+        let folder = owned.path().join("download");
+        let (workspace, _) = approval
+            .run_mut()
+            .approve_download_destination(&folder, &preferences)?;
+        // Model a started owned workspace before seeding current outputs.
+        fs::write(
+            workspace.join("reviewed-plan.sha256"),
+            approval
+                .run()
+                .saved_plan_sha256()
+                .expect("Approved fixture identity"),
+        )?;
+        let verified = workspace.join("verified/000001-Owned set");
+        fs::create_dir_all(&verified)?;
+        fs::write(verified.join("first.bin"), b"abc")?;
+        let mut qualified_events = 0;
+        let execution = execute_batch(
+            approval,
+            folder,
+            &preferences,
+            &AtomicBool::new(false),
+            &mut ActivityWriter::default(),
+            BatchAttempt {
+                operation: 32,
+                sharing: None,
+            },
+            |event| {
+                if let DownloadProgress::HandoffQualified(result) = event {
+                    qualified_events += 1;
+                    assert_eq!((result.verified_rows, result.remaining_rows), (1, 3));
+                }
+            },
+        );
+        // The oversized locator is rejected before any remote request. Its
+        // failed row does not invalidate the other file's final qualification.
+        assert!(execution.result.is_err());
+        assert_eq!(
+            qualified_events, 1,
+            "Execution result: {:?}",
+            execution.result
+        );
+        let status = execution.saved.as_ref().unwrap().status.as_ref().unwrap();
+        assert_eq!(
+            status
+                .rows
+                .iter()
+                .filter(|row| row.outcome == RowOutcome::Failed)
+                .count(),
+            1
+        );
+        let checked = execution
+            .handoff
+            .expect("Successful partial qualification must be reused");
+        assert!(checked.ready_folder().is_some());
+        assert!(matches!(checked.state,
+            super::super::handoff_state::BatchHandoffStatus::Checked(ref value)
+            if value.verified_rows == 1 && value.remaining_rows == 3));
         Ok(())
     }
 }

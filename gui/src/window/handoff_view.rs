@@ -3,16 +3,18 @@
 
 use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::BatchVerifiedHandoff;
+use retro_fetcher::application::{BatchVerifiedHandoff, HandoffPhase, HandoffProgress};
 
 use crate::review::display_text;
 
+use super::download_activity::format_bytes;
 use super::handoff::HandoffAction;
 use super::handoff_state::{BatchHandoffReview, BatchHandoffStatus};
 use super::plan_overview::{plan_background, plan_card};
@@ -23,6 +25,17 @@ const CATALOG_PAGE_SIZE: usize = 40;
 impl FetcherWindow {
     pub(super) fn render_batch_handoff(&self, cx: &mut Context<Self>) -> AnyElement {
         let review = self.current_batch_handoff();
+        let context = if self.batch_flow.is_downloading() {
+            self.batch_flow
+                .activity_folder
+                .as_ref()
+                .zip(self.batch_flow.review.as_deref())
+        } else {
+            self.batch_flow
+                .last_run
+                .as_ref()
+                .map(|run| (&run.folder, run.review.as_ref()))
+        };
         v_flex()
             .size_full()
             .min_w_0()
@@ -59,8 +72,8 @@ impl FetcherWindow {
                             .on_click(cx.listener(|this, _, _, cx| this.check_batch_handoff(cx))),
                     ),
             )
-            .when_some(self.batch_flow.last_run.as_ref(), |view, run| {
-                let folder = display_text(&run.folder.display().to_string());
+            .when_some(context, |view, (run_folder, run_review)| {
+                let folder = display_text(&run_folder.display().to_string());
                 view.child(
                     div()
                         .id("batch-handoff-run-context")
@@ -72,9 +85,9 @@ impl FetcherWindow {
                         .tooltip(move |window, cx| Tooltip::new(folder.clone()).build(window, cx))
                         .child(format!(
                             "Approved run · {} catalogs · {} components · {}",
-                            run.review.summary.catalogs,
-                            run.review.summary.components,
-                            display_text(&run.folder.display().to_string())
+                            run_review.summary.catalogs,
+                            run_review.summary.components,
+                            display_text(&run_folder.display().to_string())
                         )),
                 )
             })
@@ -108,33 +121,20 @@ impl FetcherWindow {
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius)
             .bg(plan_card(cx));
-        match review.map(|review| &review.state) {
-            Some(BatchHandoffStatus::Checking) => card
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(Spinner::new().small())
-                        .child(div().font_semibold().child("Checking this run’s verified files")),
-                )
+        if let Some(progress) = self.active_handoff_progress() {
+            return card
+                .child(render_handoff_progress(&progress, cx))
                 .child(div().text_sm().child(
                     "Checking current files against their original catalogs. Results appear when qualification finishes.",
-                ))
-                .when_some(review.and_then(BatchHandoffReview::current_path), |view, path| {
-                    let path = display_text(&path.display().to_string());
-                    view.child(
-                        div()
-                            .id("batch-handoff-checking-path")
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .tooltip({
-                                let path = path.clone();
-                                move |window, cx| Tooltip::new(path.clone()).build(window, cx)
-                            })
-                            .child(path),
-                    )
-                }),
+                ));
+        }
+        match review.map(|review| &review.state) {
+            Some(BatchHandoffStatus::Checking) => card
+                .child(h_flex().gap_2().child(Spinner::new().small())
+                    .child("Checking this run’s current files"))
+                .child(div().text_sm().child(
+                    "Checking current files against their original catalogs. Results appear when qualification finishes.",
+                )),
             Some(BatchHandoffStatus::Checked(result)) => {
                 let (title, badge, color) = if result.verified_rows == 0 {
                     (
@@ -446,6 +446,94 @@ impl FetcherWindow {
     }
 }
 
+pub(super) fn progress_title(progress: &HandoffProgress) -> &'static str {
+    match progress.phase {
+        HandoffPhase::Preparing => "Preparing Handoff check",
+        HandoffPhase::Checking => "Checking current files for Handoff",
+        HandoffPhase::Finalizing => "Finalizing Handoff check",
+    }
+}
+
+pub(super) fn progress_detail(progress: &HandoffProgress) -> String {
+    if progress.total_files.is_none() && progress.completed_files == 0 && progress.bytes_read == 0 {
+        return "Reading the approved run and current file list".into();
+    }
+    let files = progress.total_files.map_or_else(
+        || format!("{} files checked", progress.completed_files),
+        |total| format!("{} / {total} files checked", progress.completed_files),
+    );
+    let bytes = progress.total_bytes.map_or_else(
+        || format_bytes(progress.bytes_read),
+        |total| {
+            format!(
+                "{} / {}",
+                format_bytes(progress.bytes_read),
+                format_bytes(total)
+            )
+        },
+    );
+    format!("{files} · {bytes} read for verification")
+}
+
+fn progress_percent(progress: &HandoffProgress) -> Option<f32> {
+    if progress.phase != HandoffPhase::Checking {
+        return None;
+    }
+    if let Some(total) = progress.total_bytes.filter(|total| *total > 0) {
+        return Some((progress.bytes_read.min(total) as f64 / total as f64 * 100.) as f32);
+    }
+    progress
+        .total_files
+        .filter(|total| *total > 0)
+        .map(|total| (progress.completed_files.min(total) as f64 / total as f64 * 100.) as f32)
+}
+
+/// Local hash-read progress remains separate from transfer traffic and from the
+/// final result that qualifies a folder. Activity and Handoff share this view.
+pub(super) fn render_handoff_progress(progress: &HandoffProgress, cx: &App) -> Div {
+    v_flex()
+        .min_w_0()
+        .gap_1()
+        .child(
+            h_flex()
+                .min_w_0()
+                .gap_2()
+                .child(Spinner::new().small().color(cx.theme().primary))
+                .child(div().font_semibold().child(Text::new(
+                    "handoff-check-phase".into(),
+                    progress_title(progress).into(),
+                ))),
+        )
+        .child(div().text_xs().child(Text::new(
+            "handoff-check-counts".into(),
+            progress_detail(progress).into(),
+        )))
+        .when_some(progress_percent(progress), |view, percent| {
+            view.child(
+                Progress::new("handoff-check-progress")
+                    .with_size(px(5.))
+                    .accessibility_label("Current local file verification progress")
+                    .value(percent),
+            )
+        })
+        .when_some(progress.current_path.as_ref(), |view, path| {
+            let path = display_text(&path.display().to_string());
+            view.child(
+                div()
+                    .id("handoff-check-path")
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .tooltip({
+                        let path = path.clone();
+                        move |window, cx| Tooltip::new(path.clone()).build(window, cx)
+                    })
+                    .child(path),
+            )
+        })
+}
+
 fn handoff_badge(label: &'static str, color: Hsla) -> Div {
     div()
         .flex_shrink_0()
@@ -470,4 +558,70 @@ fn handoff_import_guidance(cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
         .child("Retro Distro: open the original archive; add this folder in Setup. Library → Scan source → Queue hashing.")
         .child("Plans → review an Archive Draft and copy; Catalogs → refresh Completeness. Keep the source files.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{progress_detail, progress_percent, progress_title};
+    use retro_fetcher::application::{HandoffPhase, HandoffProgress};
+
+    fn progress() -> HandoffProgress {
+        HandoffProgress {
+            phase: HandoffPhase::Checking,
+            completed_files: 1,
+            total_files: Some(2),
+            bytes_read: 3,
+            total_bytes: Some(6),
+            current_path: Some("owned/second.bin".into()),
+        }
+    }
+
+    #[test]
+    fn checking_reports_local_units_and_finalization_never_claims_readiness() {
+        let mut value = progress();
+        assert_eq!(progress_percent(&value), Some(50.));
+        assert_eq!(
+            progress_detail(&value),
+            "1 / 2 files checked · 3 B / 6 B read for verification"
+        );
+        value.bytes_read = 6;
+        value.completed_files = 2;
+        value.phase = HandoffPhase::Finalizing;
+        assert_eq!(progress_title(&value), "Finalizing Handoff check");
+        assert_eq!(progress_percent(&value), None);
+        assert_eq!(
+            progress_detail(&value),
+            "2 / 2 files checked · 6 B / 6 B read for verification"
+        );
+    }
+
+    #[test]
+    fn unknown_and_empty_totals_remain_indeterminate() {
+        let mut value = progress();
+        value.total_files = None;
+        value.total_bytes = None;
+        assert_eq!(progress_percent(&value), None);
+        assert_eq!(
+            progress_detail(&value),
+            "1 files checked · 3 B read for verification"
+        );
+        value.completed_files = 0;
+        value.bytes_read = 0;
+        value.phase = HandoffPhase::Preparing;
+        assert_eq!(
+            progress_detail(&value),
+            "Reading the approved run and current file list"
+        );
+        value.phase = HandoffPhase::Checking;
+        value.total_files = Some(0);
+        value.total_bytes = Some(0);
+        assert_eq!(progress_percent(&value), None);
+        value.total_files = Some(2);
+        value.completed_files = 1;
+        assert_eq!(
+            progress_percent(&value),
+            Some(50.),
+            "Zero-byte files still have a real file count"
+        );
+    }
 }

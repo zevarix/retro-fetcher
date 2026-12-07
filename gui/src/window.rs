@@ -125,6 +125,12 @@ enum Work {
     },
 }
 
+#[derive(Default)]
+struct ActivityUpdate {
+    changed: bool,
+    queue_changed: bool,
+}
+
 impl Work {
     fn label(&self, archive_review: bool) -> &'static str {
         match self {
@@ -1778,13 +1784,23 @@ impl FetcherWindow {
                             return false;
                         };
                         let elapsed = started.elapsed().as_secs();
-                        let changed = output
+                        let update = output
                             .as_ref()
-                            .is_some_and(|output| this.update_activity(output))
-                            || this.elapsed != elapsed;
+                            .map(|output| this.update_activity(output))
+                            .unwrap_or_default();
+                        let handoff_changed = match this.work.as_ref() {
+                            Some(Work::VerifyBatchHandoff(check)) => check.take_changed(),
+                            _ => false,
+                        };
+                        let elapsed_changed = this.elapsed != elapsed;
                         this.elapsed = elapsed;
-                        if changed {
-                            this.refresh_activity_page(cx);
+                        if update.changed || handoff_changed || elapsed_changed {
+                            // Local hash counters do not change table rows. Keep
+                            // the existing timer, but avoid re-projecting the page
+                            // on every Handoff chunk or elapsed-second update.
+                            if update.queue_changed || this.active_handoff_progress().is_none() {
+                                this.refresh_activity_page(cx);
+                            }
                             cx.notify();
                         }
                         true
@@ -1797,23 +1813,23 @@ impl FetcherWindow {
         }));
     }
 
-    fn update_activity(&mut self, output: &ActivityWriter) -> bool {
+    fn update_activity(&mut self, output: &ActivityWriter) -> ActivityUpdate {
         if !self
             .active_activity_writer
             .as_ref()
             .is_some_and(|current| current.same_stream(output))
         {
-            return false;
+            return ActivityUpdate::default();
         }
         if self.batch_flow.is_downloading() {
             let Some(snapshot) = output.snapshot(self.batch_flow.activity_revision) else {
-                return false;
+                return ActivityUpdate::default();
             };
             self.batch_flow.activity_revision = snapshot.revision;
             self.batch_flow.activity_lines = snapshot.lines;
-            if let Some(update) = snapshot.queue {
-                self.batch_flow.queue.apply(update);
-            }
+            let queue_changed = snapshot
+                .queue
+                .is_some_and(|update| self.batch_flow.queue.apply(update));
             if let Some(download) = snapshot.download {
                 if self.batch_flow.activity.is_none() {
                     self.section = Section::Activity;
@@ -1821,10 +1837,13 @@ impl FetcherWindow {
                 self.batch_flow.activity = Some(download);
                 self.show_batch_activity = true;
             }
-            return true;
+            return ActivityUpdate {
+                changed: true,
+                queue_changed,
+            };
         }
         let Some(snapshot) = output.snapshot(self.activity_revision) else {
-            return false;
+            return ActivityUpdate::default();
         };
         self.activity_revision = snapshot.revision;
         self.activity = snapshot.lines;
@@ -1843,7 +1862,10 @@ impl FetcherWindow {
         if let Some(discovery) = snapshot.discovery {
             self.discovery_progress = discovery;
         }
-        true
+        ActivityUpdate {
+            changed: true,
+            queue_changed: false,
+        }
     }
 
     fn batch_activity_visible(&self) -> bool {
@@ -2498,6 +2520,7 @@ impl FetcherWindow {
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.work.as_ref();
+        let handoff_progress = self.active_handoff_progress();
         let status = active.map_or_else(
             || {
                 if cfg!(target_os = "macos") && self.picker_open {
@@ -2507,11 +2530,27 @@ impl FetcherWindow {
                 }
             },
             |work| {
-                format!(
-                    "{} · {}s",
-                    work.label(self.is_archive_review(cx)),
-                    self.elapsed
-                )
+                if let Some(progress) = &handoff_progress {
+                    let stopping = work
+                        .stop_flag()
+                        .is_some_and(|stop| stop.load(Ordering::Relaxed));
+                    format!(
+                        "{} · {} · {}s",
+                        if stopping {
+                            work.label(self.is_archive_review(cx))
+                        } else {
+                            handoff_view::progress_title(progress)
+                        },
+                        handoff_view::progress_detail(progress),
+                        self.elapsed,
+                    )
+                } else {
+                    format!(
+                        "{} · {}s",
+                        work.label(self.is_archive_review(cx)),
+                        self.elapsed
+                    )
+                }
             },
         );
         v_flex()
@@ -2582,6 +2621,22 @@ impl FetcherWindow {
                         },
                     ),
             )
+            .when_some(
+                handoff_progress
+                    .as_ref()
+                    .and_then(|progress| progress.current_path.as_ref()),
+                |footer, path| {
+                    footer.child(
+                        div()
+                            .id("handoff-footer-current-file")
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(display_text(&path.display().to_string())),
+                    )
+                },
+            )
             .when(
                 active.is_some_and(|work| {
                     work.reports_activity() && !matches!(work, Work::Download { .. })
@@ -2644,9 +2699,7 @@ impl Render for FetcherWindow {
                     .min_h_0()
                     .when(
                         self.section == Section::Catalog
-                            || (self.section == Section::Handoff
-                                && !(self.show_batch_handoff
-                                    && self.batch_flow.last_run.is_some()))
+                            || (self.section == Section::Handoff && !self.batch_handoff_visible())
                             || (self.section == Section::Activity
                                 && !self.batch_activity_visible()),
                         |view| view.child(self.render_catalog_context(cx)),

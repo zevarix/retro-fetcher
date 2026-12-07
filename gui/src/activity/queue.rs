@@ -1331,7 +1331,10 @@ impl QueueReporter {
                 }
                 TorrentBatchProgress::Parent { .. } | TorrentBatchProgress::Outcome { .. } => {}
             },
-            DownloadProgress::Torrent(_) | DownloadProgress::Finalizing => {}
+            DownloadProgress::Torrent(_)
+            | DownloadProgress::Finalizing
+            | DownloadProgress::Handoff(_)
+            | DownloadProgress::HandoffQualified(_) => {}
         }
     }
 

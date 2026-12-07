@@ -21,10 +21,11 @@ use serde::Serialize;
 use tokio_util::bytes::Bytes;
 
 pub(crate) use desktop_destination::{DesktopDestination, check_download_destination};
-pub use handoff::{BatchVerifiedHandoff, VerifiedHandoff};
+pub use handoff::{BatchVerifiedHandoff, HandoffPhase, HandoffProgress, VerifiedHandoff};
 pub(crate) use handoff::{
     inspect as verified_handoff, inspect_run as verified_batch_handoff,
     inspect_run_observed as verified_batch_handoff_observed,
+    inspect_run_with_progress as verified_batch_handoff_with_progress,
 };
 use publication::Publication;
 use rate::RateMeter;
@@ -178,6 +179,11 @@ pub enum DownloadProgress<'a> {
         detail: Option<&'a str>,
     },
     Finalizing,
+    /// Current local qualification work, separate from transfer telemetry.
+    Handoff(&'a HandoffProgress),
+    /// A successful final current-file observation for display. A later import
+    /// action still needs fresh qualification; row receipts alone cannot emit it.
+    HandoffQualified(&'a BatchVerifiedHandoff),
 }
 
 /// Output and optional synchronous observers for one reviewed download run.
@@ -435,7 +441,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
     let mut process_row = |planned: PlannedRow<'plan>,
                            staged: Option<(u64, io::Result<VerifiedTorrentMember>)>,
                            reporter: &mut DownloadReporter<'_, W>,
-                           qualified_paths: &mut HashMap<PathBuf, &'plan Rom>|
+                           qualified_paths: &mut HashMap<PathBuf, RunRow<'plan>>|
      -> io::Result<Outcome> {
         let PlannedRow {
             row,
@@ -507,7 +513,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
                             if !ordinary {
                                 let published =
                                     workspace.verified.path().join(path).canonicalize()?;
-                                qualified_paths.insert(published, rom);
+                                qualified_paths.insert(published, row);
                             }
                             (outcome, None)
                         }
@@ -632,7 +638,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
             {
                 // The final handoff rechecks these bytes and rejects unexpected entries.
                 let published = workspace.verified.path().join(relative).canonicalize()?;
-                qualified_paths.insert(published, rom);
+                qualified_paths.insert(published, row.row);
             }
             continue;
         }
@@ -774,7 +780,17 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
         }
         result
     } else {
-        let result = check_handoff(&workspace.verified, &qualified_paths, stopped);
+        let result = handoff::inspect_download(
+            run,
+            fingerprint,
+            &workspace,
+            &qualified_paths,
+            stopped,
+            |progress| {
+                reporter.progress(DownloadProgress::Handoff(progress));
+                Ok(())
+            },
+        );
         if result.is_ok() && !qualified_paths.is_empty() {
             writeln!(
                 reporter.output,
@@ -782,7 +798,11 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
                 workspace.display_path(workspace.verified.path(), folder)
             )?;
         }
-        result
+        if let Ok(handoff) = &result {
+            verification::check_stopped(stopped)?;
+            reporter.progress(DownloadProgress::HandoffQualified(handoff));
+        }
+        result.map(|_| ())
     };
     writeln!(
         reporter.output,
@@ -1660,22 +1680,6 @@ fn ensure_directory(path: &Path) -> io::Result<DirectoryAnchor> {
     DirectoryAnchor::open(path)
 }
 
-fn check_handoff(
-    verified: &DirectoryAnchor,
-    qualified: &HashMap<PathBuf, &Rom>,
-    stopped: &AtomicBool,
-) -> io::Result<()> {
-    let encountered = handoff::check_files(verified, stopped, |_, path| {
-        Ok(qualified.get(&path.canonicalize()?).copied())
-    })?;
-    if encountered != qualified.len() {
-        return Err(io::Error::other(
-            "A verified file is missing. Check the workspace before import.",
-        ));
-    }
-    Ok(())
-}
-
 fn metadata_if_present(path: &Path) -> io::Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
@@ -1752,7 +1756,6 @@ fn portable_component(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::Hashes;
 
     #[test]
     fn ordinary_archives_are_downloaded_whole_and_kept_out_of_the_dat_handoff() -> io::Result<()> {
@@ -2378,29 +2381,33 @@ mod tests {
     #[test]
     fn handoff_checks_the_current_contents_of_a_qualified_path() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
-        let verified = DirectoryAnchor::open(directory.path())?;
-        let file = directory.path().join("game.bin");
+        let plan = Plan::from_dat(
+            br#"<datafile><game name="Fixture"><rom name="game.bin" size="3" sha1="a9993e364706816aba3e25717850c26c9cd0d89d"/></game></datafile>"#,
+        )?;
+        let run = RunView::new(BorrowedPlan::Single(&plan))?;
+        let fingerprint = "f".repeat(64);
+        let workspace = Workspace::open(&directory.path().join("workspace"), &fingerprint)?;
+        let file = workspace.verified.path().join("game.bin");
         fs::write(&file, b"abc")?;
-        let rom = Rom {
-            name: "game.bin".into(),
-            size: Some(3),
-            hashes: Hashes {
-                sha1: Some("a9993e364706816aba3e25717850c26c9cd0d89d".into()),
-                ..Hashes::default()
-            },
-            merge: None,
-            status: None,
-            source: None,
-            skipped: false,
-            evidence: None,
-        };
-        let qualified = HashMap::from([(file.canonicalize()?, &rom)]);
+        let qualified = HashMap::from([(file.canonicalize()?, run.row(1).unwrap())]);
         let stopped = AtomicBool::new(false);
-        check_handoff(&verified, &qualified, &stopped)?;
+        let inspect = || {
+            handoff::inspect_download(&run, &fingerprint, &workspace, &qualified, &stopped, |_| {
+                Ok(())
+            })
+        };
+        assert_eq!(inspect()?.verified_rows, 1);
         fs::write(&file, b"changed")?;
-        let error = check_handoff(&verified, &qualified, &stopped).unwrap_err();
+        let error = inspect().unwrap_err();
         assert!(error.to_string().contains("failed import qualification"));
         assert_eq!(fs::read(&file)?, b"changed");
+        fs::remove_file(&file)?;
+        assert!(
+            inspect()
+                .unwrap_err()
+                .to_string()
+                .contains("verified file is missing")
+        );
         Ok(())
     }
 }

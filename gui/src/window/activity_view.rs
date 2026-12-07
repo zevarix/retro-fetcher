@@ -303,6 +303,7 @@ impl FetcherWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let (transfer_finished, transfer_count) = counts.transfer_progress();
+        let handoff_progress = self.active_handoff_progress();
         let remaining = counts.queued + counts.active + counts.verifying + counts.not_attempted;
         let error = self
             .batch_flow
@@ -386,12 +387,18 @@ impl FetcherWindow {
                 view.child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child("Unresolved, review-needed and skipped components are outside transfer progress."))
             })
+            .when_some(handoff_progress.as_ref(), |view, progress| {
+                view.child(super::handoff_view::render_handoff_progress(progress, cx))
+            })
             .when_some(self.batch_flow.activity.as_ref(), |view, activity| {
                 view.when_some(
                     activity
                         .current
                         .as_ref()
-                        .filter(|row| !self.batch_flow.is_downloading() || row.outcome.is_none()),
+                        .filter(|row| {
+                            handoff_progress.is_none()
+                                && (!self.batch_flow.is_downloading() || row.outcome.is_none())
+                        }),
                     |view, row| {
                         view.child(
                             h_flex()
@@ -432,6 +439,7 @@ impl FetcherWindow {
                 )
                 .when(
                     self.batch_flow.is_downloading()
+                        && handoff_progress.is_none()
                         && activity
                             .current
                             .as_ref()
@@ -452,7 +460,7 @@ impl FetcherWindow {
                         )
                     },
                 )
-                .when(self.batch_flow.is_downloading(), |view| {
+                .when(self.batch_flow.is_downloading() && handoff_progress.is_none(), |view| {
                     view.child(download_activity::render_batch_progress(activity, cx))
                 })
                 .child(download_activity::render_compact(activity, cx))

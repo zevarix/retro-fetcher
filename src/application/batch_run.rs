@@ -494,6 +494,25 @@ impl BatchRun {
         )
     }
 
+    /// Inspect current output with measured local-byte and completed-file
+    /// progress. Progress is not qualification; only a successful final result
+    /// can supply a folder, and a later Copy/Open must inspect current files again.
+    pub fn verified_handoff_with_progress(
+        &self,
+        destination: &Path,
+        stopped: &AtomicBool,
+        progress: impl FnMut(&download::HandoffProgress) -> io::Result<()>,
+    ) -> io::Result<BatchVerifiedHandoff> {
+        crate::verification::check_stopped(stopped)?;
+        download::verified_batch_handoff_with_progress(
+            &self.view()?,
+            self.reviewed_fingerprint()?,
+            &self.bound_workspace(destination)?.workspace,
+            stopped,
+            progress,
+        )
+    }
+
     pub(crate) fn view(&self) -> io::Result<RunView<'_>> {
         RunView::new(self.definition.as_borrowed())
     }
