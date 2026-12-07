@@ -426,3 +426,296 @@ fn sharing_registration_binds_the_claimed_origin_to_the_saved_run() -> io::Resul
     assert_eq!(verified_registration(&admitted)?, Some(review));
     Ok(())
 }
+
+#[test]
+fn growing_approvals_wait_for_the_last_addition_before_restarting() {
+    let first = Instant::now();
+    let mut due = None;
+    schedule_approval_start(&mut due, first);
+    schedule_approval_start(&mut due, first + Duration::from_millis(100));
+    schedule_approval_start(&mut due, first + Duration::from_millis(200));
+    // The original 150 ms deadline must not restart a still-growing union.
+    assert!(due.unwrap() > first + Duration::from_millis(300));
+    assert_eq!(due, Some(first + Duration::from_millis(350)));
+}
+
+fn pending_completion(
+    approval: &SavedSeedApproval,
+    row: usize,
+    origin: Option<BatchRowId>,
+) -> Box<PendingRegistration> {
+    Box::new(PendingRegistration {
+        approval: approval.clone(),
+        metainfo: Bytes::from_static(b"owned fixture metadata"),
+        recent_row: row,
+        recent_origin: origin,
+    })
+}
+
+#[test]
+fn queued_completion_wave_keeps_the_final_durable_member_union() -> io::Result<()> {
+    exercise_completion_wave(true).map(|_| ())
+}
+
+fn exercise_completion_wave(coalesce: bool) -> io::Result<serde_json::Value> {
+    let directory = tempfile::tempdir()?;
+    let catalogs = vec![BatchPlan {
+        plan: catalog("owned wave", &(0..1706).collect::<Vec<_>>())?,
+        region: None,
+    }];
+    let approval = saved_fixture(directory.path(), "wave", BorrowedPlan::Batch(&catalogs))?;
+    let review = SavedRun::open_plan(&approval.plan_path)?.saved_seed_addition(&approval)?;
+    let mut records = read_records(&approval)?;
+    for (index, record) in records.iter_mut().enumerate() {
+        let offset = u64::try_from(index).unwrap() * 3;
+        record["torrent_member"] = serde_json::to_value(TorrentMemberVerification::from_range(
+            &(offset..offset + 3),
+            3,
+            5118,
+        ))
+        .map_err(io::Error::other)?;
+    }
+    let store =
+        Arc::new(SeedJobStore::open(&directory.path().join("sharing")).map_err(io::Error::other)?);
+    let config = watch::channel(Configuration {
+        settings: DesktopSharingSettings {
+            enabled: true,
+            bytes_per_second: None,
+            ratio_limit: None,
+        },
+        pacing: None,
+        bind: (Ipv4Addr::LOCALHOST, 0).into(),
+        discover: false,
+        generation: CancellationToken::new(),
+    });
+    let view = Arc::new(Mutex::new(DesktopSharingView::default()));
+    let mut jobs = BTreeMap::new();
+    let (send, mut receive) = mpsc::channel(COMMAND_CAPACITY);
+    let mut checked_batches = 0;
+    let mut completed = Vec::new();
+    let mut validation_time = Duration::ZERO;
+    let mut persistence_time = Duration::ZERO;
+    let mut admission_time = Duration::ZERO;
+    let mut work = crate::test_work::SharingWork::default();
+    let elapsed = std::time::Instant::now();
+    // 374 previously qualified members, followed by the measured 1,332-completion shape.
+    for wave in review.members[374..].chunks(COMMAND_CAPACITY) {
+        write_records(&approval, &records[..wave.last().unwrap().row])?;
+        let admitted = std::time::Instant::now();
+        for member in wave {
+            send.try_send(pending_completion(&approval, member.row, member.origin))
+                .unwrap();
+        }
+        if wave.len() == COMMAND_CAPACITY {
+            assert!(matches!(
+                send.try_send(pending_completion(&approval, 1, review.members[0].origin)),
+                Err(mpsc::error::TrySendError::Full(_))
+            ));
+        }
+        admission_time += admitted.elapsed();
+        while !receive.is_empty() {
+            let first = receive.try_recv().unwrap();
+            let batches = if coalesce {
+                take_registration_batches(first, &mut receive)
+            } else {
+                // Matched per-completion reference: same validator and durable writes,
+                // without coalescing. Used only by the opt-in owned measurement.
+                vec![RegistrationBatch::new(first)]
+            };
+            assert_eq!(
+                batches.len(),
+                1,
+                "a queued wave with one exact approval needs one validation"
+            );
+            for batch in batches {
+                checked_batches += 1;
+                completed.extend(batch.completions.iter().map(|completion| completion.row));
+                crate::test_work::take();
+                let checking = std::time::Instant::now();
+                let qualified =
+                    verified_registration_batch(&batch)?.expect("fresh receipts qualify");
+                validation_time += checking.elapsed();
+                let observed = crate::test_work::take();
+                assert_eq!(
+                    observed,
+                    crate::test_work::SharingWork {
+                        plan_opens: 1,
+                        fingerprint_reads: 2,
+                        receipt_scans: 1,
+                    }
+                );
+                work.plan_opens += observed.plan_opens;
+                work.fingerprint_reads += observed.fingerprint_reads;
+                work.receipt_scans += observed.receipt_scans;
+                let persisted = std::time::Instant::now();
+                save_approval(
+                    CheckedRegistration {
+                        registration: batch.first,
+                        review: qualified,
+                        existing_indices: None,
+                    },
+                    &mut jobs,
+                    &config.1,
+                    true,
+                    &store,
+                    &view,
+                )
+                .map_err(io::Error::other)?;
+                persistence_time += persisted.elapsed();
+            }
+        }
+        assert!(receive.is_empty());
+    }
+    drop(send);
+    let execution_elapsed = elapsed.elapsed();
+    assert_eq!(checked_batches, if coalesce { 21 } else { 1332 });
+    assert_eq!(completed, (375..=1706).collect::<Vec<_>>());
+    assert!(matches!(
+        receive.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
+    let reloaded = store.load(&approval.info_hash).map_err(io::Error::other)?;
+    let restored = grouped_approvals(original_approval(&reloaded), &store)?;
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].rows, (1..=1706).collect::<Vec<_>>());
+    assert_eq!(
+        saved_member_indices(original_approval(&reloaded), &store)?.len(),
+        1706
+    );
+    Ok(serde_json::json!({
+        "mode": if coalesce { "batched" } else { "per_completion" },
+        "completions": 1332,
+        "approved_members": 1706,
+        "validation_batches": checked_batches,
+        "saved_plan_opens": work.plan_opens,
+        "fingerprint_reads_including_bound_snapshot": work.fingerprint_reads,
+        "receipt_scans": work.receipt_scans,
+        "validation_seconds": validation_time.as_secs_f64(),
+        "persistence_seconds": persistence_time.as_secs_f64(),
+        "admission_seconds": admission_time.as_secs_f64(),
+        "execution_seconds_including_fixture_receipt_updates": execution_elapsed.as_secs_f64(),
+    }))
+}
+
+#[test]
+#[ignore = "owned native measurement; run explicitly in an optimized profile"]
+fn measure_owned_sharing_completion_wave() -> io::Result<()> {
+    let mode = std::env::var("RF_SHARING_MEASUREMENT").unwrap_or_else(|_| "batched".into());
+    let coalesce = match mode.as_str() {
+        "batched" => true,
+        "per_completion" => false,
+        _ => {
+            return Err(io::Error::other(
+                "Choose batched or per_completion measurement",
+            ));
+        }
+    };
+    println!("{}", exercise_completion_wave(coalesce)?);
+    Ok(())
+}
+
+#[test]
+fn registration_batches_keep_distinct_approval_identities_separate() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let catalogs = batch_catalogs()?;
+    let approval = saved_fixture(directory.path(), "batch", BorrowedPlan::Batch(&catalogs))?;
+    let review = SavedRun::open_plan(&approval.plan_path)?.saved_seed_addition(&approval)?;
+    let mut alternatives = Vec::new();
+    let mut other = approval.clone();
+    other.workspace = directory.path().join("another workspace");
+    alternatives.push((
+        "workspace",
+        other,
+        Bytes::from_static(b"owned fixture metadata"),
+    ));
+    let mut other = approval.clone();
+    other.plan_path = directory.path().join("another plan");
+    alternatives.push((
+        "plan path",
+        other,
+        Bytes::from_static(b"owned fixture metadata"),
+    ));
+    let mut other = approval.clone();
+    other.plan_fingerprint = "cd".repeat(32);
+    alternatives.push((
+        "plan fingerprint",
+        other,
+        Bytes::from_static(b"owned fixture metadata"),
+    ));
+    let mut other = approval.clone();
+    other.info_hash = "cd".repeat(20);
+    alternatives.push((
+        "torrent",
+        other,
+        Bytes::from_static(b"owned fixture metadata"),
+    ));
+    let mut other = approval.clone();
+    other.rows = vec![2];
+    alternatives.push((
+        "reviewed rows",
+        other,
+        Bytes::from_static(b"owned fixture metadata"),
+    ));
+    alternatives.push((
+        "metainfo",
+        approval.clone(),
+        Bytes::from_static(b"different metadata"),
+    ));
+    for (name, other, metainfo) in alternatives {
+        let (send, mut receive) = mpsc::channel(COMMAND_CAPACITY);
+        let first = pending_completion(&approval, 1, review.members[0].origin);
+        let mut different = pending_completion(&other, 2, review.members[1].origin);
+        different.metainfo = metainfo;
+        send.try_send(different).unwrap();
+        send.try_send(pending_completion(&approval, 2, review.members[1].origin))
+            .unwrap();
+        let batches = take_registration_batches(first, &mut receive);
+        assert_eq!(batches.len(), 2, "case: {name}");
+        assert_eq!(batches[0].completions.len(), 2, "case: {name}");
+        assert_eq!(batches[1].completions.len(), 1, "case: {name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn coalesced_registration_checks_every_catalog_origin() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let catalogs = batch_catalogs()?;
+    let approval = saved_fixture(directory.path(), "batch", BorrowedPlan::Batch(&catalogs))?;
+    let review = SavedRun::open_plan(&approval.plan_path)?.saved_seed_addition(&approval)?;
+    let (send, mut receive) = mpsc::channel(COMMAND_CAPACITY);
+    send.try_send(pending_completion(&approval, 2, review.members[0].origin))
+        .unwrap();
+    let batches = take_registration_batches(
+        pending_completion(&approval, 1, review.members[0].origin),
+        &mut receive,
+    );
+    assert_eq!(batches.len(), 1);
+    assert!(verified_registration_batch(&batches[0]).is_err());
+    Ok(())
+}
+
+#[test]
+fn registration_drain_is_bounded_and_keeps_work_after_channel_close() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let plan = catalog("bounded", &[0])?;
+    let approval = saved_fixture(directory.path(), "single", BorrowedPlan::Single(&plan))?;
+    let (send, mut receive) = mpsc::channel(2 * COMMAND_CAPACITY);
+    for _ in 0..2 * COMMAND_CAPACITY {
+        send.try_send(pending_completion(&approval, 1, None))
+            .unwrap();
+    }
+    drop(send);
+    for remaining in [COMMAND_CAPACITY, 0] {
+        let first = receive.try_recv().unwrap();
+        let batches = take_registration_batches(first, &mut receive);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].completions.len(), COMMAND_CAPACITY);
+        assert_eq!(receive.len(), remaining);
+    }
+    assert!(matches!(
+        receive.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
+    Ok(())
+}

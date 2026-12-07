@@ -115,6 +115,8 @@ pub(crate) fn workspace_torrent_receipts_view(
     folder: &Path,
     rows: &[usize],
 ) -> io::Result<HashMap<usize, TorrentReceipt>> {
+    #[cfg(test)]
+    crate::test_work::record(|work| work.receipt_scans += 1);
     let mut receipts = HashMap::new();
     recovery::inspect_view_with_receipts(run, fingerprint, folder, rows, |row, member, fresh| {
         receipts.insert(row, TorrentReceipt { member, fresh });

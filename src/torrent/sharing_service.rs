@@ -21,7 +21,9 @@ use super::seed::{
     VerifiedSeed,
 };
 use super::seed_jobs::{SavedSeedApproval, SavedSeedJob, SeedJobStore};
-use crate::application::{CompletedTorrent, SavedRun, TorrentShareReview, VerifiedSeedRows};
+use crate::application::{
+    CompletedTorrent, SavedRun, SharingCompletion, TorrentShareReview, VerifiedSeedRows,
+};
 use crate::run_plan::BatchRowId;
 
 const COMMAND_CAPACITY: usize = 64;
@@ -90,6 +92,60 @@ struct PendingRegistration {
     metainfo: Bytes,
     recent_row: usize,
     recent_origin: Option<BatchRowId>,
+}
+
+struct RegistrationBatch {
+    first: Box<PendingRegistration>,
+    completions: Vec<SharingCompletion>,
+}
+
+impl RegistrationBatch {
+    fn new(registration: Box<PendingRegistration>) -> Self {
+        let completion = SharingCompletion {
+            row: registration.recent_row,
+            origin: registration.recent_origin,
+        };
+        Self {
+            first: registration,
+            completions: vec![completion],
+        }
+    }
+
+    fn matches(&self, next: &PendingRegistration) -> bool {
+        let first = &self.first.approval;
+        let other = &next.approval;
+        first.plan_path == other.plan_path
+            && first.plan_fingerprint == other.plan_fingerprint
+            && first.workspace == other.workspace
+            && first.info_hash == other.info_hash
+            && first.rows == other.rows
+            && self.first.metainfo == next.metainfo
+    }
+}
+
+// Read only the already-queued bounded wave; do not wait for another completion.
+fn take_registration_batches(
+    first: Box<PendingRegistration>,
+    pending: &mut mpsc::Receiver<Box<PendingRegistration>>,
+) -> Vec<RegistrationBatch> {
+    let mut batches = vec![RegistrationBatch::new(first)];
+    for _ in 1..COMMAND_CAPACITY {
+        let Ok(registration) = pending.try_recv() else {
+            break;
+        };
+        if let Some(batch) = batches
+            .iter_mut()
+            .find(|batch| batch.matches(&registration))
+        {
+            batch.completions.push(SharingCompletion {
+                row: registration.recent_row,
+                origin: registration.recent_origin,
+            });
+        } else {
+            batches.push(RegistrationBatch::new(registration));
+        }
+    }
+    batches
 }
 
 #[derive(Clone)]
@@ -325,7 +381,7 @@ async fn run(
             }
         }
     }
-    let mut checking: Option<JoinHandle<io::Result<Option<CheckedRegistration>>>> = None;
+    let mut checking: Option<JoinHandle<Vec<io::Result<Option<CheckedRegistration>>>>> = None;
     let mut closing = false;
     let mut workers = Vec::new();
     loop {
@@ -356,33 +412,45 @@ async fn run(
             result = async { checking.as_mut().expect("registration check is pending").await }, if checking.is_some() => {
                 checking = None;
                 match result {
-                    Ok(Ok(Some(checked))) if configurations.borrow().settings.enabled => {
-                        if let Err(error) = save_approval(
-                            checked, &mut jobs, &configurations, closing, &store, view,
-                        ) {
-                            set_service_error(view, error);
+                    Ok(results) => for result in results {
+                        match result {
+                            Ok(Some(checked)) if configurations.borrow().settings.enabled => {
+                                if let Err(error) = save_approval(
+                                    checked, &mut jobs, &configurations, closing, &store, view,
+                                ) {
+                                    set_service_error(view, error);
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(error) => set_service_error(view, error),
                         }
-                    }
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => set_service_error(view, error),
+                    },
                     Err(error) => set_service_error(view, error),
                 }
             }
             registration = registrations.recv(), if checking.is_none() => {
                 let Some(registration) = registration else { break };
                 if configurations.borrow().settings.enabled {
-                    let original = jobs.get(&registration.approval.info_hash)
-                        .filter(|job| job.member_indices.is_none())
-                        .map(|job| job.original.clone());
+                    let batches = take_registration_batches(registration, &mut registrations);
+                    let pending = batches.into_iter().map(|batch| {
+                        let original = jobs.get(&batch.first.approval.info_hash)
+                            .filter(|job| job.member_indices.is_none())
+                            .map(|job| job.original.clone());
+                        (batch, original)
+                    }).collect::<Vec<_>>();
                     let store = store.clone();
                     checking = Some(tokio::task::spawn_blocking(move || {
-                        let Some(review) = verified_registration(&registration)? else {
-                            return Ok(None);
-                        };
-                        let existing_indices = original
-                            .map(|approval| saved_member_indices(approval, &store))
-                            .transpose()?;
-                        Ok(Some(CheckedRegistration { registration, review, existing_indices }))
+                        pending.into_iter().map(|(batch, original)| {
+                            let Some(review) = verified_registration_batch(&batch)? else {
+                                return Ok(None);
+                            };
+                            let existing_indices = original
+                                .map(|approval| saved_member_indices(approval, &store))
+                                .transpose()?;
+                            Ok(Some(CheckedRegistration {
+                                registration: batch.first, review, existing_indices,
+                            }))
+                        }).collect()
                     }));
                 }
             }
@@ -396,25 +464,25 @@ async fn run(
     Ok(())
 }
 
+fn verified_registration_batch(
+    batch: &RegistrationBatch,
+) -> io::Result<Option<TorrentShareReview>> {
+    let saved = SavedRun::open_plan(&batch.first.approval.plan_path)?;
+    saved.verified_sharing_completions(&batch.first.approval, &batch.completions)
+}
+
+#[cfg(test)]
 fn verified_registration(
     registration: &PendingRegistration,
 ) -> io::Result<Option<TorrentShareReview>> {
     let saved = SavedRun::open_plan(&registration.approval.plan_path)?;
-    let Some(review) =
-        saved.verified_sharing_completion(&registration.approval, registration.recent_row)?
-    else {
-        return Ok(None);
-    };
-    // The event and its caller-supplied preview must still agree with the exact
-    // saved run after the worker reopens it, before any job is admitted.
-    if !review.members.iter().any(|member| {
-        member.row == registration.recent_row && member.origin == registration.recent_origin
-    }) {
-        return Err(io::Error::other(
-            "Torrent completion differs from its saved catalog row",
-        ));
-    }
-    Ok(Some(review))
+    saved.verified_sharing_completions(
+        &registration.approval,
+        &[SharingCompletion {
+            row: registration.recent_row,
+            origin: registration.recent_origin,
+        }],
+    )
 }
 
 fn take_workers(jobs: &mut BTreeMap<String, JobHandle>) -> Vec<JoinHandle<()>> {
@@ -652,8 +720,8 @@ async fn run_job(
                 if changed.is_err() {
                     break;
                 }
-                if state.state != TorrentShareState::Stopped && approvals_due.is_none() {
-                    approvals_due = Some(Instant::now() + APPROVAL_SETTLE_DELAY);
+                if state.state != TorrentShareState::Stopped {
+                    schedule_approval_start(&mut approvals_due, Instant::now());
                 }
             },
             () = async {
@@ -694,6 +762,11 @@ async fn run_job(
     if let Err(error) = close_seed(&mut live).await {
         set_service_error(&view, error);
     }
+}
+
+fn schedule_approval_start(due: &mut Option<Instant>, now: Instant) {
+    // Keep sharing the current proved subset until this completion burst settles.
+    *due = Some(now + APPROVAL_SETTLE_DELAY);
 }
 
 fn merge_reviews(review: &mut TorrentShareReview, addition: TorrentShareReview) {
