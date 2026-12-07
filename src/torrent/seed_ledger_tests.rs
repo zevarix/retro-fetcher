@@ -61,6 +61,49 @@ fn current_ledger(dir: &Path) -> io::Result<SeedLedger> {
     SeedLedger::open(dir, INFO_HASH, fixture_members())
 }
 
+#[test]
+fn cleanup_needs_live_upload_ownership_and_pins_it_beyond_the_seed_lifetime() -> anyhow::Result<()>
+{
+    use crate::torrent::{
+        TorrentCacheLease,
+        seed_jobs::{SavedSeedJob, SeedJobStore},
+    };
+    let root = private_state()?;
+    let sharing = root.path().join("sharing");
+    let store = SeedJobStore::open(&sharing)?;
+    let manager = TorrentCacheLease::from_manager(&sharing, store.claim_manager()?, true)?;
+    let path = sharing.join(INFO_HASH);
+    let ledger = SeedLedger::initialize(&path, INFO_HASH, fixture_members(), None)?;
+    store.register(&SavedSeedJob {
+        info_hash: INFO_HASH.into(),
+        plan_path: root.path().join("plan.json"),
+        plan_fingerprint: "a".repeat(64),
+        workspace: root.path().join("workspace"),
+        rows: vec![1],
+        metainfo: vec![1],
+    })?;
+    assert!(
+        manager.guard(INFO_HASH).is_err(),
+        "A persisted registration does not prove who owns upload.lock"
+    );
+    manager.register_reader(INFO_HASH, &ledger.cache_reader_lease())?;
+    let cleanup = manager.guard(INFO_HASH)?;
+    drop(ledger);
+    assert!(
+        current_ledger(&path).is_err(),
+        "Cleanup must keep the exact native upload lock after the seed closes"
+    );
+    cleanup.verify()?;
+    drop(cleanup);
+    let reopened = current_ledger(&path)?;
+    assert_eq!(reopened.snapshot().confirmed_payload_bytes, 0);
+    assert!(
+        manager.guard(INFO_HASH).is_err(),
+        "An expired Weak proof cannot authorize a different reader"
+    );
+    Ok(())
+}
+
 fn reserve(ledger: &mut SeedLedger, offset: u64, count: u32) -> io::Result<Reservation> {
     match ledger.reserve(VerifiedBlock::new(offset, count)?)? {
         ReserveOutcome::Reserved(reservation) => Ok(reservation),

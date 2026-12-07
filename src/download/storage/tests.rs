@@ -1,0 +1,586 @@
+use super::*;
+use crate::download::{
+    self, DownloadPaths, DownloadProgress, DownloadReporter, RunSelection, Workspace,
+};
+use crate::plan::Plan;
+use crate::run_plan::BorrowedPlan;
+use crate::torrent::seed_jobs::{SavedSeedJob, SeedJobStore};
+use crate::torrent::{TorrentFile, TorrentMemberVerification};
+
+struct Fixture {
+    _temporary: tempfile::TempDir,
+    folder: PathBuf,
+    workspace: PathBuf,
+    sharing: PathBuf,
+    plan: Plan,
+    fingerprint: String,
+    raw: Vec<PathBuf>,
+    originals: Vec<PathBuf>,
+    verified: Vec<PathBuf>,
+}
+
+fn fixture(count: usize, complete: bool) -> io::Result<Fixture> {
+    let temporary = tempfile::tempdir()?;
+    let dat = temporary.path().join("owned.dat");
+    let hash = hex::encode(Sha256::digest(b"abc"));
+    let roms: String = (0..count)
+        .map(|index| format!("<rom name='member-{index}.bin' size='3' sha256='{hash}'/>"))
+        .collect();
+    fs::write(
+        &dat,
+        format!("<datafile><game name='Owned'>{roms}</game></datafile>"),
+    )?;
+    let mut plan = Plan::open_dat(&dat)?;
+    for (index, rom) in plan.sets_mut()[0].roms.iter_mut().enumerate() {
+        rom.source = Some(ProviderLocator::BitTorrent(TorrentFile {
+            info_hash: "a".repeat(40),
+            index,
+            path: format!("Original/member-{index}.bin"),
+            size: 3,
+        }));
+    }
+    plan.upgrade();
+    let folder = temporary.path().join("output");
+    fs::create_dir(&folder)?;
+    let workspace = folder.join(".retro-fetcher");
+    let approved = download::approve_workspace_plan(&workspace, &plan, None)?.unwrap();
+    let opened = Workspace::open(&workspace, &approved.fingerprint)?;
+    let publication =
+        super::super::publication::Publication::open(&folder, &opened.filesystem_root)?;
+    let view = RunView::new(BorrowedPlan::Single(&plan))?;
+    let mut raw = Vec::new();
+    let mut originals = Vec::new();
+    let mut verified = Vec::new();
+    let mut reports = String::new();
+    for row in view.rows() {
+        let Some(ProviderLocator::BitTorrent(source)) = &row.rom.source else {
+            unreachable!()
+        };
+        let key = format!("torrent-{}-{}", source.info_hash, source.index);
+        fs::write(
+            opened.cache.path().join(format!("{key}.json")),
+            serde_json::to_vec(source)?,
+        )?;
+        let cache = opened.cache.path().join(&key);
+        fs::create_dir(&cache)?;
+        fs::write(
+            cache.join("member.partial"),
+            if complete { b"abc".as_slice() } else { b"a" },
+        )?;
+        fs::write(cache.join("boundary.partial"), b"boundary")?;
+        raw.push(workspace.join("downloads").join(key).join("member.partial"));
+        originals.push(folder.join(&source.path));
+        let relative = download::run_relative(&row).unwrap();
+        opened.prepare_parent(&relative)?;
+        verified.push(workspace.join("verified").join(&relative));
+        if complete {
+            fs::write(opened.verified.path().join(relative), b"abc")?;
+            publication.publish_torrent(
+                source,
+                &mut File::open(cache.join("member.partial"))?,
+                &AtomicBool::new(false),
+            )?;
+            let receipt: TorrentMemberVerification = serde_json::from_value(
+                serde_json::json!({ "member_offset": 0, "piece_length": 16384, "torrent_size": 3, "first_complete_piece": 0, "complete_piece_count": 1 }),
+            )?;
+            let record = download::RowResult {
+                plan_sha256: &approved.fingerprint,
+                origin: None,
+                row_index: row.ordinal,
+                set_index: row.global_set_index + 1,
+                rom: &row.rom.name,
+                source: row.rom.source.as_ref(),
+                verification: None,
+                outcome: &Outcome::Verified,
+                detail: None,
+                bytes_downloaded: Some(3),
+                total_bytes: Some(3),
+                torrent_member: Some(receipt),
+                failure_kind: None,
+                torrent_diagnostics: None,
+            };
+            reports.push_str(&serde_json::to_string(&record)?);
+            reports.push('\n');
+        }
+    }
+    if complete {
+        fs::write(
+            opened.filesystem_root.join("results-000001-owned.jsonl"),
+            reports,
+        )?;
+    }
+    drop(publication);
+    drop(opened);
+    let sharing = temporary.path().join("sharing");
+    Ok(Fixture {
+        _temporary: temporary,
+        folder,
+        workspace,
+        sharing,
+        plan,
+        fingerprint: approved.fingerprint,
+        raw,
+        originals,
+        verified,
+    })
+}
+
+fn review(fixture: &Fixture, discard: bool) -> io::Result<CacheCleanupReview> {
+    review_workspace_cache_cleanup(
+        &fixture.folder,
+        Some(&fixture.sharing),
+        discard,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+}
+
+#[test]
+fn reviewed_cleanup_removes_only_exact_redundant_cache() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let unrelated = fixture.folder.join("personal-notes.txt");
+    fs::write(&unrelated, b"preserve")?;
+    let approval = fs::read(fixture.workspace.join("reviewed-plan.json"))?;
+    let mut progress = Vec::new();
+    let inspection = inspect_workspace_storage(
+        &fixture.folder,
+        Some(&fixture.sharing),
+        &AtomicBool::new(false),
+        |event| progress.push(event),
+    )?;
+    assert!(!inspection.active);
+    assert_eq!(
+        inspection
+            .usage
+            .iter()
+            .find(|row| row.category == StorageCategory::FinalOutput)
+            .unwrap()
+            .bytes,
+        3
+    );
+    assert!(
+        inspection
+            .usage
+            .iter()
+            .any(|row| row.category == StorageCategory::Other && row.bytes >= 8)
+    );
+    let reviewed = review_workspace_cache_cleanup(
+        &fixture.folder,
+        Some(&fixture.sharing),
+        false,
+        &AtomicBool::new(false),
+        |event| progress.push(event),
+    )?;
+    assert_eq!(reviewed.entries().len(), 1);
+    assert_eq!(reviewed.bytes(), 3);
+    assert!(
+        progress
+            .iter()
+            .any(|event| event.phase == StoragePhase::Inspecting)
+    );
+    assert!(
+        progress
+            .iter()
+            .any(|event| event.phase == StoragePhase::Reviewing && event.bytes_read >= 6)
+    );
+    let result = apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |_| {})?;
+    assert_eq!(
+        result.items[0].disposition,
+        CacheCleanupDisposition::Removed
+    );
+    assert!(!fixture.raw[0].exists());
+    assert_eq!(fs::read(&fixture.originals[0])?, b"abc");
+    assert_eq!(fs::read(&fixture.verified[0])?, b"abc");
+    assert_eq!(fs::read(&unrelated)?, b"preserve");
+    assert_eq!(
+        fs::read(fixture.workspace.join("reviewed-plan.json"))?,
+        approval
+    );
+    assert!(fixture.raw[0].with_file_name("boundary.partial").exists());
+    assert!(review(&fixture, false)?.entries().is_empty());
+    assert!(fixture.sharing.join("sharing.lock").exists());
+    Ok(())
+}
+
+#[test]
+fn stale_bytes_or_identity_reject_the_whole_review_before_removal() -> io::Result<()> {
+    for replace in [false, true] {
+        let fixture = fixture(2, true)?;
+        let reviewed = review(&fixture, false)?;
+        if replace {
+            fs::remove_file(&fixture.raw[1])?;
+            fs::write(&fixture.raw[1], b"abc")?;
+        } else {
+            fs::write(&fixture.raw[1], b"xyz")?;
+        }
+        assert!(apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |_| {}).is_err());
+        assert!(fixture.raw.iter().all(|path| path.exists()));
+    }
+    Ok(())
+}
+
+#[test]
+fn collection_review_reads_each_payload_once_per_freshness_boundary() -> io::Result<()> {
+    let fixture = fixture(128, true)?;
+    let mut reviewed_bytes = 0;
+    let reviewed = review_workspace_cache_cleanup(
+        &fixture.folder,
+        Some(&fixture.sharing),
+        false,
+        &AtomicBool::new(false),
+        |event| {
+            if event.phase == StoragePhase::Reviewing {
+                reviewed_bytes = event.bytes_read;
+            }
+        },
+    )?;
+    assert_eq!(reviewed.entries().len(), 128);
+    assert_eq!(
+        reviewed_bytes,
+        128 * 2 * 3,
+        "One original and one raw-cache read per candidate"
+    );
+    let mut revalidated_bytes = 0;
+    let mut removing_bytes = 0;
+    let result = apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |event| {
+        match event.phase {
+            StoragePhase::Revalidating => revalidated_bytes = event.bytes_read,
+            StoragePhase::Removing => removing_bytes = event.bytes_read,
+            _ => {}
+        }
+    })?;
+    assert_eq!(revalidated_bytes, 128 * 2 * 3);
+    assert_eq!(removing_bytes, 128 * 2 * 3);
+    assert_eq!(
+        result
+            .items
+            .iter()
+            .filter(|item| item.disposition == CacheCleanupDisposition::Removed)
+            .count(),
+        128
+    );
+    Ok(())
+}
+
+#[test]
+fn stop_after_one_removal_preserves_an_accurate_partial_result() -> io::Result<()> {
+    let fixture = fixture(2, true)?;
+    let reviewed = review(&fixture, false)?;
+    let stopped = AtomicBool::new(false);
+    let result = apply_workspace_cache_cleanup(reviewed, &stopped, |event| {
+        if event.phase == StoragePhase::Removing && event.completed_files == 1 {
+            stopped.store(true, Ordering::Relaxed);
+        }
+    })?;
+    assert!(result.stopped);
+    assert_eq!(
+        result
+            .items
+            .iter()
+            .filter(|item| item.disposition == CacheCleanupDisposition::Removed)
+            .count(),
+        1
+    );
+    assert_eq!(
+        result
+            .items
+            .iter()
+            .filter(|item| item.disposition == CacheCleanupDisposition::Retained)
+            .count(),
+        1
+    );
+    assert_eq!(fixture.raw.iter().filter(|path| path.exists()).count(), 1);
+    assert!(
+        fixture
+            .originals
+            .iter()
+            .chain(&fixture.verified)
+            .all(|path| fs::read(path).unwrap() == b"abc")
+    );
+    Ok(())
+}
+
+#[test]
+fn active_linked_and_unowned_cache_are_retained() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let lock = Workspace::open(&fixture.workspace, &fixture.fingerprint)?;
+    assert!(
+        inspect_workspace_storage(
+            &fixture.folder,
+            Some(&fixture.sharing),
+            &AtomicBool::new(false),
+            |_| {}
+        )?
+        .active
+    );
+    assert!(
+        matches!(review(&fixture, false), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+    );
+    drop(lock);
+    let outside = fixture.folder.parent().unwrap().join("unrelated.bin");
+    fs::hard_link(&fixture.raw[0], &outside)?;
+    assert!(review(&fixture, false)?.entries().is_empty());
+    assert_eq!(fs::read(&outside)?, b"abc");
+    fs::remove_file(&outside)?;
+    let marker = fixture.raw[0].parent().unwrap().with_extension("json");
+    fs::write(marker, b"unknown owner")?;
+    assert!(review(&fixture, false)?.entries().is_empty());
+    assert_eq!(fs::read(&fixture.raw[0])?, b"abc");
+    Ok(())
+}
+
+#[test]
+fn incomplete_discard_requires_explicit_choice_and_known_unreferenced_sharing() -> anyhow::Result<()>
+{
+    let fixture = fixture(1, false)?;
+    assert!(review(&fixture, false)?.entries().is_empty());
+    let unknown = review_workspace_cache_cleanup(
+        &fixture.folder,
+        None,
+        true,
+        &AtomicBool::new(false),
+        |_| {},
+    )?;
+    assert!(unknown.entries().is_empty());
+    let reviewed = review(&fixture, true)?;
+    assert_eq!(reviewed.entries().len(), 2);
+    let store = SeedJobStore::open(&fixture.sharing)?;
+    store.register(&SavedSeedJob {
+        info_hash: "a".repeat(40),
+        plan_path: fixture.workspace.join("reviewed-plan.json"),
+        plan_fingerprint: fixture.fingerprint.clone(),
+        workspace: fixture.folder.parent().unwrap().join("another-workspace"),
+        rows: vec![1],
+        metainfo: vec![1],
+    })?;
+    assert!(apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |_| {}).is_err());
+    assert!(review(&fixture, true)?.entries().is_empty());
+    assert!(fixture.raw[0].exists());
+    Ok(())
+}
+
+#[test]
+fn an_idle_older_manager_retains_completed_cache_until_its_lease_is_released() -> anyhow::Result<()>
+{
+    let fixture = fixture(1, true)?;
+    let store = SeedJobStore::open(&fixture.sharing)?;
+    store.register(&SavedSeedJob {
+        info_hash: "a".repeat(40),
+        plan_path: fixture.workspace.join("reviewed-plan.json"),
+        plan_fingerprint: fixture.fingerprint.clone(),
+        workspace: fixture.workspace.clone(),
+        rows: vec![1],
+        metainfo: vec![1],
+    })?;
+    let old_manager = store.claim_manager()?;
+    let retained = review(&fixture, false)?;
+    assert!(retained.entries().is_empty());
+    assert!(
+        retained
+            .retained()
+            .iter()
+            .any(|reason| reason.contains("reader version is unknown"))
+    );
+    assert_eq!(fs::read(&fixture.raw[0])?, b"abc");
+    drop(retained);
+    drop(old_manager);
+    let reviewed = review(&fixture, false)?;
+    assert_eq!(reviewed.entries().len(), 1);
+    assert!(
+        store.claim_manager().is_err(),
+        "The reviewed lease must pin ownership until apply or cancellation"
+    );
+    let result = apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |_| {})?;
+    assert_eq!(
+        result.items[0].disposition,
+        CacheCleanupDisposition::Removed
+    );
+    assert!(store.claim_manager().is_ok());
+    Ok(())
+}
+
+#[test]
+fn automatic_retirement_without_reader_authority_preserves_raw_cache() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let run = RunView::new(BorrowedPlan::Single(&fixture.plan))?;
+    download::run_selection_view_at(
+        &run,
+        &fixture.fingerprint,
+        DownloadPaths {
+            workspace: &fixture.workspace,
+            output: Some(&fixture.folder),
+        },
+        RunSelection::All,
+        &[],
+        &AtomicBool::new(false),
+        DownloadReporter {
+            storage_readers: None,
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: None,
+        },
+    )?;
+    assert_eq!(fs::read(&fixture.raw[0])?, b"abc");
+    Ok(())
+}
+
+#[test]
+fn unreferenced_incomplete_discard_preserves_ownership_and_all_metadata() -> io::Result<()> {
+    let fixture = fixture(1, false)?;
+    let reviewed = review(&fixture, true)?;
+    let result = apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |_| {})?;
+    assert_eq!(result.items.len(), 2);
+    assert!(
+        result
+            .items
+            .iter()
+            .all(|item| item.disposition == CacheCleanupDisposition::Removed)
+    );
+    assert!(
+        fixture.raw[0]
+            .parent()
+            .unwrap()
+            .with_extension("json")
+            .exists()
+    );
+    assert!(fixture.workspace.join("reviewed-plan.json").exists());
+    Ok(())
+}
+
+#[test]
+fn approval_without_transfer_directories_has_an_empty_read_only_review() -> io::Result<()> {
+    let fixture = fixture(1, false)?;
+    fs::remove_dir_all(fixture.workspace.join("downloads"))?;
+    fs::remove_file(fixture.workspace.join("run.lock"))?;
+    let reviewed = review(&fixture, false)?;
+    assert!(reviewed.entries().is_empty());
+    assert!(
+        apply_workspace_cache_cleanup(reviewed, &AtomicBool::new(false), |_| {})?
+            .items
+            .is_empty()
+    );
+    assert!(!fixture.workspace.join("downloads").exists());
+    assert!(!fixture.workspace.join("run.lock").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_last_instant_replacement_is_restored_instead_of_unlinked() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let expected = identity_for(&fixture.raw[0])?;
+    let previous = fixture.raw[0].with_file_name("previous.partial");
+    let error = remove_owned_at_boundary(&fixture.raw[0], expected, || {
+        fs::rename(&fixture.raw[0], &previous)?;
+        fs::write(&fixture.raw[0], b"unrelated sentinel")
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("restored"));
+    assert_eq!(fs::read(&fixture.raw[0])?, b"unrelated sentinel");
+    assert_eq!(fs::read(previous)?, b"abc");
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn native_deletion_handle_blocks_last_instant_replacement() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let expected = identity_for(&fixture.raw[0])?;
+    remove_owned_at_boundary(&fixture.raw[0], expected, || {
+        assert!(
+            fs::rename(
+                &fixture.raw[0],
+                fixture.raw[0].with_file_name("replacement.partial")
+            )
+            .is_err()
+        );
+        assert!(fs::write(&fixture.raw[0], b"unrelated sentinel").is_err());
+        Ok(())
+    })?;
+    assert!(!fixture.raw[0].exists());
+    assert_eq!(fs::read(&fixture.originals[0])?, b"abc");
+    Ok(())
+}
+
+#[test]
+fn completion_retires_duplicate_and_rebuilds_handoff_from_the_original() -> io::Result<()> {
+    let fixture = fixture(1, true)?;
+    let run = RunView::new(BorrowedPlan::Single(&fixture.plan))?;
+    let stopped = AtomicBool::new(false);
+    let lease = torrent::TorrentCacheLease::exclusive(&fixture.sharing)?;
+    let execute = |selection, progress: &mut dyn FnMut(DownloadProgress<'_>)| {
+        download::run_selection_view_at(
+            &run,
+            &fixture.fingerprint,
+            DownloadPaths {
+                workspace: &fixture.workspace,
+                output: Some(&fixture.folder),
+            },
+            selection,
+            &[],
+            &stopped,
+            DownloadReporter {
+                storage_readers: Some(lease.clone()),
+                output: &mut io::sink(),
+                on_torrent_completed: None,
+                on_progress: Some(progress),
+            },
+        )
+    };
+    execute(RunSelection::All, &mut |_| {})?;
+    assert!(!fixture.raw[0].exists());
+    let original_modified = fs::metadata(&fixture.originals[0])?.modified()?;
+    fs::remove_file(&fixture.verified[0])?;
+    let status =
+        download::workspace_status(&fixture.plan, &fixture.fingerprint, &fixture.workspace)?;
+    assert_eq!(status.rows[0].outcome, Outcome::Failed);
+    let mut reused = false;
+    execute(RunSelection::Rows(vec![1]), &mut |event| {
+        if matches!(
+            event,
+            DownloadProgress::Storage(StorageProgress {
+                phase: StoragePhase::Reusing,
+                ..
+            })
+        ) {
+            reused = true;
+        }
+    })?;
+    assert!(reused);
+    assert_eq!(fs::read(&fixture.verified[0])?, b"abc");
+    assert_eq!(
+        fs::metadata(&fixture.originals[0])?.modified()?,
+        original_modified
+    );
+    assert!(!fixture.raw[0].exists());
+    let receipt = download::workspace_torrent_receipts(
+        &fixture.plan,
+        &fixture.fingerprint,
+        &fixture.workspace,
+        &[1],
+    )?;
+    assert!(receipt.contains_key(&1));
+    fs::remove_file(&fixture.originals[0])?;
+    let status =
+        download::workspace_status(&fixture.plan, &fixture.fingerprint, &fixture.workspace)?;
+    assert_eq!(status.rows[0].outcome, Outcome::Failed);
+    assert_eq!(
+        status.rows[0].failure_kind,
+        Some(super::super::RecoveryFailure::Retryable)
+    );
+    assert_eq!(
+        download::unfinished_retry_rows(&run, &fixture.fingerprint, &fixture.workspace, &[1])?,
+        vec![1]
+    );
+    let cache = DirectoryAnchor::open(&fixture.workspace.join("downloads"))?;
+    let publication =
+        super::super::publication::Publication::open(&fixture.folder, &fixture.workspace)?;
+    let ProviderLocator::BitTorrent(source) =
+        fixture.plan.sets()[0].roms[0].source.as_ref().unwrap()
+    else {
+        unreachable!()
+    };
+    assert!(!publication.recover_torrent(source, &cache, &stopped)?);
+    assert_eq!(fs::read(&fixture.verified[0])?, b"abc");
+    Ok(())
+}

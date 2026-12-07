@@ -55,3 +55,16 @@ These checks qualify the implementation and local continuation behavior. They do
 ### Compact light-theme catalog review
 
 ![Selected source, ambiguity, no-match and review states in the compact catalog table](light-catalog-results.png)
+
+## Continuation origin after draft edits
+
+Regression scenario for [#182](https://github.com/zevarix/retro-fetcher/issues/182):
+
+1. Complete a partial approved run and prepare its remaining sources.
+2. Confirm the notice labels the immutable count as **Earlier run · N components needed sources**. This is provenance from the earlier run, not the current plan total or remaining-search count.
+3. Discover a source and add another catalog through Browse catalogs.
+4. Inspect the full overview, selected-catalog review, and frozen download review. The origin notice retains its past-tense label and original number; current catalog, included-component, and selected-download counts describe the edited draft separately.
+5. Repeat in a compact dark window. Confirm the notice wraps without hiding the table or primary action.
+6. Compare the earlier approved workspace before and after the exercise; its approval, result records and payloads must remain unchanged.
+
+The issue records exact candidate revisions and native evidence as qualification proceeds. This checklist does not itself claim a passing native run.

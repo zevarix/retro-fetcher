@@ -5,8 +5,8 @@
 //! Unknown files and all user-visible/Handoff/approval/history data are retained.
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,12 +14,15 @@ use sha2::{Digest, Sha256};
 
 use super::{DesktopDestination, Outcome, recovery, workspace_plan};
 use crate::directory::{DirectoryAnchor, is_link};
-use crate::plan::{ProviderLocator, Rom};
+use crate::plan::{PlanKind, ProviderLocator, Rom};
 use crate::run_plan::RunView;
 use crate::{torrent, transfer, verification};
 
 const MAX_STORAGE_FILES: usize = 1_000_000;
 const MAX_STORAGE_DEPTH: usize = 64;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StorageCategory {
@@ -34,10 +37,10 @@ pub enum StorageCategory {
 impl StorageCategory {
     pub fn label(self) -> &'static str {
         match self {
-            Self::FinalOutput => "Completed downloads",
+            Self::FinalOutput => "Download output",
             Self::CompletedTransfers => "Completed transfer cache",
             Self::IncompleteTransfers => "Incomplete transfers",
-            Self::VerifiedHandoff => "Verified Handoff files",
+            Self::VerifiedHandoff => "Handoff working files",
             Self::SharingRequired => "Required for sharing",
             Self::Metadata => "Plans and recovery records",
             Self::Other => "Other retained files",
@@ -68,6 +71,7 @@ pub struct CacheCleanupEntry {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoragePhase {
+    Reusing,
     Inspecting,
     Reviewing,
     Revalidating,
@@ -76,6 +80,7 @@ pub enum StoragePhase {
 impl StoragePhase {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Reusing => "Checking completed download",
             Self::Inspecting => "Measuring storage",
             Self::Reviewing => "Checking cleanup candidates",
             Self::Revalidating => "Rechecking cleanup review",
@@ -124,6 +129,7 @@ struct Candidate {
     path: PathBuf,
     incomplete: bool,
     source: ProviderLocator,
+    verified: Vec<(PathBuf, Rom)>,
 }
 struct FileReview {
     candidate: Candidate,
@@ -134,13 +140,14 @@ struct FileReview {
 pub struct CacheCleanupReview {
     folder: PathBuf,
     workspace: DirectoryAnchor,
-    cache: DirectoryAnchor,
+    cache: Option<DirectoryAnchor>,
     fingerprint: String,
     sharing_root: Option<PathBuf>,
     sharing: Option<BTreeSet<String>>,
     entries: Vec<CacheCleanupEntry>,
     retained: Vec<String>,
     files: Vec<FileReview>,
+    readers: Option<torrent::TorrentCacheLease>,
 }
 impl CacheCleanupReview {
     pub fn folder(&self) -> &Path {
@@ -177,7 +184,7 @@ impl<F: FnMut(StorageProgress)> Progress<'_, F> {
         verification::check_stopped(self.stopped)
     }
     fn report(&mut self) {
-        (self.observe)(self.value.clone());
+        (self.observe)(self.value);
     }
     fn read(&mut self, count: usize) -> io::Result<()> {
         self.value.bytes_read = self
@@ -206,6 +213,24 @@ pub fn review_workspace_cache_cleanup(
     stopped: &AtomicBool,
     progress: impl FnMut(StorageProgress),
 ) -> io::Result<CacheCleanupReview> {
+    review_workspace_cache_cleanup_with_readers(
+        folder,
+        sharing_root,
+        None,
+        discard_incomplete,
+        stopped,
+        progress,
+    )
+}
+
+pub fn review_workspace_cache_cleanup_with_readers(
+    folder: &Path,
+    sharing_root: Option<&Path>,
+    readers: Option<torrent::TorrentCacheLease>,
+    discard_incomplete: bool,
+    stopped: &AtomicBool,
+    progress: impl FnMut(StorageProgress),
+) -> io::Result<CacheCleanupReview> {
     let mut progress = Progress {
         stopped,
         observe: progress,
@@ -217,7 +242,14 @@ pub fn review_workspace_cache_cleanup(
             total_bytes: None,
         },
     };
-    let inspection = inspect(folder, sharing_root, discard_incomplete, stopped, |_| {})?;
+    let inspection = inspect(
+        folder,
+        sharing_root,
+        discard_incomplete,
+        stopped,
+        &mut progress.observe,
+    )?;
+    let folder = &inspection.storage.folder;
     if inspection.storage.active {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
@@ -225,16 +257,63 @@ pub fn review_workspace_cache_cleanup(
         ));
     }
     let workspace = DirectoryAnchor::open(&inspection.storage.workspace)?;
-    let cache = DirectoryAnchor::open(&workspace.path().join("downloads"))?;
+    let cache = match DirectoryAnchor::open(&workspace.path().join("downloads")) {
+        Ok(cache) => Some(cache),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound && inspection.candidates.is_empty() =>
+        {
+            None
+        }
+        Err(error) => return Err(error),
+    };
     let mut entries = Vec::new();
     let mut files = Vec::new();
     let mut retained = inspection.storage.retained;
+    let (readers, reader_error) = match (readers, sharing_root) {
+        (Some(readers), Some(root)) => {
+            readers.verify_root(root)?;
+            (Some(readers), None)
+        }
+        (None, Some(root)) => match torrent::TorrentCacheLease::inspect_exclusive(root) {
+            Ok(readers) => (readers, None),
+            Err(error) => (None, Some(error.to_string())),
+        },
+        (_, None) => (
+            None,
+            Some("Sharing reader ownership was not supplied; torrent cache is retained".into()),
+        ),
+    };
     progress.value.total_files = Some(inspection.candidates.len());
     progress.report();
     for candidate in inspection.candidates {
         progress.check()?;
-        match qualify_candidate(&workspace, &candidate, stopped) {
-            Ok(()) => {}
+        let _reader_guard = if let ProviderLocator::BitTorrent(source) = &candidate.source {
+            let guard = if let Some(error) = &reader_error {
+                Err(io::Error::other(error.clone()))
+            } else {
+                readers
+                    .as_ref()
+                    .map(|readers| readers.guard(&source.info_hash))
+                    .transpose()
+            };
+            match guard {
+                Ok(guard) => guard,
+                Err(error) => {
+                    retained.push(format!(
+                        "{}: {error}",
+                        display_relative(folder, &candidate.path)
+                    ));
+                    progress.value.completed_files += 1;
+                    progress.report();
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let qualified_digest = match qualify_candidate(&workspace, &candidate, &mut progress) {
+            Ok(digest) => digest,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) => {
                 retained.push(format!(
                     "{}: {}",
@@ -245,12 +324,18 @@ pub fn review_workspace_cache_cleanup(
                 progress.report();
                 continue;
             }
-        }
+        };
         let mut file = open_owned(&candidate.path)?;
         let identity = identity(&file)?;
         let bytes = file.metadata()?.len();
+        let cache = cache
+            .as_ref()
+            .ok_or_else(|| io::Error::other("The transfer cache is missing"))?;
         let parents = parent_facts(cache.path(), &candidate.path)?;
-        let digest = digest(&mut file, &mut progress)?;
+        let digest = match qualified_digest {
+            Some(digest) => digest,
+            None => digest(&mut file, &mut progress)?,
+        };
         workspace.verify_current()?;
         cache.verify_current()?;
         if identity != identity_for(&candidate.path)? {
@@ -287,11 +372,12 @@ pub fn review_workspace_cache_cleanup(
         entries,
         retained,
         files,
+        readers,
     })
 }
 
 pub fn apply_workspace_cache_cleanup(
-    review: CacheCleanupReview,
+    mut review: CacheCleanupReview,
     stopped: &AtomicBool,
     progress: impl FnMut(StorageProgress),
 ) -> io::Result<CacheCleanupResult> {
@@ -308,7 +394,16 @@ pub fn apply_workspace_cache_cleanup(
     };
     progress.check()?;
     review.workspace.verify_current()?;
-    review.cache.verify_current()?;
+    if let Some(cache) = &review.cache {
+        cache.verify_current()?;
+    }
+    if review.files.is_empty() {
+        recovery::verify_plan(&review.workspace, &review.fingerprint)?;
+        return Ok(CacheCleanupResult {
+            items: Vec::new(),
+            stopped: false,
+        });
+    }
     let _lock = lock_workspace(&review.workspace)?;
     recovery::verify_plan(&review.workspace, &review.fingerprint)?;
     if sharing_references(review.sharing_root.as_deref())? != review.sharing {
@@ -316,9 +411,20 @@ pub fn apply_workspace_cache_cleanup(
             "Sharing references changed. Review cache cleanup again",
         ));
     }
+    if review.readers.is_none()
+        && review
+            .files
+            .iter()
+            .any(|file| matches!(file.candidate.source, ProviderLocator::BitTorrent(_)))
+    {
+        let root = review.sharing_root.as_deref().ok_or_else(|| {
+            io::Error::other("Sharing reader ownership is unknown; cache retained")
+        })?;
+        review.readers = Some(torrent::TorrentCacheLease::exclusive(root)?);
+    }
     // Reject a stale review before any removal. Recheck again at each effect.
     for file in &review.files {
-        revalidate(&review, file, &mut progress)?;
+        let _reader_guard = revalidate(&review, file, &mut progress)?;
         progress.value.completed_files += 1;
         progress.report();
     }
@@ -342,9 +448,15 @@ pub fn apply_workspace_cache_cleanup(
             break;
         }
         let entry = &review.entries[index];
-        let removal = revalidate(&review, file, &mut progress).and_then(|_| {
+        let removal = revalidate(&review, file, &mut progress).and_then(|reader_guard| {
             review.workspace.verify_current()?;
-            review.cache.verify_current()?;
+            if let Some(cache) = &review.cache {
+                cache.verify_current()?;
+            }
+            progress.check()?;
+            if let Some(guard) = &reader_guard {
+                guard.verify()?;
+            }
             remove_owned(&file.candidate.path, file.identity)
         });
         let item = match removal {
@@ -370,6 +482,119 @@ pub fn apply_workspace_cache_cleanup(
     Ok(result)
 }
 
+/// The runner owns the workspace lock and calls this only after every transfer
+/// writer and prepared reader has been closed. Seed reads use the qualified
+/// published original, so the exact duplicate can now be retired.
+pub(super) fn retire_completed_cache(
+    run: &RunView<'_>,
+    fingerprint: &str,
+    workspace: &super::Workspace,
+    readers: Option<&torrent::TorrentCacheLease>,
+    stopped: &AtomicBool,
+    observe: impl FnMut(StorageProgress),
+) -> io::Result<CacheCleanupResult> {
+    let status = recovery::inspect_view(run, fingerprint, workspace.root.path())?;
+    let states = source_states(run, &status, workspace.root.path())?;
+    let mut candidates = Vec::new();
+    for state in states.into_values().filter(|state| state.complete) {
+        let paths = match &state.source {
+            ProviderLocator::BitTorrent(source) => {
+                let path = workspace
+                    .cache
+                    .path()
+                    .join(format!("torrent-{}-{}", source.info_hash, source.index))
+                    .join("member.partial");
+                if path.try_exists()? {
+                    vec![path]
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => transfer::owned_cache_entries(&state.source, workspace.cache.path())?
+                .into_iter()
+                .filter_map(|(path, incomplete)| (!incomplete).then_some(path))
+                .collect(),
+        };
+        for path in paths {
+            candidates.push(Candidate {
+                path,
+                incomplete: false,
+                source: state.source.clone(),
+                verified: state.verified.clone(),
+            });
+        }
+    }
+    let mut progress = Progress {
+        stopped,
+        observe,
+        value: StorageProgress {
+            phase: StoragePhase::Removing,
+            completed_files: 0,
+            total_files: Some(candidates.len()),
+            bytes_read: 0,
+            total_bytes: None,
+        },
+    };
+    let mut result = CacheCleanupResult {
+        items: Vec::new(),
+        stopped: false,
+    };
+    if candidates.is_empty() {
+        return Ok(result);
+    }
+    progress.report();
+    for candidate in candidates {
+        if stopped.load(Ordering::Relaxed) {
+            result.stopped = true;
+            break;
+        }
+        let bytes = fs::symlink_metadata(&candidate.path)?.len();
+        let entry = CacheCleanupEntry {
+            relative_path: candidate
+                .path
+                .strip_prefix(&workspace.filesystem_root)
+                .map_err(io::Error::other)?
+                .to_owned(),
+            bytes,
+            incomplete: false,
+        };
+        let outcome = (|| {
+            let reader_guard = if let ProviderLocator::BitTorrent(source) = &candidate.source {
+                Some(
+                    readers
+                        .ok_or_else(|| {
+                            io::Error::other("Sharing reader ownership is unknown; cache retained")
+                        })?
+                        .guard(&source.info_hash)?,
+                )
+            } else {
+                None
+            };
+            let expected = identity_for(&candidate.path)?;
+            qualify_candidate(&workspace.root, &candidate, &mut progress)?;
+            workspace.verify_root()?;
+            workspace.cache.verify_current()?;
+            recovery::verify_plan(&workspace.root, fingerprint)?;
+            progress.check()?;
+            if let Some(guard) = &reader_guard {
+                guard.verify()?;
+            }
+            remove_owned(&candidate.path, expected)
+        })();
+        result.items.push(match outcome {
+            Ok(()) => item_result(&entry, CacheCleanupDisposition::Removed, None),
+            Err(error) => item_result(
+                &entry,
+                CacheCleanupDisposition::Retained,
+                Some(error.to_string()),
+            ),
+        });
+        progress.value.completed_files += 1;
+        progress.report();
+    }
+    Ok(result)
+}
+
 fn item_result(
     entry: &CacheCleanupEntry,
     disposition: CacheCleanupDisposition,
@@ -387,11 +612,34 @@ fn revalidate<F: FnMut(StorageProgress)>(
     review: &CacheCleanupReview,
     file: &FileReview,
     progress: &mut Progress<'_, F>,
-) -> io::Result<()> {
+) -> io::Result<Option<torrent::CacheReadGuard>> {
     progress.check()?;
     review.workspace.verify_current()?;
-    review.cache.verify_current()?;
+    if let Some(cache) = &review.cache {
+        cache.verify_current()?;
+    }
     recovery::verify_plan(&review.workspace, &review.fingerprint)?;
+    let reader_guard = if let ProviderLocator::BitTorrent(source) = &file.candidate.source {
+        Some(
+            review
+                .readers
+                .as_ref()
+                .ok_or_else(|| {
+                    io::Error::other("Sharing reader ownership is unknown; cache retained")
+                })?
+                .guard(&source.info_hash)?,
+        )
+    } else {
+        None
+    };
+    if file.candidate.incomplete
+        && matches!(file.candidate.source, ProviderLocator::BitTorrent(_))
+        && sharing_references(review.sharing_root.as_deref())? != review.sharing
+    {
+        return Err(io::Error::other(
+            "Sharing references changed. Review cache cleanup again",
+        ));
+    }
     for (path, expected) in &file.parents {
         if directory_identity(path)? != *expected {
             return Err(io::Error::other(
@@ -400,12 +648,21 @@ fn revalidate<F: FnMut(StorageProgress)>(
         }
     }
     let mut current = open_owned(&file.candidate.path)?;
-    if identity(&current)? != file.identity || digest(&mut current, progress)? != file.digest {
+    if identity(&current)? != file.identity {
         return Err(io::Error::other(
             "A cleanup candidate changed. Review cleanup again",
         ));
     }
-    qualify_candidate(&review.workspace, &file.candidate, progress.stopped)
+    let actual = match qualify_candidate(&review.workspace, &file.candidate, progress)? {
+        Some(digest) => digest,
+        None => digest(&mut current, progress)?,
+    };
+    if actual != file.digest || identity_for(&file.candidate.path)? != file.identity {
+        return Err(io::Error::other(
+            "A cleanup candidate changed. Review cleanup again",
+        ));
+    }
+    Ok(reader_guard)
 }
 
 fn inspect(
@@ -413,8 +670,16 @@ fn inspect(
     sharing_root: Option<&Path>,
     discard_incomplete: bool,
     stopped: &AtomicBool,
-    observe: impl FnMut(StorageProgress),
+    mut observe: impl FnMut(StorageProgress),
 ) -> io::Result<Inspection> {
+    verification::check_stopped(stopped)?;
+    observe(StorageProgress {
+        phase: StoragePhase::Inspecting,
+        completed_files: 0,
+        total_files: None,
+        bytes_read: 0,
+        total_bytes: None,
+    });
     let folder: PathBuf = folder.components().collect();
     let layout = DesktopDestination::open(&folder)?;
     let root = DirectoryAnchor::open(&folder)?;
@@ -447,18 +712,36 @@ fn inspect(
                 .into(),
         );
     }
-    let states = source_states(&view, &status, workspace.path());
+    let states = source_states(&view, &status, workspace.path())?;
     let mut known = HashMap::new();
     let mut candidates = Vec::new();
     for state in states.values() {
         verification::check_stopped(stopped)?;
+        for (path, rom) in &state.verified {
+            known.insert(path.clone(), StorageCategory::VerifiedHandoff);
+            if layout.workspace != folder
+                && !matches!(state.source, ProviderLocator::BitTorrent(_))
+                && let Some(relative) = super::portable_relative_path(&rom.name)
+            {
+                known.insert(folder.join(relative), StorageCategory::FinalOutput);
+            }
+        }
         match &state.source {
             ProviderLocator::BitTorrent(source) => {
                 let key = format!("torrent-{}-{}", source.info_hash, source.index);
                 let member = cache_path.join(&key).join("member.partial");
                 let boundary = cache_path.join(&key).join("boundary.partial");
                 let marker = cache_path.join(format!("{key}.json"));
+                let published =
+                    super::open_published_torrent(workspace.path(), source, false, stopped);
+                let has_published = matches!(&published, Ok(Some(_)));
+                if has_published {
+                    known.insert(folder.join(&source.path), StorageCategory::FinalOutput);
+                }
                 if !marker.try_exists()? {
+                    if state.complete && !has_published {
+                        storage.repair_required.push(format!("{}: original download and owned cache are missing; review and retry the download", source.path));
+                    }
                     continue;
                 }
                 let owner = torrent::owned_cache_member(&cache_path, source);
@@ -471,9 +754,6 @@ fn inspect(
                     continue;
                 }
                 known.insert(marker, StorageCategory::Metadata);
-                let published =
-                    super::open_published_torrent(workspace.path(), source, false, stopped);
-                let has_published = matches!(&published, Ok(Some(_)));
                 let referenced = sharing
                     .as_ref()
                     .is_none_or(|hashes| hashes.contains(&source.info_hash));
@@ -488,11 +768,17 @@ fn inspect(
                 known.insert(
                     boundary.clone(),
                     if state.complete {
-                        StorageCategory::SharingRequired
+                        StorageCategory::Other
                     } else {
                         category
                     },
                 );
+                if state.complete && boundary.try_exists()? {
+                    storage.retained.push(format!(
+                        "{}: torrent boundary data retained for rechecking",
+                        display_relative(&folder, &boundary)
+                    ));
+                }
                 if state.complete && !has_published {
                     if !member.try_exists()? {
                         storage.repair_required.push(format!("{}: original download and cache are missing; review and retry the download", source.path));
@@ -507,6 +793,7 @@ fn inspect(
                         path: member,
                         incomplete: false,
                         source: state.source.clone(),
+                        verified: state.verified.clone(),
                     });
                 } else if !state.complete && discard_incomplete && !referenced {
                     for path in [member, boundary] {
@@ -515,6 +802,7 @@ fn inspect(
                                 path,
                                 incomplete: true,
                                 source: state.source.clone(),
+                                verified: Vec::new(),
                             });
                         }
                     }
@@ -536,6 +824,7 @@ fn inspect(
                                 path,
                                 incomplete,
                                 source: state.source.clone(),
+                                verified: state.verified.clone(),
                             });
                         }
                     }
@@ -558,6 +847,7 @@ fn inspect(
         },
     };
     let mut stack = vec![(folder.clone(), 0_usize)];
+    let mut visited_entries = 0_usize;
     while let Some((directory, depth)) = stack.pop() {
         if depth > MAX_STORAGE_DEPTH {
             return Err(io::Error::other(
@@ -568,6 +858,12 @@ fn inspect(
         for entry in fs::read_dir(anchor.path())? {
             progress.check()?;
             let entry = entry?;
+            visited_entries += 1;
+            if visited_entries > MAX_STORAGE_FILES {
+                return Err(io::Error::other(
+                    "Storage inventory exceeds one million entries",
+                ));
+            }
             let path = entry.path();
             let metadata = fs::symlink_metadata(&path)?;
             if is_link(&metadata) {
@@ -579,6 +875,7 @@ fn inspect(
             }
             if metadata.is_dir() {
                 stack.push((path, depth + 1));
+                progress.report();
                 continue;
             }
             if !metadata.is_file() {
@@ -594,14 +891,10 @@ fn inspect(
                 ));
             }
             let category = known.get(&path).copied().unwrap_or_else(|| {
-                if path.starts_with(workspace.path().join("verified")) {
-                    StorageCategory::VerifiedHandoff
-                } else if path.starts_with(&cache_path) {
-                    StorageCategory::Other
-                } else if path.starts_with(workspace.path()) {
+                if is_workspace_metadata(workspace.path(), &path) {
                     StorageCategory::Metadata
                 } else {
-                    StorageCategory::FinalOutput
+                    StorageCategory::Other
                 }
             });
             add_usage(&mut storage.usage, category, metadata.len())?;
@@ -638,7 +931,7 @@ fn source_states(
     view: &RunView<'_>,
     status: &super::WorkspaceStatus,
     workspace: &Path,
-) -> HashMap<ProviderLocator, SourceState> {
+) -> io::Result<HashMap<ProviderLocator, SourceState>> {
     let mut sources = HashMap::new();
     for row in view.rows() {
         let Some(source) = &row.rom.source else {
@@ -661,18 +954,28 @@ fn source_states(
             status.rows[row.ordinal - 1].outcome,
             Outcome::Verified | Outcome::AlreadyVerified
         );
-        state
-            .verified
-            .push((workspace.join("verified").join(relative), row.rom.clone()));
+        let ordinary = view.kind() == PlanKind::ArchiveFiles;
+        let expected = if ordinary {
+            super::transport_expectation(row.rom, source)?
+        } else {
+            row.rom.clone()
+        };
+        state.verified.push((
+            workspace
+                .join(if ordinary { "files" } else { "verified" })
+                .join(relative),
+            expected,
+        ));
     }
-    sources
+    Ok(sources)
 }
 
-fn qualify_candidate(
+fn qualify_candidate<F: FnMut(StorageProgress)>(
     workspace: &DirectoryAnchor,
     candidate: &Candidate,
-    stopped: &AtomicBool,
-) -> io::Result<()> {
+    progress: &mut Progress<'_, F>,
+) -> io::Result<Option<[u8; 32]>> {
+    let stopped = progress.stopped;
     verification::check_stopped(stopped)?;
     if candidate.incomplete {
         match &candidate.source {
@@ -694,56 +997,89 @@ fn qualify_candidate(
                 }
             }
         }
-        return Ok(());
+        return Ok(None);
     }
-    match &candidate.source {
+    let proof = match &candidate.source {
         ProviderLocator::BitTorrent(source) => {
-            let published = super::open_published_torrent(workspace.path(), source, true, stopped)?
-                .ok_or_else(|| {
-                    io::Error::other(
-                        "The original download is missing; cache is required for recovery",
-                    )
-                })?;
+            let (_published, expected) = super::publication::open_published_torrent_observed(
+                workspace.path(),
+                source,
+                true,
+                stopped,
+                |count| progress.read(count),
+            )?
+            .ok_or_else(|| {
+                io::Error::other("The original download is missing; cache is required for recovery")
+            })?;
             let mut raw = torrent::owned_cache_member(&workspace.path().join("downloads"), source)?
                 .ok_or_else(|| io::Error::other("The reviewed torrent cache is missing"))?;
-            let mut original = published;
-            let mut ignored = Progress {
-                stopped,
-                observe: |_| {},
-                value: StorageProgress {
-                    phase: StoragePhase::Reviewing,
-                    completed_files: 0,
-                    total_files: None,
-                    bytes_read: 0,
-                    total_bytes: None,
-                },
-            };
-            if digest(&mut raw, &mut ignored)? != digest(&mut original, &mut ignored)? {
+            let raw_digest = digest(&mut raw, progress)?;
+            if raw_digest != expected {
                 return Err(io::Error::other(
                     "The cache differs from the published original; retained for review",
                 ));
             }
+            Some(raw_digest)
         }
         _ => {
-            transfer::verify_completed_cache(&candidate.source, &candidate.path, stopped)?;
-            let saved = workspace_plan::open_workspace_run(workspace.path())?;
-            let view = RunView::new(saved.plan.as_borrowed())?;
-            let status = recovery::inspect_view(&view, &saved.fingerprint, workspace.path())?;
-            let states = source_states(&view, &status, workspace.path());
-            let state = states
-                .get(&candidate.source)
-                .filter(|state| state.complete)
-                .ok_or_else(|| io::Error::other("This transfer still serves unfinished rows"))?;
-            for (path, rom) in &state.verified {
-                verification::write_verified(path, rom, &mut io::sink(), stopped)?;
+            let mut read = 0;
+            let digest = transfer::verify_completed_cache(
+                &candidate.source,
+                &candidate.path,
+                stopped,
+                |total| {
+                    let count = total.saturating_sub(read);
+                    read = total;
+                    progress.read(usize::try_from(count).map_err(io::Error::other)?)
+                },
+            )?;
+            if candidate.verified.is_empty() {
+                return Err(io::Error::other(
+                    "This transfer has no retained verified files",
+                ));
             }
+            for (path, rom) in &candidate.verified {
+                verification::write_verified(path, rom, &mut ProgressSink(progress), stopped)?;
+            }
+            digest
         }
-    }
-    workspace.verify_current()
+    };
+    workspace.verify_current()?;
+    Ok(proof)
 }
 
 fn sharing_references(root: Option<&Path>) -> io::Result<Option<BTreeSet<String>>> {
     root.map(torrent::sharing_cache_references).transpose()
+}
+
+struct ProgressSink<'a, 'b, F>(&'a mut Progress<'b, F>);
+impl<F: FnMut(StorageProgress)> Write for ProgressSink<'_, '_, F> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.read(bytes.len())?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn is_workspace_metadata(workspace: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(workspace) else {
+        return false;
+    };
+    if relative.parent() == Some(Path::new("published-torrents")) {
+        return relative
+            .extension()
+            .is_some_and(|extension| extension == "sha256");
+    }
+    if relative.components().count() != 1 {
+        return false;
+    }
+    let name = relative.to_string_lossy();
+    matches!(
+        name.as_ref(),
+        "run.lock" | "reviewed-plan.json" | "reviewed-plan.sha256"
+    ) || (name.starts_with("results-") && (name.ends_with(".jsonl") || name.ends_with(".csv")))
 }
 
 fn add_usage(
@@ -770,14 +1106,18 @@ fn add_usage(
 fn lock_workspace(root: &DirectoryAnchor) -> io::Result<File> {
     root.verify_current()?;
     let path = root.path().join("run.lock");
-    let _ = recovery::open_regular(&path)?;
-    let file = OpenOptions::new().read(true).write(true).open(&path)?;
+    let file = recovery::open_regular(&path)?;
     file.try_lock().map_err(|error| {
         io::Error::new(
             io::ErrorKind::WouldBlock,
             format!("The workspace is in use: {error}"),
         )
     })?;
+    if identity(&file)? != identity_for(&path)? {
+        return Err(io::Error::other(
+            "The workspace lock changed during inspection",
+        ));
+    }
     root.verify_current()?;
     Ok(file)
 }
@@ -880,30 +1220,134 @@ fn digest<F: FnMut(StorageProgress)>(
     Ok(hash.finalize().into())
 }
 fn remove_owned(path: &Path, expected: Identity) -> io::Result<()> {
+    remove_owned_at_boundary(path, expected, || Ok(()))
+}
+
+fn remove_owned_at_boundary(
+    path: &Path,
+    expected: Identity,
+    before_effect: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("Cache file has no parent"))?;
     let anchor = DirectoryAnchor::open(parent)?;
-    if identity_for(path)? != expected {
-        return Err(io::Error::other(
-            "Cache file identity changed before removal",
-        ));
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("Cache file has no filename"))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+            FILE_SHARE_READ, FileDispositionInfo, SetFileInformationByHandle,
+        };
+        // The actual deletion handle denies concurrent writes, renames and
+        // replacement. Delete this qualified object, never a later pathname.
+        let file = fs::OpenOptions::new()
+            .access_mode(FILE_GENERIC_READ | DELETE)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        if identity(&file)? != expected || identity_for(path)? != expected {
+            return Err(io::Error::other(
+                "Cache file identity changed before removal",
+            ));
+        }
+        anchor.verify_current()?;
+        before_effect()?;
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: file owns the live DELETE-capable handle. The initialized
+        // disposition has the native layout/size and stays live for this call.
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                std::ptr::from_ref(&disposition).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        drop(file);
+        let _ = name;
+        anchor.verify_current()
     }
-    anchor.verify_current()?;
     #[cfg(unix)]
     {
-        // Use the held directory namespace so a later parent rename cannot
-        // redirect this removal into another directory.
+        use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, renameat, unlinkat};
+        // POSIX unlink has no inode-conditional form. Stage only this reviewed
+        // cache entry in a private random directory, then qualify the moved
+        // object. A same-name replacement is restored or retained, never erased.
         let directory = same_file::Handle::from_path(parent)?;
+        if identity_for(path)? != expected {
+            return Err(io::Error::other(
+                "Cache file identity changed before removal",
+            ));
+        }
         anchor.verify_current()?;
-        rustix::fs::unlinkat(
+        let quarantine = tempfile::Builder::new()
+            .prefix(".retro-fetcher-cleanup-")
+            .tempdir_in(parent)?
+            .keep();
+        let quarantine_anchor = DirectoryAnchor::open(&quarantine)?;
+        let quarantine_directory = same_file::Handle::from_path(&quarantine)?;
+        before_effect()?;
+        anchor.verify_current()?;
+        quarantine_anchor.verify_current()?;
+        renameat(
             directory.as_file(),
-            path.file_name().unwrap(),
-            rustix::fs::AtFlags::empty(),
+            name,
+            quarantine_directory.as_file(),
+            "candidate",
         )
         .map_err(io::Error::from)?;
+        let qualification = (|| {
+            let file = File::from(openat(
+                quarantine_directory.as_file(),
+                "candidate",
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?);
+            if identity(&file)? != expected {
+                return Err(io::Error::other(
+                    "Cache file identity changed before removal",
+                ));
+            }
+            anchor.verify_current()?;
+            quarantine_anchor.verify_current()
+        })();
+        if let Err(error) = qualification {
+            let restored = linkat(
+                quarantine_directory.as_file(),
+                "candidate",
+                directory.as_file(),
+                name,
+                AtFlags::empty(),
+            )
+            .and_then(|()| {
+                unlinkat(
+                    quarantine_directory.as_file(),
+                    "candidate",
+                    AtFlags::empty(),
+                )
+            });
+            if restored.is_ok() {
+                let _ = fs::remove_dir(&quarantine);
+                return Err(io::Error::other(format!(
+                    "{error}. The changed file was restored; review cleanup again"
+                )));
+            }
+            return Err(io::Error::other(format!(
+                "{error}. The file was preserved at {:?}; restore it after reviewing the changed cache path",
+                quarantine.join("candidate")
+            )));
+        }
+        unlinkat(quarantine_directory.as_file(), "candidate", AtFlags::empty()).map_err(|error| io::Error::other(format!("Could not remove the reviewed cache file: {error}. Its bytes are preserved at {:?}", quarantine.join("candidate"))))?;
+        // Empty cleanup directories are disposable; never recurse into one.
+        let _ = fs::remove_dir(&quarantine);
+        Ok(())
     }
-    #[cfg(windows)]
-    fs::remove_file(path)?;
-    anchor.verify_current()
 }

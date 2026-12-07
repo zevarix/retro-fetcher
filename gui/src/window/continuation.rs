@@ -15,6 +15,7 @@ use crate::activity::ActivityWriter;
 use crate::catalog_document::CatalogDocument;
 use crate::review::display_text;
 
+use super::batch::count_label;
 use super::batch_flow::BatchOperation;
 use super::batch_recovery::open_activity_run;
 use super::catalog_picker::CatalogContext;
@@ -35,6 +36,13 @@ pub(super) struct ContinuationConflict {
 }
 
 impl SourceContinuation {
+    pub(super) fn origin_summary(&self) -> String {
+        format!(
+            "Earlier run · {} needed sources",
+            count_label(self.components, "component", "components"),
+        )
+    }
+
     fn matches(&self, folder: &std::path::Path, fingerprint: &str) -> bool {
         self.folder == folder && self.fingerprint == fingerprint
     }
@@ -113,12 +121,17 @@ impl FetcherWindow {
                 this.update_sharing_review();
                 this.update_review_rows(cx);
                 let coverage = format!(
-                    "{} ready · {} catalogs still have rows to search",
+                    "{} ready · {}",
                     this.catalog_context.ready_sources(),
-                    this.catalog_context.remaining_catalogs(),
+                    this.catalog_context.remaining_catalogs_status(),
                 );
                 match result {
-                    Ok(count) => this.status = format!("Searched {count} catalogs · {coverage}"),
+                    Ok(count) => {
+                        this.status = format!(
+                            "Searched {} · {coverage}",
+                            count_label(count, "catalog", "catalogs")
+                        )
+                    }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                         this.status = format!("Discovery stopped; checked work kept · {coverage}");
                     }
@@ -317,9 +330,7 @@ impl FetcherWindow {
         let continuation = self.batch_flow.continuation.as_ref()?;
         Some(v_flex().p_3().gap_1().border_1().border_color(cx.theme().border)
             .rounded(cx.theme().radius).bg(plan_card(cx))
-            .child(div().text_sm().font_semibold().child(format!(
-                "Plan for remaining files · {} components", continuation.components,
-            )))
+            .child(div().text_sm().font_semibold().child(continuation.origin_summary()))
             .child(div().text_xs().child("This new plan searches files without a previous source. Earlier selections stay in the original run and are skipped here. Failed or stopped files still use Retry in Activity."))
             .child(div().text_xs().child("Review the new source choices and choose a new download folder. The earlier approval, results and output are preserved.")))
     }

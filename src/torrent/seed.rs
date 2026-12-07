@@ -25,6 +25,7 @@ use ledger::{
     ApprovedMembers, Reservation, ReserveOutcome, SeedLedger, VerifiedBlock, VerifiedMemberRange,
 };
 pub use ledger::{RatioLimit, SeedHold, SeedIntent, SeedSnapshot};
+pub(crate) use ledger::{UploadReaderLease, open_cache_reader_lock};
 
 use super::{
     MAX_METADATA_BYTES, METADATA_TIMEOUT, TorrentFile, invalid,
@@ -407,6 +408,11 @@ pub(crate) async fn start_with_options(
         }
         SeedLedger::initialize(&state, &hash, members, settings.ratio_limit)?
     };
+    if let Some(desktop) = &desktop
+        && let Some(readers) = desktop.store.cache_readers()
+    {
+        readers.register_reader(&hash, &ledger.cache_reader_lease())?;
+    }
     let mut snapshot = ledger.snapshot();
     if let Some(desktop) = &desktop {
         abort_if_superseded()?;

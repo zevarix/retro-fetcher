@@ -10,10 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use super::require_regular;
 use crate::directory::DirectoryAnchor;
-use crate::plan::{MAX_PLAN_RECORDS, Plan, PlanKind, ProviderLocator, Rom};
-use crate::run_plan::{BatchRowId, BorrowedPlan, RunRow, RunView};
+use crate::plan::{MAX_PLAN_RECORDS, PlanKind, ProviderLocator, Rom};
+use crate::run_plan::{BatchRowId, RunRow, RunView};
 use crate::torrent::TorrentMemberVerification;
 use crate::torrent::diagnostics::TorrentFailureDiagnostics;
+#[cfg(test)]
+use crate::{plan::Plan, run_plan::BorrowedPlan};
 
 // A line can contain the plan's full 64 MiB of metadata plus result fields.
 const MAX_REPORT_LINE_BYTES: u64 = 64 * 1024 * 1024 + 4096;
@@ -119,6 +121,7 @@ struct ReportFile {
     path: PathBuf,
 }
 
+#[cfg(test)]
 pub(super) fn inspect(
     plan: &Plan,
     fingerprint: &str,
