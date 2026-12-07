@@ -1375,7 +1375,7 @@ async fn start_fixture_seeder(
     start_fixture_seeder_selected(input, metainfo, None).await
 }
 
-async fn start_fixture_seeder_selected(
+pub(super) async fn start_fixture_seeder_selected(
     input: &Path,
     metainfo: Bytes,
     only_files: Option<Vec<usize>>,

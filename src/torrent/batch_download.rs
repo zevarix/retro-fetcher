@@ -468,6 +468,7 @@ impl GroupJob<'_> {
         let mut last_piece = Instant::now();
         observation.last_progress = Some(last_piece);
         let mut complete = Vec::new();
+        let mut progressed = Vec::new();
         let mut previous = observation.stats;
         let mut finished_bytes = 0_u64;
         loop {
@@ -495,14 +496,16 @@ impl GroupJob<'_> {
                     .min(member.file.size);
                 received += bytes;
                 if bytes > member.received {
-                    last_piece = Instant::now();
-                    observation.last_progress = Some(last_piece);
                     member.received = bytes;
-                    self.send(Event::Member(self.id, index, bytes))?;
+                    progressed.push((index, bytes));
                 }
                 if bytes == member.file.size {
                     complete.push(index);
                 }
+            }
+            if !progressed.is_empty() {
+                last_piece = Instant::now();
+                observation.last_progress = Some(last_piece);
             }
             stats.received = received;
             stats.state = if last_piece.elapsed() >= Duration::from_secs(3)
@@ -522,9 +525,25 @@ impl GroupJob<'_> {
                 stats.connected = live.snapshot.peer_stats.live;
                 stats.seeders = live.snapshot.peer_stats.live_seeders;
             }
-            if *stats != previous {
-                self.send(Event::Transfer(self.id, *stats))?;
-                previous = *stats;
+            let stats = *stats;
+            // Notifications and completion publication can block behind the bounded
+            // consumer queue. Decide idle failure from this fresh engine sample
+            // before sending them, then sample again after any such backpressure.
+            if last_piece.elapsed() >= self.idle_limit {
+                return Err(diagnostics::with_diagnostics(
+                    timed_out(format!(
+                        "No additional verified progress for selected torrent files for {} seconds. Partial data is retained; review the unfinished files before retrying.",
+                        self.idle_limit.as_secs()
+                    )),
+                    observation.failure(remaining.len()),
+                ));
+            }
+            for (index, bytes) in progressed.drain(..) {
+                self.send(Event::Member(self.id, index, bytes))?;
+            }
+            if stats != previous {
+                self.send(Event::Transfer(self.id, stats))?;
+                previous = stats;
             }
             for index in complete.drain(..) {
                 let member = remaining.remove(&index).unwrap();
@@ -534,15 +553,6 @@ impl GroupJob<'_> {
             }
             if remaining.is_empty() {
                 return Ok(());
-            }
-            if last_piece.elapsed() >= self.idle_limit {
-                return Err(diagnostics::with_diagnostics(
-                    timed_out(format!(
-                        "No additional verified progress for selected torrent files for {} seconds. Partial data is retained; review the unfinished files before retrying.",
-                        self.idle_limit.as_secs()
-                    )),
-                    observation.failure(remaining.len()),
-                ));
             }
             tokio::time::sleep(POLL_INTERVAL).await;
         }
@@ -580,6 +590,285 @@ fn reviewed_union<'a>(group: &Group<'a>) -> io::Result<Vec<&'a TorrentFile>> {
         }
     }
     Ok(members.into_values().collect())
+}
+
+#[cfg(test)]
+mod receive_tests {
+    use std::fs;
+    use std::io::Read;
+
+    use librqbit::spawn_utils::BlockingSpawner;
+    use librqbit::{CreateTorrentOptions, create_torrent};
+
+    use super::*;
+
+    #[derive(Clone, Copy, Debug)]
+    enum PendingResult {
+        Complete,
+        Partial,
+    }
+
+    #[test]
+    fn refreshes_progress_after_slow_completion_consumption() -> anyhow::Result<()> {
+        for pending_result in [PendingResult::Complete, PendingResult::Partial] {
+            check_slow_completion(pending_result)?;
+        }
+        Ok(())
+    }
+
+    fn check_slow_completion(pending_result: PendingResult) -> anyhow::Result<()> {
+        const PIECE: usize = 16 * 1024;
+        // One consumed completion plus twelve queued completions still leaves
+        // a fourteenth send blocked on the production-sized event channel.
+        const CACHED_MEMBERS: usize = 14;
+        let idle_limit = Duration::from_millis(250);
+        let temporary = tempfile::tempdir()?;
+        let input = temporary.path().join("input");
+        let output = temporary.path().join("cache");
+        fs::create_dir(&input)?;
+        fs::create_dir(&output)?;
+        let mut expected = BTreeMap::new();
+        for index in 0..CACHED_MEMBERS {
+            expected.insert(format!("cached-{index:02}.bin"), vec![71; PIECE]);
+        }
+        expected.insert("pending.bin".to_owned(), vec![173; PIECE * 2]);
+        for (name, bytes) in &expected {
+            fs::write(input.join(name), bytes)?;
+        }
+        let runtime = runtime()?;
+        let (session, seed, handle, staging, files, pending) = runtime.block_on(async {
+            let torrent = create_torrent(
+                &input,
+                CreateTorrentOptions {
+                    piece_length: Some(PIECE.try_into()?),
+                    ..Default::default()
+                },
+                &BlockingSpawner::new(1),
+            )
+            .await?;
+            let metainfo = torrent.as_bytes()?;
+            let session = start_session(&output, None).await?;
+            let AddTorrentResponse::ListOnly(listing) = session
+                .add_torrent(
+                    AddTorrent::from_bytes(metainfo.clone()),
+                    Some(AddTorrentOptions {
+                        list_only: true,
+                        disable_trackers: true,
+                        ..Default::default()
+                    }),
+                )
+                .await?
+            else {
+                anyhow::bail!("Owned torrent listing was not returned");
+            };
+            let files: Vec<_> = expected
+                .keys()
+                .map(|name| selected_file_by_path(&listing, name))
+                .collect::<io::Result<_>>()?;
+            let pending = selected_file_by_path(&listing, "pending.bin")?;
+            let cache = DirectoryAnchor::open(&output)?;
+            let mut staging = storage::batch::BatchStaging::new(&cache, &listing)?;
+            for file in &files {
+                staging.admit(file)?;
+                if file.index != pending.index {
+                    fs::write(
+                        output
+                            .join(format!("torrent-{}-{}", file.info_hash, file.index))
+                            .join("member.partial"),
+                        &expected[&file.path],
+                    )?;
+                }
+            }
+            let selected_seed_files = match pending_result {
+                PendingResult::Complete => None,
+                PendingResult::Partial => {
+                    let mut incomplete = expected["pending.bin"].clone();
+                    incomplete[PIECE..].fill(0);
+                    fs::write(input.join("pending.bin"), incomplete)?;
+                    Some(
+                        files
+                            .iter()
+                            .filter(|file| file.index != pending.index)
+                            .map(|file| file.index)
+                            .collect(),
+                    )
+                }
+            };
+            let (seed, peer) = super::super::tests::start_fixture_seeder_selected(
+                &input,
+                metainfo.clone(),
+                selected_seed_files,
+            )
+            .await?;
+            let staging = Arc::new(staging);
+            let handle = session
+                .add_torrent(
+                    AddTorrent::from_bytes(metainfo),
+                    Some(AddTorrentOptions {
+                        only_files: Some(files.iter().map(|file| file.index).collect()),
+                        initial_peers: Some(vec![peer]),
+                        storage_factory: Some(staging.factory()),
+                        paused: true,
+                        disable_trackers: true,
+                        ..Default::default()
+                    }),
+                )
+                .await?
+                .into_handle()
+                .ok_or_else(|| anyhow::anyhow!("Owned receiver was not created"))?;
+            tokio::time::timeout(Duration::from_secs(10), handle.wait_until_initialized())
+                .await??;
+            let initial = handle.stats();
+            for file in &files {
+                assert_eq!(
+                    initial.file_progress[file.index],
+                    if file.index == pending.index {
+                        0
+                    } else {
+                        file.size
+                    },
+                    "The receiver must begin with only the owned cached members"
+                );
+            }
+            Ok::<_, anyhow::Error>((session, seed, handle, staging, files, pending))
+        })?;
+        let cancel = AtomicBool::new(false);
+        let mut remaining: BTreeMap<_, _> = files
+            .iter()
+            .map(|file| (file.index, Pending { file, received: 0 }))
+            .collect();
+        let mut observation = GroupObservation {
+            info_hash: pending.info_hash.clone(),
+            selected_members: files.len(),
+            started: Instant::now(),
+            last_progress: None,
+            live: None,
+            stats: TorrentBatchStats::empty(
+                TorrentBatchState::CheckingFiles,
+                files.iter().map(|file| file.size).sum(),
+            ),
+        };
+        let (send, receive) = mpsc::sync_channel(12);
+        let mut completed = BTreeMap::new();
+        let mut released = None;
+        let result = thread::scope(|scope| {
+            let runtime = &runtime;
+            let handle = &handle;
+            let staging = &staging;
+            let remaining = &mut remaining;
+            let observation = &mut observation;
+            let cancel = &cancel;
+            let worker = scope.spawn(move || {
+                let job = GroupJob {
+                    id: 0,
+                    send: &send,
+                    cancel,
+                    capture_metainfo: false,
+                    peers: &[],
+                    idle_limit,
+                };
+                runtime.block_on(job.receive(handle, staging, remaining, observation, None))
+            });
+            let consume = (|| -> anyhow::Result<()> {
+                loop {
+                    match receive.recv_timeout(Duration::from_secs(15)) {
+                        Ok(Event::Completed(_, index, _, member)) => {
+                            let mut member = member?;
+                            let mut bytes = Vec::new();
+                            member.file.read_to_end(&mut bytes)?;
+                            anyhow::ensure!(
+                                completed.insert(index, bytes).is_none(),
+                                "A completed member was emitted twice"
+                            );
+                            if released.is_none() {
+                                let held = Instant::now();
+                                runtime.block_on(session.unpause(handle))?;
+                                let required = match pending_result {
+                                    PendingResult::Complete => pending.size,
+                                    PendingResult::Partial => u64::try_from(PIECE)?,
+                                };
+                                while handle.stats().file_progress[pending.index] < required {
+                                    anyhow::ensure!(
+                                        held.elapsed() < Duration::from_secs(10),
+                                        "The loopback peer did not make the required real progress"
+                                    );
+                                    thread::sleep(Duration::from_millis(10));
+                                }
+                                // Keep the completion consumer blocked beyond the idle
+                                // limit even when the owned loopback transfer is fast.
+                                thread::sleep(
+                                    idle_limit.saturating_mul(3).saturating_sub(held.elapsed()),
+                                );
+                                released = Some(Instant::now());
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                        Err(RecvTimeoutError::Timeout) => {
+                            anyhow::bail!("The owned receiver did not finish");
+                        }
+                    }
+                }
+            })();
+            if consume.is_err() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            // Release any blocked sender before joining, including fixture failure.
+            drop(receive);
+            let transfer = worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("Owned receiver worker panicked"))?;
+            consume?;
+            Ok::<_, anyhow::Error>(transfer)
+        });
+        runtime.block_on(async {
+            session.stop().await;
+            seed.stop().await;
+        });
+        let transfer = result?;
+        let released = released.expect("The completed-member consumer must have blocked");
+        assert!(
+            observation
+                .last_progress
+                .is_some_and(|last| last >= released),
+            "case {pending_result:?}: real progress during backpressure was never refreshed; receiver result: {transfer:?}"
+        );
+        for file in files.iter().filter(|file| file.index != pending.index) {
+            assert_eq!(
+                completed.get(&file.index),
+                Some(&expected[&file.path]),
+                "case {pending_result:?}: a cached member changed"
+            );
+        }
+        match pending_result {
+            PendingResult::Complete => {
+                transfer?;
+                assert!(remaining.is_empty());
+                assert_eq!(completed.len(), files.len());
+                assert_eq!(completed[&pending.index], expected["pending.bin"]);
+            }
+            PendingResult::Partial => {
+                let error = transfer.expect_err("An actually stalled remainder must time out");
+                assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                assert_eq!(completed.len(), CACHED_MEMBERS);
+                assert_eq!(remaining[&pending.index].received, u64::try_from(PIECE)?);
+                let diagnostic = diagnostics::failure_diagnostics(&error)
+                    .expect("The current failure observation must be retained");
+                assert_eq!(diagnostic.unfinished_members, 1);
+                assert_eq!(
+                    diagnostic.verified_member_bytes,
+                    u64::try_from((CACHED_MEMBERS + 1) * PIECE)?
+                );
+                assert!(diagnostic.received_bytes.is_some_and(|bytes| bytes > 0));
+                assert!(
+                    diagnostic
+                        .no_progress_ms
+                        .is_some_and(|idle| { u128::from(idle) >= idle_limit.as_millis() })
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
