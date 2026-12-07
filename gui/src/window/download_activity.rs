@@ -408,18 +408,14 @@ pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Di
                             ),
                         )),
                 )
-                .child(
-                    Progress::new(("activity-parent-progress", index))
-                        .with_size(px(7.))
-                        .color(color)
-                        .accessibility_label(format!("Shared transfer {}: {label}", index + 1))
-                        .loading(preparing || stats.total == 0)
-                        .value(if stats.total > 0 {
-                            pct(stats.received, stats.total)
-                        } else {
-                            0.
-                        }),
-                )
+                .child(crate::busy::progress(
+                    ("activity-parent-progress", index),
+                    format!("Shared transfer {}: {label}", index + 1),
+                    (!preparing && stats.total > 0).then(|| pct(stats.received, stats.total)),
+                    px(7.),
+                    Some(color),
+                    cx,
+                ))
                 .child(
                     div()
                         .text_color(cx.theme().muted_foreground)

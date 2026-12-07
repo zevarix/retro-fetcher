@@ -5,7 +5,6 @@ use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -136,7 +135,7 @@ impl FetcherWindow {
         }
         match review.map(|review| &review.state) {
             Some(BatchHandoffStatus::Checking) => card
-                .child(h_flex().gap_2().child(Spinner::new().small())
+                .child(h_flex().gap_2().child(crate::busy::spinner("handoff-preparing-spinner", None))
                     .child("Checking this run’s current files"))
                 .child(div().text_sm().child(
                     "Checking current files against their original catalogs. Results appear when qualification finishes.",
@@ -504,7 +503,10 @@ pub(super) fn render_handoff_progress(progress: &HandoffProgress, cx: &App) -> D
             h_flex()
                 .min_w_0()
                 .gap_2()
-                .child(Spinner::new().small().color(cx.theme().primary))
+                .child(crate::busy::spinner(
+                    "handoff-check-spinner",
+                    Some(cx.theme().primary),
+                ))
                 .child(div().font_semibold().child(Text::new(
                     "handoff-check-phase".into(),
                     progress_title(progress).into(),
