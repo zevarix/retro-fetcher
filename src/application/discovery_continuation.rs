@@ -157,7 +157,7 @@ impl Session {
             return Ok(());
         }
         // A fresh request budget must not reset the cap on all retained candidates.
-        let retained_candidate_bytes = retained_candidate_bytes(&self.evidence)?;
+        let retained_candidate_bytes = retained_candidate_bytes(self)?;
         self.fingerprint = None;
         self.comparison = None;
         self.discovery_diagnostics.clear();
@@ -195,9 +195,9 @@ impl Session {
     }
 }
 
-fn retained_candidate_bytes(notes: &[SearchNote]) -> io::Result<usize> {
+fn retained_candidate_bytes(session: &Session) -> io::Result<usize> {
     let mut total = 0_usize;
-    for note in notes {
+    for note in &session.evidence {
         let bytes = match note {
             SearchNote::Minerva(listing) => {
                 listing.scope.len()
@@ -226,12 +226,54 @@ fn retained_candidate_bytes(notes: &[SearchNote]) -> io::Result<usize> {
                 .sum(),
             _ => 0,
         };
-        total = total.checked_add(bytes).filter(|total| *total <= MAX_CANDIDATE_BYTES)
-            .ok_or_else(|| io::Error::other(
-                "Retained candidates exceed 16 MiB. Review candidates or use a smaller catalog."
-            ))?;
+        charge_retained_bytes(&mut total, bytes)?;
+    }
+    for (row, rom) in session
+        .plan
+        .sets()
+        .iter()
+        .flat_map(|set| &set.roms)
+        .enumerate()
+    {
+        if session.saved_sources.get(row) == Some(&true) {
+            continue;
+        }
+        let Some(source) = &rom.source else { continue };
+        let extra = match source {
+            super::ProviderLocator::InternetArchive { file_md5, .. } => {
+                file_md5.as_ref().map_or(0, String::len)
+            }
+            super::ProviderLocator::GithubRelease(asset) => {
+                asset.sha256.as_ref().map_or(0, String::len)
+            }
+            super::ProviderLocator::HttpsManifest(asset) => {
+                asset.asset_id.len() + asset.sha256.len()
+            }
+            // These providers require an explicit reviewed choice; their pending
+            // candidates are accounted for above rather than proposed locators.
+            super::ProviderLocator::BitTorrent(_) | super::ProviderLocator::EdgeEmu(_) => 0,
+        };
+        // Automatic proposals remain owned by the session across continuation.
+        // Match the fresh candidate's scope/path/digest charge. A manifest's
+        // display-only host is not retained in its portable selected locator.
+        charge_retained_bytes(
+            &mut total,
+            source.scope_label().len() + source.file_path().len() + extra,
+        )?;
     }
     Ok(total)
+}
+
+fn charge_retained_bytes(total: &mut usize, bytes: usize) -> io::Result<()> {
+    *total = total
+        .checked_add(bytes)
+        .filter(|value| *value <= MAX_CANDIDATE_BYTES)
+        .ok_or_else(|| {
+            io::Error::other(
+                "Retained candidates exceed 16 MiB. Review candidates or use a smaller catalog.",
+            )
+        })?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -513,6 +555,70 @@ mod tests {
                 .iter()
                 .any(|selected| *selected)
         );
+        Ok(())
+    }
+    #[test]
+    fn retained_automatic_locators_share_the_next_pass_candidate_budget() -> io::Result<()> {
+        struct StopAfterCandidate<'a>(&'a AtomicBool);
+        impl Write for StopAfterCandidate<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if bytes
+                    .windows(b"Candidate".len())
+                    .any(|part| part == b"Candidate")
+                {
+                    self.0.store(true, Ordering::Relaxed);
+                }
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut session = fixture()?;
+        session.plan.sets_mut()[0].roms[0].source = None;
+        session.evidence.clear();
+        let mut first_listing = listing();
+        first_listing.files.truncate(1);
+        let file = &mut first_listing.files[0];
+        let charge_without_path = first_listing.item_id.len() + file.md5.as_ref().unwrap().len();
+        let path_bytes = MAX_CANDIDATE_BYTES - charge_without_path - 1;
+        let suffix = "/row-0.bin";
+        file.path = "x".repeat(path_bytes - suffix.len()) + suffix;
+        let mut first_listing = Some(first_listing);
+        let stopped = AtomicBool::new(false);
+        let error = session
+            .search_remaining_providers(
+                &preferences(),
+                &mut StopAfterCandidate(&stopped),
+                DiscoveryControl {
+                    stopped: &stopped,
+                    on_progress: &mut |_| {},
+                },
+                DiscoveryProviders {
+                    list_item: |_: &str| {
+                        Ok(first_listing.take().expect("one owned listing request"))
+                    },
+                    list_release: crate::discover_command::unexpected_release,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(!session.saved_sources[0]);
+        let prior = session.plan.sets()[0].roms[0].source.clone().unwrap();
+
+        stopped.store(false, Ordering::Relaxed);
+        let error =
+            continue_with(&mut session, &stopped, &mut io::sink(), &mut |_| {}).unwrap_err();
+        assert!(error.to_string().contains("16 MiB"));
+        assert_eq!(session.plan.sets()[0].roms[0].source.as_ref(), Some(&prior));
+        assert!(session.plan.sets()[0].roms[1].source.is_none());
+
+        // A deliberate reviewed selection follows the existing full-search
+        // contract: it is retained plan data, not a new automatic proposal.
+        session.saved_sources[0] = true;
+        continue_with(&mut session, &stopped, &mut io::sink(), &mut |_| {})?;
+        assert_eq!(session.plan.sets()[0].roms[0].source.as_ref(), Some(&prior));
+        assert!(session.plan.sets()[0].roms[1].source.is_some());
         Ok(())
     }
 }
