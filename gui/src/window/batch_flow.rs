@@ -10,7 +10,7 @@ use gpui_kit::*;
 use retro_fetcher::application::{
     BatchRun, BatchSession, BatchVerifiedHandoff, CompletedTorrent, DesktopSharing,
     DesktopSharingSettings, DownloadProgress, DownloadReporter, DownloadSelection,
-    SourcePreferences, WorkspaceStatus,
+    SourcePreferences, TorrentCacheLease, WorkspaceStatus,
 };
 use retro_fetcher::sources::SourceId;
 
@@ -538,6 +538,10 @@ impl FetcherWindow {
             },
             cx,
         );
+        let storage_readers = self
+            .sharing_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.cache_reader_lease());
         let mut document = std::mem::take(&mut self.catalog_document);
         let mut active = self.session.take();
         let preferences = self.preferences.clone();
@@ -554,7 +558,11 @@ impl FetcherWindow {
                     &preferences,
                     &stop,
                     &mut writer,
-                    BatchAttempt { operation, sharing },
+                    BatchAttempt {
+                        operation,
+                        sharing,
+                        storage_readers,
+                    },
                     |event| progress.report_download(event),
                 ),
                 Err(error) => BatchExecution {
@@ -635,6 +643,7 @@ impl FetcherWindow {
 pub(super) struct BatchAttempt {
     pub(super) operation: u64,
     pub(super) sharing: Option<DesktopSharing>,
+    pub(super) storage_readers: Option<TorrentCacheLease>,
 }
 
 struct BatchExecution {
@@ -737,6 +746,7 @@ fn execute_batch(
                     .as_ref()
                     .map(|_| &mut completed as &mut dyn FnMut(CompletedTorrent)),
                 on_progress: Some(&mut report),
+                storage_readers: attempt.storage_readers.clone(),
             },
         )
     })();
@@ -1057,6 +1067,7 @@ mod tests {
             BatchAttempt {
                 operation: 1,
                 sharing: None,
+                storage_readers: None,
             },
             |_| panic!("no transfer should start"),
         );
@@ -1093,6 +1104,7 @@ mod tests {
             BatchAttempt {
                 operation: 1,
                 sharing: None,
+                storage_readers: None,
             },
             |progress| {
                 if let DownloadProgress::Started { rows } = progress {
@@ -1241,6 +1253,7 @@ mod tests {
                     output: &mut io::sink(),
                     on_torrent_completed: None,
                     on_progress: None,
+                    storage_readers: None,
                 },
             )
             .unwrap_err();
@@ -1259,6 +1272,7 @@ mod tests {
             BatchAttempt {
                 operation: 8,
                 sharing: None,
+                storage_readers: None,
             },
             |_| panic!("Unreadable outcomes must not start a transfer"),
         );
@@ -1331,6 +1345,7 @@ mod tests {
                 BatchAttempt {
                     operation: 31,
                     sharing: None,
+                    storage_readers: None,
                 },
                 |event| {
                     if let DownloadProgress::HandoffQualified(result) = event {
@@ -1440,6 +1455,7 @@ mod tests {
             BatchAttempt {
                 operation: 32,
                 sharing: None,
+                storage_readers: None,
             },
             |event| {
                 if let DownloadProgress::HandoffQualified(result) = event {

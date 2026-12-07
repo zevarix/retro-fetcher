@@ -39,6 +39,207 @@ fn source(index: u64) -> io::Result<ProviderLocator> {
 }
 
 #[test]
+fn a_completed_http_cache_is_retired_after_output_and_handoff_verification() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let source = ProviderLocator::InternetArchive {
+        item_id: "synthetic-owned".into(),
+        file_path: "owned.bin".into(),
+        file_size: Some(3),
+        file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+    };
+    let plans = [catalog(
+        temporary.path(),
+        1,
+        "owned.bin",
+        b"abc",
+        source.clone(),
+    )?];
+    let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+    let output = temporary.path().join("output");
+    let layout = DesktopDestination::prepare(&output)?;
+    let approved =
+        approve_workspace_run(&layout.workspace, BorrowedPlan::Batch(&plans), None)?.unwrap();
+    let workspace = Workspace::open(&layout.workspace, &approved.fingerprint)?;
+    transfer::cache_fixture(&source, &workspace.cache, b"abc")?;
+    let unrelated = workspace.cache.path().join("unrelated.bin");
+    fs::write(&unrelated, b"preserve")?;
+    drop(workspace);
+    run_selection_view_at(
+        &run,
+        &approved.fingerprint,
+        DownloadPaths {
+            workspace: &layout.workspace,
+            output: Some(&output),
+        },
+        RunSelection::All,
+        &[],
+        &AtomicBool::new(false),
+        DownloadReporter {
+            storage_readers: None,
+            output: &mut io::sink(),
+            on_progress: None,
+            on_torrent_completed: None,
+        },
+    )?;
+    assert_eq!(fs::read(output.join("owned.bin"))?, b"abc");
+    assert_eq!(fs::read(&unrelated)?, b"preserve");
+    assert!(
+        transfer::owned_cache_entries(&source, &layout.workspace.join("downloads"))?.is_empty()
+    );
+    let handoff =
+        verified_batch_handoff(&run, &approved.fingerprint, &layout.workspace, |_| Ok(()))?;
+    assert_eq!(handoff.verified_rows, 1);
+    Ok(())
+}
+
+#[test]
+fn http_retirement_retains_cache_if_its_verified_handoff_changes_during_cleanup() -> io::Result<()>
+{
+    let temporary = tempfile::tempdir()?;
+    let source = ProviderLocator::InternetArchive {
+        item_id: "synthetic-owned".into(),
+        file_path: "owned.bin".into(),
+        file_size: Some(3),
+        file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+    };
+    let plans = [catalog(
+        temporary.path(),
+        1,
+        "owned.bin",
+        b"abc",
+        source.clone(),
+    )?];
+    let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+    let output = temporary.path().join("output");
+    let layout = DesktopDestination::prepare(&output)?;
+    let approved =
+        approve_workspace_run(&layout.workspace, BorrowedPlan::Batch(&plans), None)?.unwrap();
+    let workspace = Workspace::open(&layout.workspace, &approved.fingerprint)?;
+    transfer::cache_fixture(&source, &workspace.cache, b"abc")?;
+    let retained = workspace
+        .verified
+        .path()
+        .join(run_relative(&run.row(1).unwrap()).unwrap());
+    drop(workspace);
+    let mut attempted = false;
+    let mut changed = false;
+    run_selection_view_at(
+        &run,
+        &approved.fingerprint,
+        DownloadPaths {
+            workspace: &layout.workspace,
+            output: Some(&output),
+        },
+        RunSelection::All,
+        &[],
+        &AtomicBool::new(false),
+        DownloadReporter {
+            storage_readers: None,
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |event| {
+                if let DownloadProgress::Storage(value) = event
+                    && !attempted
+                    && value.phase == StoragePhase::Removing
+                    && value.bytes_read == 6
+                {
+                    attempted = true;
+                    changed = fs::write(&retained, b"xyz").is_ok();
+                }
+            }),
+        },
+    )?;
+    assert!(attempted);
+    let remaining = transfer::owned_cache_entries(&source, &layout.workspace.join("downloads"))?;
+    if changed {
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(fs::read(&remaining[0].0)?, b"abc");
+    } else {
+        assert!(remaining.is_empty());
+    }
+    assert_eq!(fs::read(output.join("owned.bin"))?, b"abc");
+    Ok(())
+}
+
+#[test]
+fn many_outputs_bound_cleanup_handles_without_failing_a_verified_download() -> io::Result<()> {
+    for count in [64, 65] {
+        let temporary = tempfile::tempdir()?;
+        let source = ProviderLocator::InternetArchive {
+            item_id: "synthetic-owned".into(),
+            file_path: "owned.bin".into(),
+            file_size: Some(3),
+            file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+        };
+        let mut plans = [catalog(
+            temporary.path(),
+            1,
+            "part-0.bin",
+            b"abc",
+            source.clone(),
+        )?];
+        let template = plans[0].plan.sets()[0].roms[0].clone();
+        for index in 1..count {
+            let mut rom = template.clone();
+            rom.name = format!("part-{index}.bin");
+            plans[0].plan.sets_mut()[0].roms.push(rom);
+        }
+        plans[0].plan.upgrade();
+        let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+        let output = temporary.path().join("output");
+        let layout = DesktopDestination::prepare(&output)?;
+        let approved =
+            approve_workspace_run(&layout.workspace, BorrowedPlan::Batch(&plans), None)?.unwrap();
+        let workspace = Workspace::open(&layout.workspace, &approved.fingerprint)?;
+        transfer::cache_fixture(&source, &workspace.cache, b"abc")?;
+        drop(workspace);
+        let mut cleanup_bytes = 0;
+        run_selection_view_at(
+            &run,
+            &approved.fingerprint,
+            DownloadPaths {
+                workspace: &layout.workspace,
+                output: Some(&output),
+            },
+            RunSelection::All,
+            &[],
+            &AtomicBool::new(false),
+            DownloadReporter {
+                storage_readers: None,
+                output: &mut io::sink(),
+                on_torrent_completed: None,
+                on_progress: Some(&mut |event| {
+                    if let DownloadProgress::Storage(value) = event {
+                        cleanup_bytes = value.bytes_read;
+                    }
+                }),
+            },
+        )?;
+        let remaining =
+            transfer::owned_cache_entries(&source, &layout.workspace.join("downloads"))?;
+        if count == 64 {
+            assert!(remaining.is_empty());
+            assert!(cleanup_bytes > 0);
+        } else {
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(
+                cleanup_bytes, 0,
+                "The cleanup limit must be checked before reading any payload"
+            );
+        }
+        for index in 0..count {
+            assert_eq!(fs::read(output.join(format!("part-{index}.bin")))?, b"abc");
+        }
+        assert_eq!(
+            verified_batch_handoff(&run, &approved.fingerprint, &layout.workspace, |_| Ok(()))?
+                .verified_rows,
+            count
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_download_failure_retains_only_the_successful_strict_handoff_snapshot() -> io::Result<()> {
     let temporary = tempfile::tempdir()?;
     let plans = [
@@ -66,6 +267,7 @@ fn mixed_download_failure_retains_only_the_successful_strict_handoff_snapshot() 
         &[],
         &stopped,
         DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_torrent_completed: None,
             on_progress: Some(&mut |event| match event {
@@ -161,7 +363,7 @@ fn final_handoff_rejects_changed_approval_missing_and_replaced_outputs() -> io::
             RunSelection::All,
             &[],
             &stopped,
-            DownloadReporter {
+            DownloadReporter { storage_readers: None,
                 output: &mut io::sink(),
                 on_torrent_completed: None,
                 on_progress: Some(&mut |event| {
@@ -255,6 +457,7 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
         &[],
         &stopped,
         DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_torrent_completed: None,
             on_progress: Some(&mut |event| match event {
@@ -339,6 +542,7 @@ fn one_batch_reuses_transport_but_checks_every_component_and_reopens_partial_res
         &[],
         &stopped,
         DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_torrent_completed: None,
             on_progress: Some(&mut |event| match event {
@@ -451,6 +655,7 @@ fn batch_execution_requires_the_exact_persisted_definition_before_effects() -> i
             &[],
             &AtomicBool::new(true),
             DownloadReporter {
+                storage_readers: None,
                 output: &mut io::sink(),
                 on_progress: None,
                 on_torrent_completed: None,
@@ -506,6 +711,7 @@ fn publication_conflicts_fail_before_workspace_creation() -> io::Result<()> {
             &[],
             &AtomicBool::new(true),
             DownloadReporter {
+                storage_readers: None,
                 output: &mut io::sink(),
                 on_progress: None,
                 on_torrent_completed: None,
@@ -548,6 +754,7 @@ fn shared_output_accumulates_digest_constraints_before_any_effects() -> io::Resu
         &[],
         &AtomicBool::new(true),
         DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_progress: None,
             on_torrent_completed: None,
@@ -614,6 +821,7 @@ fn torrent_publication_uses_the_raw_member_path() -> io::Result<()> {
         &[],
         &AtomicBool::new(true),
         DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_progress: None,
             on_torrent_completed: None,
@@ -655,6 +863,7 @@ fn bulk_retry_rejects_unrunnable_and_restart_only_rows_before_writing() -> io::R
             &[],
             &AtomicBool::new(false),
             DownloadReporter {
+                storage_readers: None,
                 output: &mut io::sink(),
                 on_torrent_completed: None,
                 on_progress: Some(&mut |_| panic!("Rejected recovery must not start")),
@@ -726,6 +935,7 @@ fn torrent_queue_identifies_every_requested_component_alias() -> io::Result<()> 
     let mut physical = Vec::new();
     queued.report_waiting(
         &mut DownloadReporter {
+            storage_readers: None,
             output: &mut io::sink(),
             on_torrent_completed: None,
             on_progress: Some(&mut |event| match event {

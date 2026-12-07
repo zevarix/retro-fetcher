@@ -442,6 +442,7 @@ impl BatchRun {
             DownloadSelection::All,
             stopped,
             DownloadReporter {
+                storage_readers: None,
                 output,
                 on_torrent_completed: None,
                 on_progress: None,
@@ -556,6 +557,7 @@ impl BatchRun {
             selection,
             stopped,
             DownloadReporter {
+                storage_readers: None,
                 output,
                 on_torrent_completed: None,
                 on_progress: None,

@@ -20,6 +20,46 @@ const LEGACY_SCHEMA_VERSION: u8 = 2;
 const SCHEMA_VERSION: u8 = 3;
 const RATIO_SCALE: u128 = 1_000;
 const MAX_BLOCK_BYTES: u32 = 16 * 1_024;
+
+/// Cleanup may retain an existing upload lock while it removes a proven
+/// duplicate. This never creates or changes accounting or sharing intent.
+pub(crate) fn open_cache_reader_lock(directory: &Path) -> io::Result<File> {
+    let directory = DirectoryAnchor::open(directory)?;
+    require_private_directory(directory.path())?;
+    let path = directory.path().join(LOCK_FILE);
+    require_private_file(&fs::symlink_metadata(&path)?)?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+        );
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options
+            .share_mode(3)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(&path)?;
+    require_private_file(&file.metadata()?)?;
+    file.try_lock().map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!("A standalone torrent reader still owns this cache. Cache retained. {error}"),
+        )
+    })?;
+    if same_file::Handle::from_file(file.try_clone()?)? != same_file::Handle::from_path(&path)? {
+        return Err(io::Error::other(
+            "The upload lock changed during cleanup review",
+        ));
+    }
+    directory.verify_current()?;
+    Ok(file)
+}
 const MAX_APPROVED_MEMBERS: usize = crate::torrent::MAX_SEED_MEMBERS;
 // The legacy bound covers all contributor words and fixed fields. Each saved
 // index adds at most 20 decimal digits and a separator, plus the field itself.
@@ -566,6 +606,9 @@ pub struct SeedLedger {
 }
 
 impl SeedLedger {
+    pub(crate) fn cache_reader_lease(&self) -> Arc<UploadReaderLease> {
+        self.store.lock.clone()
+    }
     /// Create a new dedicated directory beneath an existing private app-state
     /// directory. Call only for a newly approved seed after checking the payload.
     pub fn initialize(
@@ -881,14 +924,34 @@ impl SeedLedger {
 struct Store {
     directory: DirectoryAnchor,
     // This file is never removed or replaced during normal ledger operation.
-    lock: File,
+    lock: Arc<UploadReaderLease>,
 }
 
-impl Drop for Store {
+pub(crate) struct UploadReaderLease {
+    directory: DirectoryAnchor,
+    file: File,
+}
+
+impl UploadReaderLease {
+    pub(crate) fn verify_path(&self, directory: &Path) -> io::Result<()> {
+        self.directory.verify_path(directory)?;
+        self.directory.verify_current()?;
+        if same_file::Handle::from_file(self.file.try_clone()?)?
+            != same_file::Handle::from_path(self.directory.path().join(LOCK_FILE))?
+        {
+            return Err(io::Error::other(
+                "The current upload reader lock changed; cache retained",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for UploadReaderLease {
     fn drop(&mut self) {
         // A child between fork and exec can briefly inherit an open descriptor
         // even with close-on-exec. Release the lock before closing our handle.
-        let _ = self.lock.unlock();
+        let _ = self.file.unlock();
     }
 }
 
@@ -902,7 +965,9 @@ impl Store {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            options.mode(0o600).custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+            );
         }
         #[cfg(windows)]
         {
@@ -910,7 +975,9 @@ impl Store {
             // Keep other seed instances able to open for the lock check while
             // preventing replacement of the file holding the active lock.
             const FILE_SHARE_READ_WRITE: u32 = 0x3;
-            options.share_mode(FILE_SHARE_READ_WRITE);
+            options.share_mode(FILE_SHARE_READ_WRITE).custom_flags(
+                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+            );
         }
         if !initialize {
             require_private_file(&fs::symlink_metadata(&lock_path)?)?;
@@ -920,7 +987,15 @@ impl Store {
         require_private_file(&lock.metadata()?)?;
         lock.try_lock().map_err(io::Error::from)?;
         directory.verify_current()?;
-        Ok(Self { directory, lock })
+        let held = Arc::new(UploadReaderLease {
+            directory: DirectoryAnchor::open(directory.path())?,
+            file: lock,
+        });
+        held.verify_path(directory.path())?;
+        Ok(Self {
+            directory,
+            lock: held,
+        })
     }
 
     fn read(&self) -> io::Result<Record> {

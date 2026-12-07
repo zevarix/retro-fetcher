@@ -2,10 +2,12 @@ use std::fs;
 use std::io;
 use std::ops::Range;
 
-use gpui_base::{LogicalStyledExt as _, StyledExt, Switch, SwitchThumb, SwitchTrack};
+use gpui_base::{
+    InteractiveElementExt as _, LogicalStyledExt as _, StyledExt, Switch, SwitchThumb, SwitchTrack,
+};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
 };
@@ -351,25 +353,41 @@ impl FetcherWindow {
             })
             .child(
                 v_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .gap_4()
-                    .pr_3()
                     .child(
                         v_flex()
-                            .gap_1()
-                            .child(div().text_lg().font_semibold().child("Sources"))
+                            .id("source-catalog")
+                            .size_full()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.settings_scroll)
+                            .lock_scroll_axis()
                             .child(
-                                div().text_sm().text_color(theme.muted_foreground).child(
-                                    "Searches check enabled, compatible sources in priority order. Drag a row or use its arrows to move it.",
-                                ),
+                                v_flex()
+                                    .flex_none()
+                                    .gap_4()
+                                    .pr_3()
+                                    .child(self.render_storage(cx))
+                                    .child(
+                                        v_flex()
+                                            .gap_1()
+                                            .child(div().text_lg().font_semibold().child("Sources"))
+                                            .child(
+                                                div().text_sm().text_color(theme.muted_foreground).child(
+                                                    "Searches check enabled, compatible sources in priority order. Drag a row or use its arrows to move it.",
+                                                ),
+                                            ),
+                                    )
+                                    .child(self.render_editable_sources(&editable, cx))
+                                    .child(self.render_sharing_settings(cx))
+                                    .child(render_reference_sources(&reference, cx)),
                             ),
                     )
-                    .child(self.render_editable_sources(&editable, cx))
-                    .child(self.render_sharing_settings(cx))
-                    .child(render_reference_sources(&reference, cx))
-                    .overflow_y_scrollbar()
-                    .id("source-catalog"),
+                    .child(
+                        Scrollbar::vertical(&self.settings_scroll).mode(ScrollbarMode::Always),
+                    ),
             )
             .child(
                 h_flex()

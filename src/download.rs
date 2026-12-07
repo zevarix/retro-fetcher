@@ -5,7 +5,11 @@ mod handoff;
 mod publication;
 mod rate;
 mod recovery;
+mod storage;
 mod workspace_plan;
+
+#[cfg(test)]
+mod acceptance_fixture;
 
 #[cfg(test)]
 mod run_tests;
@@ -28,8 +32,15 @@ pub(crate) use handoff::{
     inspect_run_with_progress as verified_batch_handoff_with_progress,
 };
 use publication::Publication;
+pub(crate) use publication::open_published_torrent;
 use rate::RateMeter;
 pub use rate::TransferRate;
+pub use storage::{
+    CacheCleanupDisposition, CacheCleanupEntry, CacheCleanupItemResult, CacheCleanupResult,
+    CacheCleanupReview, StorageCategory, StoragePhase, StorageProgress, StorageUsage,
+    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_workspace_storage,
+    review_workspace_cache_cleanup, review_workspace_cache_cleanup_with_readers,
+};
 pub(crate) use workspace_plan::{
     approve_workspace_plan, approve_workspace_run, open_workspace_plan, open_workspace_run,
     workspace_plan_path,
@@ -71,6 +82,7 @@ pub(crate) fn run(
         manifest_scopes,
         stopped,
         DownloadReporter {
+            storage_readers: None,
             output,
             on_torrent_completed: None,
             on_progress: None,
@@ -83,7 +95,8 @@ pub(crate) fn workspace_status(
     fingerprint: &str,
     folder: &Path,
 ) -> io::Result<WorkspaceStatus> {
-    recovery::inspect(plan, fingerprint, folder)
+    let run = RunView::new(BorrowedPlan::Single(plan))?;
+    workspace_status_view(&run, fingerprint, folder)
 }
 
 pub(crate) fn workspace_status_view(
@@ -91,7 +104,45 @@ pub(crate) fn workspace_status_view(
     fingerprint: &str,
     folder: &Path,
 ) -> io::Result<WorkspaceStatus> {
-    recovery::inspect_view(run, fingerprint, folder)
+    let mut status = recovery::inspect_view(run, fingerprint, folder)?;
+    if folder
+        .file_name()
+        .is_none_or(|name| name != desktop_destination::STATE)
+    {
+        return Ok(status);
+    }
+    let stopped = AtomicBool::new(false);
+    for row in run.rows() {
+        let current = &mut status.rows[row.ordinal - 1];
+        if !matches!(
+            current.outcome,
+            Outcome::Verified | Outcome::AlreadyVerified
+        ) {
+            continue;
+        }
+        let Some(ProviderLocator::BitTorrent(source)) = &row.rom.source else {
+            continue;
+        };
+        let original = open_published_torrent(folder, source, false, &stopped);
+        let internal = run_relative(&row).and_then(|path| {
+            metadata_if_present(&folder.join("verified").join(path))
+                .ok()
+                .flatten()
+        });
+        let detail = match original {
+            Err(error) => Some((RecoveryFailure::Verification, format!("The original download needs review: {error}"))),
+            Ok(None) => Some((RecoveryFailure::Retryable, "The original download is missing. Retry this row to restore it from the retained cache or download it again. Existing Handoff files are preserved.".into())),
+            Ok(Some(_)) if internal.is_none_or(|metadata| !metadata.is_file() || is_link(&metadata)) =>
+                Some((RecoveryFailure::Retryable, "The Handoff working file is missing. Retry this row to rebuild it from the completed original download.".into())),
+            Ok(Some(_)) => None,
+        };
+        if let Some((failure, detail)) = detail {
+            current.outcome = Outcome::Failed;
+            current.failure_kind = Some(failure);
+            current.detail = Some(detail);
+        }
+    }
+    Ok(status)
 }
 
 pub(crate) struct TorrentReceipt {
@@ -179,6 +230,7 @@ pub enum DownloadProgress<'a> {
         detail: Option<&'a str>,
     },
     Finalizing,
+    Storage(StorageProgress),
     /// Current local qualification work, separate from transfer telemetry.
     Handoff(&'a HandoffProgress),
     /// A successful final current-file observation for display. A later import
@@ -188,6 +240,8 @@ pub enum DownloadProgress<'a> {
 
 /// Output and optional synchronous observers for one reviewed download run.
 pub struct DownloadReporter<'a, W> {
+    /// A held current-version sharing manager, or None to retain torrent cache.
+    pub storage_readers: Option<torrent::TorrentCacheLease>,
     pub output: &'a mut W,
     pub on_torrent_completed: Option<&'a mut dyn FnMut(CompletedTorrent)>,
     pub on_progress: Option<&'a mut dyn FnMut(DownloadProgress<'_>)>,
@@ -416,6 +470,27 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
     let mut counts = RunCounts::default();
     let mut qualified_paths = HashMap::new();
     let capture_torrent_metainfo = reporter.on_torrent_completed.is_some();
+    let torrent_rows: Vec<_> = run
+        .rows()
+        .filter(|row| matches!(row.rom.source, Some(ProviderLocator::BitTorrent(_))))
+        .map(|row| row.ordinal)
+        .collect();
+    let prior_receipts = if torrent_rows.is_empty() {
+        HashMap::new()
+    } else {
+        workspace_torrent_receipts_view(run, fingerprint, folder, &torrent_rows)?
+    };
+    let prior_torrent_members = run
+        .rows()
+        .filter_map(|row| {
+            let Some(ProviderLocator::BitTorrent(source)) = &row.rom.source else {
+                return None;
+            };
+            prior_receipts
+                .get(&row.ordinal)
+                .map(|receipt| (source, receipt.member))
+        })
+        .collect();
     let mut active = ActiveTransfers {
         current: [None, None],
         prepared_archives: HashSet::new(),
@@ -432,6 +507,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
         torrent_piece_reviews: &torrent_piece_reviews,
         capture_torrent_metainfo,
         queued_torrent: None,
+        prior_torrent_members,
     };
     if reporter.on_progress.is_some() {
         let rows = selected_rows.as_ref().map_or_else(|| run.len(), Vec::len);
@@ -662,6 +738,10 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
                 .prepare_parent(path)
                 .and_then(|_| metadata_if_present(&workspace.verified.path().join(path)))
                 .is_ok_and(|existing| existing.is_none())
+            && matches!(
+                open_published_torrent(folder, file, false, stopped),
+                Ok(None)
+            )
         {
             queued.add(row, file, torrent_piece_reviews.members_for(file));
             continue;
@@ -838,6 +918,43 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
             "Some files could not be verified. Check the results before retrying.",
         ));
     }
+    // All batch workers have joined and detached their storage. Release the
+    // sequential engine and prepared-package handles before retiring cache.
+    drop(active);
+    if workspace.publication.is_some() {
+        let storage_readers = reporter.storage_readers.clone();
+        match storage::retire_completed_cache(
+            run,
+            fingerprint,
+            &workspace,
+            storage_readers.as_ref(),
+            stopped,
+            |progress| {
+                reporter.progress(DownloadProgress::Storage(progress));
+            },
+        ) {
+            Ok(result) => {
+                let retained = result
+                    .items
+                    .iter()
+                    .filter(|item| item.disposition != CacheCleanupDisposition::Removed)
+                    .count();
+                if retained > 0 {
+                    writeln!(
+                        reporter.output,
+                        "{retained} cache file(s) retained. Settings can inspect their storage and recovery requirements."
+                    )?;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+            Err(error) => writeln!(
+                reporter.output,
+                "Transfer cache retained: {}",
+                safe_diagnostic(&error.to_string())
+            )?,
+        }
+        verification::check_stopped(stopped)?;
+    }
     Ok(())
 }
 
@@ -869,7 +986,7 @@ fn unfinished_retry_rows(
     folder: &Path,
     selected: &[usize],
 ) -> io::Result<Vec<usize>> {
-    let status = recovery::inspect_view(run, fingerprint, folder)?;
+    let status = workspace_status_view(run, fingerprint, folder)?;
     let mut rows = Vec::with_capacity(selected.len());
     for &number in selected {
         let current = &status.rows[number - 1];
@@ -1159,7 +1276,7 @@ fn stage_rom<'a>(
     };
     let destination = workspace.verified.path().join(relative);
     let parents = workspace.prepare_parent(relative)?;
-    if let Some(existing) = metadata_if_present(&destination)? {
+    let existing_verified = if let Some(existing) = metadata_if_present(&destination)? {
         require_regular(&existing, &destination)?;
         reporter.progress(DownloadProgress::Verifying);
         verification::write_verified(&destination, rom, &mut io::sink(), stopped).map_err(
@@ -1170,20 +1287,30 @@ fn stage_rom<'a>(
                 )
             },
         )?;
-        if let Some(output) = &workspace.publication {
+        let original_ready = if let Some(output) = &workspace.publication {
             match source {
                 ProviderLocator::BitTorrent(source) => {
                     output.recover_torrent(source, &workspace.cache, stopped)?
                 }
-                _ => output.publish_file(
-                    &rom.name,
-                    &mut recovery::open_regular(&destination)?,
-                    stopped,
-                )?,
+                _ => {
+                    output.publish_file(
+                        &rom.name,
+                        &mut recovery::open_regular(&destination)?,
+                        stopped,
+                    )?;
+                    true
+                }
             }
+        } else {
+            true
+        };
+        if original_ready {
+            return Ok(Outcome::AlreadyVerified);
         }
-        return Ok(Outcome::AlreadyVerified);
-    }
+        true
+    } else {
+        false
+    };
     if let Some(reviewed) = active.restart.take() {
         transfer::restart_partial(source, &workspace.cache, reviewed)?;
     }
@@ -1195,13 +1322,41 @@ fn stage_rom<'a>(
                 .checked_sub(file_size.unwrap_or(0))
                 .ok_or_else(|| io::Error::other("Repeated archive preparation exceeds 8 GiB. Group rows by package or split the plan."))?;
         }
+        let published = if let ProviderLocator::BitTorrent(source) = source {
+            let mut bytes = 0;
+            publication::open_published_torrent_observed(
+                workspace.root.path(),
+                source,
+                true,
+                stopped,
+                |count| {
+                    bytes += count as u64;
+                    reporter.progress(DownloadProgress::Storage(StorageProgress {
+                        phase: StoragePhase::Reusing,
+                        completed_files: 0,
+                        total_files: Some(1),
+                        bytes_read: bytes,
+                        total_bytes: Some(source.size),
+                    }));
+                    Ok(())
+                },
+            )?
+            .map(|(file, _)| file)
+        } else {
+            None
+        };
         let file = report_transfer(
             file_path,
             &mut active.progress,
             reporter,
             Instant::now,
-            |mut progress| match source {
-                ProviderLocator::BitTorrent(file) => match active.queued_torrent.take() {
+            |mut progress| match (source, published) {
+                (ProviderLocator::BitTorrent(source), Some(published)) => Ok((
+                    published,
+                    active.prior_torrent_members.get(source).copied(),
+                    None,
+                )),
+                (ProviderLocator::BitTorrent(file), None) => match active.queued_torrent.take() {
                     Some(result) => result,
                     None => active.torrent_session.fetch(
                         torrent::DownloadMember {
@@ -1326,9 +1481,13 @@ fn stage_rom<'a>(
             parent.verify_current()?;
         }
     }
-    temporary
-        .persist_noclobber(&destination)
-        .map_err(|error| error.error)?;
+    if existing_verified {
+        verification::write_verified(&destination, rom, &mut io::sink(), stopped)?;
+    } else {
+        temporary
+            .persist_noclobber(&destination)
+            .map_err(|error| error.error)?;
+    }
     // An existing verified ROM alone cannot attest to fetching the raw member.
     active.progress.torrent_member = transfer.torrent_member;
     active.progress.metainfo.clone_from(&transfer.metainfo);
@@ -1428,6 +1587,7 @@ struct ActiveTransfers<'a> {
     torrent_piece_reviews: &'a TorrentPieceReviews<'a>,
     queued_torrent: Option<io::Result<VerifiedTorrentMember>>,
     capture_torrent_metainfo: bool,
+    prior_torrent_members: HashMap<&'a TorrentFile, TorrentMemberVerification>,
 }
 
 struct TorrentPieceReviews<'a> {
@@ -1835,6 +1995,7 @@ mod tests {
                 }
             };
             let mut reporter = DownloadReporter {
+                storage_readers: None,
                 output: &mut output,
                 on_torrent_completed: None,
                 on_progress: Some(&mut observer),
@@ -1897,6 +2058,7 @@ mod tests {
             "owned.bin",
             &mut transferred,
             &mut DownloadReporter {
+                storage_readers: None,
                 output: &mut output,
                 on_torrent_completed: None,
                 on_progress: Some(&mut observer),
@@ -1945,6 +2107,7 @@ mod tests {
             &[],
             &stopped,
             DownloadReporter {
+                storage_readers: None,
                 output: &mut report,
                 on_torrent_completed: None,
                 on_progress: Some(&mut |event| match event {
@@ -2030,6 +2193,7 @@ mod tests {
             &[],
             &stopped,
             DownloadReporter {
+                storage_readers: None,
                 output: &mut report,
                 on_torrent_completed: None,
                 on_progress: Some(&mut |event| {
@@ -2163,6 +2327,7 @@ mod tests {
                 &[],
                 &stopped,
                 DownloadReporter {
+                    storage_readers: None,
                     output: &mut io::sink(),
                     on_torrent_completed: None,
                     on_progress: None,

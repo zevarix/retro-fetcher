@@ -167,20 +167,41 @@ fn verify_owner(marker: &Path, file: &TorrentFile) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn open_seed_member(cache: &DirectoryAnchor, source: &TorrentFile) -> io::Result<File> {
+pub(super) fn verify_cache_owner(cache: &DirectoryAnchor, source: &TorrentFile) -> io::Result<()> {
+    source.validate()?;
+    cache.verify_current()?;
+    verify_owner(
+        &cache.path().join(format!(
+            "torrent-{}-{}.json",
+            source.info_hash, source.index
+        )),
+        source,
+    )?;
+    cache.verify_current()
+}
+
+pub(super) fn open_owned_member(cache: &DirectoryAnchor, source: &TorrentFile) -> io::Result<File> {
     source.validate()?;
     let key = format!("torrent-{}-{}", source.info_hash, source.index);
     cache.verify_current()?;
     verify_owner(&cache.path().join(format!("{key}.json")), source)?;
     let root = DirectoryAnchor::open(&cache.path().join(key))?;
     let file = open_cache_file(&root.path().join("member.partial"), false, false)?;
+    if file.metadata()?.len() > source.size {
+        return Err(invalid("Torrent checkpoint exceeds the reviewed file size"));
+    }
+    root.verify_current()?;
+    cache.verify_current()?;
+    Ok(file)
+}
+
+pub(super) fn open_seed_member(cache: &DirectoryAnchor, source: &TorrentFile) -> io::Result<File> {
+    let file = open_owned_member(cache, source)?;
     if file.metadata()?.len() != source.size {
         return Err(invalid(
             "Torrent seed member length differs from the reviewed file",
         ));
     }
-    root.verify_current()?;
-    cache.verify_current()?;
     Ok(file)
 }
 
