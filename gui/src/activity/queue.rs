@@ -1467,6 +1467,7 @@ mod tests {
     fn stats(received: u64) -> TorrentBatchStats {
         TorrentBatchStats {
             state: TorrentBatchState::Downloading,
+            observed_at: Some(std::time::Instant::now()),
             received,
             total: 100,
             downloaded_this_run: received,
