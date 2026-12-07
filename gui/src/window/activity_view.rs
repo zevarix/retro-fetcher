@@ -27,6 +27,7 @@ use crate::activity_table::{ACTIVITY_PAGE_SIZE, phase_badge};
 use crate::review::display_text;
 use crate::table_controls::{AccessibleMenu, TableSort};
 
+use super::batch::count_label;
 use super::batch_recovery::{BatchRecoveryKind, BatchRecoveryReview};
 use super::download_activity::{self, clock, format_bytes};
 use super::plan_overview::{plan_action, plan_background, plan_card};
@@ -216,9 +217,9 @@ impl FetcherWindow {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(format!(
-                                "{} catalogs · {} components",
-                                queue.catalogs().len(),
-                                queue.len()
+                                "{} · {}",
+                                count_label(queue.catalogs().len(), "catalog", "catalogs"),
+                                count_label(queue.len(), "component", "components")
                             )),
                     )
                     .child(
@@ -823,9 +824,9 @@ impl FetcherWindow {
                 v_flex().min_w_0().gap_2().p_2().border_1()
                     .border_color(cx.theme().border).rounded(cx.theme().radius)
                     .child(div().font_semibold().child(if group.diagnostics.is_some() {
-                        format!("Shared torrent · {} failed components", group.count)
+                        format!("Shared torrent · {}", count_label(group.count, "failed component", "failed components"))
                     } else {
-                        format!("{} components reported this failure", group.count)
+                        format!("{} reported this failure", count_label(group.count, "component", "components"))
                     }))
                     .child(div().whitespace_normal().child(display_text(&group.detail)))
                     .when_else(group.diagnostics.is_some(), |view| {
@@ -937,13 +938,13 @@ impl FetcherWindow {
     ) -> Div {
         v_flex().min_w_0().p_3().gap_3().text_sm()
             .child(div().font_semibold().child(review.kind.label()))
-            .child(div().child(format!("{} components will run in the same approved download folder.", review.runnable.len())))
-            .child(detail("Recorded verified results preserved", format!("{} components", review.verified).into(), cx))
-            .child(detail("Excluded from this retry", format!("{} blocked or unresolved components", review.blocked).into(), cx))
+            .child(div().child(format!("{} will run in the same approved download folder.", count_label(review.runnable.len(), "component", "components"))))
+            .child(detail("Recorded verified results preserved", count_label(review.verified, "component", "components").into(), cx))
+            .child(detail("Excluded from this retry", count_label(review.blocked, "blocked or unresolved component", "blocked or unresolved components").into(), cx))
             .when(review.no_source > 0, |view| view.child(div().text_xs().child(
-                format!("{} components have no selected source.", review.no_source))))
+                format!("No selected source for {}.", count_label(review.no_source, "component", "components")))))
             .when(review.restart_partial > 0, |view| view.child(div().text_xs().child(
-                format!("{} partial transfers require a fresh attempt.", review.restart_partial))))
+                format!("{} must start again.", count_label(review.restart_partial, "partial transfer", "partial transfers")))))
             .when_some(self.batch_flow.last_run.as_ref(), |view, run| view.child(
                 detail("Download folder", display_text(&run.folder.to_string_lossy()), cx)))
             .child(div().text_xs().text_color(cx.theme().muted_foreground)

@@ -81,3 +81,9 @@ Regression scenario for [#184](https://github.com/zevarix/retro-fetcher/issues/1
 | Fresh unapproved draft | Ordinary source review and Start download guidance remain available after the destination check. |
 
 Inspect both platforms, including a compact window. Compare the original approved payloads and records before and after read-only reopening. Exact revisions and passing evidence belong in the issue/PR qualification record; this checklist is not a runtime pass claim.
+
+## Singular and plural counts
+
+Regression scenario for [#190](https://github.com/zevarix/retro-fetcher/issues/190):
+
+Inspect one-catalog and multiple-catalog plans, Activity, Handoff and the existing-run summary. Exactly one uses **catalog** or **component**; zero and multiple values use the plural. In recovery review, check one eligible component, one preserved verified component, and zero/multiple excluded components. For a grouped failure, inspect the affected-component label too. Counts, row identity, recovery scope and file outcomes remain unchanged.

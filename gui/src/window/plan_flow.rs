@@ -650,11 +650,11 @@ impl FetcherWindow {
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(format!(
-                                        "{} · {} components · {} ready · {} skipped",
+                                        "{} · {} · {} ready · {} skipped",
                                         catalog
                                             .region
                                             .map_or("All regions", |region| region.label()),
-                                        catalog.readiness.components,
+                                        count_label(catalog.readiness.components, "component", "components"),
                                         catalog.readiness.ready,
                                         catalog.readiness.skipped
                                     )),
