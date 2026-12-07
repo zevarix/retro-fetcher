@@ -26,6 +26,8 @@ impl DiscoverySourcePhase {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnresolvedDiscovery {
     Unchecked,
+    /// The bounded provider pass ended before this row could be resolved.
+    Deferred,
     NoMatch,
 }
 
