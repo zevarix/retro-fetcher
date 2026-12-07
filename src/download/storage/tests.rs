@@ -4,6 +4,7 @@ use crate::download::{
 };
 use crate::plan::Plan;
 use crate::run_plan::BorrowedPlan;
+use crate::torrent::batch_download::TorrentBatchProgress;
 use crate::torrent::seed_jobs::{SavedSeedJob, SeedJobStore};
 use crate::torrent::{TorrentFile, TorrentMemberVerification};
 
@@ -774,19 +775,29 @@ fn completion_retires_duplicate_and_rebuilds_handoff_from_the_original() -> io::
     let status =
         download::workspace_status(&fixture.plan, &fixture.fingerprint, &fixture.workspace)?;
     assert_eq!(status.rows[0].outcome, Outcome::Failed);
-    let mut reused = false;
-    execute(RunSelection::Rows(vec![1]), &mut |event| {
-        if matches!(
-            event,
-            DownloadProgress::Storage(StorageProgress {
-                phase: StoragePhase::Reusing,
-                ..
-            })
-        ) {
-            reused = true;
+    let mut reused_bytes = None;
+    let mut transferring_events = 0usize;
+    let mut network_bytes = 0u64;
+    execute(RunSelection::Rows(vec![1]), &mut |event| match event {
+        DownloadProgress::Storage(progress) if progress.phase == StoragePhase::Reusing => {
+            assert_eq!(progress.total_bytes, Some(3));
+            reused_bytes = Some(progress.bytes_read);
         }
+        DownloadProgress::Transferring { .. } => transferring_events += 1,
+        DownloadProgress::TorrentBatch(TorrentBatchProgress::Transfer { stats, .. }) => {
+            network_bytes = network_bytes.max(stats.downloaded_this_run)
+        }
+        _ => {}
     })?;
-    assert!(reused);
+    assert_eq!(reused_bytes, Some(3), "read the published original locally");
+    assert_eq!(
+        transferring_events, 0,
+        "local reuse must not fabricate a direct transfer observation"
+    );
+    assert_eq!(
+        network_bytes, 0,
+        "local reuse receives no new torrent bytes"
+    );
     assert_eq!(fs::read(&fixture.verified[0])?, b"abc");
     assert_eq!(
         fs::metadata(&fixture.originals[0])?.modified()?,

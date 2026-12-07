@@ -1995,6 +1995,7 @@ mod tests {
                 }
             };
             let mut reporter = DownloadReporter {
+                storage_readers: None,
                 output: &mut output,
                 on_torrent_completed: None,
                 on_progress: Some(&mut observer),
@@ -2057,6 +2058,7 @@ mod tests {
             "owned.bin",
             &mut transferred,
             &mut DownloadReporter {
+                storage_readers: None,
                 output: &mut output,
                 on_torrent_completed: None,
                 on_progress: Some(&mut observer),
