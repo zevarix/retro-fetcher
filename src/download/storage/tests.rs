@@ -461,6 +461,9 @@ fn original_recheck_preserves_the_observer_error() -> io::Result<()> {
 fn stop_during_recheck_after_one_removal_keeps_an_accurate_partial_result() -> io::Result<()> {
     let fixture = fixture(2, true)?;
     let reviewed = review(&fixture, false)?;
+    assert_eq!(reviewed.entries().len(), 2);
+    let removed_path = reviewed.entries()[0].relative_path.clone();
+    let retained_path = reviewed.entries()[1].relative_path.clone();
     let stopped = AtomicBool::new(false);
     let mut observed = 0;
     let result = apply_workspace_cache_cleanup(reviewed, &stopped, |event| {
@@ -484,8 +487,11 @@ fn stop_during_recheck_after_one_removal_keeps_an_accurate_partial_result() -> i
         result.items[1].disposition,
         CacheCleanupDisposition::Retained
     );
-    assert!(!fixture.raw[0].exists());
-    assert_eq!(fs::read(&fixture.raw[1])?, b"abc");
+    assert_eq!(result.items[0].relative_path, removed_path);
+    assert_eq!(result.items[1].relative_path, retained_path);
+    assert!(!fixture.folder.join(&removed_path).exists());
+    assert_eq!(fs::read(fixture.folder.join(&retained_path))?, b"abc");
+    assert_eq!(fixture.raw.iter().filter(|path| path.exists()).count(), 1);
     for path in fixture.originals.iter().chain(&fixture.verified) {
         assert_eq!(fs::read(path)?, b"abc");
     }
