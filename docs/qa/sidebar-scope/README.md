@@ -48,7 +48,6 @@ successful build commands do not establish native layout or interaction quality.
 Record the exact candidate revision and platform, retain the source fixture and
 approved work, and distinguish draft readiness from completed downloads.
 
-
 ## Saved-preference regression
 
 The real window regression uses its ordinary load, source toggle and Save callback,
@@ -57,3 +56,8 @@ the source disabled and enabled, waits for the foreground and background work, a
 checks combined readiness, unchanged Settings navigation and save confirmation.
 The original two-catalog approval fingerprint and saved bytes remain identical.
 The owned idle sharing service is closed before the temporary files are reclaimed.
+
+A second real-window case saves while an earlier readiness projection owns the
+draft. Across ten deterministic scheduler seeds, the final snapshot must follow
+the latest saved preferences and release its temporary notification subscription.
+The test does not pause a worker with sleeps or manufacture result records.

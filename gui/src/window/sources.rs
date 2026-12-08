@@ -1125,7 +1125,9 @@ mod preference_tests {
                         (
                             view.catalog_context.ready_sources(),
                             view.section == Section::Sources,
-                            !view.saving_preferences && !view.busy(),
+                            !view.saving_preferences
+                                && !view.busy()
+                                && view._catalog_readiness_subscription.is_none(),
                             view.error.clone(),
                             view.catalog_document.selection(),
                             view.catalog_document.active_id(),
