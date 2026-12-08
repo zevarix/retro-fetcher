@@ -1,6 +1,29 @@
 # Layout study verification — #169
 
-## Reviewed artifact
+## Latest revision — initial feedback applied
+
+The refined HTML is at [`8d31f991a57dacf682606c2fe07476b0fff70d04`](https://github.com/zevarix/retro-fetcher/commit/8d31f991a57dacf682606c2fe07476b0fff70d04), SHA-256 `35b79050f19f064b28c47a5b6762d1829690f6ab5aa9716ac08d8e71eb1c894a`, 102,292 bytes. [Open this revision](https://raw.githack.com/zevarix/retro-fetcher/8d31f991a57dacf682606c2fe07476b0fff70d04/docs/design/2026-12-08-layout-alternatives/retro-fetcher-layout-study.html). Documentation-only commits retain this HTML identity.
+
+This bounded revision applies the owner's tentative A / on-demand / expanded preferences, matches adjacent control heights, and restores recorded layouts after Reset. All alternatives remain available. The supplied wording is retained in [initial-feedback.json](initial-feedback.json).
+
+The primary reviewer opened the exact preview and personally inspected compact Plan A in light mode, compact Plan B in dark mode, on-demand Activity details in dark mode, the expanded Browse tray in light mode, and desktop Plan A. DOM measurements confirmed:
+
+| Row or control | Observed result |
+| --- | --- |
+| Plan source select and Find sources | Both 34 px, identical top position |
+| Catalog select and metadata action | Both 34 px, identical top position |
+| ROM search, Region and Coverage | All 34 px, identical top position |
+| File-filter outer group and path search | Both 34 px, identical top position |
+| Study select, choice button and segmented group | All 32 px |
+| Browse fields and chip remove buttons | Fields 34 px; remove buttons 22 × 22 px |
+| App viewport | Exactly 1000 × 680 and 1280 × 800 |
+| Horizontal overflow | None observed in the checked document layouts or compact Plan B toolbars |
+
+In the browser, a recorded Plan B choice survived exploring A and pressing Reset. The owner’s initial A preference was restored afterward. Activity opened with on-demand details; Escape closed them and returned focus to the initiating component-detail button. Browse opened expanded and showed two selected catalogs correctly. The preview was left at compact, light Plan A with the owner's three initial layout preferences.
+
+An independent read-only source review and focused Node VM checks passed at the exact SHA-256 above. Checks covered fresh and empty preferences, valid alternative choices and a newer note, invalid choices, malformed or blocked storage, and reset after changing recorded choices. The updated JavaScript also passed its syntax check. No concrete regression was found. These checks concern the portable prototype; the original broader verification and native limits are retained below.
+
+## Original comparison artifact
 
 The portable prototype is ready for owner comparison. No production layout has been selected.
 

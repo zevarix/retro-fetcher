@@ -1,10 +1,16 @@
 # Retro Fetcher layout study — #169
 
-Status: interactive design exploration. Both Plan options were requested; no production layout has been selected or implemented.
+Status: initial owner preferences applied to the interactive study. Both Plan options remain reviewable; native implementation has not started under this design task.
 
 ## Outcome
 
 Make crowded desktop views readable at 1000 × 680 and larger, while keeping the current task, approved scope, operation progress, Stop, and next action clear. The owner will choose by interacting with alternatives instead of answering further speculative layout questions.
+
+## Initial feedback and refinement
+
+Peder's [initial feedback](initial-feedback.json) selects full-width Plan tabs, on-demand Activity component details and an expanded Browse picks tray. These are the starting preferences for this revision and remain editable. A newer saved browser preference or note takes precedence, and resetting the simulation restores the recorded layouts.
+
+The control-alignment feedback is addressed with shared outer heights: 34 logical pixels for regular app controls, 32 for the surrounding study controls, 28 for compact table actions and pagination, and 22 for removal buttons within pick chips. Adjacent selects, search fields, buttons and segmented-control containers align within their rows. Multiline notes retain their natural height. These values describe the HTML proposal; native sizing remains subject to the chosen component implementation.
 
 ## Approved exploration scope
 

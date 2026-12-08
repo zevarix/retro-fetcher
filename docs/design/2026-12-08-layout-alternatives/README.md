@@ -2,9 +2,13 @@
 
 An interactive, offline design study for [#169](https://github.com/zevarix/retro-fetcher/issues/169).
 
-[Open the reviewed live preview](https://raw.githack.com/zevarix/retro-fetcher/412f57d343ddd18cd5470f323ead79bb912bc8b2/docs/design/2026-12-08-layout-alternatives/retro-fetcher-layout-study.html).
+[Open the reviewed live preview](https://raw.githack.com/zevarix/retro-fetcher/8d31f991a57dacf682606c2fe07476b0fff70d04/docs/design/2026-12-08-layout-alternatives/retro-fetcher-layout-study.html).
 
 Open **retro-fetcher-layout-study.html** directly in a desktop browser. It contains its own styles, scripts, interface icons and synthetic data. Nothing installs or contacts a provider.
+
+This revision starts from Peder's initial choices: **full-width Plan tabs, on-demand Activity details, and an expanded Browse picks tray**. All alternatives remain available. Existing browser choices and notes take precedence if you have since revised them. Reset restarts the fixture flow and restores the recorded layouts.
+
+Neighboring toolbar controls now share their outer height and alignment. Table actions, pagination and removable picks retain deliberately compact controls. The original feedback is preserved in [initial-feedback.json](initial-feedback.json).
 
 ## Compare the choices
 
