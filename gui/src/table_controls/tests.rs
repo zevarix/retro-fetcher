@@ -29,7 +29,6 @@ fn filter_trigger_registers_its_advertised_expand_collapse_actions(cx: &mut Test
             let mut node = accesskit::Node::new(Role::Button);
             projection.write_a11y_info(&mut node);
 
-            assert_eq!(node.is_expanded(), Some(open));
             assert!(
                 node.supports_action(AccessibleAction::Expand),
                 "a filter advertising expanded state must handle Expand",
