@@ -2198,7 +2198,10 @@ impl FetcherWindow {
                         let badge = match section {
                             Section::Plan if plan_ready > 0 => Some((
                                 plan_ready.to_string(),
-                                format!("Plan, {plan_ready} rows with selected sources"),
+                                format!(
+                                    "Plan, {} with selected sources",
+                                    count_label(plan_ready, "row", "rows")
+                                ),
                             )),
                             Section::Activity => activity_progress.map(|(processed, total)| {
                                 (
