@@ -38,6 +38,31 @@ impl FileGroup {
     }
 }
 
+pub(super) struct FileGroupFocus {
+    targets: FocusHandle,
+    companions: FocusHandle,
+}
+
+impl FileGroupFocus {
+    pub(super) fn new(cx: &App) -> Self {
+        Self {
+            targets: cx.focus_handle(),
+            companions: cx.focus_handle(),
+        }
+    }
+
+    pub(super) fn for_page(&self, page: TorrentReviewPage) -> &FocusHandle {
+        self.for_group(page.group)
+    }
+
+    fn for_group(&self, group: FileGroup) -> &FocusHandle {
+        match group {
+            FileGroup::Targets => &self.targets,
+            FileGroup::Companions => &self.companions,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct TorrentReviewPage {
     group: FileGroup,
@@ -89,7 +114,7 @@ pub(super) fn reveal_files(
     cx: &mut Context<FetcherWindow>,
 ) {
     view.select_plan_review_tab(PlanReviewTab::TorrentFiles, window, cx);
-    view.focus_plan_panel_after_draw(window, cx);
+    view.request_plan_panel_focus(window, cx);
 }
 
 pub(super) fn render_summary(review: &TorrentBatchReview<'_>, cx: &App) -> impl IntoElement {
@@ -130,7 +155,7 @@ pub(super) fn render_files(
     review: &TorrentBatchReview<'_>,
     page: TorrentReviewPage,
     scroll: &ScrollHandle,
-    group_focus: &FocusHandle,
+    group_focus: &FileGroupFocus,
     cx: &mut Context<FetcherWindow>,
 ) -> impl IntoElement {
     let TorrentReviewPage { group, index } = page.validated(review);
@@ -150,7 +175,7 @@ pub(super) fn render_files(
         .child(h_flex().flex_shrink_0().gap_1().p_2().flex_wrap()
             .children([FileGroup::Targets, FileGroup::Companions].into_iter().map(|kind| {
                 Button::new(kind.label()).small()
-                    .when(kind == group, |button| button.track_focus(group_focus))
+                    .track_focus(group_focus.for_group(kind))
                     .debug_selector(move || match kind { FileGroup::Targets => "plan-target-files".into(), FileGroup::Companions => "plan-companion-files".into() })
                     .label(match kind { FileGroup::Targets => "DAT targets", FileGroup::Companions => "Companions" })
                     .accessibility_label(kind.label())

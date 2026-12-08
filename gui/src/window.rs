@@ -2808,7 +2808,8 @@ fn has_more_below(scroll: &ScrollHandle) -> bool {
 }
 
 impl Render for FetcherWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.restore_requested_plan_focus(window, cx);
         let content = match self.section {
             Section::BrowseCatalogs => self.catalog_browser.clone().into_any_element(),
             Section::Plan => self.render_plan(cx).into_any_element(),

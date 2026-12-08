@@ -15,13 +15,15 @@ use gpui_kit::component::table::DataTable;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{Session, SourceReview};
+use retro_fetcher::application::{CatalogId, Session, SourceReview};
 use retro_fetcher::sources::SourceId;
 
 use super::batch::{ReviewExport, count_label, estimated_bytes, workspace_breakdown};
 use super::document::full_text_tooltip;
 use super::plan_overview::{self, plan_action, plan_background, plan_card};
-use super::{FetcherWindow, InputKind, Work, has_more_below, input_path, sharing, torrent_review};
+use super::{
+    FetcherWindow, InputKind, Section, Work, has_more_below, input_path, sharing, torrent_review,
+};
 use crate::batch_workflow::BatchReview;
 use crate::review::{PAGE_SIZE, ReviewEntry, display_text};
 
@@ -54,9 +56,16 @@ pub(super) struct PlanPanelFocus {
     roots: [FocusHandle; 2],
     pub(super) anchors: [Option<WeakFocusHandle>; 2],
     rom_action: FocusHandle,
-    pub(super) file_group: FocusHandle,
+    pub(super) file_groups: torrent_review::FileGroupFocus,
+    pending: Option<PanelFocusRequest>,
     pub(super) catalog_info: FocusHandle,
     _subscriptions: [Subscription; 2],
+}
+
+struct PanelFocusRequest {
+    catalog: Option<CatalogId>,
+    tab: PlanReviewTab,
+    origin: Option<FocusHandle>,
 }
 
 impl PlanPanelFocus {
@@ -71,7 +80,8 @@ impl PlanPanelFocus {
             roots,
             anchors: Default::default(),
             rom_action: cx.focus_handle(),
-            file_group: cx.focus_handle(),
+            file_groups: torrent_review::FileGroupFocus::new(cx),
+            pending: None,
             catalog_info: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -93,6 +103,7 @@ impl FetcherWindow {
         self.show_size_distribution = false;
         self.show_dat_hashes = false;
         self.plan_focus.anchors = Default::default();
+        self.plan_focus.pending = None;
     }
 
     pub(super) fn select_plan_review_tab(
@@ -103,6 +114,7 @@ impl FetcherWindow {
     ) {
         self.plan_stage = PlanStage::Review;
         self.plan_review_tab = tab;
+        self.plan_focus.pending = None;
         self.revalidate_torrent_page();
         cx.notify();
     }
@@ -114,7 +126,11 @@ impl FetcherWindow {
             return;
         }
         let fallback = match self.plan_review_tab {
-            PlanReviewTab::TorrentFiles => self.plan_focus.file_group.clone(),
+            PlanReviewTab::TorrentFiles => self
+                .plan_focus
+                .file_groups
+                .for_page(self.torrent_review_page.unwrap_or_default())
+                .clone(),
             PlanReviewTab::RomReview if self.show_rom_details || self.show_size_distribution => {
                 self.plan_focus.rom_action.clone()
             }
@@ -134,20 +150,38 @@ impl FetcherWindow {
         target.focus(window, cx);
     }
 
-    pub(super) fn focus_plan_panel_after_draw(&self, window: &mut Window, cx: &Context<Self>) {
+    pub(super) fn request_plan_panel_focus(&mut self, window: &Window, cx: &Context<Self>) {
+        self.plan_focus.pending = Some(PanelFocusRequest {
+            catalog: self.catalog_document.active_id(),
+            tab: self.plan_review_tab,
+            origin: window.focused(cx),
+        });
+    }
+
+    pub(super) fn restore_requested_plan_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(request) = self.plan_focus.pending.take() else {
+            return;
+        };
         let owner = cx.weak_entity();
-        let tab = self.plan_review_tab;
-        let catalog = self.catalog_document.active_id();
-        let from = window.focused(cx);
-        window.on_next_frame(move |window, cx| {
-            if window
-                .focused(cx)
-                .is_some_and(|focused| Some(focused) != from)
-            {
-                return;
-            }
+        // This runs during Render. Deferring from here lets this draw commit
+        // the destination tree before checking focus ancestry.
+        window.defer(cx, move |window, cx| {
             let _ = owner.update(cx, |view, cx| {
-                if view.plan_review_tab == tab && view.catalog_document.active_id() == catalog {
+                if view.section != Section::Plan
+                    || view.plan_stage != PlanStage::Review
+                    || view.plan_review_tab != request.tab
+                    || view.catalogs_overview_visible()
+                    || view.catalog_document.active_id() != request.catalog
+                {
+                    return;
+                }
+                let focused = window.focused(cx);
+                let origin_unmounted = focused.is_none()
+                    && request
+                        .origin
+                        .as_ref()
+                        .is_some_and(|origin| !origin.is_rendered(window));
+                if focused == request.origin || origin_unmounted {
                     view.focus_plan_panel(window, cx);
                 }
             });
@@ -238,11 +272,12 @@ impl FetcherWindow {
             .when(download, |bar| {
                 bar.child(
                     Button::new("back-to-plan")
+                        .debug_selector(|| "plan-back-from-download".into())
                         .small()
                         .label("Back to plan")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.plan_stage = PlanStage::Review;
-                            this.focus_plan_panel_after_draw(window, cx);
+                            this.request_plan_panel_focus(window, cx);
                             this.refresh_catalog_readiness(cx);
                             cx.notify();
                         })),
@@ -689,7 +724,7 @@ impl FetcherWindow {
                                 if info {
                                     this.plan_focus.catalog_info.focus(window, cx);
                                 } else if this.selected_row.is_none() {
-                                    this.focus_plan_panel_after_draw(window, cx);
+                                    this.request_plan_panel_focus(window, cx);
                                 }
                                 cx.notify();
                             })),
@@ -737,7 +772,7 @@ impl FetcherWindow {
                         &review,
                         self.torrent_review_page.unwrap_or_default(),
                         &self.torrent_files_scroll,
-                        &self.plan_focus.file_group,
+                        &self.plan_focus.file_groups,
                         cx,
                     ))
                     .into_any_element()
@@ -799,6 +834,7 @@ impl FetcherWindow {
             .child(div().flex_1().min_w_0().text_sm().child(reason))
             .child(
                 Button::new("review-download")
+                    .debug_selector(|| "plan-review-download".into())
                     .label(label)
                     .custom(plan_action(cx))
                     .disabled(self.busy() || !loaded || !self.preferences_ready())
@@ -1627,7 +1663,7 @@ fn scroll_area(
 
 #[cfg(test)]
 mod plan_tab_tests {
-    use super::{FetcherWindow, PlanReviewTab};
+    use super::{FetcherWindow, PlanReviewTab, PlanStage};
     use crate::catalog_browser::CatalogBrowser;
     use crate::review::CoverageFilter;
     use crate::review::PAGE_SIZE;
@@ -1923,6 +1959,156 @@ mod plan_tab_tests {
         }
         cx.simulate_keystrokes("tab");
         draw(cx);
-        cx.update(|window, cx| assert!(view.read(cx).plan_focus.file_group.is_focused(window)));
+        cx.update(|window, cx| {
+            assert!(
+                view.read(cx)
+                    .plan_focus
+                    .file_groups
+                    .for_page(view.read(cx).torrent_review_page.unwrap())
+                    .is_focused(window)
+            )
+        });
+    }
+    // The platform runs next-frame callbacks before drawing. Deferred effects
+    // from the render are flushed after the window update returns.
+    fn frame(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn activate_control(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx.debug_bounds(selector).expect("control must be visible");
+        cx.simulate_click(bounds.center(), Default::default());
+        frame(cx);
+    }
+
+    fn plan_with_torrents(
+        folder: &Path,
+        cx: &mut TestAppContext,
+    ) -> (Entity<FetcherWindow>, VisualTestContext) {
+        let (view, mut visual) = offline_window(folder, cx);
+        view.update(&mut visual, |view, cx| {
+            view.session = Some(saved_torrents(folder, 3, 2));
+            view.section = Section::Plan;
+            view.legacy_workspace = true;
+            view.reset_review(cx);
+        });
+        frame(&mut visual);
+        (view, visual)
+    }
+
+    #[gpui::test]
+    fn plan_tab_footer_enters_newly_mounted_files(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let (view, ref mut cx) = plan_with_torrents(owned.path(), cx);
+        activate_control("plan-footer-torrent-files", cx);
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.plan_review_tab, PlanReviewTab::TorrentFiles);
+            assert!(
+                view.plan_focus.roots[1].contains_focused(window, cx),
+                "the first footer jump must put focus inside the newly mounted file panel"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn plan_tab_download_back_restores_the_review_panel(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let (view, ref mut cx) = plan_with_torrents(owned.path(), cx);
+        activate_control("plan-review-download", cx);
+        assert!(view.read_with(cx, |view, _| view.plan_stage == PlanStage::Download));
+        activate_control("plan-back-from-download", cx);
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert!(view.plan_stage == PlanStage::Review);
+            assert!(
+                view.plan_focus.roots[0].contains_focused(window, cx),
+                "returning from Download must put focus in the mounted ROM panel"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn plan_tab_file_group_activation_keeps_the_keyboard_target(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let (view, ref mut cx) = plan_with_torrents(owned.path(), cx);
+        click("plan-files-tab", cx);
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        let targets = view.read_with(cx, |view, _| view.torrent_review_page.unwrap());
+        for (forward, key) in [(true, "enter"), (false, "space")] {
+            let focused = cx.update(|window, cx| {
+                if forward {
+                    window.focus_next(cx);
+                } else {
+                    window.focus_prev(cx);
+                }
+                window.focused(cx).unwrap()
+            });
+            frame(cx);
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            frame(cx);
+            cx.update(|window, cx| {
+                assert_eq!(view.read(cx).torrent_review_page == Some(targets), !forward);
+                assert!(
+                    focused.is_focused(window) && focused.is_rendered(window),
+                    "activating a file group must retain its own mounted focus handle"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn plan_tab_jump_yields_to_changed_focus_or_catalog(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let (view, ref mut cx) = plan_with_torrents(owned.path(), cx);
+        let dat = owned.path().join("second.dat");
+        fs::write(&dat, r#"<datafile><game name="Other"><rom name="other.bin" size="3" md5="900150983cd24fb0d6963f7d28e17f72"/></game></datafile>"#).unwrap();
+        let other = view.update(cx, |view, cx| {
+            let id = view
+                .catalog_document
+                .admit_session(Session::open_dat(&dat).unwrap(), &mut view.session)
+                .unwrap();
+            view.catalog_context =
+                CatalogContext::from_document(&view.catalog_document, &view.preferences);
+            cx.notify();
+            id
+        });
+        frame(cx);
+        click("plan-files-tab", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                super::torrent_review::reveal_files(view, window, cx);
+                view.plan_focus.catalog_info.focus(window, cx);
+            })
+        });
+        frame(cx);
+        cx.update(|window, cx| assert!(view.read(cx).plan_focus.catalog_info.is_focused(window)));
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                super::torrent_review::reveal_files(view, window, cx);
+                view.catalog_document
+                    .select_catalog(other, &mut view.session)
+                    .unwrap();
+                view.catalog_context =
+                    CatalogContext::from_document(&view.catalog_document, &view.preferences);
+                view.update_review_rows(cx);
+            })
+        });
+        frame(cx);
+        cx.update(|window, cx| {
+            assert_eq!(view.read(cx).catalog_document.active_id(), Some(other));
+            assert!(
+                view.read(cx).plan_focus.catalog_info.is_focused(window),
+                "a queued jump must not move focus into a different catalog"
+            );
+        });
     }
 }
