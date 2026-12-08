@@ -18,7 +18,7 @@ use retro_fetcher::application::{
 
 use super::batch::count_label;
 use super::handoff::HandoffReview;
-use super::plan_flow::PlanStage;
+use super::plan_flow::{PlanReviewTab, PlanStage};
 use super::plan_overview::{PlanOverview, plan_card, readiness_summary};
 use super::recovery::WorkspaceReview;
 use super::sharing::SharingPayload;
@@ -221,6 +221,11 @@ pub(super) struct CatalogReviewState {
     plan_filter: Option<CoverageFilter>,
     plan_sort: Option<crate::table_controls::TableSort>,
     show_size_distribution: bool,
+    show_rom_details: bool,
+    show_dat_hashes: bool,
+    plan_review_tab: PlanReviewTab,
+    panel_focus: [Option<WeakFocusHandle>; 2],
+    table_offset: Point<Pixels>,
     plan_offset: Point<Pixels>,
     detail_offset: Point<Pixels>,
     torrent_offset: Point<Pixels>,
@@ -449,7 +454,7 @@ impl FetcherWindow {
             && self.catalog_context.selection == BatchSelection::All
     }
 
-    fn select_review_catalog(&mut self, id: CatalogId, cx: &mut Context<Self>) {
+    pub(super) fn select_review_catalog(&mut self, id: CatalogId, cx: &mut Context<Self>) {
         self.select_catalog_context(BatchSelection::Catalog(id), cx);
     }
 
@@ -764,6 +769,18 @@ impl FetcherWindow {
             plan_filter: self.plan_filter.take(),
             plan_sort: self.plan_sort,
             show_size_distribution: self.show_size_distribution,
+            show_rom_details: self.show_rom_details,
+            show_dat_hashes: self.show_dat_hashes,
+            plan_review_tab: self.plan_review_tab,
+            panel_focus: std::mem::take(&mut self.plan_focus.anchors),
+            table_offset: self
+                .table
+                .read(cx)
+                .vertical_scroll_handle
+                .0
+                .borrow()
+                .base_handle
+                .offset(),
             plan_offset: self.plan_scroll.offset(),
             detail_offset: self.row_details_scroll.offset(),
             torrent_offset: self.torrent_files_scroll.offset(),
@@ -808,10 +825,20 @@ impl FetcherWindow {
         self.plan_filter = view.plan_filter;
         self.plan_sort = view.plan_sort;
         self.table.update(cx, |table, cx| {
+            table
+                .vertical_scroll_handle
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(view.table_offset);
             table.delegate_mut().sort = view.plan_sort;
             cx.notify();
         });
         self.show_size_distribution = view.show_size_distribution;
+        self.show_rom_details = view.show_rom_details;
+        self.show_dat_hashes = view.show_dat_hashes;
+        self.plan_review_tab = view.plan_review_tab;
+        self.plan_focus.anchors = view.panel_focus;
         self.plan_scroll.set_offset(view.plan_offset);
         self.row_details_scroll.set_offset(view.detail_offset);
         self.torrent_files_scroll.set_offset(view.torrent_offset);
@@ -856,10 +883,16 @@ impl FetcherWindow {
         self.plan_filter = None;
         self.plan_sort = None;
         self.table.update(cx, |table, cx| {
+            table
+                .vertical_scroll_handle
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(Point::default());
             table.delegate_mut().sort = None;
             cx.notify();
         });
-        self.show_size_distribution = false;
+        self.reset_plan_panels();
         self.plan_scroll.set_offset(Point::default());
         self.row_details_scroll.set_offset(Point::default());
         self.torrent_files_scroll.set_offset(Point::default());

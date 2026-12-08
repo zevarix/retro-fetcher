@@ -213,6 +213,7 @@ impl PlanOverview {
         &self,
         filter: Option<CoverageFilter>,
         show_size_distribution: bool,
+        info_focus: &FocusHandle,
         retry_disabled: bool,
         cx: &mut Context<FetcherWindow>,
     ) -> impl IntoElement {
@@ -297,10 +298,11 @@ impl PlanOverview {
                             .label("Catalog info")
                             .selected(show_size_distribution)
                             .aria_expanded(show_size_distribution)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_size_distribution = !this.show_size_distribution;
-                                this.torrent_review_page = None;
-                                cx.notify();
+                            .track_focus(info_focus)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.show_size_distribution = !show_size_distribution;
+                                this.show_rom_details = false;
+                                this.select_plan_review_tab(super::plan_flow::PlanReviewTab::RomReview, window, cx);
                             })),
                     ),
             )
