@@ -16,6 +16,7 @@
   --shadow:0 14px 32px #23232720, 0 2px 6px #23232712;
   --sans:system-ui,-apple-system,"Segoe UI",sans-serif;
   --mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+  --control-height:34px; --control-compact:28px;
 }
 :root[data-theme="dark"] {
   color-scheme:dark;
@@ -53,7 +54,7 @@ svg { display:block; flex:none; }
 .truncate { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
 .sr { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 .btn, select {
-  min-height:33px; border:1px solid var(--strong); border-radius:6px; background:var(--card);
+  height:var(--control-height); flex-shrink:0; border:1px solid var(--strong); border-radius:6px; background:var(--card);
   font-size:12px; font-weight:620; padding:0 10px; white-space:nowrap;
 }
 .btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; }
@@ -63,13 +64,15 @@ svg { display:block; flex:none; }
 .btn.danger { color:var(--red); }
 .btn.ghost { border-color:transparent; background:transparent; }
 .btn.active, .btn[aria-pressed="true"] { color:var(--blue); background:var(--blue-soft); border-color:transparent; }
-.btn.icon { width:33px; padding:0; }
-.btn.tight { min-height:28px; padding:0 7px; }
+.btn.icon { width:var(--control-height); padding:0; }
+.btn.tight { height:var(--control-compact); padding:0 7px; }
+.btn.icon.tight { width:var(--control-compact); }
 select { max-width:100%; padding-right:24px; cursor:pointer; }
 input:not([type=checkbox]):not([type=radio]), textarea {
-  min-height:33px; min-width:0; padding:6px 9px; border-radius:6px;
+  min-height:var(--control-height); min-width:0; padding:6px 9px; border-radius:6px;
   border:1px solid var(--strong); background:var(--card);
 }
+input:not([type=checkbox]):not([type=radio]) { height:var(--control-height); }
 input::placeholder,textarea::placeholder { color:var(--muted); }
 input[type=checkbox], input[type=radio] { accent-color:var(--blue-fill); }
 label.check { display:inline-flex; align-items:center; gap:8px; cursor:pointer; }
@@ -90,9 +93,9 @@ label.check input { margin:0; width:15px; height:15px; flex:none; }
 .study-title .ico { color:var(--blue); }
 .study-options { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 14px; margin-bottom:12px; }
 .study-options .seg { background:var(--panel); border:1px solid var(--strong); }
-.study-tools .btn,.study-tools select,.study-options .btn,.study-options select { min-height:29px; }
-.seg { display:inline-flex; flex:none; gap:2px; padding:2px; border:1px solid var(--line); border-radius:7px; background:var(--panel); }
-.seg .btn { min-height:26px; padding:0 8px; border:0; background:transparent; border-radius:4px; }
+.study-tools,.study-options { --control-height:32px; }
+.seg { display:inline-flex; align-items:stretch; height:var(--control-height); flex:none; gap:2px; padding:2px; border:1px solid var(--line); border-radius:7px; background:var(--panel); }
+.seg .btn { height:auto; min-height:0; padding:0 8px; border:0; background:transparent; border-radius:4px; }
 .seg .btn[aria-pressed="true"] { background:var(--card); color:var(--ink); box-shadow:0 0 0 1px var(--line); }
 .window {
   height:var(--app-height); width:100%; overflow:hidden;
@@ -118,7 +121,7 @@ label.check input { margin:0; width:15px; height:15px; flex:none; }
 .sidebar-footer { margin-top:auto; border-top:1px solid var(--side-line); padding:9px 1px 0; }
 .sidebar-operation { display:grid; gap:5px; margin-bottom:9px; padding:7px; border:1px solid var(--side-line); border-radius:6px; }
 .sidebar-operation .small { color:var(--side-muted); }
-.sidebar-operation .btn { min-height:26px; width:100%; background:var(--side-active); border-color:var(--side-line); color:var(--side-ink); }
+.sidebar-operation .btn { height:var(--control-compact); width:100%; background:var(--side-active); border-color:var(--side-line); color:var(--side-ink); }
 .sidebar-operation .btn:hover:not(:disabled) { color:#fff; background:#3b4352; }
 .theme-button { text-align:left; color:var(--side-muted); justify-content:flex-start; width:100%; padding-left:8px; }
 .theme-button:hover:not(:disabled) { background:var(--side-active); color:var(--side-ink); }
@@ -139,6 +142,8 @@ label.check input { margin:0; width:15px; height:15px; flex:none; }
 .catalog-symbol,.empty-icon { width:33px; height:33px; display:grid; place-items:center; background:var(--blue-soft); color:var(--blue); border-radius:6px; flex:none; }
 .catalog-symbol .ico,.empty-icon .ico { width:18px; height:18px; }
 .catalog-summary select { max-width:220px; }
+.catalog-summary .btn.icon { height:var(--control-height); width:var(--control-height); }
+.strip > .btn { height:var(--control-height); }
 .catalog-count { margin-left:auto; white-space:nowrap; }
 .strip { display:flex; align-items:center; gap:8px; min-height:33px; padding:4px 8px; border:1px solid var(--line); border-radius:6px; background:var(--panel); font-size:12px; }
 .strip.tint { background:var(--blue-soft); border-color:transparent; }
@@ -170,8 +175,6 @@ label.check input { margin:0; width:15px; height:15px; flex:none; }
 .work-heading { display:flex; align-items:center; gap:8px; min-height:38px; padding:6px 10px; border-bottom:1px solid var(--line); }
 .work-heading .small { margin-left:auto; }
 .toolbar { display:flex; align-items:center; gap:7px; min-height:43px; padding:5px 8px; border-bottom:1px solid var(--line); }
-.toolbar .seg { padding:1px; }
-.toolbar .seg .btn { min-height:27px; }
 .table-pane { display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; }
 .scroll { overflow:auto; min-height:0; flex:1; scrollbar-color:var(--strong) transparent; scrollbar-width:thin; }
 table { border-spacing:0; border-collapse:separate; table-layout:fixed; width:100%; text-align:left; }
@@ -191,7 +194,7 @@ td .subline { font-size:11.5px; color:var(--muted); }
 .inline-sort { display:inline-flex; align-items:center; gap:2px; padding:0; border:0; background:none; color:inherit; font-size:inherit; font-weight:inherit; }
 .inline-sort .ico { width:12px; height:12px; }
 .pagebar { min-height:36px; padding:3px 8px; display:flex; align-items:center; gap:4px; border-top:1px solid var(--line); background:var(--card); }
-.pagebar .btn { min-height:27px; width:27px; padding:0; }
+.pagebar .btn { height:var(--control-compact); width:var(--control-compact); padding:0; }
 .pagebar .small { white-space:nowrap; font-size:11.5px; }
 .pagebar .count { margin-right:auto; }
 .empty { padding:24px 12px; display:grid; justify-items:center; align-content:center; gap:8px; text-align:center; color:var(--muted); min-height:130px; max-width:52ch; margin:auto; }
@@ -228,7 +231,7 @@ summary { cursor:pointer; font-weight:650; }
 details[open] summary { margin-bottom:7px; }
 .tray-items { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .tray-item { padding:3px 5px 3px 8px; background:var(--blue-soft); color:var(--blue); border-radius:5px; display:flex; align-items:center; gap:4px; font-size:12px; }
-.tray-item button { min-height:22px; width:22px; }
+.tray-item .btn.icon { height:22px; width:22px; padding:0; }
 .block { display:grid; gap:8px; padding:12px; }
 .block-head { display:flex; align-items:flex-start; gap:9px; }
 .block-head h2 { margin-bottom:3px; }
@@ -404,15 +407,17 @@ const sourceDefaults = [
 const defaults = () => ({
   sources:sourceDefaults.map(source => ({...source})), upload:"256", ratio:""
 });
+const initialChoices = Object.freeze({plan:"A",activity:"on-demand",browse:"expanded"});
+const initialNote = "Some of the controls are shrunk next to larger input boxes, maybe they should share a height.";
 const fresh = () => ({
-  screen:"Plan", viewport:"compact", layout:"A", planTab:"files", expanded:false,
+  screen:"Plan", viewport:"compact", layout:initialChoices.plan, planTab:"files", expanded:false,
   planCatalog:"cart", planCatalogs:["cart","disk","arc"], planSearch:"", region:"all", coverage:"all",
   fileKind:"all", fileSearch:"", source:"torrent", romSelected:"rom-cart-0", fileSelected:null,
   pages:{rom:0,files:0,activity:0}, scroll:{}, scenario:"Empty", run:null,
-  activityTab:"components", activityContext:"run", activityDetail:"persistent", activitySelected:null,
+  activityTab:"components", activityContext:"run", activityDetail:initialChoices.activity, activitySelected:null,
   activitySearch:"", activityState:"all", activityCatalog:"all", activitySort:"name", activityDescending:false,
   sharing:"running", secondarySharing:"paused", sessionPrimary:null, giveBack:true,
-  browseSearch:"", browseFormat:"all", picked:[], tray:"compact",
+  browseSearch:"", browseFormat:"all", picked:[], tray:initialChoices.browse,
   settingsTab:"sources", draft:defaults(), saved:defaults(), settingsError:"", settingsNotice:"",
   storage:"idle", storageAvailable:"ready", storageSelected:[true,true],
   reviewDownloadOnly:false, reviewSource:"torrent", retryIds:[], retryBase:null, reviewOrigin:"Plan", rechecked:false,
@@ -425,8 +430,10 @@ function readPrefs() {
 let state = fresh();
 let prefs = readPrefs();
 let theme = prefs.theme === "dark" ? "dark" : "light";
-let choices = prefs.choices && typeof prefs.choices === "object" ? prefs.choices : {};
-let note = typeof prefs.note === "string" ? prefs.note : "";
+const savedChoice = (group,values) => values.includes(prefs.choices?.[group]) ? prefs.choices[group] : initialChoices[group];
+let choices = {plan:savedChoice("plan",["A","B"]), activity:savedChoice("activity",["persistent","on-demand"]),
+  browse:savedChoice("browse",["compact","expanded"])};
+let note = typeof prefs.note === "string" ? prefs.note : initialNote;
 let dialogOpener = null;
 let toastTimer;
 let detailed = null;
@@ -1145,7 +1152,7 @@ function openChoices(opener) {
   const dialog = byId("choices-dialog");
   dialogOpener = focusRef(opener);
   dialog.innerHTML = `<header class="dialog-head"><h2 id="choices-title">Your choices</h2>${iconBtn("close-dialog","x","Close your choices")}</header>
-    <div class="dialog-body"><p class="small muted">Choose a layout for each screen. Your choices and note stay in this browser until you export them.</p>
+    <div class="dialog-body"><p class="small muted">Your initial preferences are the starting point for this revision. Keep exploring or revise them here. Your choices and note stay in this browser and can be exported.</p>
       ${choiceGroups.map(([group,label,entries]) => `<fieldset class="choice"><legend>${esc(label)}</legend>
         ${entries.map(([value,name,copy]) => `<label><input type="radio" name="choice-${group}" data-choice="${group}" value="${value}"${choices[group] === value ? " checked" : ""}>
           <span><strong>${esc(name)}</strong><span class="small muted" style="display:block">${esc(copy)}</span></span></label>`).join("")}</fieldset>`).join("")}
@@ -1248,7 +1255,13 @@ function selectPlanCatalog(id) {
 }
 function resetStudy() {
   state = fresh();
+  applyChoicesToState();
   toast("Study restarted. Your review choices are kept.");
+}
+function applyChoicesToState() {
+  state.layout = choices.plan;
+  state.activityDetail = choices.activity;
+  state.tray = choices.browse;
 }
 function setChoice(group,value) {
   choices[group] = value;
@@ -1469,9 +1482,7 @@ for (const id of ["detail-dialog","choices-dialog"]) byId(id).addEventListener("
   focusAgain(opener);
 });
 byId("study-icon").innerHTML = ico("split");
-if (["A","B"].includes(choices.plan)) state.layout = choices.plan;
-if (["persistent","on-demand"].includes(choices.activity)) state.activityDetail = choices.activity;
-if (["compact","expanded"].includes(choices.browse)) state.tray = choices.browse;
+applyChoicesToState();
 render(null);
 window.study = Object.freeze({
   get state() { return JSON.parse(JSON.stringify(state)); },
