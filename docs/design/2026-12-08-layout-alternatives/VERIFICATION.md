@@ -8,7 +8,7 @@ On December 8, 2026, Peder approved the refined candidate below: “approved, i 
 
 The refined HTML is at [`8d31f991a57dacf682606c2fe07476b0fff70d04`](https://github.com/zevarix/retro-fetcher/commit/8d31f991a57dacf682606c2fe07476b0fff70d04), SHA-256 `35b79050f19f064b28c47a5b6762d1829690f6ab5aa9716ac08d8e71eb1c894a`, 102,292 bytes. [Open this revision](https://raw.githack.com/zevarix/retro-fetcher/8d31f991a57dacf682606c2fe07476b0fff70d04/docs/design/2026-12-08-layout-alternatives/retro-fetcher-layout-study.html). Documentation-only commits retain this HTML identity.
 
-This bounded revision applies the owner's tentative A / on-demand / expanded preferences, matches adjacent control heights, and restores recorded layouts after Reset. All alternatives remain available. The supplied wording is retained in [initial-feedback.json](initial-feedback.json).
+This bounded revision applied the owner's initial A / on-demand / expanded preferences, matched adjacent control heights, and restored recorded layouts after Reset. The owner subsequently approved that combination as recorded above. All alternatives remain available for reference. The supplied wording is retained in [initial-feedback.json](initial-feedback.json).
 
 The primary reviewer opened the exact preview and personally inspected compact Plan A in light mode, compact Plan B in dark mode, on-demand Activity details in dark mode, the expanded Browse tray in light mode, and desktop Plan A. DOM measurements confirmed:
 
@@ -27,9 +27,9 @@ In the browser, a recorded Plan B choice survived exploring A and pressing Reset
 
 An independent read-only source review and focused Node VM checks passed at the exact SHA-256 above. Checks covered fresh and empty preferences, valid alternative choices and a newer note, invalid choices, malformed or blocked storage, and reset after changing recorded choices. The updated JavaScript also passed its syntax check. No concrete regression was found. These checks concern the portable prototype; the original broader verification and native limits are retained below.
 
-## Original comparison artifact
+## Original comparison artifact — historical evidence
 
-The portable prototype is ready for owner comparison. No production layout has been selected.
+At the original comparison handoff, the portable prototype was ready for owner review and no production layout had yet been selected. The observations below preserve that pre-approval record; the approved direction is recorded above and in DESIGN.md.
 
 - Product baseline: `zevarix/retro-fetcher@7a6136909cf9a2fe1f7306b09724eb45626b9879`.
 - HTML source commit: [`412f57d343ddd18cd5470f323ead79bb912bc8b2`](https://github.com/zevarix/retro-fetcher/commit/412f57d343ddd18cd5470f323ead79bb912bc8b2).
@@ -85,6 +85,6 @@ The [native contract review](contract-review.md) maps the proposal to Existing, 
 
 The [design brief](DESIGN.md) records the exact App Design Workflow and Taste revisions and their application to this native productivity interface. Observable choices include consistent typography and spacing, aligned tables, semantic status text and color, visible focus, deliberate scroll regions, concise actions, and restrained motion. Marketing-page conventions were outside this task's scope.
 
-## Remaining decision
+## Remaining native work
 
-The owner can choose Plan A or B, Activity's detail presentation, and Browse's tray presentation independently. Review can continue in the artifact or through a short preference reply. Native engineering, OS acceptance and broader real-provider/collection acceptance under #167 remain separate work. This verification covers the portable proposal and its tested simulated behavior.
+The design choices are approved. [Native implementation and scoped Windows/macOS acceptance](https://github.com/zevarix/retro-fetcher/issues/204) remain to be completed in the built product; broader real-provider/collection acceptance remains under #167. This verification covers the portable proposal and its tested simulated behavior. The retained alternatives are reference material, not pending owner decisions.

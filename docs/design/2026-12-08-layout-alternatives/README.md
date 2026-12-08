@@ -30,5 +30,5 @@ From Plan, review a simulated download and approve its scope. Activity lets you 
 - [Native feasibility review](contract-review.md): current GPUI Kit support, product behavior, extension work and review findings.
 - [Verification notes](VERIFICATION.md): exact artifact identity, browser checks, independent review and remaining native work.
 
-The selected direction is recorded in [DESIGN.md](DESIGN.md). This portable prototype is the implementation reference; native Windows/macOS acceptance requires the built product.
+The selected direction is recorded in [DESIGN.md](DESIGN.md). This portable prototype is the implementation reference; [#204](https://github.com/zevarix/retro-fetcher/issues/204) tracks native implementation and Windows/macOS acceptance in the built product.
 

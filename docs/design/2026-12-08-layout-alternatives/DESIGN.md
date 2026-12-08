@@ -1,6 +1,6 @@
 # Retro Fetcher layout study — #169
 
-Status: approved design direction. On December 8, 2026, Peder approved the refined mockup with “approved, i like it”. Native implementation and platform acceptance are tracked separately from this design deliverable.
+Status: approved design direction. On December 8, 2026, Peder approved the refined mockup with “approved, i like it”. [#204](https://github.com/zevarix/retro-fetcher/issues/204) tracks native implementation and platform acceptance separately from this design deliverable.
 
 ## Approved direction
 
