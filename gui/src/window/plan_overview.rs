@@ -12,7 +12,7 @@ use retro_fetcher::application::{
 };
 
 use super::FetcherWindow;
-use super::batch::estimated_bytes;
+use super::batch::{count_label, estimated_bytes};
 use crate::review::{CoverageFilter, ReviewCoverage, display_text};
 
 pub(super) struct PlanOverview {
@@ -251,8 +251,9 @@ impl PlanOverview {
             ),
         ];
         let announcement = format!(
-            "{}. {count} ROMs. Selected sources {}. Needs review {}. No match {}. Unchecked {}. Search deferred {}. Skipped {}.",
+            "{}. {}. Selected sources {}. Needs review {}. No match {}. Unchecked {}. Search deferred {}. Skipped {}.",
             self.name.as_deref().unwrap_or("Plan coverage"),
+            count_label(count, "ROM", "ROMs"),
             self.coverage.selected,
             self.coverage.needs_review,
             self.coverage.no_match,
@@ -288,7 +289,7 @@ impl PlanOverview {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!("{count} ROMs")),
+                            .child(count_label(count, "ROM", "ROMs")),
                     )
                     .child(
                         Button::new("plan-size-distribution")
@@ -410,14 +411,19 @@ impl PlanOverview {
                         .child(format!("Version {version}")),
                 )
             })
-            .child(div().child(format!("{count} ROMs · {}", region_label(self.region))))
+            .child(div().child(format!(
+                "{} · {}",
+                count_label(count, "ROM", "ROMs"),
+                region_label(self.region)
+            )))
             .child(div().child(format!(
                 "Catalog ROM sizes · {}",
                 estimated_bytes(self.size, self.unknown_sizes)
             )))
             .child(div().child(format!(
-                "{}/{count} ROMs include SHA-256 expectations",
-                self.sha256_count
+                "SHA-256 expectations: {}/{}",
+                self.sha256_count,
+                count_label(count, "ROM", "ROMs"),
             )))
             .when(self.coverage.warnings > 0, |view| {
                 view.child(div().child(format!(
