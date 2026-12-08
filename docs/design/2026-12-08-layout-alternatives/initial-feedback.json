@@ -1,0 +1,9 @@
+{
+  "study": "Retro Fetcher layout study · #169",
+  "choices": {
+    "Plan layout": "Full-width tabs",
+    "Activity component detail": "On-demand details",
+    "Browse picks tray": "Expanded tray"
+  },
+  "note": "Some of the controls are shrunk next to larger input boxes, maybe they should share a height."
+}

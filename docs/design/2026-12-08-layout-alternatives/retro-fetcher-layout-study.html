@@ -1,0 +1,1501 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retro Fetcher · Layout study</title>
+<style>
+:root {
+  color-scheme: light;
+  --page:#e0e1dd; --ground:#e9e9e5; --card:#fdfdfb; --panel:#f2f2ed;
+  --ink:#232327; --muted:#55554f; --line:#d3d3cb; --strong:#bcbcb2;
+  --blue:#2467ad; --blue-fill:#2467ad; --blue-hover:#19558f; --blue-soft:#e4eef8;
+  --red:#bc2322; --red-soft:#fbeae9; --green:#1b7736; --green-soft:#e5f0e7;
+  --amber:#8a5f00; --amber-soft:#f7eed9; --side:#232327; --side-active:#34343d;
+  --side-ink:#ecece8; --side-muted:#b5b5b0; --side-line:#404047;
+  --shadow:0 14px 32px #23232720, 0 2px 6px #23232712;
+  --sans:system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+  --control-height:34px; --control-compact:28px;
+}
+:root[data-theme="dark"] {
+  color-scheme:dark;
+  --page:#131315; --ground:#1c1c1f; --card:#242428; --panel:#2b2b30;
+  --ink:#ecece8; --muted:#a9a9a1; --line:#3a3a40; --strong:#4a4a52;
+  --blue:#76b5f3; --blue-fill:#3078bd; --blue-hover:#2467ad; --blue-soft:#20354a;
+  --red:#ff7b72; --red-soft:#3d2322; --green:#4caf6a; --green-soft:#213728;
+  --amber:#d2a24a; --amber-soft:#3a2f19; --side:#17171a; --side-active:#2d3038;
+  --side-ink:#ecece8; --side-muted:#a9a9a1; --side-line:#37373e;
+  --shadow:0 14px 32px #0004, 0 2px 6px #0004;
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--page); color:var(--ink); font:13px/1.45 var(--sans); }
+button, input, select, textarea { font:inherit; color:inherit; }
+button { cursor:pointer; }
+button:disabled { cursor:default; opacity:.52; }
+button, input, select, textarea, summary { -webkit-tap-highlight-color:transparent; }
+:focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
+h1,h2,h3,p { margin:0; }
+h1 { font-size:22px; line-height:1.22; font-weight:720; letter-spacing:-.022em; }
+h2 { font-size:15px; line-height:1.3; font-weight:700; }
+h3 { font-size:13px; font-weight:700; }
+a { color:var(--blue); }
+svg { display:block; flex:none; }
+.ico { width:16px; height:16px; }
+.muted { color:var(--muted); }
+.small { font-size:12px; }
+.mono { font-family:var(--mono); font-size:12px; }
+.num { font-variant-numeric:tabular-nums; white-space:nowrap; }
+.good { color:var(--green); }
+.warn { color:var(--amber); }
+.bad { color:var(--red); }
+.blue { color:var(--blue); }
+.grow { flex:1; min-width:0; }
+.truncate { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.sr { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+.btn, select {
+  height:var(--control-height); flex-shrink:0; border:1px solid var(--strong); border-radius:6px; background:var(--card);
+  font-size:12px; font-weight:620; padding:0 10px; white-space:nowrap;
+}
+.btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; }
+.btn:hover:not(:disabled), select:hover { background:var(--panel); }
+.btn.primary { background:var(--blue-fill); border-color:var(--blue-fill); color:#fff; }
+.btn.primary:hover:not(:disabled) { background:var(--blue-hover); border-color:var(--blue-hover); }
+.btn.danger { color:var(--red); }
+.btn.ghost { border-color:transparent; background:transparent; }
+.btn.active, .btn[aria-pressed="true"] { color:var(--blue); background:var(--blue-soft); border-color:transparent; }
+.btn.icon { width:var(--control-height); padding:0; }
+.btn.tight { height:var(--control-compact); padding:0 7px; }
+.btn.icon.tight { width:var(--control-compact); }
+select { max-width:100%; padding-right:24px; cursor:pointer; }
+input:not([type=checkbox]):not([type=radio]), textarea {
+  min-height:var(--control-height); min-width:0; padding:6px 9px; border-radius:6px;
+  border:1px solid var(--strong); background:var(--card);
+}
+input:not([type=checkbox]):not([type=radio]) { height:var(--control-height); }
+input::placeholder,textarea::placeholder { color:var(--muted); }
+input[type=checkbox], input[type=radio] { accent-color:var(--blue-fill); }
+label.check { display:inline-flex; align-items:center; gap:8px; cursor:pointer; }
+label.check input { margin:0; width:15px; height:15px; flex:none; }
+.field { display:grid; gap:5px; min-width:0; }
+.field > span, .field > label { font-size:12px; font-weight:650; }
+.row { display:flex; align-items:center; gap:8px; min-width:0; }
+.row.wrap { flex-wrap:wrap; }
+.stack { display:grid; gap:10px; }
+.push { margin-left:auto; }
+.kbd { padding:1px 4px; font-size:11px; border:1px solid var(--line); border-radius:4px; }
+.study-shell { --app-width:1280px; --app-height:800px; width:min(var(--app-width),calc(100% - 32px)); margin:18px auto 24px; }
+.study-shell[data-size="compact"] { --app-width:1000px; --app-height:680px; }
+.study-shell[data-size="fit"] { --app-width:1600px; --app-height:max(640px,calc(100dvh - 112px)); }
+.study-tools { display:flex; justify-content:space-between; align-items:center; gap:8px 14px; flex-wrap:wrap; min-height:38px; margin-bottom:8px; }
+.study-title { display:flex; align-items:center; gap:7px; color:var(--muted); font-size:12px; white-space:nowrap; }
+.study-title strong { color:var(--ink); font-weight:720; }
+.study-title .ico { color:var(--blue); }
+.study-options { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 14px; margin-bottom:12px; }
+.study-options .seg { background:var(--panel); border:1px solid var(--strong); }
+.study-tools,.study-options { --control-height:32px; }
+.seg { display:inline-flex; align-items:stretch; height:var(--control-height); flex:none; gap:2px; padding:2px; border:1px solid var(--line); border-radius:7px; background:var(--panel); }
+.seg .btn { height:auto; min-height:0; padding:0 8px; border:0; background:transparent; border-radius:4px; }
+.seg .btn[aria-pressed="true"] { background:var(--card); color:var(--ink); box-shadow:0 0 0 1px var(--line); }
+.window {
+  height:var(--app-height); width:100%; overflow:hidden;
+  display:grid; grid-template-columns:184px minmax(0,1fr); container-type:inline-size;
+  background:var(--ground); border:1px solid var(--strong); border-radius:11px; box-shadow:var(--shadow);
+}
+.sidebar { background:var(--side); color:var(--side-ink); display:flex; flex-direction:column; padding:17px 10px 12px; min-height:0; }
+.brand { display:flex; align-items:center; gap:9px; padding:0 7px 24px; white-space:nowrap; font-size:15px; font-weight:730; letter-spacing:-.025em; }
+.brand-mark { display:grid; place-items:center; width:27px; height:27px; border-radius:7px; background:#dcecfb; color:#1b5693; }
+.brand-mark .ico { width:18px; height:18px; }
+.nav { display:grid; gap:3px; }
+.nav-item {
+  position:relative; border:0; background:transparent; color:var(--side-muted);
+  width:100%; min-height:36px; padding:0 9px; display:flex; align-items:center; gap:8px;
+  text-align:left; border-radius:6px; font-weight:620;
+}
+.nav-item:hover { background:var(--side-active); color:var(--side-ink); }
+.nav-item[aria-current="page"] { background:var(--side-active); color:#fff; }
+.nav-item[aria-current="page"]::before { content:""; position:absolute; left:0; top:8px; bottom:8px; width:2px; background:#80b8f4; }
+.nav-item[aria-current="page"] .ico { color:#9ac8f8; }
+.sidebar :focus-visible { outline-color:#9ac8f8; }
+.nav-status { font-size:11px; color:#d1e5f9; background:#31475f; border-radius:4px; padding:0 4px; margin-left:auto; }
+.sidebar-footer { margin-top:auto; border-top:1px solid var(--side-line); padding:9px 1px 0; }
+.sidebar-operation { display:grid; gap:5px; margin-bottom:9px; padding:7px; border:1px solid var(--side-line); border-radius:6px; }
+.sidebar-operation .small { color:var(--side-muted); }
+.sidebar-operation .btn { height:var(--control-compact); width:100%; background:var(--side-active); border-color:var(--side-line); color:var(--side-ink); }
+.sidebar-operation .btn:hover:not(:disabled) { color:#fff; background:#3b4352; }
+.theme-button { text-align:left; color:var(--side-muted); justify-content:flex-start; width:100%; padding-left:8px; }
+.theme-button:hover:not(:disabled) { background:var(--side-active); color:var(--side-ink); }
+.theme-button .switch { margin-left:auto; }
+.switch { width:25px; height:14px; border-radius:20px; background:#55555f; display:inline-flex; padding:2px; }
+.switch::after { content:""; width:10px; height:10px; border-radius:50%; background:#f0f0ec; }
+[data-theme="dark"] .switch { background:#3979b5; justify-content:flex-end; }
+.app-main { min-height:0; min-width:0; display:flex; flex-direction:column; }
+.app-head { display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:65px; padding:12px 18px; border-bottom:1px solid var(--line); background:var(--card); }
+.app-head p { color:var(--muted); font-size:12px; margin-top:3px; }
+.head-actions { display:flex; align-items:center; gap:7px; flex:none; }
+.app-body { display:flex; flex-direction:column; flex:1; min-height:0; min-width:0; gap:10px; padding:12px 14px; overflow:auto; }
+.app-footer { padding:8px 14px; min-height:47px; display:flex; align-items:center; gap:8px; border-top:1px solid var(--line); background:var(--panel); font-size:12px; }
+.panel { border:1px solid var(--line); border-radius:8px; background:var(--card); min-width:0; }
+.padded { padding:12px; }
+.catalog-area { display:grid; gap:8px; }
+.catalog-summary { display:flex; align-items:center; gap:10px; border:1px solid var(--line); border-radius:8px; background:var(--card); padding:8px 9px; min-height:52px; }
+.catalog-symbol,.empty-icon { width:33px; height:33px; display:grid; place-items:center; background:var(--blue-soft); color:var(--blue); border-radius:6px; flex:none; }
+.catalog-symbol .ico,.empty-icon .ico { width:18px; height:18px; }
+.catalog-summary select { max-width:220px; }
+.catalog-summary .btn.icon { height:var(--control-height); width:var(--control-height); }
+.strip > .btn { height:var(--control-height); }
+.catalog-count { margin-left:auto; white-space:nowrap; }
+.strip { display:flex; align-items:center; gap:8px; min-height:33px; padding:4px 8px; border:1px solid var(--line); border-radius:6px; background:var(--panel); font-size:12px; }
+.strip.tint { background:var(--blue-soft); border-color:transparent; }
+.strip.warning { background:var(--amber-soft); border-color:transparent; }
+.strip.success { background:var(--green-soft); border-color:transparent; }
+.status { display:inline-flex; align-items:center; gap:5px; font-size:12px; line-height:1.2; white-space:nowrap; font-weight:620; }
+.status .ico { width:13px; height:13px; }
+.status.pill { padding:4px 7px; border-radius:5px; }
+.status.good.pill { background:var(--green-soft); }
+.status.warn.pill { background:var(--amber-soft); }
+.status.bad.pill { background:var(--red-soft); }
+.status.blue.pill { background:var(--blue-soft); }
+.status.muted.pill { background:var(--panel); }
+.filters { display:flex; align-items:center; gap:7px; min-width:0; }
+.search { position:relative; display:flex; align-items:center; flex:1; min-width:100px; }
+.search .ico { position:absolute; left:9px; color:var(--muted); pointer-events:none; }
+.search input { width:100%; padding-left:31px !important; }
+.tabset { display:flex; align-items:end; gap:3px; padding:0 8px; min-height:37px; border-bottom:1px solid var(--line); flex:none; }
+.tabset button { display:flex; align-items:center; gap:6px; position:relative; min-height:36px; padding:0 10px; border:0; background:none; color:var(--muted); font-weight:640; white-space:nowrap; }
+.tabset button:hover { color:var(--ink); background:var(--panel); }
+.tabset button[aria-selected="true"] { color:var(--blue); }
+.tabset button[aria-selected="true"]::after { content:""; position:absolute; bottom:-1px; left:8px; right:8px; height:2px; background:var(--blue); }
+.tabset button:focus-visible { outline-offset:-3px; }
+.tabset .ico { width:14px; height:14px; }
+.work { display:flex; flex:1; flex-direction:column; min-height:160px; min-width:0; overflow:hidden; }
+.work-split { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,.94fr); flex:1; min-height:165px; min-width:0; overflow:hidden; }
+.work-split[data-expanded="true"] { grid-template-columns:minmax(0,.62fr) minmax(0,1fr); }
+.work-split > :last-child { border-left:1px solid var(--line); }
+.work-heading { display:flex; align-items:center; gap:8px; min-height:38px; padding:6px 10px; border-bottom:1px solid var(--line); }
+.work-heading .small { margin-left:auto; }
+.toolbar { display:flex; align-items:center; gap:7px; min-height:43px; padding:5px 8px; border-bottom:1px solid var(--line); }
+.table-pane { display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; }
+.scroll { overflow:auto; min-height:0; flex:1; scrollbar-color:var(--strong) transparent; scrollbar-width:thin; }
+table { border-spacing:0; border-collapse:separate; table-layout:fixed; width:100%; text-align:left; }
+th { position:sticky; top:0; z-index:1; background:var(--panel); color:var(--muted); height:30px; font-size:11.5px; font-weight:700; border-bottom:1px solid var(--line); }
+th,td { padding:0 9px; }
+th:first-child,td:first-child { padding-left:11px; }
+th:last-child,td:last-child { padding-right:11px; }
+td { border-bottom:1px solid var(--line); height:40px; overflow:hidden; font-size:12px; }
+tr:last-child td { border-bottom:0; }
+tbody tr:hover td { background:var(--panel); }
+tr[data-selected="true"] td { background:var(--blue-soft); }
+td .row { gap:6px; }
+td .subline { font-size:11.5px; color:var(--muted); }
+.identity { display:block; text-align:left; border:0; padding:0; background:none; color:var(--ink); max-width:100%; font-weight:670; font-size:12px; line-height:1.3; }
+.identity:hover { color:var(--blue); text-decoration:underline; text-underline-offset:2px; }
+.identity:focus-visible { outline-offset:0; }
+.inline-sort { display:inline-flex; align-items:center; gap:2px; padding:0; border:0; background:none; color:inherit; font-size:inherit; font-weight:inherit; }
+.inline-sort .ico { width:12px; height:12px; }
+.pagebar { min-height:36px; padding:3px 8px; display:flex; align-items:center; gap:4px; border-top:1px solid var(--line); background:var(--card); }
+.pagebar .btn { height:var(--control-compact); width:var(--control-compact); padding:0; }
+.pagebar .small { white-space:nowrap; font-size:11.5px; }
+.pagebar .count { margin-right:auto; }
+.empty { padding:24px 12px; display:grid; justify-items:center; align-content:center; gap:8px; text-align:center; color:var(--muted); min-height:130px; max-width:52ch; margin:auto; }
+.empty h3 { color:var(--ink); font-size:14px; }
+.empty .btn { margin-top:2px; }
+.kv { display:grid; grid-template-columns:max-content minmax(0,1fr); margin:0; }
+.kv dt,.kv dd { padding:7px 8px; border-bottom:1px solid var(--line); margin:0; min-width:0; }
+.kv dt { color:var(--muted); font-size:12px; background:var(--panel); }
+.kv dd { overflow-wrap:anywhere; }
+.kv dt:nth-last-child(2), .kv dd:last-child { border-bottom:0; }
+.filepath { overflow-wrap:anywhere; white-space:normal; font:12px/1.6 var(--mono); user-select:all; }
+.bar { height:7px; background:var(--line); display:flex; overflow:hidden; border-radius:6px; }
+.bar span { height:100%; }
+.bar .verified { background:var(--green); }
+.bar .active { background:var(--blue); }
+.bar .failed { background:var(--red); }
+.bar .queued { background:var(--strong); }
+.status-meter { display:grid; gap:6px; padding:9px 11px; }
+.status-meter .row { gap:12px; }
+.legend { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.detail-side { flex:none; flex-basis:30%; min-width:200px; padding:10px; overflow:auto; border-left:1px solid var(--line); }
+.detail-side .kv { grid-template-columns:1fr; }
+.detail-side .kv dt { padding-bottom:0; background:transparent; border-bottom:0; }
+.detail-side .kv dd { padding-top:2px; }
+.settings-body { padding:12px; }
+.settings-intro { margin-bottom:10px; }
+.settings-intro p { margin-top:3px; }
+.setting-row { min-height:51px; display:flex; align-items:center; padding:7px 9px; gap:8px; border-bottom:1px solid var(--line); }
+.setting-row:last-child { border-bottom:0; }
+.setting-row .check { flex:1; }
+.setting-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+details { border:1px solid var(--line); border-radius:6px; padding:8px; }
+summary { cursor:pointer; font-weight:650; }
+details[open] summary { margin-bottom:7px; }
+.tray-items { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.tray-item { padding:3px 5px 3px 8px; background:var(--blue-soft); color:var(--blue); border-radius:5px; display:flex; align-items:center; gap:4px; font-size:12px; }
+.tray-item .btn.icon { height:22px; width:22px; padding:0; }
+.block { display:grid; gap:8px; padding:12px; }
+.block-head { display:flex; align-items:flex-start; gap:9px; }
+.block-head h2 { margin-bottom:3px; }
+.target-summary { display:flex; gap:18px; flex-wrap:wrap; }
+.dialog {
+  color:var(--ink); background:var(--card); border:1px solid var(--strong); border-radius:10px;
+  padding:0; box-shadow:var(--shadow); width:min(500px,calc(100% - 24px)); max-height:calc(100dvh - 24px);
+}
+.dialog::backdrop { background:#15151a70; }
+.dialog.drawer { margin:0 0 0 auto; height:100%; max-height:100%; border-radius:9px 0 0 9px; }
+.dialog-head,.dialog-foot { padding:10px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.dialog-head { border-bottom:1px solid var(--line); }
+.dialog-foot { border-top:1px solid var(--line); justify-content:flex-end; }
+.dialog-body { padding:12px; display:grid; gap:10px; }
+.choice { border:0; padding:0; margin:0; display:grid; gap:4px; }
+.choice legend { font-weight:720; margin-bottom:5px; }
+.choice label { display:flex; gap:8px; align-items:flex-start; padding:6px 8px; border:1px solid var(--line); border-radius:5px; cursor:pointer; }
+.choice label:has(input:checked) { background:var(--blue-soft); border-color:var(--blue); }
+.choice label input { margin-top:3px; }
+.toast { position:fixed; z-index:4; bottom:12px; right:12px; color:var(--side-ink); background:var(--side); border:1px solid var(--side-line); border-radius:7px; padding:8px 12px; box-shadow:var(--shadow); pointer-events:none; font-size:12px; }
+.toast:empty { display:none; }
+@container (max-width:1080px) {
+  .work-split .secondary-col { display:none; }
+  .work-split .status.pill { padding:3px 4px; }
+}
+@container (max-width:860px) {
+  .app-head { padding-inline:12px; }
+  .app-body,.app-footer { padding-inline:10px; }
+  .catalog-count { display:none; }
+  .activity-split .secondary-col { display:none; }
+}
+@media (max-width:790px) {
+  .window { grid-template-columns:56px minmax(0,1fr); }
+  .sidebar { padding:12px 6px; }
+  .brand { padding:0 0 14px; justify-content:center; }
+  .brand-name,.nav-label,.nav-status,.theme-button .switch { position:absolute; clip-path:inset(50%); }
+  .nav-item,.theme-button { justify-content:center; padding:0; }
+  .sidebar-operation { border:0; padding:0; }
+  .sidebar-operation .op-label,.sidebar-operation .small { position:absolute; clip-path:inset(50%); }
+}
+@media (max-width:620px) {
+  .study-shell { width:calc(100% - 12px); margin-top:6px; }
+  .work-split { grid-template-columns:1fr !important; overflow:auto; }
+  .work-split > :last-child { border-left:0; border-top:1px solid var(--line); }
+  .work-split .table-pane { min-height:210px; }
+  .app-head,.app-footer,.filters,.toolbar { flex-wrap:wrap; }
+  .catalog-summary { flex-wrap:wrap; }
+  .compact-hide,.activity-split .detail-side { display:none; }
+  .head-actions .btn.ghost { display:none; }
+  .study-tools .row,.study-options .row { flex-wrap:wrap; }
+  .setting-fields { grid-template-columns:1fr; }
+}
+</style>
+</head>
+<body>
+<div class="study-shell" id="study-shell" data-size="compact">
+  <header class="study-tools">
+    <div class="study-title"><span id="study-icon" aria-hidden="true"></span><strong>Interactive mockup</strong><span>· Synthetic data</span></div>
+    <div class="row">
+      <label class="sr" for="viewport-select">App viewport</label>
+      <select id="viewport-select" data-bind="viewport">
+        <option value="compact">Compact · 1000 × 680</option>
+        <option value="desktop">Desktop · 1280 × 800</option>
+        <option value="fit">Fit browser</option>
+      </select>
+      <button id="choices-open" class="btn" data-action="choices">Your choices</button>
+      <button class="btn ghost" data-action="reset">Reset study</button>
+    </div>
+  </header>
+  <div class="study-options" id="study-options"></div>
+  <div id="app" class="window" aria-label="Retro Fetcher app preview">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="app-main" id="main"></main>
+  </div>
+</div>
+<dialog class="dialog" id="detail-dialog" aria-labelledby="detail-title"></dialog>
+<dialog class="dialog drawer" id="choices-dialog" aria-labelledby="choices-title"></dialog>
+<div class="toast" id="toast" role="status"></div>
+<script>
+"use strict";
+const icons = {
+  fetch:'<path d="M3.5 8h17M5 8l1 12h12l1-12M7 4h10l3.5 4h-17L7 4zM12 10v6m-2.5-2.5L12 16l2.5-2.5"/>',
+  layers:'<path d="M12 3 3 7.5l9 4.5 9-4.5L12 3zM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5"/>',
+  search:'<circle cx="10.5" cy="10.5" r="5.8"/><path d="m15 15 5 5"/>',
+  list:'<path d="M8 5h12M8 12h12M8 19h12M4 5h.01M4 12h.01M4 19h.01"/>',
+  activity:'<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+  folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  settings:'<path d="M4 6h4m4 0h8M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/>',
+  sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+  moon:'<path d="M20.5 14a8.6 8.6 0 0 1-10.4-10.5A8.6 8.6 0 1 0 20.5 14z"/>',
+  check:'<path d="m4.5 12 5 5 10-10"/>',
+  alert:'<path d="M12 4 3 20h18L12 4zm0 6v4m0 3h.01"/>',
+  fail:'<circle cx="12" cy="12" r="8.5"/><path d="m9.5 9.5 5 5m0-5-5 5"/>',
+  wait:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/>',
+  file:'<path d="M6 3h8l4 4v14H6zM14 3v5h4m-9 4h6m-6 4h6"/>',
+  split:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M13 5v14"/>',
+  tabs:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M9 5v5"/>',
+  info:'<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5m0-8h.01"/>',
+  up:'<path d="m6 15 6-6 6 6"/>', down:'<path d="m6 9 6 6 6-6"/>',
+  left:'<path d="m15 6-6 6 6 6"/>', right:'<path d="m9 6 6 6-6 6"/>',
+  x:'<path d="m6 6 12 12M18 6 6 18"/>',
+  expand:'<path d="M14 4h6v6m0-6-6 6M10 20H4v-6m0 6 6-6"/>',
+  collapse:'<path d="M20 4l-6 6m0-6v6h6M4 20l6-6m-6 0h6v6"/>',
+  arrow:'<path d="M4 12h15m-6-6 6 6-6 6"/>',
+  download:'<path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/>',
+  stop:'<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
+  play:'<path d="m8 4 12 8-12 8z"/>',
+  pause:'<path d="M9 5v14m6-14v14"/>',
+  network:'<circle cx="12" cy="5" r="2.3"/><circle cx="5" cy="18" r="2.3"/><circle cx="19" cy="18" r="2.3"/><path d="m11 7-5 9m7-9 5 9M7.5 18h9"/>',
+  copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M15 4H6a2 2 0 0 0-2 2v9"/>',
+  refresh:'<path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5.3"/>',
+  globe:'<circle cx="12" cy="12" r="8.5"/><path d="M4 12h16m-8-8.5a13 13 0 0 1 0 17m0-17a13 13 0 0 0 0 17"/>',
+  sort:'<path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/>'
+};
+const ico = name => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || icons.info}</svg>`;
+const esc = str => String(str ?? "").replace(/[&<>"']/g, character => ({
+  "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
+})[character]);
+const attr = esc;
+const byId = id => document.getElementById(id);
+const pageSize = 12;
+const catalogs = [
+  {id:"cart", name:"Open Demo Collection", platform:"Demo 16-bit", format:"Cartridge", date:"2026-10-07", count:24, hash:"8a21e154241b842da930ccff247eff76b95da798114748923c8e879990645c22"},
+  {id:"disk", name:"Open Demo Disk Library", platform:"Demo Disk System", format:"Disk", date:"2026-10-11", count:8, hash:"a8421b7351c977999cc311a4b16a193e124423dae1924959e9367bb255f860c6"},
+  {id:"arc", name:"Open Demo Arcade", platform:"Demo Arcade Board", format:"Arcade", date:"2026-10-15", count:8, hash:"cd2602076ef87ae839869c49cf999e2da722d8f0b91d41042817ea920df6cea8"},
+  {id:"hand", name:"Open Demo Handheld", platform:"Demo Pocket", format:"Cartridge", date:"2026-10-18", count:8, hash:"182664725c8dcd5fb8ed5ef619f5ecb1df38b2f32a35e310730dd3f039196fd0"}
+];
+const titles = [
+  "Aurora Circuit","Signal Quest","Atlas Rally","Beacon Keeper","Comet Machine","Delta Drift",
+  "Echo Harbor","Fable Engine","Glass Canyon","Helio Station","Ion Courier","Jade Current",
+  "Kestrel Trek","Lantern Signal","Metro Vector","Northstar Relay","Orbit Arcade","Pixel Pilot",
+  "Quartz Trail","Radar Tactics","Solar Crossing","Twin Horizon","Umbra Lines","Viridian Loop"
+];
+const regions = ["World","USA","Europe","Japan"];
+const examples = [
+  "Artwork/Reference scans/Aurora Circuit/cover-front.png",
+  "Documentation/Catalog manifests/open-demo-collection-v1.csv",
+  "Documentation/Player guides/Signal Quest/quick-start.txt",
+  "Preservation notes/README.txt",
+  "Samples/Audio/Waveform test/demo-wave.wav",
+  "Artwork/Reference scans/Atlas Rally/box-back.png"
+];
+const rows = catalogs.flatMap((catalog, ci) => Array.from({length:catalog.count}, (_, i) => {
+  const name = titles[(i + ci * 5) % titles.length];
+  const region = regions[i % regions.length];
+  const ext = ["rom","dsk","bin","rom"][ci];
+  const size = [512,1024,768,256,2048,640][i % 6];
+  return {
+    id:`rom-${catalog.id}-${i}`, index:i, catalog:catalog.id, name, region, size,
+    path:`Open Demo Preservation Set/${catalog.platform}/${region}/${name} (${region}).${ext}`,
+    hash:`${catalog.hash.slice(0,32)}${(i + ci * 32 + 17).toString(16).padStart(8,"0")}`
+  };
+}));
+const companionFiles = catalogs.flatMap(catalog => examples.map((path, i) => ({
+  id:`comp-${catalog.id}-${i}`, catalog:catalog.id, name:path.split("/").at(-1),
+  path:`Open Demo Preservation Set/${catalog.platform}/${path}`, size:[180,4,8,2,96,138][i],
+  index:catalog.count+i, kind:"companion"
+})));
+const allFiles = [...rows.map(row => ({...row, kind:"target"})), ...companionFiles];
+const workspace = "demo-workspace";
+const destination = "demo-workspace/verified";
+const fixtureTorrent = "Open Demo Preservation Set — Cartridge, Disk and Arcade Public Test Bundle.torrent";
+const preferencesKey = "retro-fetcher-layout-study-169";
+const sourceDefaults = [
+  {id:"torrent", name:"BitTorrent magnet links", detail:"Transfer only · selected files from the demo bundle", enabled:true},
+  {id:"archive", name:"Internet Archive user-supplied items", detail:"Alternative demo listing for requested components", enabled:true},
+  {id:"minerva-cart", name:"MiNERVA · Demo cartridges", detail:"Subcatalog fixture · cartridge directory", enabled:false},
+  {id:"minerva-disk", name:"MiNERVA · Demo disks", detail:"Subcatalog fixture · disk directory", enabled:false},
+  {id:"releases", name:"GitHub Releases", detail:"Repository releases", enabled:false},
+  {id:"edgeemu", name:"EdgeEmu", detail:"Directory source", enabled:false},
+  {id:"https", name:"Custom HTTPS manifests", detail:"User-configured manifests", enabled:false}
+];
+const defaults = () => ({
+  sources:sourceDefaults.map(source => ({...source})), upload:"256", ratio:""
+});
+const initialChoices = Object.freeze({plan:"A",activity:"on-demand",browse:"expanded"});
+const initialNote = "Some of the controls are shrunk next to larger input boxes, maybe they should share a height.";
+const fresh = () => ({
+  screen:"Plan", viewport:"compact", layout:initialChoices.plan, planTab:"files", expanded:false,
+  planCatalog:"cart", planCatalogs:["cart","disk","arc"], planSearch:"", region:"all", coverage:"all",
+  fileKind:"all", fileSearch:"", source:"torrent", romSelected:"rom-cart-0", fileSelected:null,
+  pages:{rom:0,files:0,activity:0}, scroll:{}, scenario:"Empty", run:null,
+  activityTab:"components", activityContext:"run", activityDetail:initialChoices.activity, activitySelected:null,
+  activitySearch:"", activityState:"all", activityCatalog:"all", activitySort:"name", activityDescending:false,
+  sharing:"running", secondarySharing:"paused", sessionPrimary:null, giveBack:true,
+  browseSearch:"", browseFormat:"all", picked:[], tray:initialChoices.browse,
+  settingsTab:"sources", draft:defaults(), saved:defaults(), settingsError:"", settingsNotice:"",
+  storage:"idle", storageAvailable:"ready", storageSelected:[true,true],
+  reviewDownloadOnly:false, reviewSource:"torrent", retryIds:[], retryBase:null, reviewOrigin:"Plan", rechecked:false,
+  diagnosticOpen:{}
+});
+function readPrefs() {
+  try { return JSON.parse(localStorage.getItem(preferencesKey)) || {}; }
+  catch { return {}; }
+}
+let state = fresh();
+let prefs = readPrefs();
+let theme = prefs.theme === "dark" ? "dark" : "light";
+const savedChoice = (group,values) => values.includes(prefs.choices?.[group]) ? prefs.choices[group] : initialChoices[group];
+let choices = {plan:savedChoice("plan",["A","B"]), activity:savedChoice("activity",["persistent","on-demand"]),
+  browse:savedChoice("browse",["compact","expanded"])};
+let note = typeof prefs.note === "string" ? prefs.note : initialNote;
+let dialogOpener = null;
+let toastTimer;
+let detailed = null;
+function storePrefs() {
+  try { localStorage.setItem(preferencesKey, JSON.stringify({theme,choices,note})); }
+  catch { /* The study also works without browser storage. */ }
+}
+const catalogFor = id => catalogs.find(catalog => catalog.id === id);
+const sourceFor = id => state.saved.sources.find(source => source.id === id);
+const rowsFor = id => rows.filter(row => row.catalog === id);
+const currentCatalog = () => catalogFor(state.planCatalog);
+const sizeOf = items => items.reduce((total, item) => total + item.size, 0);
+const sizeText = kib => kib >= 1024 ? `${(kib / 1024).toFixed(1)} MiB` : `${kib} KiB`;
+const matches = (query, ...values) => values.join(" ").toLowerCase().includes(query.trim().toLowerCase());
+const getRow = id => rows.find(row => row.id === id);
+const getFile = id => allFiles.find(file => file.id === id);
+const countText = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+const btn = (action, label, options={}) => {
+  const {icon, kind="", extra="", title, disabled=false} = options;
+  return `<button type="button" class="btn ${kind}" data-action="${attr(action)}" ${extra}${disabled ? " disabled" : ""}${title ? ` title="${attr(title)}"` : ""}>${icon ? ico(icon) : ""}${label ? esc(label) : ""}</button>`;
+};
+const iconBtn = (action, icon, title, extra="", disabled=false) => btn(action,"",{icon,kind:"icon ghost tight",extra:`aria-label="${attr(title)}" ${extra}`,title,disabled});
+const status = (label, tone="muted", icon="wait", pill=false) => `<span class="status ${tone}${pill ? " pill" : ""}">${ico(icon)}${esc(label)}</span>`;
+const optionMarkup = (value, entries) => entries.map(entry => {
+  const [key,label] = Array.isArray(entry) ? entry : [entry,entry];
+  return `<option value="${attr(key)}"${value === key ? " selected" : ""}>${esc(label)}</option>`;
+}).join("");
+const select = (bind, label, value, entries) => `<label class="sr" for="${attr(bind)}">${esc(label)}</label><select id="${attr(bind)}" data-bind="${attr(bind)}">${optionMarkup(value,entries)}</select>`;
+const search = (bind, label, value) => `<div class="search">${ico("search")}<label class="sr" for="${bind}">${esc(label)}</label><input id="${bind}" data-bind="${bind}" value="${attr(value)}" type="search" placeholder="${attr(label)}" autocomplete="off"></div>`;
+const seg = (group, label, value, entries) => `<div class="seg" role="group" aria-label="${attr(label)}">${entries.map(([key,text,icon]) => btn(group,text,{icon,extra:`data-value="${key}" aria-pressed="${value === key}"`})).join("")}</div>`;
+const tabs = (group,label,value,entries) => `<div class="tabset" role="tablist" aria-label="${attr(label)}">${entries.map(([key,text,icon]) => `<button type="button" role="tab" id="tab-${group}-${key}" aria-selected="${value === key}" aria-controls="view-${group}" tabindex="${value === key ? 0 : -1}" data-action="tab" data-group="${group}" data-value="${key}">${icon ? ico(icon) : ""}${esc(text)}</button>`).join("")}</div>`;
+const tabview = (group,value,content,classes="table-pane") => `<section id="view-${group}" class="${classes}" role="tabpanel" aria-labelledby="tab-${group}-${value}">${content}</section>`;
+const header = (title,sub,actions="") => `<header class="app-head"><div class="grow"><h1>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>${actions ? `<div class="head-actions">${actions}</div>` : ""}</header>`;
+const footer = (left,right="") => `<footer class="app-footer"><div class="row wrap grow">${left}</div>${right ? `<div class="row wrap">${right}</div>` : ""}</footer>`;
+const empty = (title,copy,action="",icon="search") => `<div class="empty"><div class="empty-icon">${ico(icon)}</div><h3>${esc(title)}</h3><p>${esc(copy)}</p>${action}</div>`;
+const kv = entries => `<dl class="kv">${entries.map(([key,value]) => `<dt>${esc(key)}</dt><dd>${value}</dd>`).join("")}</dl>`;
+const scroll = (key,content,more="") => `<div class="scroll ${more}" data-scroll="${attr(key)}">${content}</div>`;
+function pager(group,length,page) {
+  const end = Math.min((page+1)*pageSize,length);
+  const total = Math.max(1,Math.ceil(length/pageSize));
+  return `<div class="pagebar"><span class="small muted num count">${length ? `${page*pageSize+1}–${end} of ${length}` : "0 results"}</span>
+    ${iconBtn("page","left","Previous page",`data-group="${group}" data-value="-1"`,page === 0)}
+    <span class="small muted num">${page+1} / ${total}</span>
+    ${iconBtn("page","right","Next page",`data-group="${group}" data-value="1"`,page+1 >= total)}</div>`;
+}
+function paginate(group,items) {
+  const page = Math.min(state.pages[group], Math.max(0, Math.ceil(items.length/pageSize)-1));
+  state.pages[group] = page;
+  return {page, visible:items.slice(page*pageSize,(page+1)*pageSize)};
+}
+function table(head,body,label) {
+  const columns = head.map(([title,width,classes=""]) => `<th scope="col" class="${classes}" style="width:${width}">${title}</th>`).join("");
+  return `<table aria-label="${attr(label)}"><thead><tr>${columns}</tr></thead><tbody>${body}</tbody></table>`;
+}
+function identity(action,id,label,selected=false) {
+  return `<button type="button" class="identity truncate" data-action="${action}" data-value="${attr(id)}" aria-label="${attr(label)}"${selected ? ' aria-current="true"' : ""}>${esc(label)}</button>`;
+}
+function readScroll() {
+  document.querySelectorAll("[data-scroll]").forEach(element => {
+    state.scroll[element.dataset.scroll] = element.scrollTop;
+  });
+}
+function restoreScroll() {
+  document.querySelectorAll("[data-scroll]").forEach(element => {
+    element.scrollTop = state.scroll[element.dataset.scroll] || 0;
+  });
+}
+function toast(message) {
+  clearTimeout(toastTimer);
+  byId("toast").textContent = message;
+  if (message) toastTimer = setTimeout(() => { byId("toast").textContent = ""; }, 3900);
+}
+function sourceActive(source=state.source) { return Boolean(sourceFor(source)?.enabled); }
+function disposition(row, source=state.source) {
+  if (!sourceFor(source)?.enabled) return ["Source disabled","warn","alert"];
+  if (source === "archive" && row.index % 6 === 1) return ["Unresolved","warn","alert"];
+  return ["Candidate","blue","file"];
+}
+function planRomRows() {
+  return rowsFor(state.planCatalog).filter(row => {
+    const ready = disposition(row)[0] === "Candidate";
+    return matches(state.planSearch,row.name,row.region,row.path)
+      && (state.region === "all" || row.region === state.region)
+      && (state.coverage === "all" || (state.coverage === "ready") === ready);
+  });
+}
+function renderRomTable(split=false) {
+  const items = planRomRows();
+  const {page,visible} = paginate("rom",items);
+  const body = visible.map(row => {
+    const selected = state.romSelected === row.id;
+    const match = disposition(row);
+    if (split && match[0] === "Source disabled") match[0] = "Disabled";
+    return `<tr data-selected="${selected}"><td>${identity("select-rom",row.id,row.name,selected)}
+      <div class="subline truncate">${esc(row.region)} <span class="muted">·</span> ${sizeText(row.size)}</div></td>
+      <td class="secondary-col num">${sizeText(row.size)}</td><td>${status(...match,!split)}</td>
+      <td>${iconBtn("rom-detail","info",`Details for ${row.name}`,`data-value="${row.id}"`)}</td></tr>`;
+  }).join("");
+  const cols = [["Requested ROM",split ? "46%" : "54%"],["DAT size",split ? "17%" : "15%","secondary-col"],["Source match",split ? "26%" : "24%"],["<span class='sr'>Details</span>","39px"]];
+  return `${scroll("plan-rom-"+state.planCatalog,items.length ? table(cols,body,"Requested ROMs") : empty("No matching ROMs","Change the search or the region and coverage filters."))}${pager("rom",items.length,page)}`;
+}
+function fileKindLabel(file) { return file.kind === "target" ? "Selected target" : "Companion"; }
+function fileDisposition(file,compact=false) {
+  if (file.kind === "companion") return status("Companion","muted","file",true);
+  if (!sourceActive()) return status(compact ? "Unresolved" : "Source disabled","warn","alert",true);
+  return status(compact ? "Target" : "Selected target","blue","check",true);
+}
+function renderFileTable(split=false) {
+  const all = allFiles.filter(file => file.catalog === state.planCatalog);
+  const eligible = state.source === "torrent" ? all : [];
+  const items = eligible.filter(file => (state.fileKind === "all" || file.kind === state.fileKind)
+    && matches(state.fileSearch,file.name,file.path));
+  const shown = paginate("files",items);
+  const body = shown.visible.map(file => {
+    const selected = state.fileSelected === file.id || (!state.fileSelected && file.kind === "target" && state.romSelected === file.id);
+    const filename = file.path.split("/").at(-1);
+    const parent = file.path.split("/").slice(0,-1).join(" / ");
+    return `<tr data-selected="${selected}"><td>
+      ${identity("file-detail",file.id,filename,selected)}
+      <div class="subline truncate" title="${attr(parent)}">${esc(parent)}</div></td>
+      <td class="num">${sizeText(file.size)}</td><td>${fileDisposition(file,split)}</td>
+      <td class="secondary-col"><span class="truncate" style="display:block">Demo torrent</span></td>
+      <td>${iconBtn("file-detail","info",`Full path for ${filename}`,`data-value="${file.id}"`)}</td></tr>`;
+  }).join("");
+  const cols = [["Path in torrent",split ? "44%" : "58%"],["Size",split ? "16%" : "11%"],["Disposition",split ? "29%" : "17%"],["Source","14%","secondary-col"],["<span class='sr'>Details</span>","37px"]];
+  const toolbar = eligible.length ? `<div class="toolbar">${seg("file-kind","File selection filter",state.fileKind,[["all","All"],["target","Targets"],["companion","Companions"]])}${search("fileSearch","Search paths",state.fileSearch)}
+    ${split ? "" : `<span class="small muted push">Files listed by torrent metadata</span>`}</div>` : "";
+  let contents;
+  if (!eligible.length) contents = empty("No torrent file listing","The archive mirror has its own source details. Choose the torrent bundle to inspect its file list.",btn("restore-torrent","Use torrent source"),"file");
+  else if (!items.length) contents = empty("No matching files","Change the file filter or path search.");
+  else contents = table(cols,body,"Torrent files");
+  return `${toolbar}${scroll("plan-files-"+state.planCatalog,contents)}${eligible.length ? pager("files",items.length,shown.page) : ""}`;
+}
+function planSelection(scope="catalog") {
+  const scopeIds = scope === "all" ? state.planCatalogs : [state.planCatalog];
+  return rows.filter(row => scopeIds.includes(row.catalog));
+}
+const runActive = () => ["Running","Waiting"].includes(state.run?.scenario);
+const cleanupActive = () => state.storage === "applying";
+function renderPlan() {
+  const current = currentCatalog();
+  const request = planSelection();
+  const ready = request.filter(row => disposition(row)[0] === "Candidate");
+  const missing = request.length-ready.length;
+  const sourceOptions = [["torrent","BitTorrent · Demo bundle"],["archive","Internet Archive · Demo listing"]];
+  const source = sourceFor(state.source);
+  const canReview = ready.length > 0;
+  const romTab = [["rom","ROM review","list"],["files","Torrent files","file"]];
+  const catalogSummary = `<div class="catalog-summary"><div class="catalog-symbol">${ico("layers")}</div>
+    <div class="grow"><h2 class="truncate">${esc(current.name)}</h2><div class="small muted truncate">${esc(current.platform)} · Logiqx DAT</div></div>
+    <span class="small muted catalog-count num">${countText(state.planCatalogs.length,"catalog")} in plan</span>
+    ${select("planCatalog","Catalog in plan",current.id,state.planCatalogs.map(id => [id,catalogFor(id).name]))}
+    ${iconBtn("catalog-detail","info","Catalog metadata",`data-value="${current.id}"`)}
+  </div>`;
+  const coverage = `<div class="filters" aria-label="Filter requested ROMs">${search("planSearch","Search ROMs",state.planSearch)}
+    ${select("region","Region",state.region,[["all","All regions"],...regions])}
+    ${select("coverage","Source coverage",state.coverage,[["all","All coverage"],["ready","Candidates"],["gap","Unresolved"]])}
+    </div>`;
+  const sourceStatus = !source?.enabled ? status("Source disabled","warn","alert") :
+    missing ? status(`${missing} unresolved`,"warn","alert") : status("Source ready","good","check");
+  const readiness = `<div class="strip"><span class="muted compact-hide">Source</span>
+    ${select("source","Plan source",state.source,sourceOptions)}${sourceStatus}
+    <span class="grow truncate"></span>${btn("discover-sources","Find sources",{kind:"ghost tight",icon:"search",disabled:runActive(),title:runActive() ? "Stop the approved run to start discovery" : undefined})}</div>`;
+  let content;
+  if (state.layout === "A") {
+    content = `<div class="panel work" id="plan-tab-workspace">
+      ${tabs("planTab","Plan views",state.planTab,romTab)}
+      ${tabview("planTab",state.planTab,state.planTab === "files" ? renderFileTable() : renderRomTable())}</div>`;
+  } else {
+    content = `<div class="panel work-split" id="plan-split-workspace" data-expanded="${state.expanded}">
+      <section class="table-pane" aria-label="ROM review"><div class="work-heading">${ico("list")}<h2>ROM review</h2><span class="small muted num">${planRomRows().length} shown</span></div>${renderRomTable(true)}</section>
+      <section class="table-pane" aria-label="Torrent file inspector"><div class="work-heading">${ico("file")}<h2 class="grow truncate">Torrent files</h2>
+      ${iconBtn("expand-inspector",state.expanded ? "collapse" : "expand",state.expanded ? "Narrow file inspector" : "Expand file inspector",`aria-pressed="${state.expanded}"`)}</div>${renderFileTable(true)}</section></div>`;
+  }
+  return `${header("Plan","Review requested ROMs and the files available from your source.",btn("navigate","Browse catalogs",{icon:"search",extra:'data-value="Browse"'}))}
+    <div class="app-body" data-scroll="plan-body"><div class="catalog-area">${catalogSummary}${coverage}${readiness}</div>${content}</div>
+    ${footer(`<strong class="num">${countText(request.length,"requested ROM")}</strong><span class="muted num">· ${ready.length} candidates · ${sizeText(sizeOf(ready))} DAT bytes</span>`,
+      btn("review-download","Review download",{icon:"download",kind:"primary",disabled:!canReview,title:canReview ? undefined : "Enable a source with candidate files"}))}`;
+}
+function catalogChoiceRow(catalog) {
+  const selected = state.picked.includes(catalog.id);
+  return `<tr data-selected="${selected}">
+    <td>${identity("catalog-detail",catalog.id,catalog.name)}<div class="subline truncate">${esc(catalog.platform)} · Logiqx DAT</div></td>
+    <td>${esc(catalog.format)}</td><td class="num">${catalog.count}</td>
+    <td>${btn("pick-catalog",selected ? "Picked" : "Pick",{icon:selected ? "check" : undefined,kind:selected ? "active tight" : "tight",extra:`data-value="${catalog.id}" aria-pressed="${selected}" aria-label="${selected ? "Remove" : "Pick"} ${attr(catalog.name)}"`})}</td></tr>`;
+}
+function renderBrowse() {
+  const results = catalogs.filter(catalog => matches(state.browseSearch,catalog.name,catalog.platform,catalog.format)
+    && (state.browseFormat === "all" || state.browseFormat === catalog.format));
+  const picked = state.picked.map(catalogFor);
+  const pickedCount = picked.reduce((count,catalog) => count+catalog.count,0);
+  return `${header("Browse catalogs","Search the demo catalog index and collect DATs for your plan.")}
+    <div class="app-body" data-scroll="browse-body">
+      <div class="filters">${search("browseSearch","Search catalogs",state.browseSearch)}
+        ${select("browseFormat","Catalog format",state.browseFormat,[["all","All formats"],"Cartridge","Disk","Arcade"])}</div>
+      <div class="panel work"><div class="work-heading"><h2>Demo catalog index</h2><span class="small muted num">${countText(results.length,"result")}</span></div>
+        ${scroll("browse-list",results.length ? table([["Catalog","52%"],["Format","17%"],["ROMs","13%"],["Pick","18%"]],results.map(catalogChoiceRow).join(""),"Demo catalogs") : empty("No matching catalogs","Try a different catalog name or format."))}</div>
+      ${state.tray === "expanded" ? `<section class="panel block" aria-label="Picked catalogs"><div class="row"><h2 class="grow">Picked catalogs</h2>${btn("toggle-tray","Collapse",{icon:"up",kind:"ghost tight"})}</div>
+        <div class="tray-items">${picked.length ? picked.map(catalog => `<span class="tray-item">${esc(catalog.name)}${iconBtn("pick-catalog","x",`Remove ${catalog.name}`,`data-value="${catalog.id}"`)}</span>`).join("") : '<span class="muted">Pick catalogs above to collect them here.</span>'}</div></section>` : ""}
+    </div>
+    ${footer(`<strong>${picked.length} picked</strong><span class="muted">· ${countText(pickedCount,"requested ROM")}</span>
+      ${state.tray === "compact" ? btn("toggle-tray","Show picks",{icon:"up",kind:"ghost tight"}) : ""}`,
+      btn("add-to-plan","Add to plan",{kind:"primary",icon:"arrow",disabled:!picked.length,title:picked.length ? undefined : "Pick at least one catalog"}))}`;
+}
+function renderCatalog() {
+  const catalog = catalogFor(state.catalogView || state.planCatalog);
+  return `${header("Catalog",catalog.name,btn("navigate","Browse catalogs",{icon:"search",extra:'data-value="Browse"'}))}
+    <div class="app-body" data-scroll="catalog-body"><section class="panel block">
+      <div class="block-head"><div class="catalog-symbol">${ico("layers")}</div><div><h2>${esc(catalog.name)}</h2><p class="small muted">${esc(catalog.platform)} · Logiqx DAT</p></div></div>
+      ${catalogMetadata(catalog)}</section></div>
+    ${footer('<span class="muted">Demo catalog metadata</span>',btn("use-catalog","Open in Plan",{icon:"arrow",kind:"primary",extra:`data-value="${catalog.id}"`}))}`;
+}
+function catalogMetadata(catalog) {
+  return kv([["Format",esc(catalog.format)],["Revision",esc(catalog.date)],["Requested ROMs",catalog.count],
+    ["Demo SHA-256",`<span class="filepath">${esc(catalog.hash)}</span>`]]);
+}
+function reviewItems() {
+  const requested = state.retryIds.length ? state.retryIds.map(getRow) : planSelection(state.reviewScope);
+  return requested.filter(row => disposition(row,state.reviewSource)[0] === "Candidate");
+}
+function canShareReview() { return state.reviewSource === "torrent" && sourceActive(state.reviewSource); }
+function renderReview() {
+  const approved = reviewItems();
+  const requested = state.retryIds.length ? state.retryIds.map(getRow) : planSelection(state.reviewScope);
+  const excluded = requested.length-approved.length;
+  const share = canShareReview();
+  const blocked = runActive() ? "Stop the current run first" : cleanupActive() ? "Stop workspace cleanup first" :
+    !approved.length ? "An approved component is required" : "";
+  const body = approved.map(row => `<tr><td><span class="truncate" style="display:block;font-weight:650">${esc(row.name)}</span>
+    <span class="subline truncate" style="display:block">${esc(catalogFor(row.catalog).name)} · ${row.region}</span></td>
+    <td class="num">${sizeText(row.size)}</td><td>${status("In approval","blue","check")}</td></tr>`).join("");
+  return `${header("Review download","Approve the exact component list and its destination.",btn("back-review","Back",{icon:"left"}))}
+    <div class="app-body" data-scroll="review-body"><div class="panel block">
+      <div class="row"><div class="catalog-symbol">${ico("download")}</div><div class="grow"><h2>${state.retryIds.length ? "Retry remaining components" : "Approved scope"}</h2>
+        <div class="small muted">${countText(approved.length,"component")} · ${sizeText(sizeOf(approved))} requested DAT bytes</div></div>
+        ${state.retryIds.length ? "" : select("reviewScope","Approval scope",state.reviewScope || "catalog",[["catalog","Current catalog"],["all","All planned catalogs"]])}</div>
+      <div class="strip"><span class="muted">Destination</span><span class="mono truncate grow">${esc(destination)}</span><span class="muted">Fixture path</span></div>
+      <div class="row wrap">${approved.length ? status("Source ready","good","check") : status("No candidates","warn","alert")}
+        ${state.retryIds.length ? select("reviewSource","Recovery source",state.reviewSource,[["torrent","BitTorrent · Demo bundle"],["archive","Internet Archive · Demo listing"]]) : `<span class="muted">${esc(sourceFor(state.reviewSource)?.name)}</span>`}
+        ${excluded ? `<span class="muted">${excluded} unresolved outside approval</span>` : ""}</div>
+      ${share ? `<label class="check"><input id="download-only" type="checkbox" data-bind="reviewDownloadOnly"${state.reviewDownloadOnly ? " checked" : ""}><span>Download only <span class="muted">· Skip torrent sharing for this run</span></span></label>` : '<span class="small muted">Torrent sharing is unavailable with this source.</span>'}
+    </div>
+    <div class="panel work"><div class="work-heading"><h2>Component list</h2><span class="small muted num">${approved.length} in approval</span></div>
+      ${scroll("review-list",approved.length ? table([["Requested component","60%"],["DAT size","16%"],["Review state","24%"]],body,"Components in download approval") : empty("No components in approval","Return to Plan and choose an available source."))}</div></div>
+    ${footer('<span class="muted">Simulation uses fixture data. No transfer is started.</span>',
+      btn("start-run","Start simulation",{icon:"play",kind:"primary",disabled:Boolean(blocked),title:blocked || undefined}))}`;
+}
+const scenarioNames = ["Empty","Waiting","Running","Stopped","Partial","Complete"];
+const activityTabs = [["components","Components","list"],["diagnostics","Diagnostics","alert"],["sharing","Sharing","network"]];
+const activityStatuses = {
+  verified:["Verified","good","check"], active:["Transferring","blue","download"],
+  queued:["Queued","muted","wait"], stopped:["Stopped","warn","stop"],
+  waiting:["Waiting","warn","wait"], unresolved:["Unresolved","warn","alert"], failed:["Failed","bad","fail"]
+};
+const runLabels = {
+  Waiting:["Waiting for source","warn","wait"], Running:["Running","blue","activity"],
+  Stopped:["Stopped","warn","stop"], Partial:["Partial result","warn","alert"], Complete:["Complete","good","check"]
+};
+function runFixture(ids,scenario,source="torrent",share=true) {
+  const total = ids.length;
+  const counts = {
+    verified:scenario === "Complete" ? total : scenario === "Partial" ? Math.floor(total*20/24) :
+      scenario === "Waiting" ? 0 : Math.floor(total*16/24),
+    active:scenario === "Running" ? Math.min(2,total) : 0
+  };
+  const verified = ids.slice(0,counts.verified);
+  const active = ids.slice(counts.verified,counts.verified+counts.active);
+  const failed = scenario === "Partial" ? ids.slice(counts.verified) : [];
+  return {ids:[...ids], attempt:[...ids], verified,failed,active,unresolved:[],source,share, scenario,
+    transfer:scenario === "Complete" ? 160 : scenario === "Partial" ? 151 : scenario === "Waiting" ? 0 : 96};
+}
+function updateSessionTorrent(run,uploaded=0) {
+  if (!run || run.source !== "torrent") return;
+  if (!state.sessionPrimary && run.share) state.sessionPrimary = {transferred:0,uploaded:0};
+  const torrent = state.sessionPrimary;
+  if (!torrent) return;
+  // A new attempt can begin at zero; the session observation retains prior receipt.
+  torrent.transferred = Math.max(torrent.transferred, run.transfer);
+  if (run.share && state.sharing === "running" && run.verified.length) {
+    torrent.uploaded = Math.max(torrent.uploaded,uploaded);
+  }
+}
+function switchScenario(scenario) {
+  if (cleanupActive() && ["Running","Waiting"].includes(scenario)) {
+    toast("Stop workspace cleanup before selecting an active run.");
+    return;
+  }
+  state.scenario = scenario;
+  state.run = scenario === "Empty" ? null : runFixture(rowsFor("cart").map(row => row.id),scenario);
+  state.activitySelected = state.run?.active[0] || state.run?.ids[0] || null;
+  state.detailOpen = false;
+  state.activityContext = "run";
+  state.activityState = "all";
+  state.activitySearch = "";
+  state.activityCatalog = "all";
+  state.pages.activity = 0;
+  state.scroll["activity-list"] = 0;
+  state.rechecked = false;
+  updateSessionTorrent(state.run,scenario === "Complete" ? 32 : 8);
+}
+function statusForRun(id) {
+  const run = state.run;
+  if (run.verified.includes(id)) return "verified";
+  if (run.failed.includes(id)) return "failed";
+  if (run.active.includes(id)) return "active";
+  if (run.unresolved.includes(id)) return "unresolved";
+  if (run.scenario === "Waiting") return "waiting";
+  if (run.scenario === "Stopped") return "stopped";
+  return "queued";
+}
+function updateRun(scenario) {
+  const run = state.run;
+  if (!run) return;
+  run.active = [];
+  if (scenario === "Partial" || scenario === "Complete") {
+    const alreadyVerified = new Set(run.verified);
+    const attempted = new Set(run.attempt);
+    const candidates = run.attempt.filter(id => !alreadyVerified.has(id));
+    const count = scenario === "Complete" ? candidates.length : Math.max(0,Math.floor(run.ids.length*20/24)-run.verified.length);
+    run.verified = [...run.verified,...candidates.slice(0,count)];
+    const verified = new Set(run.verified);
+    run.failed = [...run.failed.filter(id => !attempted.has(id)),...candidates.filter(id => !verified.has(id))];
+    scenario = run.verified.length === run.ids.length ? "Complete" : "Partial";
+    if (run.source === "torrent") {
+      run.transfer = Math.max(run.transfer,scenario === "Complete" ? 160 : 151);
+      updateSessionTorrent(run,scenario === "Complete" ? 32 : 8);
+    }
+  }
+  state.scenario = scenario;
+  run.scenario = scenario;
+  state.rechecked = false;
+}
+function activityFilter() {
+  if (!state.run) return [];
+  const items = state.run.ids.map(getRow).filter(row =>
+    matches(state.activitySearch,row.name,row.path,catalogFor(row.catalog).name)
+    && (state.activityState === "all" || statusForRun(row.id) === state.activityState)
+    && (state.activityCatalog === "all" || row.catalog === state.activityCatalog));
+  const ordered = items.sort((a,b) => state.activitySort === "state"
+    ? activityStatuses[statusForRun(a.id)][0].localeCompare(activityStatuses[statusForRun(b.id)][0]) || a.name.localeCompare(b.name)
+    : a.name.localeCompare(b.name));
+  return state.activityDescending ? ordered.reverse() : ordered;
+}
+function activityDetail(row) {
+  const key = statusForRun(row.id);
+  const description = key === "failed" ? ((row.index % 2) ? "DAT digest mismatch" : "Expected byte size mismatch") :
+    key === "verified" ? "Fixture output passed the expected size and DAT SHA-1 checks." :
+    key === "active" ? "Transferring the selected fixture component." :
+    key === "unresolved" ? "This component had no eligible source for the latest attempt." :
+    key === "stopped" ? "Verified components are retained. Resume to review the remainder." :
+    "Verification is pending for this approved component.";
+  return `<aside class="detail-side" data-scroll="activity-detail-${row.id}" aria-label="Selected component details"><div class="row"><h2 class="grow">Component details</h2>
+    ${state.activityDetail === "on-demand" ? iconBtn("close-inline-detail","x","Close component details") : ""}</div>
+    <div class="stack" style="margin-top:8px"><h3>${esc(row.name)}</h3>${status(...activityStatuses[key],true)}
+    <p class="small muted">${esc(description)}</p>
+    ${kv([["Catalog",esc(catalogFor(row.catalog).name)],["DAT size",sizeText(row.size)],
+      ["Requested path",`<span class="filepath">${esc(row.path)}</span>`],
+      ["Demo SHA-1",`<span class="filepath">${esc(row.hash)}</span>`]])}</div></aside>`;
+}
+function sortHead(label,value) {
+  const icon = state.activitySort === value ? (state.activityDescending ? "down" : "up") : "sort";
+  return `<button type="button" class="inline-sort" data-action="sort-activity" data-value="${value}">${label}${ico(icon)}</button>`;
+}
+function renderComponents() {
+  if (!state.run) return scroll("activity-empty",empty("No approved run","Catalog search is available separately. Review a plan to start an approved run.",btn("navigate","Open Plan",{kind:"primary",extra:'data-value="Plan"'}),"activity"));
+  const items = activityFilter();
+  const {page,visible} = paginate("activity",items);
+  const selected = state.run.ids.includes(state.activitySelected) ? getRow(state.activitySelected) : items[0];
+  const showDetail = selected && (state.activityDetail === "persistent" || state.detailOpen);
+  const body = visible.map(row => {
+    const active = selected?.id === row.id;
+    return `<tr data-selected="${active}"><td>${identity("activity-row",row.id,row.name,active)}<div class="subline truncate">${esc(catalogFor(row.catalog).name)}</div></td>
+      <td class="secondary-col num">${sizeText(row.size)}</td><td>${status(...activityStatuses[statusForRun(row.id)],true)}</td>
+      <td>${iconBtn("activity-row","info",`Details for ${row.name}`,`data-value="${row.id}"`)}</td></tr>`;
+  }).join("");
+  const catalogIds = [...new Set(state.run.ids.map(id => getRow(id).catalog))];
+  const options = [["all","All states"], ...Object.entries(activityStatuses).map(([key,[text]]) => [key,text])];
+  const columns = [[sortHead("Component","name"),"52%"],["DAT size","15%","secondary-col"],[sortHead("State","state"),"29%"],["<span class='sr'>Details</span>","39px"]];
+  return `<div class="toolbar">${search("activitySearch","Search components",state.activitySearch)}
+    ${select("activityState","Component state",state.activityState,options)}
+    ${select("activityCatalog","Run catalog",state.activityCatalog,[["all","All catalogs"],...catalogIds.map(id => [id,catalogFor(id).name])])}</div>
+    <div class="row ${showDetail ? "activity-split" : ""}" style="align-items:stretch;gap:0;flex:1;min-height:0">
+      <div class="table-pane">${scroll("activity-list",items.length ? table(columns,body,"Approved components") : empty("No matching components","Change the search or filters to find your approved components."))}${pager("activity",items.length,page)}</div>
+      ${showDetail ? activityDetail(selected) : ""}</div>`;
+}
+const failureGroups = [
+  {id:"size",name:"Expected size mismatch",detail:"Fixture bytes differ from the requested DAT size. The affected components need another source."},
+  {id:"digest",name:"DAT digest mismatch",detail:"Fixture bytes did not match the expected SHA-1. The affected components remain outside verified output."}
+];
+function failedIn(group) {
+  return (state.run?.failed || []).filter(id => (getRow(id).index%2 ? "digest" : "size") === group);
+}
+function renderDiagnostics() {
+  const groups = failureGroups.filter(group => failedIn(group.id).length);
+  if (!groups.length) {
+    const [title,copy] = !state.run ? ["No run diagnostics","Approve a plan to see transfer or verification diagnostics here."] :
+      state.run.scenario === "Waiting" ? ["Waiting for source","The fixture source is waiting for a peer. Use Stop to pause the run."] :
+      ["No grouped failures","The selected fixture run has no recorded verification failures."];
+    return scroll("diagnostics-list",empty(title,copy,"","check"));
+  }
+  return scroll("diagnostics-list",`<div class="block"><div><h2>Verification failures</h2><p class="small muted">${countText(state.run.failed.length,"affected component")} in ${countText(groups.length,"group")}</p></div>
+    ${groups.map(group => {
+      const affected = failedIn(group.id);
+      return `<section class="panel block"><div class="row"><span class="bad">${ico("fail")}</span><h3 class="grow">${esc(group.name)}</h3>${status(countText(affected.length,"affected file"),"bad","fail",true)}</div>
+        <p class="small muted">${esc(group.detail)}</p>
+        <details data-diagnostic="${group.id}"${state.diagnosticOpen[group.id] ? " open" : ""}><summary>Show affected files</summary><ul style="margin:4px 0;padding-left:24px">${affected.map(id => `<li>${esc(getRow(id).name)}</li>`).join("")}</ul></details></section>`;
+    }).join("")}</div>`);
+}
+function sharingItems() {
+  const items = [{id:"samples",name:"Open Demo Preservation Set — Test Fixtures and Documentation.torrent",
+    state:state.secondarySharing,upload:12,download:62,peers:1}];
+  if (state.sessionPrimary) {
+    const {uploaded,transferred} = state.sessionPrimary;
+    items.unshift({id:"primary",name:fixtureTorrent,state:state.sharing,upload:uploaded,download:transferred,peers:transferred ? 3 : 0});
+  }
+  return items;
+}
+function renderSharing() {
+  const items = sharingItems();
+  const tiles = items.map(item => {
+    const statusLabel = item.state === "stopped" ? "Sharing stopped" : item.state === "paused" ? "Sharing paused" : "Sharing allowed";
+    const controls = item.state === "stopped" ? "" : `${btn("sharing-action",item.state === "paused" ? "Resume" : "Pause",{icon:item.state === "paused" ? "play" : "pause",extra:`data-id="${item.id}" data-value="${item.state === "paused" ? "running" : "paused"}"`})}
+      ${btn("sharing-action","Stop sharing",{icon:"stop",kind:"danger",extra:`data-id="${item.id}" data-value="stopped"`})}`;
+    return `<section class="panel block"><div class="row"><span class="blue">${ico("network")}</span><h3 class="grow" style="overflow-wrap:anywhere">${esc(item.name)}</h3>
+      ${status(statusLabel,item.state === "running" ? "blue" : "muted",item.state === "running" ? "network" : "pause",true)}</div>
+      <div class="row wrap"><span class="num"><strong>${item.download} MiB</strong> received this session</span><span class="muted">·</span>
+        <span class="num"><strong>${item.upload} MiB</strong> uploaded</span><span class="muted">·</span>
+        <span class="muted num">${countText(item.peers,"peer")}</span><span class="grow"></span>${controls}</div></section>`;
+  }).join("");
+  const total = items.reduce((value,item) => value + item.upload,0);
+  return scroll("sharing-list",`<div class="block">
+    <div class="row"><div class="grow"><h2>All session torrents</h2><p class="small muted">Sharing activity covers the entire session.</p></div>
+      ${state.giveBack ? "" : btn("give-back","Show Give Back",{extra:'data-value="show"'})}</div>
+    ${state.giveBack ? `<div class="strip tint">${ico("network")}<span><strong>Give Back</strong> · ${total} MiB uploaded this session</span>
+      ${btn("give-back","Dismiss",{kind:"ghost tight push",extra:'data-value="hide"'})}</div>` : ""}
+    ${tiles}</div>`);
+}
+function renderCatalogActivity() {
+  const searching = state.discovery === "searching";
+  const ready = state.discovery === "ready";
+  const title = searching ? "Checking source listings" : ready ? "Source results ready" : "No source discovery in progress";
+  const copy = searching ? "The simulation is checking fixture listings for the selected Plan catalog." :
+    ready ? "Fixture listings are ready. Return to Plan to review candidate matches." : "Use Find sources in Plan to check listings for the selected catalog.";
+  return `${header("Activity","Catalog search and approved runs have separate activity.",
+    select("activityContext","Activity context","catalog",[["run","Approved run"],["catalog","Catalog search"]]))}
+    <div class="app-body"><div class="panel block"><div class="row"><span class="blue">${ico("search")}</span><h2 class="grow">Plan source discovery</h2>${status(searching ? "Searching" : ready ? "Ready" : "Idle",searching ? "blue" : ready ? "good" : "muted",searching ? "activity" : ready ? "check" : "wait",true)}</div>
+      <p class="small muted">${esc(catalogFor(state.discoveryCatalog || state.planCatalog).name)} · Demo source listings</p></div>
+      <div class="panel work">${scroll("catalog-activity",empty(title,copy,btn("navigate","Return to Plan",{extra:'data-value="Plan"'}),"search"))}</div></div>
+    ${footer('<span class="muted">Catalog source discovery</span>')}`;
+}
+function renderActivity() {
+  if (state.activityContext === "catalog") return renderCatalogActivity();
+  const run = state.run;
+  const active = ["Running","Waiting"].includes(run?.scenario);
+  const context = active ? `<span class="small muted" title="Available once the approved run is stopped">Approved run</span>` :
+    select("activityContext","Activity context","run",[["run","Approved run"],["catalog","Catalog search"]]);
+  let meter = "";
+  let actions = btn("navigate","Open Plan",{icon:"left",extra:'data-value="Plan"'});
+  let foot = '<span class="muted">Approve a download to begin component activity.</span>';
+  if (run) {
+    const total = run.ids.length;
+    const verified = run.verified.length;
+    const transferring = run.active.length;
+    const failed = run.failed.length;
+    const unresolved = run.unresolved.length;
+    const remaining = total-verified-transferring-failed;
+    const queued = remaining-unresolved;
+    const group = (name,value) => `<span class="${name}" style="width:${100*value/total}%"></span>`;
+    meter = `<section class="panel status-meter" aria-label="Approved component progress">
+      <div class="row wrap"><strong class="grow">Demo run · ${countText(new Set(run.ids.map(id => getRow(id).catalog)).size,"catalog")}</strong>
+        ${status(...runLabels[run.scenario],true)}</div>
+      <div class="bar" role="img" aria-label="${verified} verified, ${transferring} transferring, ${failed} failed, ${queued} ${active ? "queued" : "remaining"}, ${unresolved} unresolved">
+        ${group("verified",verified)}${group("active",transferring)}${group("failed",failed)}${group("queued",remaining)}</div>
+      <div class="row wrap small legend"><span class="good num"><strong>${verified} of ${total}</strong> verified</span>
+        ${transferring ? `<span class="blue num">${transferring} transferring</span>` : ""}${failed ? `<span class="bad num">${failed} failed</span>` : ""}
+        ${queued ? `<span class="muted num">${queued} ${run.scenario === "Running" ? "queued" : "remaining"}</span>` : ""}
+        ${unresolved ? `<span class="warn num">${unresolved} unresolved</span>` : ""}
+        ${run.source === "torrent" ? `<span class="muted num push">This attempt · ${run.transfer} of 160 MiB</span>` : ""}</div>
+    </section>`;
+    foot = `<strong class="num">${countText(total,"approved component")}</strong><span class="muted">· ${esc(sourceFor(run.source)?.name)}</span>`;
+    if (active) actions = btn("stop-run","Stop",{icon:"stop",kind:"danger"});
+    if (run.scenario === "Stopped") actions = btn("retry-run","Review resume",{icon:"play",kind:"primary"});
+    if (run.scenario === "Partial") actions = btn("retry-run","Review retry",{icon:"refresh"}) + btn("navigate","View handoff",{icon:"arrow",kind:"primary",extra:'data-value="Handoff"'});
+    if (run.scenario === "Complete") actions = btn("navigate","View handoff",{icon:"arrow",kind:"primary",extra:'data-value="Handoff"'});
+  }
+  const contents = state.activityTab === "components" ? renderComponents() :
+    state.activityTab === "diagnostics" ? renderDiagnostics() : renderSharing();
+  return `${header("Activity","Follow approved files through transfer and verification.",context)}
+    <div class="app-body" data-scroll="activity-body">${meter}<div class="panel work">
+      ${tabs("activityTab","Activity views",state.activityTab,activityTabs)}${tabview("activityTab",state.activityTab,contents)}</div></div>
+    ${footer(foot,actions)}`;
+}
+const settingsTabs = [["sources","Sources","network"],["storage","Storage","folder"],["sharing","Torrent Sharing","settings"]];
+const cleanupFixtures = [
+  {path:"transfers/stale-transfer.part",size:36,reason:"Unreferenced fixture transfer"},
+  {path:"cache/previous-scan.tmp",size:8,reason:"Expired fixture scan cache"}
+];
+function dirty() { return JSON.stringify(state.draft) !== JSON.stringify(state.saved); }
+function renderSources() {
+  const lines = state.draft.sources.map((source,index) => `<div class="setting-row">
+    <label class="check"><input id="enable-${source.id}" type="checkbox" data-bind="source-enabled" data-id="${source.id}"${source.enabled ? " checked" : ""}>
+      <span><strong>${esc(source.name)}</strong><span class="small muted" style="display:block">${esc(source.detail)}</span></span></label>
+    ${iconBtn("move-source","up",`Move ${source.name} up`,`data-id="${source.id}" data-value="-1"`,index === 0)}
+    ${iconBtn("move-source","down",`Move ${source.name} down`,`data-id="${source.id}" data-value="1"`,index === state.draft.sources.length-1)}
+    </div>`).join("");
+  const reference = `<details id="reference-sources"${state.referenceOpen ? " open" : ""}><summary>Reference sources</summary>
+    ${kv([["Myrient",status("Retired","muted","info")],["PlanetEmu",status("Deferred","muted","wait")],["Internet Archive general search","Discovery reference"]])}</details>`;
+  return scroll("settings-sources",`<div class="settings-body"><div class="settings-intro"><h2>Available sources</h2>
+    <p class="small muted">Enable sources and set the order to try them. The initial order and availability are fixture settings.</p></div>
+    <div class="panel">${lines}</div><div style="margin-top:10px">${reference}</div></div>`);
+}
+function renderSharingSettings() {
+  const invalidUpload = state.settingsError === "upload";
+  const invalidRatio = state.settingsError === "ratio";
+  return scroll("settings-sharing",`<div class="settings-body"><div class="settings-intro"><h2>Sharing limits</h2>
+    <p class="small muted">Limits apply when you allow sharing in Download review.</p></div>
+    <div class="panel block">
+      <div class="setting-fields"><label class="field"><span>Maximum upload rate (KiB/s)</span>
+        <input id="upload-limit" inputmode="numeric" data-bind="upload" value="${attr(state.draft.upload)}" aria-invalid="${invalidUpload}" aria-describedby="upload-hint">
+        <small id="upload-hint" class="${invalidUpload ? "bad" : "muted"}">${invalidUpload ? "Enter a positive whole number or leave blank." : "Blank leaves the upload rate unlimited."}</small></label>
+      <label class="field"><span>Automatically stop at ratio</span>
+        <input id="stop-ratio" inputmode="decimal" data-bind="ratio" value="${attr(state.draft.ratio)}" aria-invalid="${invalidRatio}" aria-describedby="ratio-hint">
+        <small id="ratio-hint" class="${invalidRatio ? "bad" : "muted"}">${invalidRatio ? "Enter a positive ratio with up to three decimal places." : "Blank leaves the ratio limit off."}</small></label></div>
+      <div class="strip"><span class="blue">${ico("info")}</span><span>Pause, resume, or stop individual torrents in Activity → Sharing.</span></div>
+    </div></div>`);
+}
+function renderStorage() {
+  const selected = cleanupFixtures.filter((item,index) => state.storageSelected[index]);
+  const sizes = selected.reduce((sum,item) => sum+item.size,0);
+  let action = btn("inspect-storage","Inspect workspace",{icon:"search",kind:"primary",disabled:state.storageAvailable === "unavailable",title:"Inspect synthetic workspace paths"});
+  let remainder = "";
+  if (state.storageAvailable === "unavailable") {
+    remainder = empty("Workspace unavailable","The fixture workspace could not be inspected. Choose an available demo workspace in the study controls.","","folder");
+  } else if (state.storage === "inspected") {
+    if (state.storageAvailable === "empty") remainder = empty("Workspace is clear","The simulated inspection found no cleanup candidates.","","check");
+    else remainder = `<div class="strip tint">${ico("info")}<strong>${countText(cleanupFixtures.length,"candidate")}</strong><span class="muted">· 44 MiB in temporary fixture data</span></div>`;
+    if (state.storageAvailable !== "empty") action = btn("review-cleanup","Review cleanup",{icon:"list",kind:"primary"});
+  } else if (state.storage === "review") {
+    const blocked = runActive() ? "Stop the current run first" : !selected.length ? "Select at least one cleanup candidate" : "";
+    action = btn("apply-cleanup","Apply simulated cleanup",{icon:"play",kind:"primary",disabled:Boolean(blocked),title:blocked || undefined});
+    remainder = `<div class="panel block"><div><h2>Review cleanup candidates</h2><p class="muted small">Select the fixture paths to include. Verified output is outside this list.</p></div>
+      ${cleanupFixtures.map((item,index) => `<label class="check"><input id="storage-candidate-${index}" type="checkbox" data-bind="storage-selected" data-index="${index}"${state.storageSelected[index] ? " checked" : ""}>
+        <span><span class="filepath">${esc(item.path)}</span><span class="small muted" style="display:block">${esc(item.reason)} · ${item.size} MiB</span></span></label>`).join("")}
+      <div class="small muted">${countText(selected.length,"candidate")} selected · ${sizes} MiB</div></div>`;
+  } else if (state.storage === "applying") {
+    action = btn("stop-cleanup","Stop",{icon:"stop",kind:"danger"});
+    remainder = `<div class="strip tint">${status("Simulated cleanup running","blue","activity")}<span class="muted">· ${countText(selected.length,"reviewed candidate")}</span></div>`;
+  } else if (state.storage === "done" || state.storage === "stopped") {
+    const done = state.storage === "done";
+    remainder = `<div class="strip ${done ? "success" : "warning"}">${status(done ? "Simulation complete" : "Simulation stopped",done ? "good" : "warn",done ? "check" : "stop")}
+      <span class="muted">· ${done ? `${countText(selected.length,"fixture path")} · ${sizes} MiB reviewed` : "Review is available to retry"}</span></div>`;
+    if (!done) action = btn("review-cleanup","Review again",{icon:"list",kind:"primary"});
+  }
+  return scroll("settings-storage",`<div class="settings-body stack"><div class="settings-intro"><h2>Workspace storage</h2>
+    <p class="small muted">Inspect temporary data and review its exact paths before applying cleanup.</p></div>
+    <div class="panel block"><div class="row wrap"><div class="catalog-symbol">${ico("folder")}</div>
+      <div class="grow"><strong>Demo workspace</strong><div class="mono muted">${workspace}</div></div>${action}</div></div>
+    ${remainder}</div>`);
+}
+function renderSettings() {
+  const content = state.settingsTab === "sources" ? renderSources() : state.settingsTab === "storage" ? renderStorage() : renderSharingSettings();
+  const notice = state.settingsError ? status("Check sharing limits","bad","alert") :
+    dirty() ? status("Unsaved preferences","warn","info") :
+    state.settingsNotice ? status(state.settingsNotice,"good","check") : '<span class="muted">Preferences apply to this simulation.</span>';
+  return `${header("Settings","Manage source priority, workspace storage and torrent sharing.")}
+    <div class="app-body" data-scroll="settings-body"><div class="panel work">
+      ${tabs("settingsTab","Settings views",state.settingsTab,settingsTabs)}${tabview("settingsTab",state.settingsTab,content)}</div></div>
+    ${footer(notice,btn("save-settings","Save preferences",{icon:"check",kind:"primary",disabled:!dirty(),title:dirty() ? undefined : "There are no unsaved preferences"}))}`;
+}
+function renderHandoff() {
+  const run = state.run;
+  const eligible = ["Partial","Complete"].includes(run?.scenario);
+  if (!eligible) {
+    const copy = run ? "The approved run must reach a result before its verified folder is ready for review." :
+      "A completed or partial approved run will provide a verified folder for Retro Distro review.";
+    return `${header("Handoff","Review verified output before opening it in Retro Distro.")}
+      <div class="app-body"><div class="panel work">${scroll("handoff-empty",empty("No handoff result",copy,
+      btn("navigate",run ? "View Activity" : "Open Plan",{kind:"primary",extra:`data-value="${run ? "Activity" : "Plan"}"`}),"folder"))}</div></div>
+      ${footer('<span class="muted">A verified folder is required.</span>')}`;
+  }
+  const complete = run.scenario === "Complete", remaining = run.ids.length-run.verified.length;
+  const result = complete ? "Ready" : "Partial";
+  return `${header("Handoff","Review verified output before opening it in Retro Distro.",btn("navigate","Back to Activity",{icon:"left",kind:"ghost",extra:'data-value="Activity"'}))}
+    <div class="app-body" data-scroll="handoff-body">
+    <section class="panel block"><div class="block-head"><div class="catalog-symbol">${ico("folder")}</div>
+      <div class="grow"><h2>Verified folder</h2><p class="small muted">${esc(destination)}</p></div>
+      ${status(result,complete ? "good" : "warn",complete ? "check" : "alert",true)}</div>
+      <div class="target-summary"><span class="num"><strong class="good">${run.verified.length}</strong> verified of ${run.ids.length} approved</span>
+        <span class="num${remaining ? " warn" : " muted"}"><strong>${remaining}</strong> remaining</span></div>
+      <div class="row wrap">${btn("mock-copy","Copy path",{icon:"copy"})}${btn("mock-open","Open folder",{icon:"folder"})}
+        ${btn("recheck","Recheck",{icon:"refresh"})}${state.rechecked ? status("Fixture paths rechecked","good","check") : ""}</div></section>
+    ${!complete ? `<section class="panel block"><div class="row"><h2 class="grow">Remaining components</h2>${status(countText(remaining,"gap"),"warn","alert",true)}</div>
+      <p class="small muted">Prepare another source for unresolved components. Verified outputs are retained.</p>
+      <div>${btn("prepare-remaining","Prepare remaining sources",{icon:"arrow"})}</div></section>` : ""}
+    <details class="panel" id="handoff-files"${state.handoffFiles ? " open" : ""}><summary>Verified components · ${run.verified.length}</summary>
+      <ul style="margin:4px 0;padding-left:24px">${run.verified.map(id => `<li>${esc(getRow(id).name)}</li>`).join("")}</ul></details>
+    </div>${footer('<span class="muted">Open this folder in Retro Distro’s source scan to review the import.</span>')}`;
+}
+const navigation = [["Browse","search"],["Plan","list"],["Catalog","layers"],["Activity","activity"],["Handoff","folder"],["Settings","settings"]];
+const screens = {
+  Plan:renderPlan, Browse:renderBrowse, Catalog:renderCatalog,
+  Download:renderReview, Activity:renderActivity, Handoff:renderHandoff, Settings:renderSettings
+};
+function renderSidebar() {
+  const current = state.screen === "Download" ? "Plan" : state.screen;
+  const dark = theme === "dark";
+  const outsideRun = runActive() && state.screen !== "Activity";
+  const outsideStorage = state.storage === "applying" && !(state.screen === "Settings" && state.settingsTab === "storage");
+  const operation = (action,summary,label) => `<div class="sidebar-operation"><span class="small num">${esc(summary)}</span>
+    <button type="button" class="btn" data-action="${action}" aria-label="${attr(label)}">${ico("stop")}<span class="op-label">${esc(label)}</span></button></div>`;
+  const control = (outsideRun ? operation("stop-run",`${state.run.verified.length} / ${state.run.ids.length} verified`,"Stop run") : "") +
+    (outsideStorage ? operation("stop-cleanup","Cleanup simulation","Stop cleanup") : "");
+  return `<div class="brand"><span class="brand-mark">${ico("fetch")}</span><span class="brand-name">Retro Fetcher</span></div>
+    <nav class="nav" aria-label="App sections">${navigation.map(([screen,icon]) => `<button type="button"
+      class="nav-item" data-action="navigate" data-value="${screen}"${current === screen ? ' aria-current="page"' : ""}>
+      ${ico(icon)}<span class="nav-label">${screen}</span></button>`).join("")}</nav>
+    <div class="sidebar-footer">${control}<button class="btn ghost theme-button" type="button" data-action="theme"
+      aria-label="Dark mode" aria-pressed="${dark}">${ico(dark ? "moon" : "sun")}<span class="nav-label">${dark ? "Dark" : "Light"} mode</span><span class="switch" aria-hidden="true"></span></button></div>`;
+}
+function renderStudyOptions() {
+  if (["Plan","Download"].includes(state.screen)) {
+    return `<div class="row"><strong class="small">Plan layout</strong>
+      ${seg("plan-layout","Plan layout",state.layout,[["A","A · Full-width tabs","tabs"],["B","B · Side-by-side inspector","split"]])}</div>
+      <span class="small muted">${state.layout === "A" ? "More room for paths and provenance" : "ROM context stays in view"}</span>`;
+  }
+  if (["Activity","Handoff"].includes(state.screen)) {
+    return `<div class="row wrap">${select("scenario","Run scenario",state.scenario,scenarioNames.map(name => [name,`Run · ${name}`]))}
+      ${state.screen === "Activity" ? seg("activity-detail-style","Component detail layout",state.activityDetail,[["persistent","Persistent details"],["on-demand","On-demand details"]]) : ""}</div>
+      <div class="row wrap">${state.run?.scenario === "Running" ? btn("advance-run","Advance simulation",{icon:"play"}) : ""}
+      ${state.run?.scenario === "Waiting" ? btn("source-ready","Simulate source ready",{icon:"play"}) : ""}
+      ${state.screen === "Activity" && state.activityContext === "catalog" && state.discovery === "searching" ? btn("finish-discovery","Finish source discovery",{icon:"check"}) : ""}</div>`;
+  }
+  if (state.screen === "Browse") return `<div class="row"><strong class="small">Picked catalogs tray</strong>
+    ${seg("tray-style","Picked catalogs tray",state.tray,[["compact","Compact"],["expanded","Expanded"]])}</div>`;
+  if (state.screen === "Settings") return `<div class="row wrap">
+    ${select("storageAvailable","Demo workspace state",state.storageAvailable,[["ready","Workspace · Available"],["empty","Workspace · Empty"],["unavailable","Workspace · Unavailable"]])}
+    ${state.storage === "applying" ? btn("finish-cleanup","Finish simulated cleanup",{icon:"check"}) : ""}</div>`;
+  return '<span class="small muted">Demo catalog metadata</span>';
+}
+function focusRef(element) {
+  if (!element || element === document.body) return null;
+  const {action,value,group,id} = element.dataset || {};
+  if (element.id) return {id:element.id};
+  if (!action) return null;
+  const classes = ["identity","icon"].find(className => element.classList.contains(className));
+  return {action,value,group,dataId:id,classes};
+}
+function focusElement(ref) {
+  if (!ref) return null;
+  if (ref.id) return byId(ref.id);
+  return [...document.querySelectorAll("[data-action]")].find(el => {
+    const data = el.dataset;
+    return data.action === ref.action && data.value === ref.value && data.group === ref.group
+      && data.id === ref.dataId && (!ref.classes || el.classList.contains(ref.classes));
+  });
+}
+function focusAgain(ref) { focusElement(ref)?.focus({preventScroll:true}); }
+function render(ref = focusRef(document.activeElement)) {
+  const focused = document.activeElement;
+  const canSetSelection = focused?.tagName === "INPUT" && ["text","search"].includes(focused.type);
+  const cursor = canSetSelection ? [focused.selectionStart,focused.selectionEnd] : null;
+  document.documentElement.dataset.theme = theme;
+  byId("study-shell").dataset.size = state.viewport;
+  byId("viewport-select").value = state.viewport;
+  byId("sidebar").innerHTML = renderSidebar();
+  byId("study-options").innerHTML = renderStudyOptions();
+  byId("main").innerHTML = screens[state.screen]();
+  restoreScroll();
+  focusAgain(ref);
+  const after = document.activeElement;
+  if (cursor && after?.id === ref?.id && after.setSelectionRange) after.setSelectionRange(...cursor);
+}
+function transition(screen,tab) {
+  if (!screens[screen]) return;
+  state.screen = screen;
+  if (screen === "Settings" && tab) state.settingsTab = tab;
+  if (screen === "Activity" && ["Running","Waiting"].includes(state.run?.scenario)) state.activityContext = "run";
+}
+function openDetail(type,id,opener) {
+  const dialog = byId("detail-dialog");
+  let title, body;
+  if (type === "catalog") {
+    const catalog = catalogFor(id);
+    title = catalog.name;
+    body = catalogMetadata(catalog) + `<div class="row">${btn("catalog-page","Open Catalog",{icon:"arrow",extra:`data-value="${catalog.id}"`})}</div>`;
+  } else if (type === "rom") {
+    const row = getRow(id);
+    title = row.name;
+    body = kv([["Catalog",esc(catalogFor(row.catalog).name)],["Region",esc(row.region)],["DAT size",sizeText(row.size)],
+      ["Source match",status(...disposition(row))],["Demo SHA-1",`<span class="filepath">${esc(row.hash)}</span>`]]);
+  } else {
+    const file = getFile(id);
+    title = "Torrent file details";
+    body = kv([["Full path",`<span class="filepath">${esc(file.path)}</span>`],["File size",sizeText(file.size)],
+      ["Disposition",fileDisposition(file)],["Provenance","Demo BitTorrent listing"],
+      ["Torrent",esc(fixtureTorrent)],["Included in approval",file.kind === "target" && sourceActive() ? "Eligible target" : "Outside approved scope"]]);
+  }
+  dialogOpener = focusRef(opener);
+  detailed = {type,id};
+  dialog.innerHTML = `<header class="dialog-head"><h2 id="detail-title">${esc(title)}</h2>
+    ${iconBtn("close-dialog","x","Close details")}</header><div class="dialog-body">${body}</div>`;
+  dialog.showModal();
+}
+const choiceGroups = [
+  ["plan","Plan layout",[
+    ["A","Full-width tabs","More room for paths and file provenance"],
+    ["B","Side-by-side inspector","Keep the ROM table visible while inspecting files"]]],
+  ["activity","Activity component detail",[
+    ["persistent","Persistent details","Keep the selected component visible"],
+    ["on-demand","On-demand details","Use the full table width until details are opened"]]],
+  ["browse","Browse picks tray",[
+    ["compact","Compact tray","Reserve list space for catalog results"],
+    ["expanded","Expanded tray","See the individual catalogs you have picked"]]]
+];
+function openChoices(opener) {
+  const dialog = byId("choices-dialog");
+  dialogOpener = focusRef(opener);
+  dialog.innerHTML = `<header class="dialog-head"><h2 id="choices-title">Your choices</h2>${iconBtn("close-dialog","x","Close your choices")}</header>
+    <div class="dialog-body"><p class="small muted">Your initial preferences are the starting point for this revision. Keep exploring or revise them here. Your choices and note stay in this browser and can be exported.</p>
+      ${choiceGroups.map(([group,label,entries]) => `<fieldset class="choice"><legend>${esc(label)}</legend>
+        ${entries.map(([value,name,copy]) => `<label><input type="radio" name="choice-${group}" data-choice="${group}" value="${value}"${choices[group] === value ? " checked" : ""}>
+          <span><strong>${esc(name)}</strong><span class="small muted" style="display:block">${esc(copy)}</span></span></label>`).join("")}</fieldset>`).join("")}
+      <label class="field"><span>Optional note</span><textarea id="choices-note" rows="3" placeholder="What worked well, or what would you change?">${esc(note)}</textarea></label></div>
+    <footer class="dialog-foot">${btn("export-choices","Export choices JSON",{icon:"download"})}${btn("close-dialog","Done",{kind:"primary"})}</footer>`;
+  dialog.showModal();
+}
+function exportChoices() {
+  const result = Object.fromEntries(choiceGroups.map(([group,label,entries]) =>
+    [label,entries.find(([value]) => value === choices[group])?.[1] || null]));
+  const data = JSON.stringify({study:"Retro Fetcher layout study · #169",choices:result,note},null,2);
+  const url = URL.createObjectURL(new Blob([data+"\n"],{type:"application/json"}));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "retro-fetcher-layout-choices.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url),0);
+}
+function openReview(origin="Plan",retry=false,source=state.source) {
+  if (!retry) {
+    state.retryIds = [];
+    state.retryBase = null;
+  }
+  state.reviewOrigin = origin;
+  state.reviewScope = "catalog";
+  state.reviewDownloadOnly = retry && !state.run?.share;
+  state.reviewSource = source;
+  state.scroll["review-body"] = 0;
+  state.scroll["review-list"] = 0;
+  transition("Download");
+}
+function prepareRetry(origin) {
+  if (!state.run) return;
+  state.retryIds = state.run.ids.filter(id => !state.run.verified.includes(id));
+  state.retryBase = state.run;
+  if (state.retryIds.length) {
+    const alternate = origin === "Handoff" && sourceFor("archive")?.enabled ? "archive" : state.run.source;
+    openReview(origin,true,alternate);
+  }
+}
+function startRun() {
+  const items = reviewItems();
+  if (!items.length || runActive() || cleanupActive()) return;
+  const prior = state.retryIds.length ? state.retryBase : null;
+  const ids = items.map(row => row.id);
+  const share = canShareReview() && !state.reviewDownloadOnly;
+  const source = state.reviewSource;
+  const resume = source === "torrent" && prior?.source === source && prior.scenario === "Stopped";
+  const transfer = resume ? prior.transfer : 0;
+  const failed = prior ? prior.failed.filter(id => !ids.includes(id)) : [];
+  const unresolved = prior ? prior.ids.filter(id => !ids.includes(id) && !prior.verified.includes(id) && !failed.includes(id)) : [];
+  state.run = {ids:prior?.ids || ids, attempt:ids, verified:prior?.verified || [], active:ids.slice(0,2),
+    failed, unresolved, source, share, scenario:"Running", transfer};
+  state.scenario = "Running";
+  state.activitySelected = ids[0];
+  state.activityContext = "run";
+  state.activityTab = "components";
+  state.activitySearch = "";
+  state.activityState = "all";
+  state.activityCatalog = "all";
+  state.pages.activity = 0;
+  state.scroll["activity-list"] = 0;
+  state.detailOpen = false;
+  state.rechecked = false;
+  updateSessionTorrent(state.run);
+  state.retryIds = [];
+  state.retryBase = null;
+  transition("Activity");
+}
+function invalidLimit(field,value) {
+  if (!value) return false;
+  if (field === "upload") return !/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value));
+  return !/^\d+(?:\.\d{1,3})?$/.test(value) || Number(value) <= 0 || !Number.isFinite(Number(value));
+}
+function saveSettings() {
+  const upload = state.draft.upload.trim(), ratio = state.draft.ratio.trim();
+  if (invalidLimit("upload",upload)) state.settingsError = "upload";
+  else if (invalidLimit("ratio",ratio)) state.settingsError = "ratio";
+  else {
+    state.settingsError = "";
+    state.draft.upload = upload;
+    state.draft.ratio = ratio;
+    state.saved = JSON.parse(JSON.stringify(state.draft));
+    state.settingsNotice = "Preferences saved for this study";
+  }
+  if (state.settingsError) state.settingsTab = "sharing";
+}
+function setPage(group,index) {
+  state.pages[group] = index;
+  if (group === "activity") state.scroll["activity-list"] = 0;
+  else state.scroll[`plan-${group}-${state.planCatalog}`] = 0;
+}
+function selectPlanCatalog(id) {
+  if (state.planCatalog === id) return;
+  state.planCatalog = id;
+  state.romSelected = rowsFor(id)[0]?.id;
+  state.fileSelected = null;
+  setPage("rom",0);
+  setPage("files",0);
+}
+function resetStudy() {
+  state = fresh();
+  applyChoicesToState();
+  toast("Study restarted. Your review choices are kept.");
+}
+function applyChoicesToState() {
+  state.layout = choices.plan;
+  state.activityDetail = choices.activity;
+  state.tray = choices.browse;
+}
+function setChoice(group,value) {
+  choices[group] = value;
+  storePrefs();
+  if (group === "plan") state.layout = value;
+  if (group === "activity") state.activityDetail = value;
+  if (group === "browse") state.tray = value;
+}
+function actions(button) {
+  const {action,value,group,id,tab} = button.dataset;
+  let focus = focusRef(button);
+  switch (action) {
+    case "navigate": transition(value,tab); break;
+    case "theme": theme = theme === "dark" ? "light" : "dark"; storePrefs(); break;
+    case "plan-layout": state.layout = value; break;
+    case "activity-detail-style": state.activityDetail = value; state.detailOpen = false; break;
+    case "tray-style": state.tray = value; break;
+    case "reset": resetStudy(); break;
+    case "tab": state[group] = value; break;
+    case "file-kind": state.fileKind = value; setPage("files",0); break;
+    case "expand-inspector": state.expanded = !state.expanded; break;
+    case "page": setPage(group,state.pages[group]+Number(value)); break;
+    case "restore-torrent": state.source = "torrent"; setPage("files",0); break;
+    case "select-rom": state.romSelected = value; state.fileSelected = null; break;
+    case "rom-detail": openDetail("rom",value,button); return;
+    case "file-detail":
+      state.fileSelected = value;
+      if (getFile(value).kind === "target") state.romSelected = value;
+      render(focus);
+      openDetail("file",value,focusElement(focus));
+      return;
+    case "catalog-detail": openDetail("catalog",value,button); return;
+    case "catalog-page":
+      byId("detail-dialog").close();
+      state.catalogView = value;
+      transition("Catalog");
+      break;
+    case "pick-catalog": state.picked = state.picked.includes(value) ? state.picked.filter(id => id !== value) : [...state.picked,value]; break;
+    case "add-to-plan":
+      state.planCatalogs = [...new Set([...state.planCatalogs,...state.picked])];
+      selectPlanCatalog(state.picked[0]);
+      state.picked = [];
+      transition("Plan");
+      break;
+    case "use-catalog":
+      state.planCatalogs = [...new Set([...state.planCatalogs,value])];
+      selectPlanCatalog(value);
+      transition("Plan");
+      break;
+    case "toggle-tray": state.tray = state.tray === "expanded" ? "compact" : "expanded"; break;
+    case "discover-sources":
+      if (runActive()) break;
+      state.discovery = "searching";
+      state.discoveryCatalog = state.planCatalog;
+      state.activityContext = "catalog";
+      transition("Activity");
+      break;
+    case "finish-discovery": state.discovery = "ready"; break;
+    case "review-download": openReview(); break;
+    case "back-review": transition(state.reviewOrigin); break;
+    case "start-run": startRun(); break;
+    case "stop-run": updateRun("Stopped"); toast("Simulation stopped. Verified components are retained."); break;
+    case "retry-run": prepareRetry("Activity"); break;
+    case "prepare-remaining": prepareRetry("Handoff"); break;
+    case "advance-run": {
+      const run = state.run;
+      const recovery = run.attempt.length < run.ids.length;
+      updateRun(recovery || run.verified.length >= Math.floor(run.ids.length*20/24) ? "Complete" : "Partial");
+      break;
+    }
+    case "source-ready":
+      state.run.scenario = "Running";
+      state.run.active = state.run.ids.filter(id => !state.run.verified.includes(id)).slice(0,2);
+      state.scenario = "Running";
+      break;
+    case "activity-row":
+      state.activitySelected = value;
+      state.detailOpen = true;
+      state.activityOpener = focus;
+      break;
+    case "close-inline-detail": state.detailOpen = false; focus = state.activityOpener; break;
+    case "sort-activity":
+      state.activityDescending = state.activitySort === value ? !state.activityDescending : false;
+      state.activitySort = value;
+      setPage("activity",0);
+      break;
+    case "sharing-action":
+      if (id === "primary") state.sharing = value;
+      else state.secondarySharing = value;
+      if (value === "stopped") toast("Fixture torrent sharing stopped.");
+      break;
+    case "give-back": state.giveBack = value === "show"; break;
+    case "move-source": {
+      const list = state.draft.sources;
+      const index = list.findIndex(source => source.id === id);
+      const destination = index + Number(value);
+      if (destination >= 0 && destination < list.length) [list[index],list[destination]] = [list[destination],list[index]];
+      state.settingsNotice = "";
+      break;
+    }
+    case "save-settings":
+      saveSettings();
+      if (state.settingsError) focus = {id:state.settingsError === "upload" ? "upload-limit" : "stop-ratio"};
+      break;
+    case "inspect-storage": state.storage = "inspected"; break;
+    case "review-cleanup": state.storage = "review"; break;
+    case "apply-cleanup":
+      if (state.storage === "review" && state.storageSelected.some(Boolean) && !runActive()) state.storage = "applying";
+      break;
+    case "stop-cleanup": state.storage = "stopped"; break;
+    case "finish-cleanup": state.storage = "done"; break;
+    case "mock-copy": toast("Simulated copy · "+destination); break;
+    case "mock-open": toast("Simulated open · "+destination); break;
+    case "recheck": state.rechecked = true; toast("Fixture output rechecked."); break;
+    case "choices": openChoices(button); return;
+    case "close-dialog": button.closest("dialog").close(); return;
+    case "export-choices": exportChoices(); return;
+    default: return;
+  }
+  render(focus);
+}
+function inputChange(element) {
+  const {bind,id,index,choice} = element.dataset;
+  if (choice) {
+    setChoice(choice,element.value);
+    render(null);
+    return;
+  }
+  if (bind === "upload" || bind === "ratio") {
+    state.draft[bind] = element.value;
+    state.settingsNotice = "";
+    if (state.settingsError === bind && !invalidLimit(bind,element.value.trim())) {
+      state.settingsError = "";
+      render(focusRef(element));
+      return;
+    }
+    const save = document.querySelector('[data-action="save-settings"]');
+    if (save) {
+      save.disabled = !dirty();
+      save.title = dirty() ? "" : "There are no unsaved preferences";
+      const first = save.closest("footer").firstElementChild;
+      if (!state.settingsError) first.innerHTML = dirty() ? status("Unsaved preferences","warn","info") : '<span class="muted">Preferences apply to this simulation.</span>';
+    }
+    return;
+  }
+  if (!bind) return;
+  const value = element.value;
+  const focus = focusRef(element);
+  switch (bind) {
+    case "planCatalog": selectPlanCatalog(value); break;
+    case "source":
+      state.source = value;
+      setPage("files",0);
+      break;
+    case "region": case "coverage": case "planSearch": state[bind] = value; setPage("rom",0); break;
+    case "fileSearch": state.fileSearch = value; setPage("files",0); break;
+    case "activitySearch": case "activityState": case "activityCatalog": state[bind] = value; setPage("activity",0); break;
+    case "scenario": switchScenario(value); break;
+    case "source-enabled":
+      state.draft.sources.find(source => source.id === id).enabled = element.checked;
+      state.settingsNotice = "";
+      break;
+    case "storage-selected": state.storageSelected[Number(index)] = element.checked; break;
+    case "storageAvailable": state.storageAvailable = value; state.storage = "idle"; state.storageSelected = [true,true]; break;
+    case "reviewDownloadOnly": state.reviewDownloadOnly = element.checked; break;
+    default: state[bind] = value;
+  }
+  render(focus);
+}
+document.addEventListener("click",event => {
+  const button = event.target.closest("button[data-action]");
+  if (!button || button.disabled) return;
+  readScroll();
+  actions(button);
+});
+document.addEventListener("change",event => {
+  if (event.target.matches("input[type=search],#upload-limit,#stop-ratio")) return;
+  readScroll();
+  inputChange(event.target);
+});
+document.addEventListener("input",event => {
+  if (event.target.id === "choices-note") {
+    note = event.target.value;
+    storePrefs();
+  }
+  if (event.target.matches("input[type=search],#upload-limit,#stop-ratio")) {
+    readScroll();
+    inputChange(event.target);
+  }
+});
+document.addEventListener("toggle",event => {
+  if (event.target.id === "reference-sources") state.referenceOpen = event.target.open;
+  if (event.target.id === "handoff-files") state.handoffFiles = event.target.open;
+  if (event.target.dataset.diagnostic) state.diagnosticOpen[event.target.dataset.diagnostic] = event.target.open;
+},true);
+document.addEventListener("keydown",event => {
+  const tab = event.target.closest('[role="tab"]');
+  if (tab && ["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) {
+    event.preventDefault();
+    const buttons = [...tab.closest('[role="tablist"]').querySelectorAll('[role="tab"]')];
+    const index = buttons.indexOf(tab);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length-1 :
+      (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length)%buttons.length;
+    buttons.forEach((button,i) => { button.tabIndex = i === next ? 0 : -1; });
+    buttons[next].focus();
+  }
+  if (event.key === "Escape" && state.screen === "Activity" && state.activityDetail === "on-demand"
+      && state.detailOpen && !document.querySelector("dialog[open]")) {
+    readScroll();
+    state.detailOpen = false;
+    render(state.activityOpener);
+  }
+});
+for (const id of ["detail-dialog","choices-dialog"]) byId(id).addEventListener("close",() => {
+  const opener = dialogOpener;
+  dialogOpener = null;
+  detailed = null;
+  focusAgain(opener);
+});
+byId("study-icon").innerHTML = ico("split");
+applyChoicesToState();
+render(null);
+window.study = Object.freeze({
+  get state() { return JSON.parse(JSON.stringify(state)); },
+  navigate(screen) { readScroll(); transition(screen); render(null); },
+  setScenario(scenario) {
+    if (scenarioNames.includes(scenario)) {
+      readScroll();
+      switchScenario(scenario);
+      render(null);
+    }
+  },
+  reset() { resetStudy(); render(null); }
+});
+</script>
+</body>
+</html>
