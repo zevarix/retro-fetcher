@@ -1616,6 +1616,84 @@ pub(super) mod preference_tests {
     }
 
     #[gpui::test]
+    fn settings_tabs_reverting_invalid_ratio_to_saved_value_clears_validation(
+        cx: &mut TestAppContext,
+    ) {
+        let saved = NonZeroU64::new(1200).map(RatioLimit::from_thousandths);
+        check_reverted_sharing_validation(saved, "1.200", cx);
+    }
+
+    #[gpui::test]
+    fn settings_tabs_reverting_invalid_ratio_to_off_clears_validation(cx: &mut TestAppContext) {
+        check_reverted_sharing_validation(None, "", cx);
+    }
+
+    fn check_reverted_sharing_validation(
+        ratio_limit: Option<RatioLimit>,
+        saved_text: &str,
+        cx: &mut TestAppContext,
+    ) {
+        let owned = tempfile::tempdir().unwrap();
+        let path = owned.path().join("preferences.json");
+        let baseline = preferences_fixture(&path);
+        let mut preferences = baseline.clone();
+        preferences
+            .set_sharing_settings(SharingSettings {
+                ratio_limit,
+                ..SharingSettings::default()
+            })
+            .unwrap();
+        preferences.save(&path, Some(&baseline)).unwrap();
+        let (view, ref mut cx) = offline_settings_window(&path, cx);
+        click_settings("settings-sharing-tab", cx);
+
+        let mut external = preferences.clone();
+        external.add_internet_archive_item("external-edit").unwrap();
+        external.save(&path, Some(&preferences)).unwrap();
+        let external_bytes = fs::read(&path).unwrap();
+        enter_ratio(&view, "1.30", cx);
+        save_settings(cx);
+        let io_error = view.read_with(cx, |view, _| {
+            assert!(!view.preferences_dirty);
+            view.preference_io_error.clone().unwrap()
+        });
+        assert!(io_error.contains("changed since they were loaded"));
+
+        enter_ratio(&view, "1.2345", cx);
+        assert!(cx.debug_bounds("preference-validation-error").is_none());
+        save_settings(cx);
+        assert!(cx.debug_bounds("preference-validation-error").is_some());
+
+        if saved_text.is_empty() {
+            cx.simulate_keystrokes("backspace backspace backspace backspace backspace backspace");
+            settings_frame(cx);
+        } else {
+            enter_ratio(&view, saved_text, cx);
+        }
+        let visible_on_sharing = cx.debug_bounds("preference-validation-error").is_some();
+        click_settings("settings-storage-tab", cx);
+        let visible_on_storage = cx.debug_bounds("preference-validation-error").is_some();
+        assert!(cx.debug_bounds("preference-io-error").is_some());
+        let validation_error = view.read_with(cx, |view, cx| {
+            assert!(!view.preferences_dirty);
+            assert!(!view.sharing.changed(view.saved_sharing_settings(), cx));
+            assert_eq!(
+                view.sharing.ratio_input().read(cx).value().as_ref(),
+                saved_text
+            );
+            assert_eq!(view.preference_io_error.as_deref(), Some(io_error.as_str()));
+            view.preference_validation_error.clone()
+        });
+        assert_eq!(fs::read(&path).unwrap(), external_bytes);
+        close_settings_window(&view, cx);
+        assert_eq!(
+            validation_error, None,
+            "restoring the saved ratio {saved_text:?} must clear its validation"
+        );
+        assert!(!visible_on_sharing && !visible_on_storage);
+    }
+
+    #[gpui::test]
     fn settings_tabs_read_failure_retry_is_shared(cx: &mut TestAppContext) {
         let owned = tempfile::tempdir().unwrap();
         let path = owned.path().join("preferences.json");
