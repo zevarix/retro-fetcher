@@ -248,7 +248,11 @@ pub(crate) struct FetcherWindow {
     activity_page: usize,
     activity_selected_row: Option<usize>,
     activity_details_scroll: ScrollHandle,
-    activity_inspector: activity_view::InspectorTab,
+    activity_tab: activity_view::ActivityTab,
+    activity_details_open: bool,
+    activity_diagnostics_scroll: ScrollHandle,
+    activity_sharing_scroll: ScrollHandle,
+    activity_focus: activity_view::ActivityFocus,
     activity_run_key: Option<(PathBuf, String)>,
     new_source: Entity<InputState>,
     github_release: Entity<InputState>,
@@ -438,10 +442,7 @@ impl FetcherWindow {
                 TableEvent::ClearSelection => return,
                 _ => return,
             };
-            if this.activity_selected_row != selected {
-                this.activity_selected_row = selected;
-                this.activity_details_scroll.set_offset(Point::default());
-            }
+            this.select_activity_row(selected);
             cx.notify();
         });
         let activity_sort_subscription = cx.observe(&activity_table, |this, table, cx| {
@@ -548,7 +549,11 @@ impl FetcherWindow {
             activity_page: 0,
             activity_selected_row: None,
             activity_details_scroll: ScrollHandle::new(),
-            activity_inspector: activity_view::InspectorTab::default(),
+            activity_tab: activity_view::ActivityTab::default(),
+            activity_details_open: false,
+            activity_diagnostics_scroll: ScrollHandle::new(),
+            activity_sharing_scroll: ScrollHandle::new(),
+            activity_focus: activity_view::ActivityFocus::new(window, cx),
             activity_run_key: None,
             new_source,
             github_release,
@@ -2567,6 +2572,7 @@ impl FetcherWindow {
                     .child(sharing::render_give_back(
                         &torrents,
                         self.give_back_dismissed,
+                        Some(px(224.)),
                         cx,
                     ))
                     .when(!activity_lines.is_empty(), |body| {
@@ -2745,6 +2751,7 @@ impl FetcherWindow {
                         |row, stopping| {
                             row.child(
                                 Button::new("stop-current-work")
+                                    .debug_selector(|| "stop-current-work".into())
                                     .label(if stopping { "Stopping" } else { "Stop" })
                                     .disabled(stopping)
                                     .on_click(cx.listener(|this, _, _, cx| this.request_stop(cx))),
@@ -2810,6 +2817,7 @@ fn has_more_below(scroll: &ScrollHandle) -> bool {
 impl Render for FetcherWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.restore_requested_plan_focus(window, cx);
+        self.restore_requested_activity_focus(window, cx);
         let content = match self.section {
             Section::BrowseCatalogs => self.catalog_browser.clone().into_any_element(),
             Section::Plan => self.render_plan(cx).into_any_element(),
