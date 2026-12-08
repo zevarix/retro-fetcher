@@ -41,6 +41,12 @@ pub(super) struct CatalogContext {
     preferences: Option<SourcePreferences>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ContextChange {
+    Selection,
+    Readiness,
+}
+
 pub(super) struct CatalogContextRow {
     id: CatalogId,
     title: String,
@@ -238,11 +244,27 @@ pub(super) struct CatalogReviewState {
 
 impl FetcherWindow {
     pub(super) fn refresh_catalog_readiness(&mut self, cx: &mut Context<Self>) {
-        if !self.busy()
-            && !self.catalog_context.catalogs.is_empty()
+        // A worker can still return an older snapshot even when the displayed
+        // preferences currently match. Recheck only after it returns the draft.
+        if self.busy() {
+            if self._catalog_readiness_subscription.is_none() {
+                self._catalog_readiness_subscription = Some(cx.observe_self(|this, cx| {
+                    if !this.busy() {
+                        this.refresh_catalog_readiness(cx);
+                    }
+                }));
+            }
+            return;
+        }
+        self._catalog_readiness_subscription = None;
+        if !self.catalog_context.catalogs.is_empty()
             && self.catalog_context.preferences.as_ref() != Some(&self.preferences)
         {
-            self.select_catalog_context(self.catalog_document.selection(), cx);
+            self.update_catalog_context(
+                self.catalog_document.selection(),
+                ContextChange::Readiness,
+                cx,
+            );
         }
     }
 
@@ -436,6 +458,15 @@ impl FetcherWindow {
     }
 
     fn select_catalog_context(&mut self, selection: BatchSelection, cx: &mut Context<Self>) {
+        self.update_catalog_context(selection, ContextChange::Selection, cx);
+    }
+
+    fn update_catalog_context(
+        &mut self,
+        selection: BatchSelection,
+        change: ContextChange,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy() {
             return;
         }
@@ -480,7 +511,9 @@ impl FetcherWindow {
                                 this.clear_catalog_view(cx);
                             }
                         }
-                        this.section = destination;
+                        if change == ContextChange::Selection {
+                            this.section = destination;
+                        }
                         this.update_sharing_review();
                         this.update_review_rows(cx);
                         if previous != next {
@@ -493,10 +526,13 @@ impl FetcherWindow {
                                 else { table.clear_selection(cx); }
                             });
                         }
-                        this.status = match selection {
-                            BatchSelection::All => "All catalogs. Select a catalog to review its sources.",
-                            BatchSelection::Catalog(_) => "Catalog selected. Discovery applies here; download reviews the complete plan.",
-                        }.into();
+                        // Metadata refreshes retain the user's navigation and current status.
+                        if change == ContextChange::Selection {
+                            this.status = match selection {
+                                BatchSelection::All => "All catalogs. Select a catalog to review its sources.",
+                                BatchSelection::Catalog(_) => "Catalog selected. Discovery applies here; download reviews the complete plan.",
+                            }.into();
+                        }
                     }
                     Err(error) => {
                         this.error = Some(error.to_string());

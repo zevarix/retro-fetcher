@@ -17,6 +17,8 @@ use objc2_foundation::{NSProcessInfo, NSString, NSURL};
 
 use super::OpenKind;
 
+mod edit_menu;
+
 const HELPER: &str = "--native-file-picker";
 const READY: u8 = b'R';
 const MAX_PATH_BYTES: usize = 4096;
@@ -173,6 +175,7 @@ fn show_panel(request: Request) -> io::Result<()> {
     })?;
     let app = NSApplication::sharedApplication(main_thread);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    edit_menu::install(&app, main_thread);
     app.finishLaunching();
     let is_save = matches!(request, Request::Save { .. });
     let panel: Retained<NSSavePanel> = match request {
