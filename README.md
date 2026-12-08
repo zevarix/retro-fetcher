@@ -9,6 +9,7 @@ Built-in adapters handle provider-specific catalogs, identifiers, and transfer
 rules. Retro Fetcher opens Retro Distro FixDAT exports and prepares verified
 files for a separate, reviewed import into Retro Distro.
 
+[Website](https://retrofetcher.com/) ·
 [Documentation](docs/README.md) ·
 [First verified download](docs/getting-started.md) ·
 [Install](docs/install.md) ·
@@ -20,9 +21,12 @@ files for a separate, reviewed import into Retro Distro.
 | Goal | Guide |
 | --- | --- |
 | Try a small complete desktop or CLI run | [First verified download](docs/getting-started.md) |
+| Understand DATs, FixDATs and regions | [Understanding DATs](docs/understanding-dats.md) |
+| Find and pick catalogs | [Browse catalogs](docs/browsing-catalogs.md) |
 | Enable sources and set search order | [Configure sources](docs/sources.md) |
 | Download several catalogs or continue missing-source work | [Catalog batches](docs/catalog-batches.md) |
 | Use the verified results in Retro Distro | [Handoff](docs/retro-distro-handoff.md) |
+| Understand progress and sharing | [Activity](docs/activity.md) · [Torrents and sharing](docs/torrent-sharing.md) |
 | Diagnose a blocked or incomplete run | [Troubleshooting](docs/troubleshooting.md) |
 | Use command-line provider and recovery operations | [CLI workflows](docs/cli.md) |
 | Understand the code before contributing | [Contributor workflow](docs/contributor-workflow.md) |

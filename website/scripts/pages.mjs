@@ -10,6 +10,38 @@ export const repositoryRefPath = (process.env.DOCS_REPOSITORY_REF?.trim() || 'ma
 // Starlight metadata; do not edit website/src/content/docs/ directly.
 export const pages = [
   {
+    source: 'docs/understanding-dats.md', route: 'understanding-dats',
+    description: 'Understand DATs, FixDATs, catalog identities, regions, and components.',
+  },
+  {
+    source: 'docs/browsing-catalogs.md', route: 'browsing-catalogs',
+    description: 'Choose catalog metadata, retain picks, and review the effective scope.',
+  },
+  {
+    source: 'docs/activity.md', route: 'activity',
+    description: 'Read selected-transfer progress, catalog outcomes, diagnostics, and recovery.',
+  },
+  {
+    source: 'docs/torrent-sharing.md', route: 'torrent-sharing',
+    description: 'Understand v1 torrent metadata, peer waits, reviewed sharing, and upload limits.',
+  },
+  {
+    source: 'docs/settings.md', route: 'settings',
+    description: 'Look up local settings, defaults, storage operations, and persistence.',
+  },
+  {
+    source: 'docs/verification.md', route: 'verification',
+    description: 'Distinguish listing evidence, transfer checks, DAT verification, and current Handoff.',
+  },
+  {
+    source: 'docs/responsible-use.md', route: 'responsible-use',
+    description: 'Understand local data, provider requests, peer participation, and responsible use.',
+  },
+  {
+    source: 'docs/faq.md', route: 'faq',
+    description: 'Answers to common questions about catalogs, downloads, recovery, and releases.',
+  },
+  {
     source: 'docs/README.md', route: '',
     description: 'Find the right Retro Fetcher guide for installation, acquisition, recovery, and contributing.',
   },

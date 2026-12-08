@@ -1,0 +1,81 @@
+# Settings reference
+
+Settings control the current installation. They are not part of a portable
+plan's approved source identities. The desktop redesign separates Sources,
+Storage and Torrent Sharing into tabs; this reference describes the underlying
+settings and operations independently of their layout. Final native control
+placement is covered by the post-redesign audit.
+
+## Sources
+
+| Setting | Clean-install default | Purpose |
+| --- | --- | --- |
+| BitTorrent magnet links | Enabled | Permit the peer transfer route used for reviewed magnets and MiNERVA candidates. |
+| MiNERVA No-Intro, Redump and TOSEC | Enabled | Discover candidates from their applicable catalog scopes. |
+| MiNERVA custom directory | Disabled | Search a specific configured directory scope. |
+| Internet Archive user-supplied items | Disabled | Review files from configured public items. |
+| GitHub Releases | Disabled | Review standalone assets from explicitly configured public releases. |
+| EdgeEmu | Disabled | Review supported ZIP candidates. |
+| Custom HTTPS manifests | Disabled | Use locally configured manifest identities and approved hosts. |
+| Source priority | Built-in catalog order | For each component, use the first applicable route with a match or a tie that requires review. |
+
+Enable only the routes you intend to use. Source priority and scopes affect
+new discovery; they do not replace the reviewed source in a saved approval.
+Unsupported, deferred and reference entries do not become working adapters
+merely because they appear in the list.
+
+Use Save preferences after changes. Existing saved settings, including
+legacy compatibility behavior, take precedence over clean-install defaults.
+The [source configuration guide](sources.md) describes scope fields,
+local JSON and CLI configuration.
+
+## Torrent Sharing
+
+Maximum upload rate (whole KiB/s) and Automatically stop at ratio (positive
+ratio, up to three decimal places) are both off by default. Blank fields
+disable their corresponding limits. Save preferences for the intended local
+settings. Sharing participation is reviewed for the download; choose Download
+only for that run if you do not intend to upload.
+
+See [Torrent sharing](torrent-sharing.md#choose-sharing-limits) for how
+the settings relate to upload behavior and the separate sharing controls.
+
+## Storage
+
+Storage is an inspection and reviewed-removal workflow, not a source preference
+or a global delete command. Choose a download folder and inspect its current
+files. It distinguishes completed-cache candidates, incomplete discard
+candidates and protected or retained files.
+
+- Review completed cache to inspect eligible completed transfer-cache files.
+- Review incomplete discard only if you accept losing eligible partial
+  transfer progress. It also includes completed-cache candidates.
+- Apply a reviewed removal only after the current candidates and consequences
+  match your intent.
+
+Storage has its own review and apply actions, independent of saving source
+preferences. Do not manually remove the hidden workspace just to reclaim
+space. Follow [the Storage recovery guide](troubleshooting.md#inspect-storage-before-removing-cache)
+for active-work and current-file safety checks.
+
+## Location and persistence
+
+| Platform | Source preferences |
+| --- | --- |
+| Windows | %LOCALAPPDATA%/Retro Fetcher/sources.json |
+| macOS and Linux | $XDG_CONFIG_HOME/retro-fetcher/sources.json, or ~/.config/retro-fetcher/sources.json when XDG_CONFIG_HOME is unset |
+
+An explicit RETRO_FETCHER_SOURCE_PREFERENCES environment variable selects a
+different settings file for the process launched with it. A terminal and a
+separately launched desktop app can therefore use different settings. Make
+a copy before editing JSON; malformed settings are reported rather than
+silently replaced with defaults.
+
+Separate your installed program, local preferences, saved plans, and run
+workspaces. See [Local files](install.md#local-files) and
+[updating or removing a candidate](install.md#update-or-remove-a-candidate).
+
+Source reference: [preferences](../src/sources/preferences.rs),
+[Settings presentation](../gui/src/window/sources.rs),
+[sharing fields](../gui/src/window/sources/sharing.rs), and
+[Storage controls](../gui/src/window/storage.rs).

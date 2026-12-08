@@ -181,3 +181,8 @@ Implementation references: [plan parsing](../src/plan.rs),
 [GitHub release discovery](../src/github_releases.rs),
 [CLI approval](../src/cli.rs), and
 [desktop destination layout](../src/download/desktop_destination.rs).
+
+If you are new to catalog metadata, read [Understanding DATs](understanding-dats.md).
+For the next steps with several catalogs, see [Browse catalogs](browsing-catalogs.md)
+and [Catalog batches](catalog-batches.md). The [verification explanation](verification.md)
+describes what the successful result establishes.

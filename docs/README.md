@@ -17,15 +17,23 @@ collection.
 | What you want to do | Guide |
 | --- | --- |
 | Install an archived build and understand where it keeps files | [Install Retro Fetcher](install.md) |
+| Understand what a catalog or FixDAT describes | [Understanding DATs](understanding-dats.md) |
+| Find and pick catalog metadata from the mirror | [Browse catalogs](browsing-catalogs.md) |
 | Complete a first desktop or CLI download | [First verified download](getting-started.md) |
 | Enable providers, choose search order, or configure a local manifest | [Configure sources](sources.md) |
 | Review and download several catalogs or continue missing-source work | [Catalog batches](catalog-batches.md) |
+| Understand progress, waiting and recorded outcomes | [Activity](activity.md) |
+| Review torrent membership, peers, and sharing limits | [Torrents and sharing](torrent-sharing.md) |
+| Understand the difference between downloaded and verified | [Verification](verification.md) |
+| Look up settings, defaults, and storage | [Settings reference](settings.md) |
 | Import the currently verified subset into Retro Distro | [Retro Distro Handoff](retro-distro-handoff.md) |
 | Diagnose blocked review, failed transfers, recovery, or storage problems | [Troubleshooting](troubleshooting.md) |
 | Look up command-line workflows and provider-specific commands | [Command-line guide](cli.md) |
 | Understand the architecture and find the code to change | [Contributor workflow](contributor-workflow.md) |
 | Build, package, and qualify a candidate | [Candidate build guide](candidate-build.md) |
 | Check contribution and documentation requirements | [Contributing](../CONTRIBUTING.md) |
+| Understand data and network boundaries | [Privacy and responsible use](responsible-use.md) |
+| Find answers to common questions | [FAQ](faq.md) |
 
 ## Terms you will see
 
