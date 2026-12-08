@@ -42,59 +42,6 @@ fn filter_trigger_registers_its_advertised_expand_collapse_actions(cx: &mut Test
     });
 }
 
-#[gpui::test]
-fn accessibility_requests_preserve_menu_and_focus_when_already_in_requested_state(
-    cx: &mut TestAppContext,
-) {
-    cx.update(gpui_kit::init);
-    let cx = cx.add_empty_window();
-    cx.update(|window, cx| {
-        let parent = cx.new(|_| ());
-        let state = cx.new(|cx| MenuState {
-            open: false,
-            menu: None,
-            focus: cx.focus_handle(),
-        });
-        let weak = state.downgrade();
-        let elsewhere = cx.focus_handle();
-        elsewhere.focus(window, cx);
-
-        request_menu_expansion(&weak, parent.entity_id(), false, window, cx);
-        assert!(
-            elsewhere.is_focused(window),
-            "repeated Collapse must not steal focus"
-        );
-
-        request_menu_expansion(&weak, parent.entity_id(), true, window, cx);
-        assert!(state.read(cx).open);
-        assert!(state.read(cx).focus.is_focused(window));
-
-        let menu = gpui_kit::component::menu::PopupMenu::build(window, cx, |menu, _, _| menu);
-        let menu_focus = menu.focus_handle(cx);
-        state.update(cx, |state, _| state.menu = Some(menu.clone()));
-        menu_focus.focus(window, cx);
-
-        request_menu_expansion(&weak, parent.entity_id(), true, window, cx);
-        assert!(state.read(cx).open);
-        assert_eq!(
-            state.read(cx).menu.as_ref().map(Entity::entity_id),
-            Some(menu.entity_id())
-        );
-        assert!(
-            menu_focus.is_focused(window),
-            "repeated Expand must keep the menu's focus"
-        );
-
-        request_menu_expansion(&weak, parent.entity_id(), false, window, cx);
-        assert!(!state.read(cx).open);
-        assert!(state.read(cx).menu.is_none());
-
-        elsewhere.focus(window, cx);
-        request_menu_expansion(&weak, parent.entity_id(), false, window, cx);
-        assert!(elsewhere.is_focused(window));
-    });
-}
-
 struct MenuHost {
     selected: &'static str,
     selections: usize,
@@ -156,6 +103,69 @@ fn live_menu_state(host: &Entity<MenuHost>, cx: &mut VisualTestContext) -> Entit
     host.read_with(cx, |host, _| {
         host.menu_state.clone().expect("the real menu was rendered")
     })
+}
+
+/// Invoke the same state transition registered for native requests against the
+/// real rendered Popover. OS accessibility dispatch is qualified separately.
+#[gpui::test]
+fn accessibility_requests_preserve_rendered_menu_identity_and_focus(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (host, cx) = cx.add_window_view(|_, _| MenuHost {
+        selected: "All states",
+        selections: 0,
+        menu_state: None,
+    });
+    draw_menu(cx);
+    let state = live_menu_state(&host, cx);
+    let request = |open, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            request_menu_expansion(&state.downgrade(), host.entity_id(), open, window, cx);
+        });
+        draw_menu(cx);
+    };
+
+    request(true, cx);
+    let menu = state.read_with(cx, |state, _| {
+        state.menu.clone().expect("Expand renders a menu")
+    });
+    cx.update(|window, cx| assert!(menu.focus_handle(cx).is_focused(window)));
+    request(true, cx);
+    assert_eq!(
+        state.read_with(cx, |state, _| state.menu.as_ref().map(Entity::entity_id)),
+        Some(menu.entity_id()),
+        "repeated Expand must retain the existing menu",
+    );
+    cx.update(|window, cx| assert!(menu.focus_handle(cx).is_focused(window)));
+    assert!(cx.debug_bounds("state-item-Failed").is_some());
+
+    request(false, cx);
+    assert!(!state.read_with(cx, |state, _| state.open));
+    assert!(state.read_with(cx, |state, _| state.menu.is_none()));
+    assert!(cx.debug_bounds("state-item-Failed").is_none());
+    cx.update(|window, cx| assert!(state.read(cx).focus.is_focused(window)));
+
+    cx.update(|window, cx| window.focus_next(cx));
+    draw_menu(cx);
+    let elsewhere = cx.update(|window, cx| {
+        assert!(!state.read(cx).focus.is_focused(window));
+        window.focused(cx).expect("the next control holds focus")
+    });
+    request(false, cx);
+    cx.update(|window, _| assert!(elsewhere.is_focused(window)));
+
+    request(true, cx);
+    cx.update(|window, cx| elsewhere.focus(window, cx));
+    request(false, cx);
+    cx.update(|window, _| {
+        assert!(
+            elsewhere.is_focused(window),
+            "Collapse must not steal moved focus"
+        )
+    });
+    assert_eq!(
+        host.read_with(cx, |host, _| (host.selected, host.selections)),
+        ("All states", 0)
+    );
 }
 
 #[gpui::test]
