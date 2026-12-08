@@ -10,7 +10,7 @@ rules. Retro Fetcher opens Retro Distro FixDAT exports and prepares verified
 files for a separate, reviewed import into Retro Distro.
 
 [Website](https://retrofetcher.com/) ·
-[Documentation](docs/README.md) ·
+[Documentation](https://retrofetcher.com/docs/) ·
 [First verified download](docs/getting-started.md) ·
 [Install](docs/install.md) ·
 [Discussions](https://github.com/zevarix/retro-fetcher/discussions) ·
@@ -81,6 +81,8 @@ for example `xdg-desktop-portal` and `xdg-desktop-portal-gtk` on a minimal Ubunt
 session. An existing desktop environment may supply its own backend.
 
 ## Documentation development
+
+The canonical [documentation overview source](docs/README.md) remains in this repository.
 
 The [Astro/Starlight site](website/README.md) renders maintained Markdown from
 `docs/` and `CONTRIBUTING.md`. Edit those sources rather than generated site

@@ -42,7 +42,7 @@ export const pages = [
     description: 'Answers to common questions about catalogs, downloads, recovery, and releases.',
   },
   {
-    source: 'docs/README.md', route: '',
+    source: 'docs/README.md', route: 'docs',
     description: 'Find the right Retro Fetcher guide for installation, acquisition, recovery, and contributing.',
   },
   {
@@ -103,17 +103,17 @@ export const assets = [
 ];
 
 export function pageFile(page) {
-  return `${page.route || 'index'}.md`;
+  return `${page.route}.md`;
 }
 
 export function pageUrl(page) {
-  return page.route ? `/${page.route}/` : '/';
+  return `/${page.route}/`;
 }
 
 const routes = new Set();
 for (const { route } of pages) {
-  if (typeof route !== 'string' || (route !== '' && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(route)) || route === 'index') {
-    throw new Error(`Documentation routes must be flat names; use an empty route for the home page: ${route}`);
+  if (typeof route !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(route) || route === 'index') {
+    throw new Error(`Documentation routes must be nonempty flat names; the homepage is a separate Astro page: ${route}`);
   }
   if (routes.has(route)) throw new Error(`Duplicate documentation route: ${route}`);
   routes.add(route);
