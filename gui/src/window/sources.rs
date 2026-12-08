@@ -1035,6 +1035,17 @@ mod preference_tests {
 
     #[gpui::test]
     fn saving_preferences_refreshes_all_catalogs_without_leaving_settings(cx: &mut TestAppContext) {
+        save_preferences_flow(cx, false);
+    }
+
+    #[gpui::test(iterations = 10)]
+    fn saving_preferences_during_readiness_refresh_uses_the_latest_snapshot(
+        cx: &mut TestAppContext,
+    ) {
+        save_preferences_flow(cx, true);
+    }
+
+    fn save_preferences_flow(cx: &mut TestAppContext, during_refresh: bool) {
         let owned = tempfile::tempdir().unwrap();
         let path = owned.path().join("preferences.json");
         let mut preferences = SourcePreferences::default();
@@ -1086,9 +1097,22 @@ mod preference_tests {
             .unwrap();
 
         let mut observations = Vec::new();
-        for enabled in [false, true] {
+        let enabled_cases = if during_refresh {
+            vec![true]
+        } else {
+            vec![false, true]
+        };
+        for &enabled in &enabled_cases {
             window
                 .update(cx, |view, window, cx| {
+                    if during_refresh {
+                        view.set_source_enabled(SourceId::InternetArchiveItems, false, cx);
+                        view.refresh_catalog_readiness(cx);
+                        assert!(
+                            view.busy(),
+                            "the earlier readiness worker must own the draft"
+                        );
+                    }
                     view.set_source_enabled(SourceId::InternetArchiveItems, enabled, cx);
                     view.save_preferences(window, cx);
                     assert!(view.saving_preferences);
@@ -1146,7 +1170,8 @@ mod preference_tests {
             .unwrap();
         cx.run_until_parked();
 
-        for (observation, ready) in observations.into_iter().zip([0, 2]) {
+        for (observation, enabled) in observations.into_iter().zip(enabled_cases) {
+            let ready = if enabled { 2 } else { 0 };
             let (actual, settings, finished, error, selection, active, approval, status) =
                 observation;
             assert_eq!(actual, ready, "Save must refresh the all-catalog readiness");
