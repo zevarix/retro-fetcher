@@ -561,11 +561,16 @@ impl FetcherWindow {
                     .min_h_0()
                     .min_w_0()
                     .on_prepaint(move |bounds, _, cx| {
-                        table.update(cx, |table, cx| {
-                            if table.delegate_mut().set_viewport_width(bounds.size.width) {
-                                table.refresh(cx);
-                                cx.notify();
-                            }
+                        // Headers are laid out before the virtual rows. Apply the
+                        // measured width after this draw so both update together.
+                        let width = bounds.size.width;
+                        cx.defer(move |cx| {
+                            table.update(cx, |table, cx| {
+                                if table.delegate_mut().set_viewport_width(width) {
+                                    table.refresh(cx);
+                                    cx.notify();
+                                }
+                            });
                         });
                     })
                     .when(displayed > 0, |area| {
@@ -1997,6 +2002,37 @@ mod plan_tab_tests {
         });
         frame(&mut visual);
         (view, visual)
+    }
+
+    #[gpui::test]
+    fn plan_tab_rom_header_tracks_rendered_cells_on_resize(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let (_view, ref mut cx) = plan_with_torrents(owned.path(), cx);
+        let mut previous = None;
+        for width in [1000., 1280., 1000., 1280.] {
+            cx.simulate_resize(size(px(width), px(680.)));
+            // Read the last frame requested by the application. An extra forced
+            // draw would let a stale header catch up to the virtualized rows.
+            cx.run_until_parked();
+            let header = cx
+                .debug_bounds("plan-size-header")
+                .expect("visible Size heading");
+            let cell = cx
+                .debug_bounds("plan-size-first-cell")
+                .expect("visible Size cell");
+            assert!(
+                (header.origin.x - cell.origin.x).abs() <= px(1.),
+                "at width {width}, Size heading {header:?} must start above its cell {cell:?}"
+            );
+            if let Some((previous_width, previous_x)) = previous {
+                assert_eq!(
+                    cell.origin.x - previous_x,
+                    px(width - previous_width),
+                    "the flexible Set / ROM column must absorb the viewport width change"
+                );
+            }
+            previous = Some((width, cell.origin.x));
+        }
     }
 
     #[gpui::test]
