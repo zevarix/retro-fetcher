@@ -1,5 +1,8 @@
 # Contributing
 
+For an introduction to the shared core, desktop and CLI workflow, and source
+ownership, read the [contributor workflow guide](docs/contributor-workflow.md).
+
 Keep Rust code easy to follow. Use clear names, keep functions focused, and explain behavior a reader cannot infer from the code. Add an abstraction when it gives the code a clearer job.
 
 For a Rust change, these checks run with the standard Rust toolchain.
