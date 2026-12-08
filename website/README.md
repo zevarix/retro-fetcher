@@ -67,14 +67,73 @@ Screenshot placeholders are literal text until the redesigned native application
 has been qualified. Design-study images should not be substituted for current
 application screenshots.
 
-## Scope of validation and deployment
+## Scope of validation
 
 The static link check does not exercise search, navigation controls, appearance,
 or native application behavior. Inspect the generated site in a browser for
 those website interactions and record which viewports and color schemes you
 checked. Native app acceptance remains separate.
 
-This directory includes no deployment workflow or hosting configuration. Choose
-the production URL and any base path before deployment, then set Astro's `site`
-and, when required, `base` and recheck the generated routes and assets. The local
-site currently uses the root path.
+## Publish with GitHub Pages
+
+The canonical site is **https://retrofetcher.com**. Astro's `site` setting owns
+that origin, and routes use the domain root. Keep `base` unset for this custom
+domain; `/retro-fetcher/` is not part of the public URL structure.
+
+The [Documentation site workflow](../.github/workflows/documentation-pages.yml)
+builds on relevant pull requests and pushes to `main`. It can also be run from
+Actions with **Run workflow**.
+
+| Event | Build and validation | Publication |
+| --- | --- | --- |
+| Pull request targeting `main` | Install locked dependencies, build all site pages and search, and check local links/assets/anchors. | Build only. |
+| Relevant push to `main` | Run the same checks and upload the resulting Pages artifact. | Deploy that artifact after the build succeeds. |
+| Manual run on `main` | Run the same build and checks. | Deploy after success. |
+| Manual run on another branch | Run the same build and checks. | Build only. |
+
+Only the deployment job has `pages: write` and `id-token: write` permissions.
+PR builds use a read-only repository token. Deployments target the `github-pages`
+environment and are serialized without cancelling a publication already in
+progress. Superseded builds for the same PR or branch can be cancelled.
+
+Repository Pages settings own the GitHub Actions publishing source, custom
+domain, and HTTPS configuration. DNS is managed separately. The workflow reads
+that Pages configuration and publishes the verified static output; it does not
+need a hosting password or an additional deployment secret.
+
+### Domain operations
+
+In the repository's [Pages settings](https://github.com/zevarix/retro-fetcher/settings/pages),
+use GitHub Actions as the publishing source and `retrofetcher.com` as the custom
+domain. Manage DNS in Hostinger and retain this domain's existing nameservers:
+`orbit.dns-parking.com` and `horizon.dns-parking.com`.
+
+Use these target web records when configuring the domain. Preserve the existing
+MX, SPF, and unrelated records.
+
+| Name | Type | Target values |
+| --- | --- | --- |
+| `@` | `A` | `185.199.108.153`, `185.199.109.153`, `185.199.110.153`, `185.199.111.153` |
+| `@` | `AAAA`, if IPv6 is enabled | `2606:50c0:8000::153`, `2606:50c0:8001::153`, `2606:50c0:8002::153`, `2606:50c0:8003::153` |
+| `www` | `CNAME` | `zevarix.github.io` |
+
+Retain the account verification TXT record named
+`_github-pages-challenge-zevarix`. Its value comes from the GitHub account's Pages
+domain-verification UI; keep that value out of the repository. After applying
+the web records, verify public DNS and the Pages domain check, then enable
+**Enforce HTTPS** when GitHub makes it available.
+
+### Build scope and maintenance
+
+The triggers cover `docs/`, `CONTRIBUTING.md`, `website/`, and the desktop icon.
+They also cover the root files and source directories whose existence is checked
+by the Markdown link transform. This catches removed or renamed source-link
+targets; content-only changes in those directories also start the documentation
+build. When adding a new kind of input, update both event path lists.
+
+Each matching event adds one Ubuntu build job using Node.js 24, `npm ci`, and
+`npm run build`. The npm download cache is keyed by `website/package-lock.json`.
+A trusted `main` run adds artifact upload and one Pages deployment job. These
+jobs build the static documentation; native application checks have their own
+scope. Runner execution and queue costs have not been measured. Action versions
+are pinned to immutable commits with their release tags recorded alongside them.
