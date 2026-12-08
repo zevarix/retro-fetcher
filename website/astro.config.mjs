@@ -35,6 +35,8 @@ export default defineConfig({
       description: 'Guides for reviewed downloads, verification, recovery, and contributing to Retro Fetcher.',
       logo: { src: '../gui/assets/retro-fetcher-256.png' },
       favicon: '/icons/retro-fetcher.png',
+      // The theme selector owns the palette; Safari must not auto-darken light mode.
+      head: [{ tag: 'meta', attrs: { name: 'color-scheme', content: 'light dark' } }],
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/zevarix/retro-fetcher' }],
       editLink: { baseUrl: `${repositoryUrl}/edit/${repositoryRefPath}/` },
       components: { Header: './src/components/ProductHeader.astro' },
