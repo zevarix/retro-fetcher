@@ -2,6 +2,28 @@
 
 The desktop and CLI share a Rust core that retains several DAT or FixDAT catalogs in one reviewed run. Each catalog keeps its original content identity, version, set names, component hashes, selected sources, and region scope. A batch uses one workspace and transfer cache, with separate verification and outcomes for every catalog component.
 
+## Before you start
+
+- [Install Retro Fetcher](install.md) and prepare the DATs, FixDATs, or saved DAT plans you want to use. A DAT describes expected files; it does not contain those files.
+- Configure the sources you intend to use on this installation. A portable plan carries selected source locators, but does not enable providers or supply local credentials and settings.
+- Choose a new, empty download folder for a new run, or a new folder whose parent already exists. Use **Open download folder** to continue an existing approved run instead of changing its plan.
+
+This guide covers DAT/FixDAT batches. A direct Internet Archive URL review has a separate listing-verification workflow and cannot be added as a DAT catalog with `plan-batch`.
+
+## Run a batch in the desktop
+
+1. Add local DATs/FixDATs to **Plan**, or choose catalogs in **Browse catalogs** and add them to the plan. Confirm each catalog's identity and intended region scope.
+2. Open **Catalogs in plan** to inspect the whole batch. Use **Find remaining sources**, or check an individual catalog, then review the resulting candidates and any required checks.
+3. Choose **Review selected download**. Confirm the exact selected catalogs and files, transfer and output estimates, and entries left unresolved or skipped. You can approve a useful subset without completing every catalog.
+4. Choose the new download folder. Review torrent sharing when it applies, or choose **Download only**, then start the download.
+5. Use **Activity** to inspect progress and outcomes. After the run, check **Retro Distro handoff** for the currently verified subset and use the recovery guidance below for remaining work.
+
+**Export plan** is optional. Use it when you want a portable copy of the review; you can start a desktop download without exporting one first. Starting the run saves its approved definition in the workspace.
+
+> **Screenshot placeholder — batch review:** After the desktop redesign is accepted, show several catalog identities, the selected scope, and unresolved/skipped counts before approval. Use controlled sample data rather than a personal collection.
+
+The desktop is being reorganized. These action names describe the current source; their placement may change. The [approved layout design](design/2026-12-08-layout-alternatives/DESIGN.md) is implementation guidance, not a screenshot of the running app.
+
 ## Discover sources in the desktop
 
 Adding a catalog supplies the expected files and their verification metadata. Source discovery then finds files that can enter Download review. Open **Catalogs in plan** to compare readiness across every catalog, including catalogs that have no selected sources.
@@ -36,7 +58,7 @@ Preparing again from the same run keeps a continuation plan already in progress.
 
 This flow does not combine old and new output folders or copy previous completed files into the new destination. Review each verified folder through the ordinary Handoff workflow.
 
-## Compose and approve a batch
+## Compose and approve a batch from the CLI
 
 Discover and review sources in each catalog's ordinary plan first. Combine the reviewed plans into a new file:
 
@@ -47,6 +69,8 @@ retro-fetcher download collection-batch.json --workspace collection-workspace --
 ```
 
 Replace `PLAN_SHA256` with the exact hash printed by `preview`. Source settings remain local to the installation. BitTorrent still requires local enablement or `--allow-peers` for the CLI run.
+
+If discovery used `--sources sources.json`, the later download does not inherit that option. It reads the installation's local source preferences. Use the same configured preferences for both operations; see the [contributor workflow's source-setting explanation](contributor-workflow.md#2-find-possible-sources).
 
 The output must be a new file. An exact duplicate DAT is rejected explicitly; identical display names are permitted when the original DAT content identities differ. Catalog order fixes the run's row numbers. Existing single-catalog plan, FixDAT, ZIP, and Archive-files commands retain their existing behavior. `plan-batch` accepts DAT/FixDAT plans; it does not turn Archive-files reviews into DAT catalogs.
 
@@ -75,7 +99,22 @@ The CLI checks `--approve` against the exact input file bytes before it creates 
 
 Region-bearing definitions must already contain their effective scope. Import checks that excluded components and torrent piece companions agree with that scope. It rejects an inconsistent definition instead of silently projecting a different selection under its old fingerprint.
 
+Keep the complete download folder when reopening a desktop run. Its hidden `.retro-fetcher/` directory contains the reviewed plan, transfer cache, and results; the visible completed files alone do not restore the run. CLI workspaces keep that state directly in the chosen workspace. A CLI single-plan download does not automatically save `reviewed-plan.json`, so retain its original plan file as well. See the [workspace layout reference](contributor-workflow.md#know-which-files-belong-to-which-surface).
+
 ## Stop, inspect, and retry
+
+Choose recovery from the saved run's result, rather than starting with a changed plan in the same folder:
+
+| What remains | Action |
+| --- | --- |
+| Selected transfers were stopped or have not run yet | Reopen the download folder and review **Resume** or **Retry remaining**. |
+| A selected transfer failed | Inspect its reason, resolve the relevant source or local prerequisite, then review **Retry failed** or the individual row. |
+| A partial transfer requires a restart | Use the explicit per-row restart review. Bulk retry excludes rows that require this decision. |
+| A component never had a selected source | Use **Prepare remaining sources…** to make a new review and approve a new destination. |
+| A selected file needs a different source | Create a replacement review and use a new destination. Keep the original run intact. |
+| Output may have changed outside Fetcher | Recheck Handoff against the actual files before using its folder. |
+
+Retry preserves the saved catalog order, selections, and workspace. Already verified rows are excluded from bulk retry; any existing output encountered during execution is checked before reuse. A successful retry can still leave components with no selected source.
 
 Use the same portable plan and workspace to resume the entire run. A row not visited before Stop remains Pending. To inspect or retry a particular frozen run row:
 
@@ -87,6 +126,8 @@ retro-fetcher download collection-batch.json --workspace collection-workspace --
 
 Retry and partial restart require the existing approved workspace; they do not create a new one. `--restart-row 4` applies the existing inspected partial-restart workflow. The exact source and recovery record must still match the run fingerprint, global ordinal, catalog identity, and catalog-local row. A retry checks the selected row's source settings without requiring unrelated providers to be enabled.
 
+Use the one-based **run row** reported by `workspace-status`, not a catalog-local index or the current position in a filtered desktop table. Keep `PLAN_SHA256` tied to the exact input file you pass to `download`; preview that file again if necessary. Do not substitute a different saved-run hash merely because the workspace reports it.
+
 Batch result CSV prefixes the existing catalog/component columns with `run_row` and zero-based `catalog_row`. It verifies their alignment with the frozen definition before export. Keep the original plan and workspace when creating a replacement-source plan for a separate run.
 
 ## Verified Handoff and sharing
@@ -97,9 +138,13 @@ retro-fetcher handoff collection-batch.json --workspace collection-workspace
 
 Handoff inspects the current verified tree against all catalogs, rechecks the actual files, and reports each catalog separately, including catalogs with no completed output. It returns the qualified internal verified root and explicit remaining components. Inspect that folder through Retro Distro's existing reviewed import workflow.
 
+Follow [Bring verified files into Retro Distro](retro-distro-handoff.md) for partial results, folder selection, and the separate Retro Distro import review. The CLI Handoff command requires at least one currently DAT-verified file; the desktop can also display an empty result without offering a folder to copy.
+
 The clean desktop download destination remains separate from this internal DAT-qualified Handoff root. Torrent downloads retain their actual raw file or archive paths in the visible destination. Only separately verified DAT components contribute to Handoff.
 
 Persisted torrent-sharing jobs can reopen either Single or Batch definitions. Batch completion and receipt checks require the full approved snapshot and matching catalog-local origins as well as frozen global rows. Sharing deduplicates an identical physical torrent member after each selected catalog component's receipt has been checked.
+
+Sharing has its own Pause, Resume, and Stop controls. Stopping a download does not stop every sharing job from earlier runs. Selecting a different catalog also does not change the sharing session's ownership.
 
 ## Application integration
 
@@ -108,3 +153,8 @@ Persisted torrent-sharing jobs can reopen either Single or Batch definitions. Ba
 For background catalog discovery, call `begin_catalog_work` to receive an isolated Session and its token. Return it through `complete_catalog_work`. The token binds the originating draft, exact catalog, and revision. Newer work, successful edits, removal/re-addition, and an accepted result retire old tokens. Selection changes and work on another catalog do not. Stale results return `false`; invalid current results return an error without replacing the draft.
 
 The shared borrowed run view supplies original catalog/component references and fixed ordinals to estimates, transfers, recovery, sharing, and Handoff. Presentation consumers should retain those identities rather than deriving ownership from whichever catalog is currently visible.
+
+Implementation references: [catalog batch](../src/application/catalog_batch.rs),
+[frozen run](../src/application/batch_run.rs),
+[desktop recovery](../gui/src/window/batch_recovery.rs), and
+[source continuation](../gui/src/window/continuation.rs).

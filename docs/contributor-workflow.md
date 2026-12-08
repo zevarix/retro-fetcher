@@ -8,8 +8,8 @@ the verified files through its own import workflow.
 This guide is a map of the implemented workflow and the code that owns it. It
 follows source revision
 [`aed227f`](https://github.com/zevarix/retro-fetcher/tree/aed227f47dc276f678b7b6252c632b7486dbdf82).
-For installation and runnable user walkthroughs, start with the [README](../README.md)
-and [candidate build guide](candidate-build.md).
+For installation and runnable user walkthroughs, start with the
+[documentation index](README.md) and [first verified download](getting-started.md).
 
 ## The concepts to learn first
 
@@ -65,9 +65,10 @@ source order, enablement, and scopes belong to
 [sources/preferences.rs](../src/sources/preferences.rs).
 
 For CLI examples, `discover --sources sources.json` uses that file for the search.
-The later `download` command reads local preferences independently. The README's
-`RETRO_FETCHER_SOURCE_PREFERENCES` example keeps both operations pointed at the
-same configuration. Importing a plan does not enable its providers locally.
+The later `download` command reads local preferences independently. The
+[source settings guide](sources.md#use-the-same-settings-in-the-cli) explains how
+`RETRO_FETCHER_SOURCE_PREFERENCES` keeps both operations pointed at the same
+configuration. Importing a plan does not enable its providers locally.
 
 ### 3. Review and freeze the intended work
 

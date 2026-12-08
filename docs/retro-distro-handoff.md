@@ -1,12 +1,40 @@
 # Bring verified files into Retro Distro
 
+Use Handoff to identify files that currently match the approved DAT or FixDAT,
+then review their import in Retro Distro. A partial download can provide useful
+verified files. Fetcher does not import them into a Retro Distro collection
+automatically.
+
+## Before you start
+
+You need a DAT/FixDAT-based run, its approved workspace, and at least one
+currently verified component before Handoff can offer a folder. Direct Internet
+Archive URL downloads use listing verification and do not provide DAT Handoff.
+
+Keep the original full DAT and the catalog scope that produced a FixDAT. The
+FixDAT describes the gaps you selected at that time; completing it does not prove
+that the larger collection is complete. Keep the original saved plan too when
+using a CLI single-plan workspace, which does not automatically retain a JSON
+plan snapshot.
+
 ## Start with your collection gaps
 
-1. In Retro Distro, open **Catalogs → Overview → Collection completeness** for the catalog and scope you want to complete. Use **Preview FixDAT → Save FixDAT…** to save the missing ROM list. Keep the original full DAT that produced the catalog.
-2. In Retro Fetcher, open the FixDAT and review exact sources. If you already have a saved plan from this FixDAT, open it and review its catalog identity and file selections. Choose a workspace and start the reviewed download.
-3. The desktop app records the approved batch when you start a new run. Its final verification checks the current output against that saved batch and supplies the Handoff result. If the run stops before that check finishes, Handoff checks the output that remains. Keep the download folder intact so you can reopen and recheck it later.
+1. In Retro Distro, review completeness for the catalog and scope you want to
+   complete, then preview and save its FixDAT. Keep the original full DAT.
+2. In Fetcher, open that FixDAT or its saved plan, find and review exact sources,
+   and choose **Review selected download**. Check the selected files and remaining
+   gaps, choose a new download folder, then start. **Export plan** is optional in
+   the desktop.
+3. Keep the complete download folder. The desktop saves the approved batch when
+   you start and checks the current output for Handoff after the run. If the run
+   or its final check stops, reopen the folder and recheck what is available.
 
-You can also prepare and review the plan from a terminal. Replace `ITEM_ID` with an authorized Internet Archive item ID and `PLAN_SHA256` with the digest from `preview`.
+For a batch of several catalogs, follow [Run several catalogs together](catalog-batches.md).
+
+You can also prepare a single plan from a terminal. Replace `ITEM_ID` with an
+Internet Archive item you intend to use and `PLAN_SHA256` with the digest printed
+by `preview`. Configure that source in the local preferences used by `download`;
+selecting an item during discovery does not enable it for later transfers.
 
 ```sh
 retro-fetcher discover --dat "missing.dat" --item ITEM_ID --save "reviewed.json"
@@ -14,57 +42,107 @@ retro-fetcher preview "reviewed.json"
 retro-fetcher download "reviewed.json" --workspace "fetch-workspace" --approve PLAN_SHA256
 ```
 
-## Check the handoff
+## Check the current files
 
-In the desktop app, choose **View Handoff** in Activity or open **Retro Distro handoff**. The result is populated automatically after a batch finishes, stops, or is reopened with **Open download folder**. Activity keeps the run's recorded results; Handoff checks the files currently present. Selecting another catalog or editing a draft does not change the saved run being checked.
+In the desktop, choose **View Handoff** in Activity or open **Retro Distro
+handoff**. Reopen an approved desktop run with **Open download folder** when
+needed. Activity keeps the run's recorded results; Handoff checks the files
+currently present. Selecting another catalog or editing a draft does not change
+the saved batch being checked.
 
-While Handoff is checking, Activity, the Handoff page and the status bar show its progress. Preparation identifies the current files to check; file and byte totals appear when known. The byte count measures data read for this check, including work within a large file. A file counts as checked only after its size and hashes match. Finalizing completes the saved-run and folder checks before a result is available. These counts describe verification work, not additional network downloads.
+During a batch check, progress identifies preparation, file checking, and
+finalization. File and byte totals appear when known. The byte count measures
+verification reads, including work within a large file; it is not additional
+network traffic. A file counts as checked only after its expected size and
+hashes match. Wait for the final result before using a folder.
 
-Handoff shows a verified partial or full result, an empty result, or the reason qualification failed. The combined and per-catalog counts describe the exact reviewed batch. A full result means all requested components were verified; a completed FixDAT batch does not establish completeness of a larger original catalog. A partial result can still supply a useful verified folder. Empty, failed, and stopped checks offer no folder to copy or open.
+| Result | Meaning and next action |
+| --- | --- |
+| Verified files with remaining components | A partial result. You can import the qualified subset and continue the remaining acquisition separately. |
+| Verified files with no remaining components | The reviewed DAT/batch is complete at this check. For a FixDAT, refresh completeness in Retro Distro against the original full catalog afterward. |
+| No verified files | No qualified folder is available. Inspect the run's results and obtain at least one eligible component. |
+| Failed check | Read the reported path or reason. Resolve the mismatch or workspace problem, then recheck. Earlier Activity success does not override this result. |
+| Stopped check | The check did not finish qualifying a folder. Recheck when ready; stopping the check does not remove verified output. |
 
-The displayed result records the latest completed check. A batch that finishes qualification uses that result directly, without immediately reading every file a second time. External changes after the check can change what is available.
+The combined and per-catalog counts describe the reviewed definition, including
+its remaining components. Finishing the selected transfers does not establish
+that every catalog entry is present.
 
-Use **Copy folder path** or **Open folder** for the qualified source folder. These actions check the current files again before using the returned path. This folder can differ from the clean visible download destination. The check is read-only; **Stop** cancels checking without removing verified output. Use **Recheck verified folder** after external changes or a stopped check. Nothing is imported into Retro Distro automatically.
+> **Screenshot placeholder — Handoff result:** After the desktop redesign is accepted, show a controlled partial batch with its catalog identities, verified/remaining counts, qualified folder, and recheck action. Capture the implemented native screen rather than the design mockup.
 
-For a legacy single-catalog workspace, enter its path in **Retro Distro handoff**, use **Open workspace** to restore the plan if needed, then select **Recheck verified folder**. For an older workspace without a saved plan, open the original saved plan first. The terminal workflow remains explicit:
+### Batch and single-plan actions
+
+**Batch Handoff:** **Copy folder path** and **Open folder** check the current
+files again before using the qualified path. The displayed result is the latest
+completed check; simply navigating away and back does not repeat it. Use
+**Recheck verified folder** after external changes or a stopped check.
+
+**Legacy or single-plan Handoff:** enter the workspace path, use **Open
+workspace** if a saved plan is available, or open the original saved plan, then
+choose **Recheck verified folder**. Its **Copy folder path** action uses the last
+checked result, so recheck before copying if files may have changed.
+
+The terminal check is explicit for both single and batch plans:
 
 ```sh
 retro-fetcher handoff "reviewed.json" --workspace "fetch-workspace"
 retro-fetcher workspace-status "reviewed.json" --workspace "fetch-workspace"
 ```
 
-The handoff check gives you the verified source folder, the input DAT identity, and the currently verified and remaining ROM rows. The CLI also shows the exact ROM sizes and hashes alongside their reviewed provider and file locators. Workspace status and the workspace's result files record previous attempts and reasons for failures, skips, or unresolved rows.
+`handoff` rechecks current files and reports the qualified folder, DAT identities,
+and verified/remaining rows. It requires at least one DAT-verified file. In
+contrast, `workspace-status` and the result files describe previous attempts,
+including failures, skips, and unresolved rows. The desktop can display a valid
+empty Handoff result without offering a folder to copy or open.
 
-Use the reported `verified` folder for import. The workspace's `downloads` folder holds transfers and partial files. Keep both folders out of your archive target. If a check rejects the handoff, read the reported path or row and resolve it before scanning. Files in the verified folder must match the selected plan rows and their DAT hashes.
+## Use the qualified folder
 
-For a handoff on a different machine, copy the verified folder with its contents and relative paths intact. Keep the plan, FixDAT, and result files outside the verified folder for reference. Use the copied folder's local path in Retro Distro.
+Always use the folder returned by Handoff as Retro Distro's source. It can differ
+from the clean visible download destination.
 
-## Scan and review in Retro Distro
+| Folder | Purpose |
+| --- | --- |
+| New desktop download destination | Visible completed downloads, which may include the original torrent member or archive. |
+| `<destination>/.retro-fetcher/verified/` | Internal DAT-qualified output used by Handoff for new desktop runs. |
+| `<workspace>/verified/` | DAT-qualified output in CLI or older unpacked workspaces. |
+| Workspace `downloads/` | Transfer cache and partial data; not a qualified import source. |
 
-1. Open **Setup → Sources → Add source** and select the verified folder as a directory source.
-2. Scan that source and open **Catalogs → Import DAT**. Match the original full DAT to the source using the same system, DAT provider, and content convention as the catalog that generated the FixDAT.
-3. Open the collection archive workflow and select the verified source and intended archive target. Review the draft's exact source, target paths, and files. Apply it only after confirming the changes you want.
-4. Return to **Catalogs → Overview → Collection completeness**, select the same catalog and scope, and choose **Refresh completeness**. Compare the remaining gaps with the FixDAT. Retro Distro retains the verified source files when applying its collection import.
+Keep the Fetcher workspace and its output separate from the Retro Distro archive
+target. Preserve the hidden `.retro-fetcher/` state with the complete desktop
+run. Do not place plans, FixDATs, logs, or unrelated files inside
+the qualified `verified/` tree; Handoff checks that tree against the saved plan.
 
-### Retro Distro CLI
+For import on a different machine, copy the qualified folder with its contents
+and relative paths intact, then use the copied folder's local path in Retro
+Distro. Copying only that tree does not copy Fetcher's approved workspace or make
+it reopenable as a Fetcher run. Keep the plan, FixDAT, and result files separately
+for reference, and complete Retro Distro's current-file review before applying
+its import.
 
-Run these commands against the archive that produced the FixDAT. Replace the names in capitals with your local values. `SOURCE_ID` comes from `source add`. The `source bind` prompts let you confirm the physical folder. The example uses a No-Intro catalog with raw file matching and a flat layout. Use the provider, content convention, and layout for your own collection.
+## Continue in Retro Distro
 
-```sh
-retro-distro --archive "ARCHIVE" source add --name fetcher-verified --kind directory --label "Retro Fetcher verified"
-retro-distro --archive "ARCHIVE" source bind SOURCE_ID --path "VERIFIED_FOLDER"
-retro-distro --archive "ARCHIVE" scan start --source SOURCE_ID
-retro-distro --archive "ARCHIVE" catalog import no-intro --system SYSTEM --source SOURCE_ID --file "ORIGINAL_FULL_DAT" --content-convention raw
-retro-distro --archive "ARCHIVE" target list
-retro-distro --archive "ARCHIVE" plan create collection --system SYSTEM --target TARGET_ID --source SOURCE_ID --layout flat
-retro-distro --archive "ARCHIVE" plan review PLAN_ID --verify-current
-```
+1. Add and bind the qualified folder as a directory source, then scan it.
+2. Match the source against the original full DAT, using the same system, catalog
+   provider, and content convention as the collection that produced the FixDAT.
+3. Create the collection import plan for that source and the intended archive
+   target. Review the exact files, target paths, and any required directory
+   creation, then apply the exact reviewed plan when satisfied.
+4. Refresh completeness for the original catalog and scope to see which gaps
+   closed. Retro Distro preserves the source files during ordinary collection
+   import.
 
-If the reviewed import should create missing target directories, include `--create-directories` when creating the draft. Check the planned files and targets, then use the approval fingerprint from that exact review.
+Follow Retro Distro's public guides to [add and scan a source](https://retrodistro.com/docs/sources/),
+[identify its content](https://retrodistro.com/docs/identify/), and
+[review an archive import](https://retrodistro.com/docs/archive/).
+For terminal use, consult its [CLI walkthrough](https://retrodistro.com/docs/cli/)
+and [command reference](https://retrodistro.com/docs/cli-reference/).
+Those pages own the receiving application's setup and approval details.
 
-```sh
-retro-distro --archive "ARCHIVE" plan apply PLAN_ID --approve REVIEWED_FINGERPRINT
-retro-distro --archive "ARCHIVE" plan review PLAN_ID --verify-current
-```
+For files still missing in Fetcher, use the saved run's Retry flow for selected
+transfers, or **Prepare remaining sources…** for components that had no selected
+source. The latter creates a new review and needs a new destination; it does not
+combine output folders. See [batch recovery](catalog-batches.md#stop-inspect-and-retry).
 
-Refresh completeness in the Retro Distro desktop app to see which gaps closed.
+Implementation references: [Handoff inspection](../src/download/handoff.rs),
+[desktop Handoff actions](../gui/src/window/handoff.rs), and
+[workspace layout](../src/download/desktop_destination.rs).
