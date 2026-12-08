@@ -357,6 +357,15 @@ impl FetcherWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_preferences_path(appearance, SourcePreferences::local_path(), window, cx)
+    }
+
+    fn with_preferences_path(
+        appearance: theme::Preference,
+        preferences_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let revision = env!("RETRO_FETCHER_BUILD_REVISION");
         let revision = revision.get(..7).unwrap_or(revision);
         let suffix = if env!("RETRO_FETCHER_BUILD_DIRTY") == "true" {
@@ -560,7 +569,7 @@ impl FetcherWindow {
             row_count: 0,
             preferences: SourcePreferences::default(),
             saved_preferences: None,
-            preferences_path: SourcePreferences::local_path(),
+            preferences_path,
             preferences_dirty: false,
             loading_preferences: false,
             preferences_read_failed: false,

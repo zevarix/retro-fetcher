@@ -996,3 +996,163 @@ mod reorder_tests {
         assert!(!payload.is::<ReorderDrag<String>>());
     }
 }
+
+#[cfg(test)]
+mod preference_tests {
+    use super::super::catalog_picker::CatalogContext;
+    use super::super::{FetcherWindow, Section};
+    use crate::batch_workflow::BatchApproval;
+    use crate::catalog_document::CatalogDocument;
+    use crate::theme;
+    use gpui_kit::{TestAppContext, px, size};
+    use retro_fetcher::application::{BatchSelection, Session, SourcePreferences};
+    use retro_fetcher::sources::SourceId;
+    use std::fs;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    fn ready_catalog(folder: &Path, identity: char) -> Session {
+        let path = folder.join(format!("{identity}.json"));
+        let digest = identity.to_string().repeat(64);
+        fs::write(
+            &path,
+            format!(
+                r#"{{"schema_version":2,
+                    "catalog":{{"sha256":"{digest}","header":{{"name":"Owned {identity}"}}}},
+                    "sets":[{{"name":"Owned set","roms":[{{
+                        "name":"{identity}.bin","size":3,
+                        "hashes":{{"md5":"900150983cd24fb0d6963f7d28e17f72"}},
+                        "source":{{"internet_archive":{{"item_id":"owned-fixture",
+                            "file_path":"shared.bin","file_size":3,
+                            "file_md5":"900150983cd24fb0d6963f7d28e17f72"}}}}
+                    }}]}}]}}"#
+            ),
+        )
+        .unwrap();
+        Session::open_plan(&path).unwrap()
+    }
+
+    #[gpui::test]
+    fn saving_preferences_refreshes_all_catalogs_without_leaving_settings(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let path = owned.path().join("preferences.json");
+        let mut preferences = SourcePreferences::default();
+        preferences.set_enabled(SourceId::BitTorrentMagnet, false);
+        preferences.set_enabled(SourceId::InternetArchiveItems, true);
+        preferences.save(&path, None).unwrap();
+
+        let mut document = CatalogDocument::new();
+        let mut session = None;
+        for identity in ['a', 'b'] {
+            document
+                .admit_session(ready_catalog(owned.path(), identity), &mut session)
+                .unwrap();
+        }
+        document.select_all(&mut session).unwrap();
+        let retained_editor = document.active_id();
+        let mut approval = BatchApproval::prepare(document.batch(), &preferences).unwrap();
+        let (_, snapshot) = approval
+            .run_mut()
+            .approve_download_destination(&owned.path().join("approved"), &preferences)
+            .unwrap();
+        let approved_bytes = fs::read(&snapshot).unwrap();
+        let fingerprint = approval.run().saved_plan_sha256().unwrap().to_owned();
+
+        cx.update(gpui_kit::init);
+        let window = cx.open_window(size(px(1280.), px(800.)), {
+            let path = path.clone();
+            move |window, cx| {
+                FetcherWindow::with_preferences_path(
+                    theme::Preference::for_test(),
+                    Some(path),
+                    window,
+                    cx,
+                )
+            }
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.preferences, preferences);
+                view.section = Section::Sources;
+                view.catalog_context = CatalogContext::from_document(&document, &preferences);
+                view.catalog_document = document;
+                view.session = session;
+                view.batch_flow.approval = Some(approval);
+                view.update_review_rows(cx);
+                assert_eq!(view.catalog_context.ready_sources(), 2);
+            })
+            .unwrap();
+
+        let mut observations = Vec::new();
+        for enabled in [false, true] {
+            window
+                .update(cx, |view, window, cx| {
+                    view.set_source_enabled(SourceId::InternetArchiveItems, enabled, cx);
+                    view.save_preferences(window, cx);
+                    assert!(view.saving_preferences);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            observations.push(
+                window
+                    .update(cx, |view, _, _| {
+                        (
+                            view.catalog_context.ready_sources(),
+                            view.section == Section::Sources,
+                            !view.saving_preferences && !view.busy(),
+                            view.error.clone(),
+                            view.catalog_document.selection(),
+                            view.catalog_document.active_id(),
+                            view.batch_flow
+                                .approval
+                                .as_ref()
+                                .unwrap()
+                                .run()
+                                .saved_plan_sha256()
+                                .unwrap()
+                                .to_owned(),
+                        )
+                    })
+                    .unwrap(),
+            );
+            assert_eq!(
+                SourcePreferences::open(&path)
+                    .unwrap()
+                    .is_enabled(SourceId::InternetArchiveItems),
+                enabled
+            );
+            assert_eq!(fs::read(&snapshot).unwrap(), approved_bytes);
+        }
+
+        // The real Save path configures sharing, using only this temporary root.
+        // Close that idle service before the temporary directory is reclaimed.
+        let runtime = window
+            .update(cx, |view, _, _| {
+                view._sharing_task = None;
+                view.sharing_runtime.take().unwrap()
+            })
+            .unwrap();
+        runtime.shutdown().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !runtime.is_closed() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(runtime.is_closed(), "the owned sharing service must finish");
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+
+        for (observation, ready) in observations.into_iter().zip([0, 2]) {
+            let (actual, settings, finished, error, selection, active, approval) = observation;
+            assert_eq!(actual, ready, "Save must refresh the all-catalog readiness");
+            assert!(settings, "saving preferences must retain Settings");
+            assert!(finished, "Save and its readiness worker must finish");
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(selection, BatchSelection::All);
+            assert_eq!(active, retained_editor);
+            assert_eq!(approval, fingerprint);
+        }
+    }
+}
