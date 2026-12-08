@@ -493,10 +493,13 @@ impl FetcherWindow {
                                 else { table.clear_selection(cx); }
                             });
                         }
-                        this.status = match selection {
-                            BatchSelection::All => "All catalogs. Select a catalog to review its sources.",
-                            BatchSelection::Catalog(_) => "Catalog selected. Discovery applies here; download reviews the complete plan.",
-                        }.into();
+                        // A preferences refresh retains Settings and its save confirmation.
+                        if destination != Section::Sources {
+                            this.status = match selection {
+                                BatchSelection::All => "All catalogs. Select a catalog to review its sources.",
+                                BatchSelection::Catalog(_) => "Catalog selected. Discovery applies here; download reviews the complete plan.",
+                            }.into();
+                        }
                     }
                     Err(error) => {
                         this.error = Some(error.to_string());

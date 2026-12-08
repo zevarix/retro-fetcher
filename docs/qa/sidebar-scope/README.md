@@ -26,10 +26,13 @@ two-catalog approved run.
    download action must continue to describe the complete 203-component scope.
 3. Return to All. The badge returns to 203 and the caption to "All catalogs · 2".
    Repeating this after visiting Alpha must produce the same complete context.
-4. In an independent disposable preference state, disable the selected source.
-   All must report zero ready components and omit the positive-count Plan badge;
-   its caption still identifies both catalogs. Restore the fixture preference
-   through the normal UI before any other acceptance action.
+4. In an independent disposable preference state, stay on Settings while disabling
+   the selected source and saving. After the background readiness refresh, the
+   positive-count Plan badge must disappear without navigating away; the caption
+   still identifies both catalogs and the status retains "Preferences saved".
+   Restore the source and save again while staying on Settings: the badge returns
+   to 203. Then enter Plan and confirm the same current readiness. Restore the
+   fixture preference through the normal UI before any other acceptance action.
 5. Retain an existing approved two-catalog run, then inspect a separately changed
    draft. The sidebar follows the draft selection, while Activity/Handoff keep
    the original approved run's explicit identity and current verified results.
@@ -44,3 +47,13 @@ Capture and personally inspect each distinct scope state. Source tests and
 successful build commands do not establish native layout or interaction quality.
 Record the exact candidate revision and platform, retain the source fixture and
 approved work, and distinguish draft readiness from completed downloads.
+
+
+## Saved-preference regression
+
+The real window regression uses its ordinary load, source toggle and Save callback,
+with an explicitly temporary preference path and an in-memory test theme. It saves
+the source disabled and enabled, waits for the foreground and background work, and
+checks combined readiness, unchanged Settings navigation and save confirmation.
+The original two-catalog approval fingerprint and saved bytes remain identical.
+The owned idle sharing service is closed before the temporary files are reclaimed.

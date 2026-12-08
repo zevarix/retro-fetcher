@@ -210,6 +210,7 @@ impl FetcherWindow {
                         this.preferences_dirty = false;
                         this.status = "Preferences saved".into();
                         this.apply_sharing_settings(cx);
+                        this.refresh_catalog_readiness(cx);
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -1112,6 +1113,7 @@ mod preference_tests {
                                 .saved_plan_sha256()
                                 .unwrap()
                                 .to_owned(),
+                            view.status.clone(),
                         )
                     })
                     .unwrap(),
@@ -1145,9 +1147,11 @@ mod preference_tests {
         cx.run_until_parked();
 
         for (observation, ready) in observations.into_iter().zip([0, 2]) {
-            let (actual, settings, finished, error, selection, active, approval) = observation;
+            let (actual, settings, finished, error, selection, active, approval, status) =
+                observation;
             assert_eq!(actual, ready, "Save must refresh the all-catalog readiness");
             assert!(settings, "saving preferences must retain Settings");
+            assert_eq!(status, "Preferences saved");
             assert!(finished, "Save and its readiness worker must finish");
             assert!(error.is_none(), "{error:?}");
             assert_eq!(selection, BatchSelection::All);
