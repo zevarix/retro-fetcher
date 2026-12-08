@@ -63,5 +63,5 @@ Taste is adapted to a dense native productivity app: readable typography, consis
 
 Inspect Plan A and B using the same selected catalog and file. Compare Activity detail choices and Browse tray sizes, then try Settings tabs with unsaved changes. Explore Running, Waiting, Stopped, Partial, Complete and Empty scenarios. Record preferences in Your choices and export them or describe them in chat.
 
-Verification evidence will accompany the completed candidate. This note does not claim any unperformed test or native acceptance.
+The completed candidate's exact identity and observed checks are recorded in [VERIFICATION.md](VERIFICATION.md). Browser checks establish prototype behavior; native acceptance remains separate.
 

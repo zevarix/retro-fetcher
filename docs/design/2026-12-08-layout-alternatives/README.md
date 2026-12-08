@@ -2,6 +2,8 @@
 
 An interactive, offline design study for [#169](https://github.com/zevarix/retro-fetcher/issues/169).
 
+[Open the reviewed live preview](https://raw.githack.com/zevarix/retro-fetcher/412f57d343ddd18cd5470f323ead79bb912bc8b2/docs/design/2026-12-08-layout-alternatives/retro-fetcher-layout-study.html).
+
 Open **retro-fetcher-layout-study.html** directly in a desktop browser. It contains its own styles, scripts, interface icons and synthetic data. Nothing installs or contacts a provider.
 
 ## Compare the choices
@@ -22,7 +24,7 @@ From Plan, review a simulated download and approve its scope. Activity lets you 
 
 - [Design brief](DESIGN.md): goals, alternatives, preserved decisions, fixture contract and guidance revisions.
 - [Native feasibility review](contract-review.md): current GPUI Kit support, product behavior, extension work and review findings.
-- Verification notes accompany the final reviewed candidate.
+- [Verification notes](VERIFICATION.md): exact artifact identity, browser checks, independent review and remaining native work.
 
 This is a proposal for owner selection. It is not production GUI code or evidence of native Windows/macOS acceptance.
 
