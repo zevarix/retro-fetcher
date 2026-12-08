@@ -391,8 +391,10 @@ impl FetcherWindow {
                     );
                     this.plan_stage = super::plan_flow::PlanStage::Review;
                     this.batch_sharing_page = None;
-                    this.status =
-                        format!("{} catalogs in plan", this.catalog_context.catalogs.len());
+                    this.status = format!(
+                        "{} in plan",
+                        count_label(this.catalog_context.catalogs.len(), "catalog", "catalogs")
+                    );
                 }
                 this.sync_catalog_browser(cx);
                 this.catalog_browser.update(cx, |browser, cx| {
@@ -642,7 +644,7 @@ impl FetcherWindow {
                             .child(
                                 div()
                                     .text_xs()
-                                    .child(format!("{} · {} components", catalog.region, catalog.readiness.components)),
+                                    .child(format!("{} · {}", catalog.region, count_label(catalog.readiness.components, "component", "components"))),
                             )
                             .child(div().text_xs().child(readiness_summary(catalog.readiness))),
                     )

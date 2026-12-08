@@ -81,3 +81,23 @@ Regression scenario for [#184](https://github.com/zevarix/retro-fetcher/issues/1
 | Fresh unapproved draft | Ordinary source review and Start download guidance remain available after the destination check. |
 
 Inspect both platforms, including a compact window. Compare the original approved payloads and records before and after read-only reopening. Exact revisions and passing evidence belong in the issue/PR qualification record; this checklist is not a runtime pass claim.
+
+## Singular and plural counts
+
+Regression scenario for [#190](https://github.com/zevarix/retro-fetcher/issues/190):
+
+Inspect one-catalog and multiple-catalog plans, Activity, Handoff and the existing-run summary. Exactly one uses **catalog** or **component**; zero and multiple values use the plural. In recovery review, check one eligible component, one preserved verified component, and zero/multiple excluded components. For a grouped failure, inspect the affected-component label too. Counts, row identity, recovery scope and file outcomes remain unchanged.
+
+The retry-scope banner and shared-transfer active-component count must also use
+singular for one. In a stopped run with one eligible retry and one preserved
+verified component, inspect both the banner and the right-side recovery review.
+
+Storage also needs zero, one and multiple-file observations: inventory category
+cards, the exact removal review summary, the incomplete-data warning, and live
+progress with both known and unknown totals. Expect **1 file**, **1 incomplete
+file**, **1 file inspected**, and **0 of 1 file / 1 of 1 file**; zero and multiple
+use **files**. The count preceding **of** remains completed work, while the noun
+agrees with the total. Inventory bytes remain **measured** and later validation
+bytes remain **read locally**; only the cleanup result reports removed bytes.
+These wording checks do not change cleanup scope or establish the separate
+busy-indicator responsiveness gate in #187.

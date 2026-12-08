@@ -21,6 +21,7 @@ use retro_fetcher::application::{
 use crate::picker::{self, OpenKind};
 use crate::review::display_text;
 
+use super::batch::count_label;
 use super::download_activity::format_bytes;
 use super::{FetcherWindow, Work, input_path};
 
@@ -133,8 +134,8 @@ impl StorageState {
                                 .into()
                         } else {
                             format!(
-                                "{} files · {} selected for removal. Review the paths and consequences below.",
-                                review.entries().len(),
+                                "{} · {} selected for removal. Review the paths and consequences below.",
+                                count_label(review.entries().len(), "file", "files"),
                                 format_bytes(review.bytes())
                             )
                         }
@@ -448,7 +449,9 @@ impl FetcherWindow {
                     h_flex().gap_2()
                         .child(div().flex_1().text_sm().child(usage.category.label()))
                         .child(div().text_sm().child(format!(
-                            "{} files · {}", usage.files, format_bytes(usage.bytes)
+                            "{} · {}",
+                            count_label(usage.files, "file", "files"),
+                            format_bytes(usage.bytes)
                         )))
                 })))
                 .when(inventory.active, |card| {
@@ -481,7 +484,8 @@ impl FetcherWindow {
                     ))
                     .when(incomplete > 0, |card| {
                         card.child(div().text_sm().text_color(cx.theme().warning).child(format!(
-                            "{incomplete} incomplete files are selected. Removing them discards their download progress; continuing requires downloading them again."
+                            "{} selected for removal. This discards saved download progress; continuing requires downloading the data again.",
+                            count_label(incomplete, "incomplete file", "incomplete files")
                         )))
                     })
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
@@ -700,8 +704,15 @@ fn cleanup_summary(result: &CacheCleanupResult) -> String {
 
 pub(super) fn progress_detail(progress: &StorageProgress) -> String {
     let counts = match progress.total_files {
-        Some(total) => format!("{} of {total} files", progress.completed_files),
-        None => format!("{} files inspected", progress.completed_files),
+        Some(total) => format!(
+            "{} of {}",
+            progress.completed_files,
+            count_label(total, "file", "files")
+        ),
+        None => format!(
+            "{} inspected",
+            count_label(progress.completed_files, "file", "files")
+        ),
     };
     let bytes = format!(
         " · {} {}",
@@ -768,7 +779,7 @@ pub(super) fn render_storage_progress(progress: &StorageProgress, cx: &App) -> D
 
 #[cfg(test)]
 mod tests {
-    use super::{StorageAction, StorageContents, StorageState, storage_path};
+    use super::{StorageAction, StorageContents, StorageState, progress_detail, storage_path};
     use retro_fetcher::application::{
         CacheCleanupDisposition, CacheCleanupItemResult, CacheCleanupResult, StoragePhase,
         StorageProgress, WorkspaceStorage,
@@ -854,6 +865,63 @@ mod tests {
             retained: Vec::new(),
             repair_required: Vec::new(),
             active: false,
+        }
+    }
+
+    #[test]
+    fn storage_progress_uses_the_counted_file_and_preserves_byte_meaning() {
+        for (phase, completed_files, total_files, bytes_read, expected) in [
+            (
+                StoragePhase::Inspecting,
+                0,
+                None,
+                0,
+                "0 files inspected · 0 B measured",
+            ),
+            (
+                StoragePhase::Inspecting,
+                1,
+                None,
+                1024,
+                "1 file inspected · 1.0 KiB measured",
+            ),
+            (
+                StoragePhase::Inspecting,
+                2,
+                None,
+                2048,
+                "2 files inspected · 2.0 KiB measured",
+            ),
+            (
+                StoragePhase::Reviewing,
+                0,
+                Some(1),
+                0,
+                "0 of 1 file · 0 B read locally",
+            ),
+            (
+                StoragePhase::Removing,
+                1,
+                Some(1),
+                3072,
+                "1 of 1 file · 3.0 KiB read locally",
+            ),
+            (
+                StoragePhase::Revalidating,
+                1,
+                Some(2),
+                4096,
+                "1 of 2 files · 4.0 KiB read locally",
+            ),
+        ] {
+            let progress = StorageProgress {
+                phase,
+                completed_files,
+                total_files,
+                bytes_read,
+                total_bytes: None,
+            };
+            assert_eq!(progress_detail(&progress), expected);
         }
     }
 

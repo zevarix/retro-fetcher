@@ -13,6 +13,7 @@ use retro_fetcher::application::{BatchVerifiedHandoff, HandoffPhase, HandoffProg
 
 use crate::review::display_text;
 
+use super::batch::count_label;
 use super::download_activity::format_bytes;
 use super::handoff::HandoffAction;
 use super::handoff_state::{BatchHandoffReview, BatchHandoffStatus};
@@ -83,9 +84,9 @@ impl FetcherWindow {
                         .text_color(cx.theme().muted_foreground)
                         .tooltip(move |window, cx| Tooltip::new(folder.clone()).build(window, cx))
                         .child(format!(
-                            "Approved run · {} catalogs · {} components · {}",
-                            run_review.summary.catalogs,
-                            run_review.summary.components,
+                            "Approved run · {} · {} · {}",
+                            count_label(run_review.summary.catalogs, "catalog", "catalogs"),
+                            count_label(run_review.summary.components, "component", "components"),
                             display_text(&run_folder.display().to_string())
                         )),
                 )

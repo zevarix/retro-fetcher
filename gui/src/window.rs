@@ -58,7 +58,7 @@ mod storage;
 mod torrent_activity;
 mod torrent_review;
 
-use batch::ReviewExport;
+use batch::{ReviewExport, count_label};
 use document::{full_text_tooltip, remember_recent_dat};
 use handoff::HandoffReview;
 use handoff_state::{BatchHandoffReview, HandoffCheck};
@@ -899,8 +899,10 @@ impl FetcherWindow {
                             this.refresh_page(cx);
                         }
                         this.section = Section::Plan;
-                        this.status =
-                            format!("{} catalogs in plan", this.catalog_context.catalogs.len());
+                        this.status = format!(
+                            "{} in plan",
+                            count_label(this.catalog_context.catalogs.len(), "catalog", "catalogs")
+                        );
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -2474,8 +2476,9 @@ impl FetcherWindow {
                 };
                 body.when_some(review, |body, review| {
                     body.child(div().text_sm().child(format!(
-                        "Reviewed batch · {} catalogs · {} components",
-                        review.summary.catalogs, review.summary.components
+                        "Reviewed batch · {} · {}",
+                        count_label(review.summary.catalogs, "catalog", "catalogs"),
+                        count_label(review.summary.components, "component", "components")
                     )))
                 })
             })
