@@ -1,4 +1,16 @@
-# Sources for the first public release
+# Source research and qualification
+
+This page preserves provider assessments and qualification evidence collected
+for the first public release. Dates, tested versions, fixtures, and access limits
+belong to the checks that recorded them. Availability observations are not live
+service monitoring, and an evaluated catalog is not necessarily a supported
+adapter.
+
+For current setup, defaults, and supported routes, use [Configure sources](sources.md).
+The implementation's adapter statuses live in
+[sources/catalog.rs](../src/sources/catalog.rs). Read the evidence below when
+evaluating a provider or extending an adapter; retain its original scope and
+dates when citing it.
 
 Reviewed on 2026-12-03 UTC for [issue #9](https://github.com/zevarix/retro-fetcher/issues/9). An HTTP response establishes whether a catalog page or API was reachable from the test environment. Transfer availability, content authorization, and Retro Fetcher support each require separate evidence. Where a transfer has not been qualified, formats and delivery details describe published documentation or the comparison tools' expectations.
 
@@ -17,7 +29,7 @@ Each supported route uses a built-in adapter. Catalog adapters provide candidate
 
 The release checklist tracks the candidate and clean-machine evidence in [#18](https://github.com/zevarix/retro-fetcher/issues/18) alongside the provider qualifications in [#29](https://github.com/zevarix/retro-fetcher/issues/29). The hosted qualification section describes deferred catalog and account-backed routes. Reviewed plans carry stable file locators and verification evidence. Credentials, temporary access links, and download state stay local.
 
-See [the approved design](superpowers/specs/2026-12-02-retro-fetcher-design.md) and [the current CLI and desktop workflow](../README.md). The comparison baseline is [ROM Downloader's source registry][registry] at `28ad44a59f16c6d3295c31f43e3c0c9d810183cb`, including its [legacy gateway][legacy], [system groups and mappings][groups], [custom-source parser][custom], [provider scrapers][scrapers], and [RomGoGetter's source documentation][romgogetter].
+See [the original workflow design](superpowers/specs/2026-12-02-retro-fetcher-design.md) and [the getting-started workflow](getting-started.md). The comparison baseline is [ROM Downloader's source registry][registry] at `28ad44a59f16c6d3295c31f43e3c0c9d810183cb`, including its [legacy gateway][legacy], [system groups and mappings][groups], [custom-source parser][custom], [provider scrapers][scrapers], and [RomGoGetter's source documentation][romgogetter].
 
 ## Internet Archive
 
@@ -117,7 +129,7 @@ Tracker-only and v2-only torrents remain outside the qualified route. [Transport
 
 | Source | Availability and coverage | Discovery, transfer, access, and formats | Sources screen |
 | --- | --- | --- | --- |
-| [BitTorrent magnet links](../README.md#review-a-bittorrent-file) | Manual v1 magnet for an individual DAT row. | Resolve the selected file before approval. Pass `--file-index` for a collection magnet without a selection. The embedded engine downloads the approved member and verifies it against the DAT. | Enable **BitTorrent magnet links** in Sources to allow the desktop to contact peers. For CLI downloads, pass `--allow-peers`. |
+| [BitTorrent magnet links](cli.md#review-a-bittorrent-file) | Manual v1 magnet for an individual DAT row. | Resolve the selected file before approval. Pass `--file-index` for a collection magnet without a selection. The embedded engine downloads the approved member and verifies it against the DAT. | Enable **BitTorrent magnet links** in Settings to allow the desktop to contact peers. For CLI downloads, pass `--allow-peers`. |
 | [MiNERVA No-Intro][minerva-nointro] | System folders include cartridge and other media such as tape and flux captures. | On Windows, Retro Fetcher retrieved the reviewed 80,208-byte 240p Test Suite v1.23 Genesis ZIP at torrent index 11. The single 262,144-byte ROM matched independent SHA-1 and MD5 values. Handoff and verified reuse passed. [Live transfer evidence](https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7391863242) | Enable **MiNERVA No-Intro**. |
 | [MiNERVA Redump][minerva-redump] | Optical media and related subchannel data across console and computer systems. | The packaged Linux CLI downloaded a 282,687,222-byte disc ZIP from live v1 DHT peers and verified the BIN and CUE against Redump. The single-member torrent required no neighboring file bytes. Windows separately verified an Apple Macintosh SBI download and rejected a conflicting archive size and DAT digest. [Live disc transfer][redump-live-optical] · [Verified SBI transfer](https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7394602029) · [Live rejections](https://github.com/zevarix/retro-fetcher/issues/30#issuecomment-7395562123) | Enable **MiNERVA Redump**. |
 | [MiNERVA TOSEC][minerva-tosec] | Vendor and platform groups including historical computer formats. | A standard TOSEC query and peer metadata review resolved the same torrent member verified through a custom TOSEC directory. [Standard scope evidence][standard-tosec] · [Live custom scope evidence](https://github.com/zevarix/retro-fetcher/pull/39#issuecomment-7390432454) | Enable **MiNERVA TOSEC**. |
@@ -212,7 +224,7 @@ The recheck covered a complete public transfer and a range request. App Stop/Res
 
 ### Reviewed HTTPS manifests
 
-The [local manifest route](../README.md#configure-a-local-https-manifest) takes up to 16 local JSON manifests with up to 1,000 files each. It resolves approved asset IDs from local settings at transfer time and checks the exact HTTPS hostname of the initial URL and each redirect. Plans carry the asset's ID, basename, expected bytes, and SHA-256. URLs and local paths stay on the installation that uses them. The transfer verifies the package digest, and the shared verifier checks each published DAT file independently. A strong ETag and the same resolved resource are required to resume a partial download. A rotated URL can restart from byte zero.
+The [local manifest route](sources.md#configure-a-local-https-manifest) takes up to 16 local JSON manifests with up to 1,000 files each. It resolves approved asset IDs from local settings at transfer time and checks the exact HTTPS hostname of the initial URL and each redirect. Plans carry the asset's ID, basename, expected bytes, and SHA-256. URLs and local paths stay on the installation that uses them. The transfer verifies the package digest, and the shared verifier checks each published DAT file independently. A strong ETag and the same resolved resource are required to resume a partial download. A rotated URL can restart from byte zero.
 
 On Windows, two isolated profiles replayed the same approved plan for the public [dmg-acid2 fixture][acid2-release]. Each followed the approved GitHub CDN redirect and handed off the verified 32,768-byte file. The app rejected an unapproved redirect, a changed asset entry, a missing local manifest, a disabled source, and an incorrect plan approval. [Manifest replay evidence](https://github.com/zevarix/retro-fetcher/issues/32#issuecomment-7394122281)
 
@@ -227,7 +239,7 @@ The native Windows CLI at `32c645e` downloaded the same public RetroDream v1.1.2
 | Source | Availability and coverage | Discovery, transfer, access, and formats | Sources screen |
 | --- | --- | --- | --- |
 | [Public GitHub Releases][github-releases] | Candidate coverage follows the user-selected public repository and tag. | Query the exact public release and download the reviewed asset ID through GitHub over HTTPS. No local credentials. Supports standalone DAT-verified assets. | **Available** — Add an explicit public release and enable the provider. |
-| [Custom HTTPS manifests](../README.md#configure-a-local-https-manifest) | Coverage follows locally configured manifests. | Uses explicitly approved HTTPS hosts and a required SHA-256 for standalone files and supported ZIP and 7z packages. | **Available with local configuration** — Add a manifest to `sources.json` and enable the provider. |
+| [Custom HTTPS manifests](sources.md#configure-a-local-https-manifest) | Coverage follows locally configured manifests. | Uses explicitly approved HTTPS hosts and a required SHA-256 for standalone files and supported ZIP and 7z packages. | **Available with local configuration** — Add a manifest to `sources.json` and enable the provider. |
 | [ROM Downloader local checksum lookup][checksum-db] | Available in the comparator's local SQLite catalog. Coverage follows its indexed DATs and stored provider records, including No-Intro and Redump. | The database combines DAT checksums, provider candidates, and local download history. Its [success records][checksum-success-records] can carry the DAT's expected game digest, and provider candidate rows can hold expiring URLs. | **Reference only** — A portable lead would need a stable locator for an enabled provider, fresh listing evidence, and separate DAT verification. |
 | [RomGoGetter local directories][romgogetter-local] | Available in RomGoGetter for systems and files in the directory the user selects. | Scan local directories and copy selected local files to a destination. Local read/write access applies, and formats follow the existing files. For the companion workflow, use Retro Distro's source scan and reviewed import directly with files already on disk. | **Local workflow** — Scan existing folders in Retro Distro. Use Retro Fetcher to retrieve and verify missing files. |
 

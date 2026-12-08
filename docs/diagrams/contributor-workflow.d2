@@ -1,0 +1,74 @@
+# Regenerate from the repository root with D2 v0.10.1:
+# d2 --layout elk --theme 0 --dark-theme 200 --pad 24 \
+#   docs/diagrams/contributor-workflow.d2 docs/diagrams/contributor-workflow.svg
+#
+# This view covers DAT/FixDAT acquisition. Direct Archive URL downloads have
+# a separate listing-verification contract described in the contributor guide.
+
+direction: down
+
+classes: {
+  step: {
+    width: 290
+    height: 76
+    style: {
+      border-radius: 10
+      font-size: 19
+    }
+  }
+  side: {
+    width: 245
+    height: 76
+    style: {
+      border-radius: 10
+      font-size: 18
+    }
+  }
+}
+
+input: "DAT / FixDAT\nor saved DAT plan" {
+  class: step
+}
+review: "Find and review\nsource candidates" {
+  class: step
+}
+approve: "Approve the\nselected download" {
+  class: step
+  style.bold: true
+}
+run: "Download and verify\nselected components" {
+  class: step
+}
+handoff: "Check the current\nDAT-verified subset" {
+  class: step
+}
+distro: "Review import\nin Retro Distro" {
+  class: step
+  style.stroke-dash: 4
+}
+sources: "Enabled source adapters\nlocal order and scopes" {
+  class: side
+}
+portable: "Portable plan JSON\nfor later review" {
+  class: side
+  style.stroke-dash: 4
+}
+retry: "Stopped or failed\nselected transfers" {
+  class: side
+}
+
+input -> review: "expected files"
+sources -> review: "candidate evidence"
+review -> approve: "reviewed choices"
+review -> portable: "optional export" {
+  style.stroke-dash: 4
+}
+approve -> run: "bind plan + workspace"
+run -> handoff: "available verified files"
+run -> retry: "record outcomes"
+retry -> run: "resume / retry same approval" {
+  style.stroke-dash: 4
+}
+handoff -> distro: "optional: qualified folder" {
+  style.stroke-dash: 4
+}

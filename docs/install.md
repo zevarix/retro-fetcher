@@ -1,9 +1,15 @@
 # Install Retro Fetcher
 
-Download or receive the archive and its `.sha256` file together. Keep them in
-the same directory. Verify the archive before extracting it. `VERSION.json`
-inside the archive records the app version, exact Git revision, and executable
-checksums.
+Use these instructions for a packaged candidate. Check that candidate's
+qualification record for available downloads and tested platforms. To make a
+package from source, follow
+[Build and check a candidate](https://github.com/zevarix/retro-fetcher/blob/main/docs/candidate-build.md).
+
+Receive the archive and its `.sha256` file together, and keep them in the same
+directory. Verify the archive before extracting it. `VERSION.json` inside the
+versioned package folder records the app version, exact Git revision, target
+architecture, and executable checksums. Keep that identity when reporting a
+problem or comparing builds.
 
 ## Windows 11 on x64
 
@@ -27,8 +33,9 @@ if (Test-Path -LiteralPath .\retro-fetcher-install) {
 Expand-Archive -LiteralPath $archive -DestinationPath .\retro-fetcher-install
 ```
 
-Open the extracted folder and double-click `retro-fetcher-desktop.exe`. For the
-CLI, open PowerShell in the same folder and run `./retro-fetcher.exe --help`.
+Open the versioned package folder inside `retro-fetcher-install` and double-click
+`retro-fetcher-desktop.exe`. For the CLI, open PowerShell in that same folder and
+run `./retro-fetcher.exe --help`.
 
 ## Linux on x86-64
 
@@ -45,17 +52,17 @@ sha256sum --check "$archive.sha256" && mkdir retro-fetcher-install && \
   tar -xzf "$archive" -C retro-fetcher-install
 ```
 
-Open the extracted package folder in a terminal. Run `./retro-fetcher --help`
-for the CLI or `./retro-fetcher-desktop` for the graphical app. The desktop
-uses an X11 or Wayland session, a working Vulkan driver, and the system
-Fontconfig, XCB, Wayland, and XKB libraries. Its open and save dialogs also
+Open the versioned package folder inside `retro-fetcher-install` in a terminal.
+Run `./retro-fetcher --help` for the CLI or `./retro-fetcher-desktop` for the
+graphical app. The desktop uses an X11 or Wayland session, a working Vulkan
+driver, and the system Fontconfig, XCB, Wayland, and XKB libraries. Its open and save dialogs also
 need XDG Desktop Portal with an active file chooser backend. An existing
 desktop environment may provide it. On minimal Ubuntu sessions, use
 `xdg-desktop-portal` with `xdg-desktop-portal-gtk`.
 
-To add Retro Fetcher to your application menu, run these commands from the
-extracted package folder. The desktop session needs `~/.local/bin` on its
-`PATH`.
+To create or replace a per-user application-menu installation, run these commands
+from the extracted package folder. Keep the original extracted folder if you need
+to return to that build. The desktop session needs `~/.local/bin` on its `PATH`.
 
 ```sh
 retro_fetcher_data_dir=${XDG_DATA_HOME:-"$HOME/.local/share"}
@@ -81,20 +88,35 @@ shasum -a 256 -c "$archive.sha256" && mkdir retro-fetcher-install && \
   tar -xzf "$archive" -C retro-fetcher-install
 ```
 
-Open the extracted `Retro Fetcher.app` in Finder. From Terminal in the package
-folder, use `./retro-fetcher --help` for the CLI. Both `open "Retro Fetcher.app"`
+Open the versioned package folder inside `retro-fetcher-install`, then open
+`Retro Fetcher.app` in Finder. From Terminal in that package folder, use
+`./retro-fetcher --help` for the CLI. Both `open "Retro Fetcher.app"`
 and `./retro-fetcher-desktop` launch the graphical app. Desktop use requires a
 logged-in macOS desktop session with Metal support.
 
 ## Local files
 
-Extract each build into its own folder. Choose a separate, writable workspace
-per download job. Keep the reviewed plan and workspace together for Resume.
-Source preferences are stored separately in `%LOCALAPPDATA%\Retro Fetcher\sources.json`
-on Windows or `$XDG_CONFIG_HOME/retro-fetcher/sources.json` on Linux and macOS.
-On Linux and macOS it defaults to `~/.config/retro-fetcher/sources.json` when
-`XDG_CONFIG_HOME` is unset. `RETRO_FETCHER_SOURCE_PREFERENCES` can select a
-separate settings file.
+Keep the installed program separate from its download destinations and settings:
+
+| Files | Purpose |
+| --- | --- |
+| Extracted package folder | One particular build, its executables, and `VERSION.json`. Extract each build into its own folder. |
+| Desktop download folder | Choose a new or empty writable folder for a new approved run. It contains completed downloads and a hidden `.retro-fetcher` workspace used for recovery. |
+| CLI workspace | The explicit `--workspace` directory retains the run's cache, results, and output. Keep the original reviewed plan for CLI single-plan runs. |
+| Source preferences | Installation-local source enablement, priority, scopes, and sharing settings. Plans do not carry these settings. |
+
+To resume an existing run, reopen its existing download folder or workspace;
+keep its private state and completed files together. A different reviewed run
+needs its own destination. The folder returned by Handoff is the appropriate
+source for a reviewed Retro Distro import.
+
+Source preferences are stored in `%LOCALAPPDATA%\Retro Fetcher\sources.json` on
+Windows. On Linux and macOS they use
+`$XDG_CONFIG_HOME/retro-fetcher/sources.json`, or
+`~/.config/retro-fetcher/sources.json` when `XDG_CONFIG_HOME` is unset.
+`RETRO_FETCHER_SOURCE_PREFERENCES` selects a separate settings file, which is
+useful for an isolated trial. Set it in the environment of the process you launch;
+a different launch environment may resolve a different preferences file.
 
 See the [Retro Fetcher project guide](https://github.com/zevarix/retro-fetcher#readme)
 for source selection, plan review and sharing, and the Retro Distro handoff.

@@ -1,0 +1,183 @@
+# Your first verified download
+
+Use a small, open-source test program to learn the complete workflow before
+trying a large catalog. This walkthrough uses
+[dmg-acid2 v1.0](https://github.com/mattcurrie/dmg-acid2/releases/tag/v1.0), an
+MIT-licensed Game Boy test program. The expected result is **one verified file**
+and a Handoff check reporting **1 verified, 0 remaining** for this sample DAT.
+
+## Before you start
+
+- [Install Retro Fetcher](install.md), or [build a candidate](candidate-build.md).
+- Choose a local folder for the sample DAT and settings. Keep those inputs
+  outside the output folder.
+- Use a new, empty download folder for the sample. Internet access to GitHub and
+  its release-asset host is required; this walkthrough does not use torrent peers.
+
+Screenshots are placeholders while the desktop redesign is underway. The steps
+describe actions and expected results rather than exact control positions.
+
+## 1. Create the sample DAT
+
+Save the following UTF-8 text as `dmg-acid2.dat`. If your editor adds a text-file
+extension, make sure the final name is not `dmg-acid2.dat.txt`.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<datafile>
+  <header><name>dmg-acid2 test fixture</name></header>
+  <game name="DMG Acid2 (World)">
+    <rom name="dmg-acid2.gb" size="32768"
+         sha256="464e14b7d42e7feea0b7ede42be7071dc88913f75b9ffa444299424b63d1dff1"/>
+  </game>
+</datafile>
+```
+
+The DAT supplies the expected name, size, and SHA-256. It does not contain the
+program or select a download source. For other catalogs, use metadata from the
+catalog owner or a FixDAT from your collection workflow; keep its expected
+hashes intact.
+
+## 2. Enable the sample source
+
+For a predictable sample run, use only the GitHub route. If you already use
+Fetcher, note your enabled sources so you can restore them after this exercise.
+
+1. In **Settings**, enable **GitHub Releases** and add
+   `mattcurrie/dmg-acid2@v1.0`.
+2. Temporarily disable the other discovery routes and **BitTorrent magnet
+   links** for this sample. Fresh installs otherwise enable MiNERVA and BitTorrent.
+3. Choose **Save preferences**.
+
+This keeps the search focused on the intended release and makes the action
+**Find candidates**. With MiNERVA and BitTorrent enabled, that action can instead
+read **Find and check torrents**. See [Configure sources](sources.md) for the
+complete settings and local-file behavior.
+
+## 3. Open the DAT and review the candidate
+
+Open `dmg-acid2.dat` in **Plan**, then choose **Find candidates**. Confirm the
+selected component is `dmg-acid2.gb` from `mattcurrie/dmg-acid2` release `v1.0`.
+If a row requires a choice or another check, inspect its explanation before
+continuing. A listed match is not yet a verified download.
+
+> **Screenshot placeholder — sample review:** Show the sample DAT, its single
+> expected component, and the exact GitHub release candidate in the accepted
+> redesigned Plan screen.
+
+If the sample has no candidate, check the configured release, saved preferences,
+and reported network or rate-limit error. Use the [source troubleshooting
+table](sources.md#diagnose-source-configuration-problems) before changing the DAT.
+
+## 4. Approve and download
+
+Choose **Review selected download**. Check that the selected scope is the one
+sample component. Choose an empty folder, or enter a new folder under an
+existing parent, then start the download when the destination check succeeds.
+
+**Export plan is optional.** Starting the desktop run retains its approved
+definition in the local workspace. Export a portable copy if you want to share
+or retain that review separately.
+
+> **Screenshot placeholder — download approval:** Show the selected sample,
+> reviewed destination, and ready-to-start state. Keep private user paths out
+> of the capture.
+
+In **Activity**, wait for verification to finish. Bytes received and transfer
+completion are separate from a **Verified** outcome. If you stop the run, keep
+the complete download folder and use its recovery actions to continue.
+
+> **Screenshot placeholder — completed sample:** Show Activity with the one
+> verified component and its next action. The image must come from an identified
+> native build after the redesign.
+
+## 5. Check the result
+
+The visible desktop destination contains the completed sample. It also contains
+hidden `.retro-fetcher/` state that retains the approval, results, and recovery
+data. Preserve that state if you want to reopen or resume the run.
+
+Open **Retro Distro handoff** and wait for its current-file check. The expected
+sample result is **1 verified, 0 remaining**. Follow the folder returned by
+Handoff when preparing an import; that folder can differ from the visible
+download destination.
+
+This completes the Fetcher walkthrough. You can inspect or use the test program
+without importing it into Retro Distro. If you do import it, follow the separate
+[Handoff guide](retro-distro-handoff.md) and match against the appropriate
+catalog. The sample's result says nothing about the completeness of another
+collection.
+
+## Run the sample from the CLI
+
+Use the same sample DAT. Save the following as `sources.json` beside it. This
+example explicitly enables GitHub Releases and disables the Archive route.
+
+```json
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "id": "github_releases",
+      "enabled": true,
+      "scope": {
+        "github_releases": [{"repository": "mattcurrie/dmg-acid2", "tag": "v1.0"}]
+      }
+    },
+    {"id": "internet_archive_items", "enabled": false}
+  ]
+}
+```
+
+From that directory, point discovery and download at the same settings file.
+
+POSIX shell:
+
+```sh
+export RETRO_FETCHER_SOURCE_PREFERENCES="$PWD/sources.json"
+```
+
+PowerShell:
+
+```powershell
+$env:RETRO_FETCHER_SOURCE_PREFERENCES = Join-Path $PWD "sources.json"
+```
+
+Use the path to the extracted CLI executable in place of `retro-fetcher` if it
+is not on your `PATH`. For a source build, build the CLI in its checkout first
+and invoke that executable by its absolute path from the sample directory.
+In PowerShell, prefix a quoted executable path with `&`.
+
+```sh
+retro-fetcher discover --dat dmg-acid2.dat --sources sources.json --save dmg-acid2-plan.json
+retro-fetcher preview dmg-acid2-plan.json
+```
+
+Read the review, then replace `PLAN_SHA256` below with the exact value printed
+by `preview`. Choose a new workspace for this CLI run.
+
+```sh
+retro-fetcher download dmg-acid2-plan.json --workspace dmg-acid2-workspace --approve PLAN_SHA256
+retro-fetcher workspace-status dmg-acid2-plan.json --workspace dmg-acid2-workspace
+retro-fetcher handoff dmg-acid2-plan.json --workspace dmg-acid2-workspace
+```
+
+The CLI workspace's `verified/` folder holds the DAT-qualified sample. Keep the
+original `dmg-acid2-plan.json`: a CLI single-plan run does not automatically save
+a JSON plan snapshot in its workspace. Use the same input and approval to resume
+after Ctrl+C. A mismatched approval is a reason to reread the plan, not to edit
+the workspace marker.
+
+## Continue with your own catalog
+
+Use a full DAT for a complete expected catalog, or a FixDAT for the collection
+gaps you intend to acquire. Restore any source settings you changed for the
+sample, then configure applicable [sources](sources.md), review
+the selected components, and start with a useful bounded subset. The
+[batch guide](catalog-batches.md) covers several catalogs and later source
+discovery; [Troubleshooting](troubleshooting.md) covers incomplete results.
+
+Implementation references: [plan parsing](../src/plan.rs),
+[GitHub release discovery](../src/github_releases.rs),
+[CLI approval](../src/cli.rs), and
+[desktop destination layout](../src/download/desktop_destination.rs).

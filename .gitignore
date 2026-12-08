@@ -1,1 +1,7 @@
 /target/
+/website/node_modules/
+/website/.astro/
+/website/dist/
+/website/src/content/docs/
+/website/public/diagrams/
+/website/public/icons/
