@@ -41,6 +41,12 @@ pub(super) struct CatalogContext {
     preferences: Option<SourcePreferences>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ContextChange {
+    Selection,
+    Readiness,
+}
+
 pub(super) struct CatalogContextRow {
     id: CatalogId,
     title: String,
@@ -107,6 +113,23 @@ impl CatalogContext {
             .iter()
             .filter(|catalog| catalog.remaining_discovery)
             .count()
+    }
+
+    pub(super) fn sidebar_plan_context(
+        &self,
+        active_ready: usize,
+        active_title: Option<SharedString>,
+    ) -> (usize, Option<SharedString>) {
+        // All keeps a single editor attached for later catalog navigation.
+        // Present its combined snapshot and explicit scope in the sidebar.
+        if !self.catalogs.is_empty() && self.selection == BatchSelection::All {
+            (
+                self.ready_sources(),
+                Some(format!("All catalogs · {}", self.catalogs.len()).into()),
+            )
+        } else {
+            (active_ready, active_title)
+        }
     }
 
     pub(super) fn ready_sources(&self) -> usize {
@@ -221,11 +244,27 @@ pub(super) struct CatalogReviewState {
 
 impl FetcherWindow {
     pub(super) fn refresh_catalog_readiness(&mut self, cx: &mut Context<Self>) {
-        if !self.busy()
-            && !self.catalog_context.catalogs.is_empty()
+        // A worker can still return an older snapshot even when the displayed
+        // preferences currently match. Recheck only after it returns the draft.
+        if self.busy() {
+            if self._catalog_readiness_subscription.is_none() {
+                self._catalog_readiness_subscription = Some(cx.observe_self(|this, cx| {
+                    if !this.busy() {
+                        this.refresh_catalog_readiness(cx);
+                    }
+                }));
+            }
+            return;
+        }
+        self._catalog_readiness_subscription = None;
+        if !self.catalog_context.catalogs.is_empty()
             && self.catalog_context.preferences.as_ref() != Some(&self.preferences)
         {
-            self.select_catalog_context(self.catalog_document.selection(), cx);
+            self.update_catalog_context(
+                self.catalog_document.selection(),
+                ContextChange::Readiness,
+                cx,
+            );
         }
     }
 
@@ -419,6 +458,15 @@ impl FetcherWindow {
     }
 
     fn select_catalog_context(&mut self, selection: BatchSelection, cx: &mut Context<Self>) {
+        self.update_catalog_context(selection, ContextChange::Selection, cx);
+    }
+
+    fn update_catalog_context(
+        &mut self,
+        selection: BatchSelection,
+        change: ContextChange,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy() {
             return;
         }
@@ -463,7 +511,9 @@ impl FetcherWindow {
                                 this.clear_catalog_view(cx);
                             }
                         }
-                        this.section = destination;
+                        if change == ContextChange::Selection {
+                            this.section = destination;
+                        }
                         this.update_sharing_review();
                         this.update_review_rows(cx);
                         if previous != next {
@@ -476,10 +526,13 @@ impl FetcherWindow {
                                 else { table.clear_selection(cx); }
                             });
                         }
-                        this.status = match selection {
-                            BatchSelection::All => "All catalogs. Select a catalog to review its sources.",
-                            BatchSelection::Catalog(_) => "Catalog selected. Discovery applies here; download reviews the complete plan.",
-                        }.into();
+                        // Metadata refreshes retain the user's navigation and current status.
+                        if change == ContextChange::Selection {
+                            this.status = match selection {
+                                BatchSelection::All => "All catalogs. Select a catalog to review its sources.",
+                                BatchSelection::Catalog(_) => "Catalog selected. Discovery applies here; download reviews the complete plan.",
+                            }.into();
+                        }
                     }
                     Err(error) => {
                         this.error = Some(error.to_string());
@@ -835,9 +888,12 @@ impl FetcherWindow {
 
 #[cfg(test)]
 mod tests {
+    use super::super::plan_overview::PlanOverview;
     use super::CatalogContext;
     use crate::batch_workflow::BatchApproval;
     use crate::catalog_document::CatalogDocument;
+    use crate::review::CoverageFilter;
+    use gpui::SharedString;
     use retro_fetcher::application::{BatchSelection, Session, SourcePreferences};
     use retro_fetcher::sources::SourceId;
     use std::path::Path;
@@ -876,6 +932,150 @@ mod tests {
             ),
         )?;
         Session::open_plan(&path)
+    }
+
+    fn ready_catalog(
+        folder: &Path,
+        identity: char,
+        title: &str,
+        rows: usize,
+    ) -> io::Result<Session> {
+        let path = folder.join(format!("ready-{identity}.json"));
+        let digest = identity.to_string().repeat(64);
+        let roms = (0..rows)
+            .map(|row| {
+                format!(
+                    r#"{{"name":"{identity}-{row}.bin","size":3,
+                        "hashes":{{"md5":"900150983cd24fb0d6963f7d28e17f72"}},
+                        "source":{{"internet_archive":{{"item_id":"owned-fixture",
+                            "file_path":"shared.bin","file_size":3,
+                            "file_md5":"900150983cd24fb0d6963f7d28e17f72"}}}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        fs::write(
+            &path,
+            format!(
+                r#"{{"schema_version":2,
+                    "catalog":{{"sha256":"{digest}","header":{{"name":"{title}"}}}},
+                    "sets":[{{"name":"Owned fixture","roms":[{roms}]}}]}}"#
+            ),
+        )?;
+        Session::open_plan(&path)
+    }
+
+    fn sidebar_context(
+        document: &CatalogDocument,
+        active: &Session,
+        preferences: &SourcePreferences,
+    ) -> (usize, Option<SharedString>) {
+        let overview = PlanOverview::from_session(active, preferences);
+        let title = active.catalog_header().0.map(str::to_owned).map(Into::into);
+        CatalogContext::from_document(document, preferences)
+            .sidebar_plan_context(overview.count(CoverageFilter::Selected), title)
+    }
+
+    #[test]
+    fn sidebar_all_catalog_scope_tracks_selection_without_changing_approval() -> io::Result<()> {
+        let owned = tempfile::tempdir()?;
+        let mut document = CatalogDocument::new();
+        let mut active = None;
+        let alpha =
+            document.admit_session(ready_catalog(owned.path(), 'a', "Alpha", 102)?, &mut active)?;
+        let beta =
+            document.admit_session(ready_catalog(owned.path(), 'b', "Beta", 101)?, &mut active)?;
+        let mut preferences = SourcePreferences::default();
+        preferences.set_enabled(SourceId::InternetArchiveItems, true);
+        document.select_all(&mut active)?;
+        assert_eq!(document.active_id(), Some(alpha));
+
+        let mut approval = BatchApproval::prepare(document.batch(), &preferences)?;
+        let (_, snapshot) = approval
+            .run_mut()
+            .approve_download_destination(&owned.path().join("approved"), &preferences)?;
+        let approved_bytes = fs::read(&snapshot)?;
+        let fingerprint = approval.run().saved_plan_sha256().unwrap().to_owned();
+
+        for (selection, ready, title, retained_editor) in [
+            (BatchSelection::All, 203, "All catalogs · 2", alpha),
+            (BatchSelection::Catalog(beta), 101, "Beta", beta),
+            (BatchSelection::All, 203, "All catalogs · 2", beta),
+        ] {
+            match selection {
+                BatchSelection::All => document.select_all(&mut active)?,
+                BatchSelection::Catalog(id) => document.select_catalog(id, &mut active)?,
+            }
+            let (actual_ready, actual_title) =
+                sidebar_context(&document, active.as_ref().unwrap(), &preferences);
+            assert_eq!(actual_ready, ready);
+            assert_eq!(actual_title.as_deref(), Some(title));
+            assert_eq!(document.selection(), selection);
+            assert_eq!(document.active_id(), Some(retained_editor));
+            assert!(approval.run().matches_draft(document.batch()));
+            assert_eq!(
+                approval.run().saved_plan_sha256(),
+                Some(fingerprint.as_str())
+            );
+            assert_eq!(fs::read(&snapshot)?, approved_bytes);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sidebar_all_catalog_scope_uses_current_readiness_and_retains_legacy_context()
+    -> io::Result<()> {
+        let owned = tempfile::tempdir()?;
+        let mut document = CatalogDocument::new();
+        let mut active = None;
+        document.admit_session(ready_catalog(owned.path(), 'a', "Alpha", 102)?, &mut active)?;
+        document.admit_session(ready_catalog(owned.path(), 'b', "Beta", 101)?, &mut active)?;
+        document.select_all(&mut active)?;
+        let mut preferences = SourcePreferences::default();
+        preferences.set_enabled(SourceId::InternetArchiveItems, false);
+        let (ready, title) = sidebar_context(&document, active.as_ref().unwrap(), &preferences);
+        assert_eq!(ready, 0);
+        assert_eq!(title.as_deref(), Some("All catalogs · 2"));
+
+        let legacy = CatalogContext::default();
+        let (ready, title) = legacy.sidebar_plan_context(7, Some("Internet Archive".into()));
+        assert_eq!(ready, 7);
+        assert_eq!(title.as_deref(), Some("Internet Archive"));
+        assert_eq!(legacy.sidebar_plan_context(0, None), (0, None));
+        Ok(())
+    }
+
+    #[test]
+    fn sidebar_new_draft_scope_does_not_replace_the_frozen_run() -> io::Result<()> {
+        let owned = tempfile::tempdir()?;
+        let mut document = CatalogDocument::new();
+        let mut active = None;
+        document.admit_session(ready_catalog(owned.path(), 'a', "Alpha", 102)?, &mut active)?;
+        document.admit_session(ready_catalog(owned.path(), 'b', "Beta", 101)?, &mut active)?;
+        let mut preferences = SourcePreferences::default();
+        preferences.set_enabled(SourceId::InternetArchiveItems, true);
+        document.select_all(&mut active)?;
+        let mut approval = BatchApproval::prepare(document.batch(), &preferences)?;
+        let (_, snapshot) = approval
+            .run_mut()
+            .approve_download_destination(&owned.path().join("approved"), &preferences)?;
+        let approved_bytes = fs::read(&snapshot)?;
+        let fingerprint = approval.run().saved_plan_sha256().unwrap().to_owned();
+
+        document.admit_session(ready_catalog(owned.path(), 'c', "Gamma", 1)?, &mut active)?;
+        document.select_all(&mut active)?;
+        let (ready, title) = sidebar_context(&document, active.as_ref().unwrap(), &preferences);
+        assert_eq!(ready, 204);
+        assert_eq!(title.as_deref(), Some("All catalogs · 3"));
+        assert_eq!(approval.review().estimate.selected, 203);
+        assert_eq!(approval.review().summary.catalogs, 2);
+        assert!(!approval.run().matches_draft(document.batch()));
+        assert_eq!(
+            approval.run().saved_plan_sha256(),
+            Some(fingerprint.as_str())
+        );
+        assert_eq!(fs::read(&snapshot)?, approved_bytes);
+        Ok(())
     }
 
     #[test]

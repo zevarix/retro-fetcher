@@ -15,6 +15,15 @@ pub(crate) struct Preference {
 }
 
 impl Preference {
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self {
+            mode: ThemeMode::Light,
+            path: None,
+            notice: None,
+        }
+    }
+
     pub(crate) fn load() -> Self {
         let path = local_path();
         let result = path.as_deref().map_or(Ok(ThemeMode::Light), read);
