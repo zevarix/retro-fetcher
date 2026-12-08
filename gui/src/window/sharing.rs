@@ -148,6 +148,7 @@ pub(super) fn render_sharing_review(
 pub(super) fn render_give_back(
     torrents: &[SharingTorrent],
     dismissed: bool,
+    max_list_height: Option<Pixels>,
     cx: &mut Context<FetcherWindow>,
 ) -> Div {
     v_flex().when(!torrents.is_empty(), |view| {
@@ -196,6 +197,7 @@ pub(super) fn render_give_back(
                         )
                         .child(
                             Button::new("dismiss-give-back")
+                                .debug_selector(|| "dismiss-give-back".into())
                                 .small()
                                 .label("Dismiss")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -212,6 +214,7 @@ pub(super) fn render_give_back(
                     .when(dismissed, |view| {
                         view.child(
                             Button::new("show-give-back")
+                                .debug_selector(|| "show-give-back".into())
                                 .small()
                                 .label("Show Give Back")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -223,8 +226,9 @@ pub(super) fn render_give_back(
             .child(
                 v_flex()
                     .id("sharing-torrents")
-                    .max_h(px(224.))
-                    .overflow_y_scroll()
+                    .when_some(max_list_height, |list, height| {
+                        list.max_h(height).overflow_y_scroll()
+                    })
                     .gap_2()
                     .children(torrents.iter().map(|torrent| render_torrent(torrent, cx))),
             )
@@ -314,6 +318,14 @@ fn sharing_button(
 ) -> Button {
     let key = torrent.key.clone();
     Button::new(control.label())
+        .debug_selector(move || {
+            match control {
+                SharingControl::Pause => "activity-pause-sharing",
+                SharingControl::Resume => "activity-resume-sharing",
+                SharingControl::Stop => "activity-stop-sharing",
+            }
+            .into()
+        })
         .small()
         .label(control.label())
         .disabled(torrent.pending)

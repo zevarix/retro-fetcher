@@ -25,6 +25,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             set_dock_icon();
             gpui_kit::init(cx);
+            FetcherWindow::bind_activity_keys(cx);
             let appearance = theme::Preference::load();
             theme::apply(appearance.mode(), cx);
             cx.on_window_closed(|cx, _| {

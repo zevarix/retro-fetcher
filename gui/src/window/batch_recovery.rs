@@ -175,6 +175,7 @@ impl FetcherWindow {
         self.batch_flow.recovery_error = None;
         self.section = Section::Activity;
         self.show_batch_activity = true;
+        self.show_activity_retry_review();
         let output = self.begin(Work::CheckWorkspace(folder.clone()), cx);
         self.refresh_activity_page(cx);
         let preferences = self.preferences.clone();
@@ -214,8 +215,9 @@ impl FetcherWindow {
                                 review.runnable.len(),
                                 review.blocked
                             );
+                            this.show_activity_retry_review();
                             this.activity_page = 0;
-                            this.activity_selected_row = review.runnable.first().copied();
+                            this.select_activity_row(review.runnable.first().copied());
                             this.batch_flow.recovery = Some(review);
                         }
                         Err(error) => {
@@ -341,8 +343,9 @@ impl FetcherWindow {
                     activity.phase = phase;
                 }
                 if let Some(review) = &execution.changed_review {
+                    this.show_activity_retry_review();
                     this.activity_page = 0;
-                    this.activity_selected_row = review.runnable.first().copied();
+                    this.select_activity_row(review.runnable.first().copied());
                 }
                 this.batch_flow.recovery = execution.changed_review;
                 match execution.result {

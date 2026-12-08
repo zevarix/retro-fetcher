@@ -10,10 +10,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::DataTable;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
@@ -28,20 +27,246 @@ use crate::table_controls::{AccessibleMenu, TableSort};
 
 use super::batch::count_label;
 use super::batch_recovery::{BatchRecoveryKind, BatchRecoveryReview};
+use super::document::full_text_tooltip;
 use super::download_activity::{self, clock, format_bytes};
 use super::plan_overview::{plan_action, plan_background, plan_card};
 use super::sharing::{SharingPayload, SharingState, SharingTorrent};
 use super::{FetcherWindow, Section, has_more_below, sharing, sharing_payload, torrent_activity};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum InspectorTab {
+::gpui::actions!(activity, [EnterActivityPanel]);
+
+const TAB_STRIP_CONTEXT: &str = "ActivityTabStrip";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ActivityTab {
     #[default]
-    Component,
+    Components,
     Diagnostics,
     Sharing,
 }
 
+impl ActivityTab {
+    const ALL: [Self; 3] = [Self::Components, Self::Diagnostics, Self::Sharing];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Components => 0,
+            Self::Diagnostics => 1,
+            Self::Sharing => 2,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Components => "Components",
+            Self::Diagnostics => "Diagnostics",
+            Self::Sharing => "Sharing",
+        }
+    }
+
+    fn selector(self) -> &'static str {
+        match self {
+            Self::Components => "activity-components-tab",
+            Self::Diagnostics => "activity-diagnostics-tab",
+            Self::Sharing => "activity-sharing-tab",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DetailFocus {
+    Opened,
+    Closed,
+    Removed,
+}
+
+pub(super) struct ActivityFocus {
+    roots: [FocusHandle; 3],
+    anchors: [Option<WeakFocusHandle>; 3],
+    empty_table: FocusHandle,
+    details: FocusHandle,
+    close: FocusHandle,
+    pending: Option<DetailFocus>,
+    _subscriptions: [Subscription; 3],
+}
+
+impl ActivityFocus {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<FetcherWindow>) -> Self {
+        let roots =
+            ActivityTab::ALL.map(|tab| cx.focus_handle().tab_stop(tab != ActivityTab::Components));
+        let subscriptions = [0, 1, 2].map(|index| {
+            cx.on_focus_out(&roots[index], window, move |view, event, _, _| {
+                view.activity_focus.anchors[index] = Some(event.blurred);
+            })
+        });
+        Self {
+            roots,
+            anchors: Default::default(),
+            empty_table: cx.focus_handle().tab_stop(false),
+            details: cx.focus_handle(),
+            close: cx.focus_handle(),
+            pending: None,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
 impl FetcherWindow {
+    pub(crate) fn bind_activity_keys(cx: &mut App) {
+        cx.bind_keys([KeyBinding::new(
+            "tab",
+            EnterActivityPanel,
+            Some(TAB_STRIP_CONTEXT),
+        )]);
+    }
+
+    pub(super) fn select_activity_tab(
+        &mut self,
+        tab: ActivityTab,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activity_tab = tab;
+        self.activity_focus.pending = None;
+        cx.notify();
+    }
+
+    pub(super) fn set_activity_details_open(
+        &mut self,
+        open: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.activity_details_open == open || (open && self.activity_component(cx).is_none()) {
+            return;
+        }
+        self.activity_details_open = open;
+        self.activity_focus.pending = Some(if open {
+            DetailFocus::Opened
+        } else {
+            DetailFocus::Closed
+        });
+        cx.notify();
+    }
+
+    pub(super) fn select_activity_row(&mut self, selected: Option<usize>) {
+        if self.activity_selected_row != selected {
+            self.activity_selected_row = selected;
+            self.dismiss_activity_details();
+            self.activity_details_scroll.set_offset(Point::default());
+        }
+    }
+
+    fn dismiss_activity_details(&mut self) {
+        if self.activity_details_open {
+            self.activity_details_open = false;
+            self.activity_focus.pending = Some(DetailFocus::Removed);
+        }
+    }
+
+    pub(super) fn show_activity_retry_review(&mut self) {
+        self.activity_tab = ActivityTab::Components;
+        self.dismiss_activity_details();
+    }
+
+    fn activity_component(&self, cx: &App) -> Option<QueueRowView<'_>> {
+        let ordinal = self.activity_selected_row?;
+        self.activity_table
+            .read(cx)
+            .delegate()
+            .displayed_row(ordinal)?;
+        self.batch_flow.queue.row(ordinal)
+    }
+
+    fn activity_table_focus(&self, window: &Window, cx: &App) -> FocusHandle {
+        let table = self.activity_table.focus_handle(cx);
+        if table.is_rendered(window) {
+            table
+        } else {
+            self.activity_focus.empty_table.clone()
+        }
+    }
+
+    fn focus_activity_panel(&self, window: &mut Window, cx: &mut App) {
+        let index = self.activity_tab.index();
+        let root = &self.activity_focus.roots[index];
+        let remembered = self.activity_focus.anchors[index]
+            .as_ref()
+            .and_then(WeakFocusHandle::upgrade)
+            .filter(|handle| root.contains(handle, window));
+        let fallback = match self.activity_tab {
+            ActivityTab::Components if self.batch_flow.recovery.is_none() => {
+                self.activity_search.read(cx).focus_handle(cx)
+            }
+            ActivityTab::Components => self.activity_table_focus(window, cx),
+            ActivityTab::Diagnostics | ActivityTab::Sharing => root.clone(),
+        };
+        remembered.unwrap_or(fallback).focus(window, cx);
+    }
+
+    pub(super) fn restore_requested_activity_focus(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(request) = self.activity_focus.pending.take() else {
+            return;
+        };
+        let Some(origin) = window.focused(cx) else {
+            return;
+        };
+        if self.section != Section::Activity
+            || self.activity_tab != ActivityTab::Components
+            || !self.batch_activity_visible()
+        {
+            return;
+        }
+        let details = &self.activity_focus.details;
+        let close = &self.activity_focus.close;
+        let was_in_disclosure = match request {
+            DetailFocus::Opened => &origin == details,
+            DetailFocus::Closed | DetailFocus::Removed => &origin == details || &origin == close,
+        };
+        if !was_in_disclosure {
+            return;
+        }
+
+        let owner = cx.weak_entity();
+        let run = self.activity_run_key.clone();
+        let open = self.activity_details_open;
+        // The inline card or fallback is in the destination tree once this frame mounts.
+        window.defer(cx, move |window, cx| {
+            let _ = owner.update(cx, |view, cx| {
+                if view.section != Section::Activity
+                    || view.activity_tab != ActivityTab::Components
+                    || !view.batch_activity_visible()
+                    || view.activity_run_key != run
+                    || view.activity_details_open != open
+                {
+                    return;
+                }
+                let focused = window.focused(cx);
+                if focused.as_ref() != Some(&origin)
+                    && (focused.is_some() || origin.is_rendered(window))
+                {
+                    return;
+                }
+                let target = match request {
+                    DetailFocus::Opened => view.activity_focus.close.clone(),
+                    DetailFocus::Closed if view.activity_component(cx).is_some() => {
+                        view.activity_focus.details.clone()
+                    }
+                    DetailFocus::Closed | DetailFocus::Removed => {
+                        view.activity_table_focus(window, cx)
+                    }
+                };
+                if target.is_rendered(window) {
+                    target.focus(window, cx);
+                }
+            });
+        });
+    }
+
     pub(super) fn refresh_activity_page(&mut self, cx: &mut Context<Self>) {
         let identity = self
             .batch_flow
@@ -53,8 +278,11 @@ impl FetcherWindow {
             self.activity_run_key = identity;
             self.activity_page = 0;
             self.activity_selected_row = None;
-            self.activity_inspector = InspectorTab::Component;
+            self.dismiss_activity_details();
+            self.activity_focus.anchors[..ActivityTab::Sharing.index()].fill(None);
             self.activity_details_scroll.set_offset(Point::default());
+            self.activity_diagnostics_scroll
+                .set_offset(Point::default());
             let query = self.batch_flow.queue.query().to_owned();
             let window = self.window;
             let _ = window.update(cx, |_, window, cx| {
@@ -78,7 +306,7 @@ impl FetcherWindow {
             };
         }
         let selected = self.activity_selected_row;
-        self.activity_table.update(cx, |table, cx| {
+        let selection_visible = self.activity_table.update(cx, |table, cx| {
             if changed_run {
                 table.delegate_mut().invalidate();
             }
@@ -111,7 +339,12 @@ impl FetcherWindow {
             if changed {
                 cx.notify();
             }
+            current.is_some()
         });
+        if !selection_visible {
+            self.dismiss_activity_details();
+            self.activity_details_scroll.set_offset(Point::default());
+        }
     }
 
     fn activity_visible_count(&self) -> usize {
@@ -193,8 +426,6 @@ impl FetcherWindow {
             self.batch_flow.activity.as_ref().map(|run| run.phase),
             running,
         );
-        let table = self.activity_table.clone();
-        let displayed = table.read(cx).delegate().len();
         v_flex()
             .size_full()
             .min_w_0()
@@ -223,6 +454,7 @@ impl FetcherWindow {
                     )
                     .child(
                         Button::new("activity-catalog-scope")
+                            .debug_selector(|| "activity-catalog-scope".into())
                             .small()
                             .label("Catalog activity")
                             .disabled(running)
@@ -233,65 +465,29 @@ impl FetcherWindow {
                     ),
             )
             .child(self.render_activity_summary(counts, status, cx))
-            .child(self.render_activity_filters(cx))
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .items_stretch()
-                    .gap_3()
+                div()
+                    .flex_shrink_0()
+                    .key_context(TAB_STRIP_CONTEXT)
+                    .on_action(cx.listener(|this, _: &EnterActivityPanel, window, cx| {
+                        this.focus_activity_panel(window, cx);
+                    }))
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .rounded(cx.theme().radius)
-                            .bg(plan_card(cx))
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .on_prepaint(move |bounds, _, cx| {
-                                        let width = bounds.size.width;
-                                        let table = table.clone();
-                                        // Header layout is already built for this frame.
-                                        // Refresh after prepaint so the next frame uses
-                                        // the same column widths for headers and rows.
-                                        cx.defer(move |cx| {
-                                            table.update(cx, |table, cx| {
-                                                if table.delegate_mut().set_viewport_width(width) {
-                                                    table.refresh(cx);
-                                                    cx.notify();
-                                                }
-                                            });
-                                        });
-                                    })
-                                    .when_else(
-                                        displayed > 0,
-                                        |area| {
-                                            area.child(
-                                                DataTable::new(&self.activity_table)
-                                                    .accessibility_label(
-                                                        "Approved batch component activity",
-                                                    )
-                                                    .stripe(true)
-                                                    .header_row_height(px(30.))
-                                                    .with_size(px(46.))
-                                                    .scrollbar_mode(ScrollbarMode::Always),
-                                            )
-                                        },
-                                        |area| area.child(self.render_activity_empty(cx)),
-                                    ),
-                            )
-                            .child(self.render_activity_pagination(cx)),
-                    )
-                    .child(self.render_activity_inspector(cx)),
+                        TabBar::new("activity-tabs")
+                            .small()
+                            .underline()
+                            .selected_index(self.activity_tab.index())
+                            .children(ActivityTab::ALL.map(|tab| {
+                                Tab::new()
+                                    .label(tab.label())
+                                    .debug_selector(move || tab.selector().into())
+                            }))
+                            .on_click(cx.listener(|this, index: &usize, window, cx| {
+                                this.select_activity_tab(ActivityTab::ALL[*index], window, cx);
+                            })),
+                    ),
             )
+            .child(self.render_activity_panel(cx))
             .when_some(self.render_continuation_conflict(cx), |view, notice| {
                 view.child(notice)
             })
@@ -504,27 +700,7 @@ impl FetcherWindow {
 
     fn render_activity_filters(&self, cx: &mut Context<Self>) -> Div {
         if let Some(review) = self.batch_flow.recovery.as_ref() {
-            return h_flex()
-                .flex_shrink_0()
-                .min_w_0()
-                .gap_2()
-                .py_1()
-                .child(div().font_semibold().text_sm().child("Retry scope"))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!(
-                            "Retry includes {}. Original filters are held for this review.",
-                            count_label(
-                                review.runnable.len(),
-                                "eligible component",
-                                "eligible components"
-                            )
-                        )),
-                );
+            return self.render_activity_recovery(review, cx);
         }
         let queue = &self.batch_flow.queue;
         let selected_catalog = queue.catalog_filter();
@@ -553,14 +729,12 @@ impl FetcherWindow {
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&self.activity_search)
-                        .small()
                         .aria_label("Search activity components, catalogs and sources"),
                 ),
             )
             .child(AccessibleMenu::new(
                 "activity-catalog-menu",
                 Button::new("activity-catalog-filter")
-                    .small()
                     .max_w(px(208.))
                     .tooltip(catalog_label.clone())
                     .label(catalog_label.clone())
@@ -586,7 +760,6 @@ impl FetcherWindow {
             .child(AccessibleMenu::new(
                 "activity-state-menu",
                 Button::new("activity-outcome-filter")
-                    .small()
                     .label(format!("State: {}", queue.filter().label()))
                     .accessibility_label(format!(
                         "Filter Activity by state: {}",
@@ -608,7 +781,6 @@ impl FetcherWindow {
             .when(filtered, |bar| {
                 bar.child(
                     Button::new("activity-clear-filters")
-                        .small()
                         .label("Clear")
                         .accessibility_label("Clear all Activity filters")
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -670,7 +842,7 @@ impl FetcherWindow {
             })
     }
 
-    fn render_activity_pagination(&self, cx: &mut Context<Self>) -> Div {
+    fn render_activity_pagination(&self, has_component: bool, cx: &mut Context<Self>) -> Div {
         let visible = self.activity_visible_count();
         let start = self.activity_page * ACTIVITY_PAGE_SIZE;
         let end = (start + ACTIVITY_PAGE_SIZE).min(visible);
@@ -695,99 +867,187 @@ impl FetcherWindow {
                     }
                 )
             }))
+            .when(visible > ACTIVITY_PAGE_SIZE, |bar| {
+                bar.child(
+                    Button::new("activity-page-previous")
+                        .small()
+                        .label("Previous")
+                        .disabled(self.activity_page == 0)
+                        .on_click(cx.listener(|this, _, _, cx| this.page_activity(-1, cx))),
+                )
+                .child(
+                    Button::new("activity-page-next")
+                        .small()
+                        .label("Next")
+                        .disabled(end >= visible)
+                        .on_click(cx.listener(|this, _, _, cx| this.page_activity(1, cx))),
+                )
+            })
             .child(
-                Button::new("activity-page-previous")
+                Button::new("activity-details")
+                    .debug_selector(|| "activity-details".into())
                     .small()
-                    .label("Previous")
-                    .disabled(self.activity_page == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.page_activity(-1, cx))),
-            )
-            .child(
-                Button::new("activity-page-next")
-                    .small()
-                    .label("Next")
-                    .disabled(end >= visible)
-                    .on_click(cx.listener(|this, _, _, cx| this.page_activity(1, cx))),
+                    .label("Details")
+                    .accessibility_label("Details for the selected component")
+                    .aria_expanded(self.activity_details_open)
+                    .track_focus(&self.activity_focus.details)
+                    .disabled(!has_component)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.set_activity_details_open(!this.activity_details_open, window, cx);
+                    })),
             )
     }
 
-    fn render_activity_inspector(&self, cx: &mut Context<Self>) -> Div {
-        let tab = self.activity_inspector;
-        let recovery = self.batch_flow.recovery.as_ref();
-        let content = if let Some(review) = recovery {
-            self.render_activity_recovery(review, cx).into_any_element()
-        } else {
-            match tab {
-                InspectorTab::Component => self.render_activity_component(cx).into_any_element(),
-                InspectorTab::Diagnostics => {
-                    self.render_activity_diagnostics(cx).into_any_element()
-                }
-                InspectorTab::Sharing => self.render_activity_sharing(cx).into_any_element(),
-            }
-        };
+    fn render_activity_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = self.activity_tab;
+        let root = &self.activity_focus.roots[tab.index()];
         v_flex()
-            .w(px(280.))
-            .flex_shrink_0()
+            .id("active-activity-panel")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .role(Role::TabPanel)
+            .aria_label(tab.label())
+            .track_focus(root)
+            .when(tab != ActivityTab::Components, |panel| {
+                panel
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius)
+                    .bg(plan_card(cx))
+                    .focus(|panel| panel.border_color(cx.theme().ring))
+                    .overflow_hidden()
+            })
+            .child(match tab {
+                ActivityTab::Components => self.render_activity_components(cx),
+                ActivityTab::Diagnostics => activity_scroll(
+                    "activity-diagnostics-scroll",
+                    "Run diagnostics",
+                    &self.activity_diagnostics_scroll,
+                    self.render_activity_diagnostics(cx),
+                    cx,
+                ),
+                ActivityTab::Sharing => activity_scroll(
+                    "activity-sharing-scroll",
+                    "Session torrent sharing",
+                    &self.activity_sharing_scroll,
+                    self.render_activity_sharing(cx),
+                    cx,
+                ),
+            })
+    }
+
+    fn render_activity_components(&self, cx: &mut Context<Self>) -> Div {
+        let table = self.activity_table.clone();
+        let displayed = table.read(cx).delegate().len();
+        let component = self.activity_component(cx);
+        v_flex()
+            .flex_1()
             .min_w_0()
             .min_h_0()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius)
-            .bg(plan_card(cx))
-            .overflow_hidden()
+            .gap_2()
+            .child(self.render_activity_filters(cx))
             .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_1()
-                    .p_2()
-                    .border_b_1()
+                v_flex()
+                    .id("activity-component-table")
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .border_1()
                     .border_color(cx.theme().border)
-                    .when_else(
-                        recovery.is_some(),
-                        |bar| bar.child(div().font_semibold().child("Retry review")),
-                        |bar| {
-                            bar.children(
-                                [
-                                    (InspectorTab::Component, "Component"),
-                                    (InspectorTab::Diagnostics, "Diagnostics"),
-                                    (InspectorTab::Sharing, "Sharing"),
-                                ]
-                                .into_iter()
-                                .map(|(target, label)| {
-                                    Button::new(label)
-                                        .small()
-                                        .label(label)
-                                        .selected(tab == target)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this.activity_inspector != target {
-                                                this.activity_inspector = target;
-                                                this.activity_details_scroll
-                                                    .set_offset(Point::default());
-                                            }
+                    .rounded(cx.theme().radius)
+                    .bg(plan_card(cx))
+                    .overflow_hidden()
+                    .when(displayed == 0, |table| {
+                        table
+                            .track_focus(&self.activity_focus.empty_table)
+                            .role(Role::Group)
+                            .aria_label("Component results")
+                            .focus(|table| table.border_color(cx.theme().ring))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .on_prepaint(move |bounds, _, cx| {
+                                let width = bounds.size.width;
+                                let table = table.clone();
+                                // Header layout is already built for this frame.
+                                // Refresh after prepaint so the next frame uses
+                                // the same column widths for headers and rows.
+                                cx.defer(move |cx| {
+                                    table.update(cx, |table, cx| {
+                                        if table.delegate_mut().set_viewport_width(width) {
+                                            table.refresh(cx);
                                             cx.notify();
-                                        }))
-                                }),
-                            )
-                        },
-                    ),
+                                        }
+                                    });
+                                });
+                            })
+                            .child(if displayed == 0 {
+                                self.render_activity_empty(cx).into_any_element()
+                            } else {
+                                DataTable::new(&self.activity_table)
+                                    .accessibility_label("Approved batch component activity")
+                                    .stripe(true)
+                                    .header_row_height(px(30.))
+                                    .with_size(px(46.))
+                                    .scrollbar_mode(ScrollbarMode::Always)
+                                    .into_any_element()
+                            }),
+                    )
+                    .child(self.render_activity_pagination(component.is_some(), cx)),
             )
-            .child(inspector_scroll(&self.activity_details_scroll, content, cx))
+            .when_some(
+                component.filter(|_| self.activity_details_open),
+                |panel, row| {
+                    panel.child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .max_h(px(200.))
+                            .bg(plan_card(cx))
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .rounded(cx.theme().radius)
+                            .child(
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .justify_between()
+                                    .px_3()
+                                    .py_1()
+                                    .border_b_1()
+                                    .border_color(cx.theme().border)
+                                    .child(
+                                        div().font_semibold().text_sm().child("Component details"),
+                                    )
+                                    .child(
+                                        Button::new("activity-details-close")
+                                            .debug_selector(|| "activity-details-close".into())
+                                            .track_focus(&self.activity_focus.close)
+                                            .small()
+                                            .label("Close")
+                                            .accessibility_label("Close component details")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.set_activity_details_open(false, window, cx);
+                                            })),
+                                    ),
+                            )
+                            .child(activity_scroll(
+                                "activity-details-scroll",
+                                "Selected component evidence",
+                                &self.activity_details_scroll,
+                                self.render_activity_component(row, cx),
+                                cx,
+                            )),
+                    )
+                },
+            )
     }
 
-    fn render_activity_component(&self, cx: &mut Context<Self>) -> Div {
-        let row = self
-            .activity_selected_row
-            .and_then(|row| self.batch_flow.queue.row(row));
-        let Some(row) = row else {
-            return v_flex()
-                .p_3()
-                .gap_2()
-                .text_sm()
-                .child(div().font_semibold().child("Component details"))
-                .child(div().text_color(cx.theme().muted_foreground).child(
-                    "Select a component to inspect its source, progress and verification evidence.",
-                ));
-        };
+    fn render_activity_component(&self, row: QueueRowView<'_>, cx: &mut Context<Self>) -> Div {
         let verified = matches!(
             row.phase,
             QueuePhase::Verified | QueuePhase::AlreadyVerified
@@ -890,11 +1150,11 @@ impl FetcherWindow {
                 view.child(
                     div()
                         .text_color(cx.theme().muted_foreground)
-                        .child("No diagnostic messages for this session."),
+                        .child("No diagnostics recorded for this run."),
                 )
             })
             .when(!self.batch_flow.activity_lines.is_empty(), |view| view.child(
-                div().font_semibold().child("Recent session messages")))
+                div().font_semibold().child("Recent run messages")))
             .children(
                 self.batch_flow
                     .activity_lines
@@ -952,6 +1212,7 @@ impl FetcherWindow {
             .child(sharing::render_give_back(
                 &torrents,
                 self.give_back_dismissed,
+                None,
                 cx,
             ))
     }
@@ -961,29 +1222,71 @@ impl FetcherWindow {
         review: &BatchRecoveryReview,
         cx: &mut Context<Self>,
     ) -> Div {
-        v_flex().min_w_0().p_3().gap_3().text_sm()
-            .child(div().font_semibold().child(review.kind.label()))
-            .child(div().child(format!("{} will run in the same approved download folder.", count_label(review.runnable.len(), "component", "components"))))
-            .child(detail("Recorded verified results preserved", count_label(review.verified, "component", "components").into(), cx))
-            .child(detail("Excluded from this retry", count_label(review.blocked, "blocked or unresolved component", "blocked or unresolved components").into(), cx))
-            .when(review.no_source > 0, |view| view.child(div().text_xs().child(
-                format!("No selected source for {}.", count_label(review.no_source, "component", "components")))))
-            .when(review.restart_partial > 0, |view| view.child(div().text_xs().child(
-                format!("{} must start again.", count_label(review.restart_partial, "partial transfer", "partial transfers")))))
-            .when_some(self.batch_flow.last_run.as_ref(), |view, run| view.child(
-                detail("Download folder", display_text(&run.folder.to_string_lossy()), cx)))
-            .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                .child("The table lists every component in this retry. Select a row to inspect it, then apply."))
-            .when_some(self.activity_selected_row.and_then(|ordinal| self.batch_flow.queue.row(ordinal)), |view, row| view
-                .child(v_flex().pt_3().gap_2().border_t_1().border_color(cx.theme().border)
-                    .child(div().font_semibold().text_xs().child(format!("Catalog row {} · Run component {}", row.origin.row + 1, row.row)))
-                    .child(div().whitespace_normal().text_sm().child(display_text(row.name)))
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(display_text(row.catalog)))
-                    .child(detail("Set", display_text(row.set), cx))
-                    .child(phase_badge(row.phase, cx))
-                    .when_some(row.source, |view, source| view.child(detail("Approved source", display_text(source), cx)))
-                    .when_some(row.detail, |view, message| view.child(detail("Previous result", display_text(message), cx)))
-                    .when_some(row.failure_kind, |view, failure| view.child(detail("Recovery", recovery_reason(failure).into(), cx)))))
+        v_flex()
+            .flex_shrink_0()
+            .min_w_0()
+            .px_3()
+            .py_2()
+            .gap_1()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .bg(plan_card(cx))
+            .text_xs()
+            .child(
+                div()
+                    .font_semibold()
+                    .text_sm()
+                    .child(format!("{} review", review.kind.label())),
+            )
+            .child(div().child(format!(
+                "{} eligible · {} recorded verified",
+                review.runnable.len(),
+                review.verified,
+            )))
+            .when_some(self.batch_flow.last_run.as_ref(), |view, run| {
+                let folder = display_text(&run.folder.to_string_lossy());
+                view.child(
+                    div()
+                        .id("activity-retry-folder")
+                        .truncate()
+                        .tooltip(full_text_tooltip(folder.clone()))
+                        .child(format!("Download folder: {folder}")),
+                )
+            })
+            .when(review.blocked > 0, |view| {
+                view.child(div().child(format!(
+                    "{} excluded.",
+                    count_label(
+                        review.blocked,
+                        "blocked or unresolved component",
+                        "blocked or unresolved components"
+                    ),
+                )))
+            })
+            .when(review.no_source > 0 || review.restart_partial > 0, |view| {
+                view.child(
+                    h_flex()
+                        .gap_3()
+                        .flex_wrap()
+                        .when(review.no_source > 0, |line| {
+                            line.child(div().child(format!(
+                                "No selected source for {}.",
+                                count_label(review.no_source, "component", "components")
+                            )))
+                        })
+                        .when(review.restart_partial > 0, |line| {
+                            line.child(div().child(format!(
+                                "{} must start again.",
+                                count_label(
+                                    review.restart_partial,
+                                    "partial transfer",
+                                    "partial transfers"
+                                )
+                            )))
+                        }),
+                )
+            })
     }
 
     fn render_activity_actions(
@@ -1011,14 +1314,19 @@ impl FetcherWindow {
                 review.is_some(),
                 |bar| {
                     let review = review.expect("recovery review checked");
-                    bar.child(div().flex_1().min_w_0().text_xs().child(format!(
-                        "{} eligible · {} recorded verified",
-                        review.runnable.len(),
-                        review.verified
-                    )))
+                    bar.child(div().flex_1().min_w_0().text_xs().when(
+                        self.activity_tab != ActivityTab::Components,
+                        |summary| {
+                            summary.child(format!(
+                                "{} eligible · {} recorded verified",
+                                review.runnable.len(),
+                                review.verified,
+                            ))
+                        },
+                    ))
                     .child(
                         Button::new("activity-cancel-recovery")
-                            .small()
+                            .debug_selector(|| "activity-cancel-recovery".into())
                             .label("Cancel")
                             .disabled(self.busy())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1031,6 +1339,7 @@ impl FetcherWindow {
                     )
                     .child(
                         Button::new("activity-apply-recovery")
+                            .debug_selector(|| "activity-apply-recovery".into())
                             .label(review.kind.label())
                             .custom(plan_action(cx))
                             .disabled(self.busy() || review.runnable.is_empty())
@@ -1059,7 +1368,7 @@ impl FetcherWindow {
                         |bar| {
                             bar.child(
                                 Button::new("activity-resume-run")
-                                    .small()
+                                    .debug_selector(|| "activity-resume-run".into())
                                     .label("Resume")
                                     .disabled(self.busy())
                                     .on_click(
@@ -1073,7 +1382,7 @@ impl FetcherWindow {
                     .when(!running && counts.failed > 0, |bar| {
                         bar.child(
                             Button::new("activity-retry-failed")
-                                .small()
+                                .debug_selector(|| "activity-retry-failed".into())
                                 .label("Retry failed…")
                                 .disabled(self.busy())
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1084,7 +1393,6 @@ impl FetcherWindow {
                     .when(!running && remaining > 0, |bar| {
                         bar.child(
                             Button::new("activity-retry-remaining")
-                                .small()
                                 .label("Retry remaining…")
                                 .disabled(self.busy())
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1095,7 +1403,6 @@ impl FetcherWindow {
                     .when(!running && self.can_prepare_remaining_sources(), |bar| {
                         bar.child(
                             Button::new("activity-prepare-remaining-sources")
-                                .small()
                                 .label("Prepare remaining sources…")
                                 .disabled(self.busy())
                                 .on_click(
@@ -1108,7 +1415,6 @@ impl FetcherWindow {
                     .when(!running, |bar| {
                         bar.child(
                             Button::new("activity-view-handoff")
-                                .small()
                                 .label("View Handoff")
                                 .disabled(self.batch_flow.last_run.is_none())
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1228,7 +1534,13 @@ fn percent(value: u64, total: u64) -> f32 {
     }
 }
 
-fn inspector_scroll(scroll: &ScrollHandle, content: AnyElement, cx: &App) -> Div {
+fn activity_scroll(
+    id: &'static str,
+    label: &'static str,
+    scroll: &ScrollHandle,
+    content: impl IntoElement,
+    cx: &App,
+) -> Div {
     let observed = scroll.clone();
     let more = has_more_below(scroll);
     v_flex()
@@ -1243,9 +1555,9 @@ fn inspector_scroll(scroll: &ScrollHandle, content: AnyElement, cx: &App) -> Div
         })
         .child(
             v_flex()
-                .id("activity-inspector-scroll")
+                .id(id)
                 .role(Role::Group)
-                .aria_label("Activity component and run details")
+                .aria_label(label)
                 .w_full()
                 .flex_1()
                 .min_w_0()
@@ -1266,4 +1578,578 @@ fn inspector_scroll(scroll: &ScrollHandle, content: AnyElement, cx: &App) -> Div
                 .text_color(cx.theme().muted_foreground)
                 .when(more, |hint| hint.child("↓ More below")),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ActivityTab, BatchRecoveryKind, FetcherWindow, Section};
+    use crate::activity::queue::QueueSeed;
+    use crate::activity::{ActivityWriter, DownloadPhase, QueueFilter};
+    use crate::batch_workflow::BatchApproval;
+    use crate::catalog_browser::CatalogBrowser;
+    use crate::table_controls::TableSort;
+    use crate::theme;
+    use crate::window::batch_flow::{BatchOperation, BatchRunResult};
+    use crate::window::{Work, recovery::DownloadAction};
+    use gpui::{
+        AppContext, Context, Entity, Focusable as _, KeyUpEvent, Keystroke, TestAppContext,
+        VisualTestContext, point, px, size,
+    };
+    use retro_fetcher::application::{
+        BatchSession, DownloadProgress, RowOutcome, Session, SourcePreferences, TorrentShareState,
+        TorrentShareStatus,
+    };
+    use retro_fetcher::sources::SourceId;
+    use std::fs;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    fn offline_window(
+        folder: &Path,
+        cx: &mut TestAppContext,
+    ) -> (Entity<FetcherWindow>, VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            FetcherWindow::bind_activity_keys(cx);
+        });
+        let path = folder.join("preferences.json");
+        let window = cx.open_window(size(px(1000.), px(680.)), move |window, cx| {
+            let view = cx.new(|cx| {
+                FetcherWindow::with_catalog_browser_factory(
+                    theme::Preference::for_test(),
+                    Some(path),
+                    CatalogBrowser::initialize,
+                    window,
+                    cx,
+                )
+            });
+            gpui_base::Root::new(view, window, cx)
+        });
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        let view = window.root(cx).unwrap().read_with(cx, |root, _| {
+            root.view()
+                .clone()
+                .downcast::<FetcherWindow>()
+                .ok()
+                .unwrap()
+        });
+        (view, VisualTestContext::from_window(*window, cx))
+    }
+
+    fn approved_run(folder: &Path, label: &str, rows: usize) -> (BatchApproval, PathBuf) {
+        let path = folder.join(format!("{label}.json"));
+        let roms = (1..=rows)
+            .map(|row| {
+                format!(
+                    r#"{{"name":"{label}-{row:04}.bin","size":3,
+                    "hashes":{{"md5":"900150983cd24fb0d6963f7d28e17f72"}},
+                    "source":{{"internet_archive":{{"item_id":"owned-fixture",
+                    "file_path":"{label}-{row:04}.bin","file_size":3,
+                    "file_md5":"900150983cd24fb0d6963f7d28e17f72"}}}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let digest = "a".repeat(64);
+        fs::write(
+            &path,
+            format!(r#"{{"schema_version":2,"catalog":{{"sha256":"{digest}","header":{{"name":"{label}"}}}},
+                "sets":[{{"name":"Owned set","roms":[{roms}]}}]}}"#),
+        )
+        .unwrap();
+        let mut draft = BatchSession::new();
+        draft
+            .add_session(Session::open_plan(&path).unwrap())
+            .unwrap();
+        let mut preferences = SourcePreferences::default();
+        preferences.set_enabled(SourceId::InternetArchiveItems, true);
+        let mut approval = BatchApproval::prepare(&draft, &preferences).unwrap();
+        let destination = folder.join(label);
+        approval
+            .run_mut()
+            .approve_download_destination(&destination, &preferences)
+            .unwrap();
+        (approval, destination)
+    }
+
+    fn frame(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("Expected a visible {selector} control"));
+        cx.simulate_click(bounds.center(), Default::default());
+        frame(cx);
+    }
+
+    fn activate(key: &'static str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        });
+        frame(cx);
+    }
+
+    fn deliver_progress(
+        view: &Entity<FetcherWindow>,
+        writer: &ActivityWriter,
+        cx: &mut VisualTestContext,
+    ) {
+        view.update(cx, |view, cx| {
+            assert!(view.update_activity(writer).queue_changed);
+            view.refresh_activity_page(cx);
+            cx.notify();
+        });
+        frame(cx);
+    }
+
+    #[gpui::test]
+    fn activity_tabs_retain_component_identity_and_detail_focus(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let (approval, folder) = approved_run(owned.path(), "component", 235);
+        let (view, ref mut cx) = offline_window(owned.path(), cx);
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = view.update(cx, |view, cx| {
+            view.section = Section::Activity;
+            view.show_batch_activity = true;
+            let attempt = view
+                .batch_flow
+                .begin_operation(BatchOperation::Download)
+                .unwrap();
+            view.batch_flow.queue.begin_attempt(attempt);
+            let writer = view.begin(
+                Work::Download {
+                    folder: folder.clone(),
+                    stop: stop.clone(),
+                    action: DownloadAction::Batch,
+                },
+                cx,
+            );
+            writer.seed_queue(
+                QueueSeed::from_run(
+                    approval.run(),
+                    &folder,
+                    attempt,
+                    None,
+                    DownloadPhase::Transferring,
+                )
+                .unwrap(),
+            );
+            writer
+        });
+        deliver_progress(&view, &writer, cx);
+
+        click("activity-components-tab", cx);
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        cx.update(|window, cx| {
+            assert!(
+                view.read(cx)
+                    .activity_search
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
+        cx.simulate_input("COMPONENT");
+
+        let sort = TableSort {
+            column: 0,
+            descending: true,
+        };
+        let catalog = view.update(cx, |view, cx| {
+            let catalog = view.batch_flow.queue.catalogs()[0].id;
+            view.select_activity_catalog(Some(catalog), cx);
+            view.set_activity_queue_filter(QueueFilter::Remaining, cx);
+            view.activity_table.update(cx, |table, cx| {
+                table.delegate_mut().sort = Some(sort);
+                cx.notify();
+            });
+            catalog
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert_eq!(view.batch_flow.queue.visible_len(), 235);
+            view.page_activity(1, cx);
+            view.activity_table
+                .update(cx, |table, cx| table.set_selected_row(14, cx));
+        });
+        frame(cx);
+        let (ordinal, origin) = view.read_with(cx, |view, _| {
+            let ordinal = view.activity_selected_row.unwrap();
+            assert_eq!(ordinal, 21);
+            (ordinal, view.batch_flow.queue.row(ordinal).unwrap().origin)
+        });
+        assert!(
+            cx.debug_bounds("activity-details-close").is_none(),
+            "selection alone discloses no details"
+        );
+        let (details, close) = view.read_with(cx, |view, _| {
+            (
+                view.activity_focus.details.clone(),
+                view.activity_focus.close.clone(),
+            )
+        });
+        cx.update(|window, cx| details.focus(window, cx));
+        activate("enter", cx);
+        cx.update(|window, _| assert!(close.is_focused(window)));
+        assert!(cx.debug_bounds("activity-details-close").is_some());
+        let table_offset = view.update(cx, |view, cx| {
+            let table = view.activity_table.read(cx);
+            let scroll = table.vertical_scroll_handle.0.borrow();
+            scroll.base_handle.set_offset(point(px(0.), px(-320.)));
+            scroll.base_handle.offset().y
+        });
+        assert!(table_offset < px(-200.));
+        frame(cx);
+
+        click("activity-catalog-scope", cx);
+        view.read_with(cx, |view, _| assert!(view.show_batch_activity));
+        click("activity-components-tab", cx);
+        for (movement, key, tab) in [
+            ("right", "enter", ActivityTab::Diagnostics),
+            ("end", "space", ActivityTab::Sharing),
+        ] {
+            cx.simulate_keystrokes(movement);
+            frame(cx);
+            view.read_with(cx, |view, _| assert_ne!(view.activity_tab, tab));
+            let focus = cx.update(|window, cx| window.focused(cx).unwrap());
+            activate(key, cx);
+            cx.update(|window, _| assert!(focus.is_focused(window)));
+            view.read_with(cx, |view, _| assert_eq!(view.activity_tab, tab));
+        }
+
+        for row in [235, ordinal] {
+            let row_origin =
+                view.read_with(cx, |view, _| view.batch_flow.queue.row(row).unwrap().origin);
+            writer.report_download(DownloadProgress::RowStarted {
+                row,
+                origin: Some(row_origin),
+                name: "Synthetic transfer",
+                source: None,
+                expected_digest: None,
+            });
+            writer.report_download(DownloadProgress::Transferring {
+                received: 2,
+                total: 3,
+                rate: None,
+            });
+        }
+        deliver_progress(&view, &writer, cx);
+        cx.simulate_keystrokes("home");
+        activate("enter", cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.activity_tab, ActivityTab::Components);
+            assert!(view.activity_details_open);
+        });
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        cx.update(|window, _| {
+            assert!(
+                close.is_focused(window),
+                "returning to Components should restore the focused Close button"
+            );
+        });
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.activity_selected_row, Some(ordinal));
+            assert_eq!(view.activity_page, 1);
+            let table = view.activity_table.read(cx);
+            assert_eq!(table.selected_row(), Some(14));
+            assert_eq!(
+                table
+                    .vertical_scroll_handle
+                    .0
+                    .borrow()
+                    .base_handle
+                    .offset()
+                    .y,
+                table_offset
+            );
+            assert_eq!(view.batch_flow.queue.query(), "component");
+            assert_eq!(view.activity_search.read(cx).value().as_ref(), "COMPONENT");
+            assert_eq!(view.batch_flow.queue.catalog_filter(), Some(catalog));
+            assert_eq!(view.batch_flow.queue.filter(), QueueFilter::Remaining);
+            assert_eq!(view.batch_flow.queue.sort(), Some(sort));
+            assert!(view.activity_details_open);
+            let component = view.activity_component(cx).unwrap();
+            assert_eq!(component.origin, origin);
+            assert_eq!(component.name.as_ref(), "component-0021.bin");
+            assert_eq!(component.bytes, Some((2, 3)));
+        });
+
+        assert!(cx.debug_bounds("stop-current-work").is_some());
+        cx.simulate_keystrokes("tab");
+        activate("enter", cx);
+        assert!(stop.load(Ordering::Relaxed));
+        cx.update(|window, cx| close.focus(window, cx));
+        activate("space", cx);
+        assert!(cx.debug_bounds("activity-details-close").is_none());
+        cx.update(|window, _| assert!(details.is_focused(window)));
+        writer.report_download(DownloadProgress::Verifying);
+        deliver_progress(&view, &writer, cx);
+        assert!(cx.debug_bounds("activity-details-close").is_none());
+
+        activate("enter", cx);
+        cx.update(|window, _| assert!(close.is_focused(window)));
+        view.update(cx, |view, cx| {
+            view.set_activity_queue_filter(QueueFilter::Failed, cx)
+        });
+        frame(cx);
+        assert!(cx.debug_bounds("activity-details-close").is_none());
+        cx.update(|window, cx| {
+            assert!(view.read(cx).activity_focus.empty_table.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn activity_run_change_invalidates_detail_and_keeps_session_sharing(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let (first, first_folder) = approved_run(owned.path(), "first", 2);
+        let (second, second_folder) = approved_run(owned.path(), "second", 3);
+        let (view, ref mut cx) = offline_window(owned.path(), cx);
+        let install = |view: &mut FetcherWindow,
+                       approval: &BatchApproval,
+                       folder: &Path,
+                       failure: &str,
+                       cx: &mut Context<FetcherWindow>| {
+            let mut status = approval.run().workspace_status(folder).unwrap();
+            status.rows[0].outcome = RowOutcome::Failed;
+            status.rows[0].detail = Some(failure.into());
+            let queue = QueueSeed::from_run(
+                approval.run(),
+                folder,
+                0,
+                Some(&status),
+                DownloadPhase::Finished,
+            )
+            .unwrap();
+            view.batch_flow.queue.replace(queue);
+            view.batch_flow.last_run = Some(BatchRunResult::opened(
+                folder.to_path_buf(),
+                approval.run().saved_plan_sha256().unwrap().to_owned(),
+                approval.review(),
+                Ok(status),
+            ));
+            view.batch_flow.activity_folder = Some(folder.to_path_buf());
+            view.refresh_activity_page(cx);
+            cx.notify();
+        };
+        let shared_hash = "d".repeat(40);
+        view.update(cx, |view, cx| {
+            view.section = Section::Activity;
+            view.show_batch_activity = true;
+            view.sharing_view.torrents.push(TorrentShareStatus {
+                info_hash: shared_hash.clone(),
+                review: None,
+                snapshot: None,
+                state: TorrentShareState::Sharing,
+                pending: false,
+                resume_available: false,
+                error: None,
+            });
+            install(view, &first, &first_folder, "First run evidence", cx);
+        });
+        frame(cx);
+        let first_identity = view.read_with(cx, |view, _| {
+            assert_eq!(view.activity_selected_row, Some(1));
+            view.activity_run_key.clone().unwrap()
+        });
+        click("activity-details", cx);
+        assert!(cx.debug_bounds("activity-details-close").is_some());
+        click("activity-sharing-tab", cx);
+        assert!(cx.debug_bounds("activity-pause-sharing").is_some());
+        assert!(cx.debug_bounds("activity-resume-sharing").is_none());
+        assert!(cx.debug_bounds("activity-stop-sharing").is_some());
+        click("dismiss-give-back", cx);
+        view.update(cx, |view, cx| {
+            install(view, &second, &second_folder, "Second run evidence", cx)
+        });
+        frame(cx);
+        assert!(
+            cx.debug_bounds("activity-stop-sharing").is_some(),
+            "the current session controls survive a run change"
+        );
+        assert!(cx.debug_bounds("show-give-back").is_some());
+        click("show-give-back", cx);
+
+        click("activity-diagnostics-tab", cx);
+        view.read_with(cx, |view, _| {
+            assert_ne!(view.activity_run_key.as_ref().unwrap().0, first_identity.0);
+            assert_ne!(view.activity_run_key.as_ref().unwrap().1, first_identity.1);
+            assert_eq!(view.sharing_view.torrents[0].info_hash, shared_hash);
+            let mut failures = view.batch_flow.queue.failure_groups();
+            assert_eq!(failures.len(), 1);
+            assert_eq!(&*failures.next().unwrap().detail, "Second run evidence");
+        });
+        click("activity-components-tab", cx);
+        assert!(cx.debug_bounds("activity-details-close").is_none());
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.activity_selected_row, Some(1));
+            let row = view.batch_flow.queue.row(1).unwrap();
+            assert_eq!(row.name.as_ref(), "second-0001.bin");
+            assert_eq!(row.detail.map(AsRef::as_ref), Some("Second run evidence"));
+        });
+    }
+
+    #[gpui::test]
+    fn activity_recovery_shows_exact_retry_scope_from_failed_and_resume(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let (approval, folder) = approved_run(owned.path(), "retry", 5);
+        let run = approval.run();
+        let fingerprint = run.saved_plan_sha256().unwrap();
+        let plan = run.approved_workspace_plan_path(&folder).unwrap();
+        let marker = plan.with_file_name("reviewed-plan.sha256");
+        fs::write(&marker, fingerprint).unwrap();
+        let receipt = plan.with_file_name("results-owned-test.jsonl");
+        let rows = run.reviewed_rows().unwrap();
+        let mut file = fs::File::create(&receipt).unwrap();
+        // Seed the normal result reader with receipts for this exact approved workspace.
+        // Only metadata is needed to review the retry, and no transfer is started.
+        for (index, outcome, failure) in [
+            (2, "failed", r#""restart_partial""#),
+            (0, "verified", "null"),
+            (3, "stopped", "null"),
+            (1, "failed", "null"),
+        ] {
+            let row = &rows[index];
+            writeln!(
+                file,
+                concat!(
+                    r#"{{"plan_sha256":"{0}","row_index":{1},"origin":{{"catalog":"{2}","row":{3}}},"#,
+                    r#""set_index":1,"rom":"{4}","source":{{"internet_archive":{{"item_id":"owned-fixture","#,
+                    r#""file_path":"{4}","file_size":3,"file_md5":"900150983cd24fb0d6963f7d28e17f72"}}}},"#,
+                    r#""outcome":"{5}","failure_kind":{6}}}"#,
+                ),
+                fingerprint,
+                row.row,
+                row.origin.catalog,
+                row.origin.row,
+                row.name,
+                outcome,
+                failure,
+            )
+            .unwrap();
+        }
+        drop(file);
+        let original_receipt = fs::read(receipt).unwrap();
+        let status = run.workspace_status(&folder).unwrap();
+        assert_eq!(
+            status
+                .rows
+                .iter()
+                .map(|row| row.outcome)
+                .collect::<Vec<_>>(),
+            [
+                RowOutcome::Verified,
+                RowOutcome::Failed,
+                RowOutcome::Failed,
+                RowOutcome::Stopped,
+                RowOutcome::Pending
+            ]
+        );
+        let seed =
+            QueueSeed::from_run(run, &folder, 0, Some(&status), DownloadPhase::Stopped).unwrap();
+        let (view, ref mut cx) = offline_window(owned.path(), cx);
+        view.update(cx, |view, cx| {
+            view.section = Section::Activity;
+            view.show_batch_activity = true;
+            view.preferences
+                .set_enabled(SourceId::InternetArchiveItems, true);
+            view.batch_flow.queue.replace(seed);
+            let mut last = BatchRunResult::opened(
+                folder.clone(),
+                fingerprint.to_owned(),
+                approval.review(),
+                Ok(status.clone()),
+            );
+            last.stopped = true;
+            view.batch_flow.last_run = Some(last);
+            view.refresh_activity_page(cx);
+            cx.notify();
+        });
+        frame(cx);
+        click("activity-components-tab", cx);
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        cx.simulate_input("0001.bin");
+        view.update(cx, |view, cx| {
+            assert_eq!(view.batch_flow.queue.query(), "0001.bin");
+            view.set_activity_queue_filter(QueueFilter::Verified, cx);
+        });
+        frame(cx);
+
+        for (tab, entry, kind, expected) in [
+            (
+                "activity-sharing-tab",
+                "activity-retry-failed",
+                BatchRecoveryKind::Failed,
+                &[2][..],
+            ),
+            (
+                "activity-diagnostics-tab",
+                "activity-resume-run",
+                BatchRecoveryKind::Remaining,
+                &[2, 4, 5][..],
+            ),
+        ] {
+            click(tab, cx);
+            click(entry, cx);
+            cx.run_until_parked();
+            frame(cx);
+            assert!(cx.debug_bounds("activity-apply-recovery").is_some());
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.activity_tab, ActivityTab::Components);
+                assert!(!view.activity_details_open);
+                let review = view.batch_flow.recovery.as_ref().unwrap();
+                assert!(review.kind == kind);
+                assert_eq!(review.runnable, expected);
+                assert_eq!(
+                    (review.verified, review.blocked, review.restart_partial),
+                    (1, 1, 1)
+                );
+                let table = view.activity_table.read(cx).delegate();
+                let displayed: Vec<_> = (0..table.len())
+                    .map(|index| table.global_row(index).unwrap())
+                    .collect();
+                assert_eq!(displayed, expected);
+            });
+            click("activity-cancel-recovery", cx);
+            view.read_with(cx, |view, cx| {
+                assert!(view.batch_flow.recovery.is_none());
+                assert!(view.work.is_none());
+                assert_eq!(
+                    &status,
+                    view.batch_flow
+                        .last_run
+                        .as_ref()
+                        .unwrap()
+                        .status
+                        .as_ref()
+                        .unwrap()
+                );
+                assert_eq!(view.batch_flow.queue.query(), "0001.bin");
+                assert_eq!(view.batch_flow.queue.filter(), QueueFilter::Verified);
+                let table = view.activity_table.read(cx).delegate();
+                assert_eq!(table.len(), 1);
+                assert_eq!(table.global_row(0), Some(1));
+            });
+        }
+        assert_eq!(
+            fs::read(plan.with_file_name("results-owned-test.jsonl")).unwrap(),
+            original_receipt
+        );
+        assert_eq!(fs::read_to_string(marker).unwrap(), fingerprint);
+    }
 }
