@@ -44,16 +44,30 @@ export default defineConfig({
             { label: 'Documentation overview', link: '/' },
             { label: 'Install a candidate', slug: 'install' },
             { label: 'First verified download', slug: 'getting-started' },
+            { label: 'Understanding DATs', slug: 'understanding-dats' },
           ],
         },
         {
           label: 'Use Retro Fetcher',
           items: [
+            { label: 'Browse catalogs', slug: 'browsing-catalogs' },
             { label: 'Sources and settings', slug: 'sources' },
             { label: 'Catalog batches and recovery', slug: 'catalog-batches' },
+            { label: 'Download activity', slug: 'activity' },
+            { label: 'Torrents and sharing', slug: 'torrent-sharing' },
+            { label: 'Verification explained', slug: 'verification' },
             { label: 'Retro Distro handoff', slug: 'retro-distro-handoff' },
             { label: 'Troubleshooting', slug: 'troubleshooting' },
+
+          ],
+        },
+        {
+          label: 'Reference',
+          items: [
+            { label: 'Settings reference', slug: 'settings' },
             { label: 'Command-line workflow', slug: 'cli' },
+            { label: 'Privacy and responsible use', slug: 'responsible-use' },
+            { label: 'FAQ', slug: 'faq' },
           ],
         },
         {

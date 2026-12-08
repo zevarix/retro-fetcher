@@ -200,3 +200,6 @@ These states come from [source review](../src/sources.rs),
 [Troubleshooting](troubleshooting.md) for transfer recovery and verification
 failures, and the [contributor workflow](contributor-workflow.md) for the code
 responsible for each stage.
+
+For a compact list of settings and defaults, see the [Settings reference](settings.md).
+Review [Torrent sharing](torrent-sharing.md) before approving peer transfers.

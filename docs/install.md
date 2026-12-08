@@ -120,3 +120,30 @@ a different launch environment may resolve a different preferences file.
 
 See the [Retro Fetcher project guide](https://github.com/zevarix/retro-fetcher#readme)
 for source selection, plan review and sharing, and the Retro Distro handoff.
+
+## Update or remove a candidate
+
+The installation described here uses a versioned extracted package, not a
+collection migration. Before updating, finish or stop active work and inspect
+any separate sharing jobs. Preserve your saved plans, source preferences,
+download folders and complete workspaces.
+
+Verify the new package and extract it into a different folder. Check its
+VERSION.json and qualification record. Launch the new executable or app
+bundle and check the expected settings and saved work before using it for a
+new approved run. Keep the previous package available if you need to return
+to that build. Do not assume every saved-state format can be opened by an
+older version; consult the candidate notes before a downgrade.
+
+If you used the Linux application-menu commands above, update the per-user
+launcher, executable and icon from the intended extracted package. To remove
+that menu installation, remove only the installed launcher, icon and
+executable you installed for Retro Fetcher. Leave unrelated application
+files intact.
+
+To remove an extracted candidate, close its app and any active work first,
+then remove only the known package folder. Remove a shortcut you created
+for that build if it is no longer needed. Do not remove the download
+destination, hidden .retro-fetcher workspace or source preferences as an
+unintended part of uninstalling the app. If you want to reclaim transfer-cache
+space, use the [reviewed Storage workflow](troubleshooting.md#inspect-storage-before-removing-cache).

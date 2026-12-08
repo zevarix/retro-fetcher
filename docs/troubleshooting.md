@@ -144,3 +144,7 @@ can help inspect a CSV before attaching a focused excerpt.
 
 [Open a bug report](https://github.com/zevarix/retro-fetcher/issues/new/choose).
 Use the [security policy](../SECURITY.md) for a vulnerability report.
+
+See [Activity](activity.md) for progress and diagnostic interpretation,
+[Verification explained](verification.md) for integrity failures, and the
+[FAQ](faq.md) for common questions.
