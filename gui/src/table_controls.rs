@@ -109,7 +109,6 @@ impl RenderOnce for AccessibleMenu {
         });
         let parent = window.current_view();
         let open = state.read(cx).open;
-        let focus = state.read(cx).focus.clone();
         if open && state.read(cx).menu.is_none() {
             let menu = PopupMenu::build(window, cx, self.build);
 
@@ -135,8 +134,6 @@ impl RenderOnce for AccessibleMenu {
             });
         }
         let menu = state.read(cx).menu.clone();
-        let activate = state.downgrade();
-        let activation_focus = focus.clone();
         let changed = state.downgrade();
         Popover::new(SharedString::from(format!("{}-popover", self.id)))
             .appearance(false)
@@ -145,26 +142,7 @@ impl RenderOnce for AccessibleMenu {
             .when_some(menu.as_ref(), |popover, menu| {
                 popover.track_focus(&menu.focus_handle(cx))
             })
-            .trigger(
-                self.button
-                    .dropdown_caret(true)
-                    .aria_expanded(open)
-                    .track_focus(&focus)
-                    .on_click(move |event, window, cx| {
-                        // Mouse-down already opens the surrounding popover.
-                        // Keyboard/native Press directly activates this button.
-                        if event.is_keyboard() {
-                            activation_focus.focus(window, cx);
-                            _ = activate.update(cx, |state, _| {
-                                state.open = !state.open;
-                                if !state.open {
-                                    state.menu = None;
-                                }
-                            });
-                            cx.notify(parent);
-                        }
-                    }),
-            )
+            .trigger(menu_trigger(self.button, &state, parent, cx))
             .on_open_change(move |open, _, cx| {
                 _ = changed.update(cx, |state, _| {
                     state.open = *open;
@@ -181,3 +159,83 @@ impl RenderOnce for AccessibleMenu {
             })
     }
 }
+
+// Kit's Button already owns a stable native element ID and delegates its
+// interactivity, but does not expose GPUI's stateful action builder. This
+// adapter attaches callbacks to that existing element without adding a node.
+struct StatefulMenuTrigger(Button);
+
+impl InteractiveElement for StatefulMenuTrigger {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.0.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for StatefulMenuTrigger {}
+
+fn menu_trigger(button: Button, state: &Entity<MenuState>, parent: EntityId, cx: &App) -> Button {
+    let open = state.read(cx).open;
+    let focus = state.read(cx).focus.clone();
+    let activate = state.downgrade();
+    let activation_focus = focus.clone();
+    let expand = state.downgrade();
+    let collapse = state.downgrade();
+    let button = button
+        .dropdown_caret(true)
+        .aria_expanded(open)
+        .track_focus(&focus)
+        .on_click(move |event, window, cx| {
+            // Mouse-down already opens the surrounding popover.
+            // Keyboard/native Press directly activates this button.
+            if event.is_keyboard() {
+                activation_focus.focus(window, cx);
+                _ = activate.update(cx, |state, _| {
+                    state.open = !state.open;
+                    if !state.open {
+                        state.menu = None;
+                    }
+                });
+                cx.notify(parent);
+            }
+        });
+    StatefulMenuTrigger(button)
+        .on_a11y_action(AccessibleAction::Expand, move |_, window, cx| {
+            request_menu_expansion(&expand, parent, true, window, cx);
+        })
+        .on_a11y_action(AccessibleAction::Collapse, move |_, window, cx| {
+            request_menu_expansion(&collapse, parent, false, window, cx);
+        })
+        .0
+}
+
+/// Accessibility requests describe the desired state; repeated requests must not
+/// toggle the menu or move focus away from the current menu item.
+fn request_menu_expansion(
+    state: &WeakEntity<MenuState>,
+    parent: EntityId,
+    open: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(state) = state.upgrade() else {
+        return;
+    };
+    if state.read(cx).open == open {
+        return;
+    }
+    if open {
+        // The controlled Popover captures this as the return target. Its existing
+        // close lifecycle restores focus only while focus remains in the menu.
+        state.read(cx).focus.clone().focus(window, cx);
+    }
+    state.update(cx, |state, _| {
+        state.open = open;
+        if !open {
+            state.menu = None;
+        }
+    });
+    cx.notify(parent);
+}
+
+#[cfg(test)]
+mod tests;
