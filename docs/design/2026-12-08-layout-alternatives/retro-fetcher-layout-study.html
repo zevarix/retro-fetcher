@@ -116,6 +116,10 @@ label.check input { margin:0; width:15px; height:15px; flex:none; }
 .sidebar :focus-visible { outline-color:#9ac8f8; }
 .nav-status { font-size:11px; color:#d1e5f9; background:#31475f; border-radius:4px; padding:0 4px; margin-left:auto; }
 .sidebar-footer { margin-top:auto; border-top:1px solid var(--side-line); padding:9px 1px 0; }
+.sidebar-operation { display:grid; gap:5px; margin-bottom:9px; padding:7px; border:1px solid var(--side-line); border-radius:6px; }
+.sidebar-operation .small { color:var(--side-muted); }
+.sidebar-operation .btn { min-height:26px; width:100%; background:var(--side-active); border-color:var(--side-line); color:var(--side-ink); }
+.sidebar-operation .btn:hover:not(:disabled) { color:#fff; background:#3b4352; }
 .theme-button { text-align:left; color:var(--side-muted); justify-content:flex-start; width:100%; padding-left:8px; }
 .theme-button:hover:not(:disabled) { background:var(--side-active); color:var(--side-ink); }
 .theme-button .switch { margin-left:auto; }
@@ -262,6 +266,8 @@ details[open] summary { margin-bottom:7px; }
   .brand { padding:0 0 14px; justify-content:center; }
   .brand-name,.nav-label,.nav-status,.theme-button .switch { position:absolute; clip-path:inset(50%); }
   .nav-item,.theme-button { justify-content:center; padding:0; }
+  .sidebar-operation { border:0; padding:0; }
+  .sidebar-operation .op-label,.sidebar-operation .small { position:absolute; clip-path:inset(50%); }
 }
 @media (max-width:620px) {
   .study-shell { width:calc(100% - 12px); margin-top:6px; }
@@ -345,9 +351,9 @@ const attr = esc;
 const byId = id => document.getElementById(id);
 const pageSize = 12;
 const catalogs = [
-  {id:"cart", name:"Open Demo Collection", platform:"Demo 16-bit", format:"Cartridge", date:"2026-10-07", count:24, hash:"8a21e154241b842da930ccff247eff76b95da798114748923c8e879990645c221"},
-  {id:"disk", name:"Open Demo Disk Library", platform:"Demo Disk System", format:"Disk", date:"2026-10-11", count:8, hash:"a8421b7351c977999cc311a4b16a193e124423dae1924959e9367bb255f860c62"},
-  {id:"arc", name:"Open Demo Arcade", platform:"Demo Arcade Board", format:"Arcade", date:"2026-10-15", count:8, hash:"cd2602076ef87ae839869c49cf999e2da722d8f0b91d41042817ea920df6cea84"},
+  {id:"cart", name:"Open Demo Collection", platform:"Demo 16-bit", format:"Cartridge", date:"2026-10-07", count:24, hash:"8a21e154241b842da930ccff247eff76b95da798114748923c8e879990645c22"},
+  {id:"disk", name:"Open Demo Disk Library", platform:"Demo Disk System", format:"Disk", date:"2026-10-11", count:8, hash:"a8421b7351c977999cc311a4b16a193e124423dae1924959e9367bb255f860c6"},
+  {id:"arc", name:"Open Demo Arcade", platform:"Demo Arcade Board", format:"Arcade", date:"2026-10-15", count:8, hash:"cd2602076ef87ae839869c49cf999e2da722d8f0b91d41042817ea920df6cea8"},
   {id:"hand", name:"Open Demo Handheld", platform:"Demo Pocket", format:"Cartridge", date:"2026-10-18", count:8, hash:"182664725c8dcd5fb8ed5ef619f5ecb1df38b2f32a35e310730dd3f039196fd0"}
 ];
 const titles = [
@@ -389,7 +395,8 @@ const preferencesKey = "retro-fetcher-layout-study-169";
 const sourceDefaults = [
   {id:"torrent", name:"BitTorrent magnet links", detail:"Transfer only · selected files from the demo bundle", enabled:true},
   {id:"archive", name:"Internet Archive user-supplied items", detail:"Alternative demo listing for requested components", enabled:true},
-  {id:"minerva", name:"MiNERVA subcatalogs", detail:"Directory source", enabled:false},
+  {id:"minerva-cart", name:"MiNERVA · Demo cartridges", detail:"Subcatalog fixture · cartridge directory", enabled:false},
+  {id:"minerva-disk", name:"MiNERVA · Demo disks", detail:"Subcatalog fixture · disk directory", enabled:false},
   {id:"releases", name:"GitHub Releases", detail:"Repository releases", enabled:false},
   {id:"edgeemu", name:"EdgeEmu", detail:"Directory source", enabled:false},
   {id:"https", name:"Custom HTTPS manifests", detail:"User-configured manifests", enabled:false}
@@ -404,10 +411,12 @@ const fresh = () => ({
   pages:{rom:0,files:0,activity:0}, scroll:{}, scenario:"Empty", run:null,
   activityTab:"components", activityContext:"run", activityDetail:"persistent", activitySelected:null,
   activitySearch:"", activityState:"all", activityCatalog:"all", activitySort:"name", activityDescending:false,
-  sharing:"running", giveBack:true, browseSearch:"", browseFormat:"all", picked:[], tray:"compact",
+  sharing:"running", secondarySharing:"paused", sessionPrimary:null, giveBack:true,
+  browseSearch:"", browseFormat:"all", picked:[], tray:"compact",
   settingsTab:"sources", draft:defaults(), saved:defaults(), settingsError:"", settingsNotice:"",
   storage:"idle", storageAvailable:"ready", storageSelected:[true,true],
-  reviewDownloadOnly:false, retryIds:[], retryBase:null, reviewOrigin:"Plan", rechecked:false
+  reviewDownloadOnly:false, reviewSource:"torrent", retryIds:[], retryBase:null, reviewOrigin:"Plan", rechecked:false,
+  diagnosticOpen:{}
 });
 function readPrefs() {
   try { return JSON.parse(localStorage.getItem(preferencesKey)) || {}; }
@@ -490,10 +499,10 @@ function toast(message) {
   byId("toast").textContent = message;
   if (message) toastTimer = setTimeout(() => { byId("toast").textContent = ""; }, 3900);
 }
-function sourceActive() { return Boolean(sourceFor(state.source)?.enabled); }
+function sourceActive(source=state.source) { return Boolean(sourceFor(source)?.enabled); }
 function disposition(row, source=state.source) {
   if (!sourceFor(source)?.enabled) return ["Source disabled","warn","alert"];
-  if (source === "archive" && row.index % 6 === 5) return ["Unresolved","warn","alert"];
+  if (source === "archive" && row.index % 6 === 1) return ["Unresolved","warn","alert"];
   return ["Candidate","blue","file"];
 }
 function planRomRows() {
@@ -509,19 +518,21 @@ function renderRomTable(split=false) {
   const {page,visible} = paginate("rom",items);
   const body = visible.map(row => {
     const selected = state.romSelected === row.id;
+    const match = disposition(row);
+    if (split && match[0] === "Source disabled") match[0] = "Disabled";
     return `<tr data-selected="${selected}"><td>${identity("select-rom",row.id,row.name,selected)}
       <div class="subline truncate">${esc(row.region)} <span class="muted">·</span> ${sizeText(row.size)}</div></td>
-      <td class="secondary-col num">${sizeText(row.size)}</td><td>${status(...disposition(row),!split)}</td>
+      <td class="secondary-col num">${sizeText(row.size)}</td><td>${status(...match,!split)}</td>
       <td>${iconBtn("rom-detail","info",`Details for ${row.name}`,`data-value="${row.id}"`)}</td></tr>`;
   }).join("");
   const cols = [["Requested ROM",split ? "46%" : "54%"],["DAT size",split ? "17%" : "15%","secondary-col"],["Source match",split ? "26%" : "24%"],["<span class='sr'>Details</span>","39px"]];
   return `${scroll("plan-rom-"+state.planCatalog,items.length ? table(cols,body,"Requested ROMs") : empty("No matching ROMs","Change the search or the region and coverage filters."))}${pager("rom",items.length,page)}`;
 }
 function fileKindLabel(file) { return file.kind === "target" ? "Selected target" : "Companion"; }
-function fileDisposition(file) {
+function fileDisposition(file,compact=false) {
   if (file.kind === "companion") return status("Companion","muted","file",true);
-  if (!sourceActive()) return status("Source disabled","warn","alert",true);
-  return status("Selected target","blue","check",true);
+  if (!sourceActive()) return status(compact ? "Unresolved" : "Source disabled","warn","alert",true);
+  return status(compact ? "Target" : "Selected target","blue","check",true);
 }
 function renderFileTable(split=false) {
   const all = allFiles.filter(file => file.catalog === state.planCatalog);
@@ -536,7 +547,7 @@ function renderFileTable(split=false) {
     return `<tr data-selected="${selected}"><td>
       ${identity("file-detail",file.id,filename,selected)}
       <div class="subline truncate" title="${attr(parent)}">${esc(parent)}</div></td>
-      <td class="num">${sizeText(file.size)}</td><td>${fileDisposition(file)}</td>
+      <td class="num">${sizeText(file.size)}</td><td>${fileDisposition(file,split)}</td>
       <td class="secondary-col"><span class="truncate" style="display:block">Demo torrent</span></td>
       <td>${iconBtn("file-detail","info",`Full path for ${filename}`,`data-value="${file.id}"`)}</td></tr>`;
   }).join("");
@@ -553,6 +564,7 @@ function planSelection(scope="catalog") {
   const scopeIds = scope === "all" ? state.planCatalogs : [state.planCatalog];
   return rows.filter(row => scopeIds.includes(row.catalog));
 }
+const runActive = () => ["Running","Waiting"].includes(state.run?.scenario);
 function renderPlan() {
   const current = currentCatalog();
   const request = planSelection();
@@ -576,7 +588,7 @@ function renderPlan() {
     missing ? status(`${missing} unresolved`,"warn","alert") : status("Source ready","good","check");
   const readiness = `<div class="strip"><span class="muted compact-hide">Source</span>
     ${select("source","Plan source",state.source,sourceOptions)}${sourceStatus}
-    <span class="grow truncate"></span>${btn("navigate","Sources",{kind:"ghost tight",icon:"settings",extra:'data-value="Settings" data-tab="sources"'})}</div>`;
+    <span class="grow truncate"></span>${btn("discover-sources","Find sources",{kind:"ghost tight",icon:"search",disabled:runActive(),title:runActive() ? "Stop the approved run to start discovery" : undefined})}</div>`;
   let content;
   if (state.layout === "A") {
     content = `<div class="panel work" id="plan-tab-workspace">
@@ -605,7 +617,7 @@ function renderBrowse() {
     && (state.browseFormat === "all" || state.browseFormat === catalog.format));
   const picked = state.picked.map(catalogFor);
   const pickedCount = picked.reduce((count,catalog) => count+catalog.count,0);
-  return `${header("Browse catalogs","Search the demo catalog index and collect DATs for your plan.",btn("catalog-search","Search activity",{icon:"activity",kind:"ghost"}))}
+  return `${header("Browse catalogs","Search the demo catalog index and collect DATs for your plan.")}
     <div class="app-body" data-scroll="browse-body">
       <div class="filters">${search("browseSearch","Search catalogs",state.browseSearch)}
         ${select("browseFormat","Catalog format",state.browseFormat,[["all","All formats"],"Cartridge","Disk","Arcade"])}</div>
@@ -631,13 +643,13 @@ function catalogMetadata(catalog) {
     ["Demo SHA-256",`<span class="filepath">${esc(catalog.hash)}</span>`]]);
 }
 function reviewItems() {
-  if (state.retryIds.length) return state.retryIds.map(getRow);
-  return planSelection(state.reviewScope).filter(row => disposition(row)[0] === "Candidate");
+  const requested = state.retryIds.length ? state.retryIds.map(getRow) : planSelection(state.reviewScope);
+  return requested.filter(row => disposition(row,state.reviewSource)[0] === "Candidate");
 }
-function canShareReview() { return state.source === "torrent" && sourceActive(); }
+function canShareReview() { return state.reviewSource === "torrent" && sourceActive(state.reviewSource); }
 function renderReview() {
   const approved = reviewItems();
-  const requested = state.retryIds.length ? approved : planSelection(state.reviewScope);
+  const requested = state.retryIds.length ? state.retryIds.map(getRow) : planSelection(state.reviewScope);
   const excluded = requested.length-approved.length;
   const share = canShareReview();
   const body = approved.map(row => `<tr><td><span class="truncate" style="display:block;font-weight:650">${esc(row.name)}</span>
@@ -650,13 +662,14 @@ function renderReview() {
         ${state.retryIds.length ? "" : select("reviewScope","Approval scope",state.reviewScope || "catalog",[["catalog","Current catalog"],["all","All planned catalogs"]])}</div>
       <div class="strip"><span class="muted">Destination</span><span class="mono truncate grow">${esc(destination)}</span><span class="muted">Fixture path</span></div>
       <div class="row wrap">${approved.length ? status("Source ready","good","check") : status("No candidates","warn","alert")}
-        <span class="muted">${esc(sourceFor(state.source)?.name)}${excluded ? ` · ${excluded} unresolved outside approval` : ""}</span></div>
-      ${share ? `<label class="check"><input type="checkbox" data-bind="reviewDownloadOnly"${state.reviewDownloadOnly ? " checked" : ""}><span>Download only <span class="muted">· Skip torrent sharing for this run</span></span></label>` : '<span class="small muted">Torrent sharing is unavailable with this source.</span>'}
+        ${state.retryIds.length ? select("reviewSource","Recovery source",state.reviewSource,[["torrent","BitTorrent · Demo bundle"],["archive","Internet Archive · Demo listing"]]) : `<span class="muted">${esc(sourceFor(state.reviewSource)?.name)}</span>`}
+        ${excluded ? `<span class="muted">${excluded} unresolved outside approval</span>` : ""}</div>
+      ${share ? `<label class="check"><input id="download-only" type="checkbox" data-bind="reviewDownloadOnly"${state.reviewDownloadOnly ? " checked" : ""}><span>Download only <span class="muted">· Skip torrent sharing for this run</span></span></label>` : '<span class="small muted">Torrent sharing is unavailable with this source.</span>'}
     </div>
     <div class="panel work"><div class="work-heading"><h2>Component list</h2><span class="small muted num">${approved.length} in approval</span></div>
       ${scroll("review-list",approved.length ? table([["Requested component","60%"],["DAT size","16%"],["Review state","24%"]],body,"Components in download approval") : empty("No components in approval","Return to Plan and choose an available source."))}</div></div>
     ${footer('<span class="muted">Simulation uses fixture data. No transfer is started.</span>',
-      btn("start-run","Start simulation",{icon:"play",kind:"primary",disabled:!approved.length,title:approved.length ? undefined : "An approved component is required"}))}`;
+      btn("start-run","Start simulation",{icon:"play",kind:"primary",disabled:!approved.length || runActive(),title:runActive() ? "Stop the current run first" : approved.length ? undefined : "An approved component is required"}))}`;
 }
 const scenarioNames = ["Empty","Waiting","Running","Stopped","Partial","Complete"];
 const activityTabs = [["components","Components","list"],["diagnostics","Diagnostics","alert"],["sharing","Sharing","network"]];
@@ -679,7 +692,7 @@ function runFixture(ids,scenario,source="torrent",share=true) {
   const verified = ids.slice(0,counts.verified);
   const active = ids.slice(counts.verified,counts.verified+counts.active);
   const failed = scenario === "Partial" ? ids.slice(counts.verified) : [];
-  return {ids:[...ids], verified,failed,active,source,share, scenario,
+  return {ids:[...ids], attempt:[...ids], verified,failed,active,source,share, scenario,
     transfer:scenario === "Complete" ? 160 : scenario === "Partial" ? 151 : scenario === "Waiting" ? 0 : 96};
 }
 function switchScenario(scenario) {
@@ -694,7 +707,9 @@ function switchScenario(scenario) {
   state.pages.activity = 0;
   state.scroll["activity-list"] = 0;
   state.rechecked = false;
-  state.sharing = "running";
+  if (state.run && !state.sessionPrimary) {
+    state.sessionPrimary = {transferred:state.run.transfer,uploaded:state.run.verified.length ? (scenario === "Complete" ? 32 : 8) : 0};
+  }
 }
 function statusForRun(id) {
   const run = state.run;
@@ -708,20 +723,23 @@ function statusForRun(id) {
 function updateRun(scenario) {
   const run = state.run;
   if (!run) return;
+  run.active = [];
+  if (scenario === "Partial" || scenario === "Complete") {
+    const candidates = run.attempt.filter(id => !run.verified.includes(id));
+    const count = scenario === "Complete" ? candidates.length : Math.max(0,Math.floor(run.ids.length*20/24)-run.verified.length);
+    run.verified = [...run.verified,...candidates.slice(0,count)];
+    run.failed = run.ids.filter(id => !run.verified.includes(id));
+    scenario = run.failed.length ? "Partial" : "Complete";
+    if (run.source === "torrent") {
+      run.transfer = scenario === "Complete" ? 160 : 151;
+      if (state.sessionPrimary) state.sessionPrimary.transferred = Math.max(state.sessionPrimary.transferred,run.transfer);
+      if (state.sessionPrimary && run.share && state.sharing === "running" && run.verified.length) {
+        state.sessionPrimary.uploaded = Math.max(state.sessionPrimary.uploaded,scenario === "Complete" ? 32 : 8);
+      }
+    }
+  }
   state.scenario = scenario;
   run.scenario = scenario;
-  run.active = [];
-  if (scenario === "Complete") {
-    run.verified = [...run.ids];
-    run.failed = [];
-    run.transfer = 160;
-  }
-  if (scenario === "Partial") {
-    const count = Math.max(run.verified.length,Math.floor(run.ids.length*20/24));
-    run.verified = [...run.verified,...run.ids.filter(id => !run.verified.includes(id)).slice(0,count-run.verified.length)];
-    run.failed = run.ids.filter(id => !run.verified.includes(id));
-    run.transfer = 151;
-  }
   state.rechecked = false;
 }
 function activityFilter() {
@@ -742,7 +760,7 @@ function activityDetail(row) {
     key === "active" ? "Transferring the selected fixture component." :
     key === "stopped" ? "Verified components are retained. Resume to review the remainder." :
     "Verification is pending for this approved component.";
-  return `<aside class="detail-side" aria-label="Selected component details"><div class="row"><h2 class="grow">Component details</h2>
+  return `<aside class="detail-side" data-scroll="activity-detail-${row.id}" aria-label="Selected component details"><div class="row"><h2 class="grow">Component details</h2>
     ${state.activityDetail === "on-demand" ? iconBtn("close-inline-detail","x","Close component details") : ""}</div>
     <div class="stack" style="margin-top:8px"><h3>${esc(row.name)}</h3>${status(...activityStatuses[key],true)}
     <p class="small muted">${esc(description)}</p>
@@ -796,14 +814,15 @@ function renderDiagnostics() {
       const affected = failedIn(group.id);
       return `<section class="panel block"><div class="row"><span class="bad">${ico("fail")}</span><h3 class="grow">${esc(group.name)}</h3>${status(countText(affected.length,"affected file"),"bad","fail",true)}</div>
         <p class="small muted">${esc(group.detail)}</p>
-        <details><summary>Show affected files</summary><ul style="margin:4px 0;padding-left:24px">${affected.map(id => `<li>${esc(getRow(id).name)}</li>`).join("")}</ul></details></section>`;
+        <details data-diagnostic="${group.id}"${state.diagnosticOpen[group.id] ? " open" : ""}><summary>Show affected files</summary><ul style="margin:4px 0;padding-left:24px">${affected.map(id => `<li>${esc(getRow(id).name)}</li>`).join("")}</ul></details></section>`;
     }).join("")}</div>`);
 }
 function sharingItems() {
   const items = [{id:"samples",name:"Open Demo Preservation Set — Test Fixtures and Documentation.torrent",
-    state:state.secondarySharing || "paused",upload:12,download:62,peers:1}];
-  if (state.run?.share || state.sessionPrimary) {
-    items.unshift({id:"primary",name:fixtureTorrent,state:state.sharing,upload:state.run?.scenario === "Complete" ? 32 : 8,download:state.run?.transfer || 96,peers:3});
+    state:state.secondarySharing,upload:12,download:62,peers:1}];
+  if (state.sessionPrimary) {
+    const {uploaded,transferred} = state.sessionPrimary;
+    items.unshift({id:"primary",name:fixtureTorrent,state:state.sharing,upload:uploaded,download:transferred,peers:transferred ? 3 : 0});
   }
   return items;
 }
@@ -828,13 +847,17 @@ function renderSharing() {
     ${tiles}</div>`);
 }
 function renderCatalogActivity() {
-  const active = ["Running","Waiting"].includes(state.run?.scenario);
+  const searching = state.discovery === "searching";
+  const ready = state.discovery === "ready";
+  const title = searching ? "Checking source listings" : ready ? "Source results ready" : "No source discovery in progress";
+  const copy = searching ? "The simulation is checking fixture listings for the selected Plan catalog." :
+    ready ? "Fixture listings are ready. Return to Plan to review candidate matches." : "Use Find sources in Plan to check listings for the selected catalog.";
   return `${header("Activity","Catalog search and approved runs have separate activity.",
     select("activityContext","Activity context","catalog",[["run","Approved run"],["catalog","Catalog search"]]))}
-    <div class="app-body"><div class="panel block"><div class="row"><span class="blue">${ico("search")}</span><h2 class="grow">Catalog search</h2>${status("Fixture index ready","good","check",true)}</div>
-      <p class="small muted">${countText(catalogs.length,"catalog")} available in the demo index.</p></div>
-      <div class="panel work">${scroll("catalog-activity",empty("No search in progress",active ? "Return to the approved run to see its transfer progress." : "Browse the demo index to search catalog metadata.",btn("navigate","Browse catalogs",{extra:'data-value="Browse"'}),"search"))}</div></div>
-    ${footer('<span class="muted">Catalog discovery activity</span>')}`;
+    <div class="app-body"><div class="panel block"><div class="row"><span class="blue">${ico("search")}</span><h2 class="grow">Plan source discovery</h2>${status(searching ? "Searching" : ready ? "Ready" : "Idle",searching ? "blue" : ready ? "good" : "muted",searching ? "activity" : ready ? "check" : "wait",true)}</div>
+      <p class="small muted">${esc(catalogFor(state.discoveryCatalog || state.planCatalog).name)} · Demo source listings</p></div>
+      <div class="panel work">${scroll("catalog-activity",empty(title,copy,btn("navigate","Return to Plan",{extra:'data-value="Plan"'}),"search"))}</div></div>
+    ${footer('<span class="muted">Catalog source discovery</span>')}`;
 }
 function renderActivity() {
   if (state.activityContext === "catalog") return renderCatalogActivity();
@@ -883,16 +906,15 @@ const cleanupFixtures = [
 function dirty() { return JSON.stringify(state.draft) !== JSON.stringify(state.saved); }
 function renderSources() {
   const lines = state.draft.sources.map((source,index) => `<div class="setting-row">
-    <label class="check"><input type="checkbox" data-bind="source-enabled" data-id="${source.id}"${source.enabled ? " checked" : ""}>
+    <label class="check"><input id="enable-${source.id}" type="checkbox" data-bind="source-enabled" data-id="${source.id}"${source.enabled ? " checked" : ""}>
       <span><strong>${esc(source.name)}</strong><span class="small muted" style="display:block">${esc(source.detail)}</span></span></label>
-    <span class="small muted num" title="Priority ${index+1}">${index+1}</span>
     ${iconBtn("move-source","up",`Move ${source.name} up`,`data-id="${source.id}" data-value="-1"`,index === 0)}
     ${iconBtn("move-source","down",`Move ${source.name} down`,`data-id="${source.id}" data-value="1"`,index === state.draft.sources.length-1)}
     </div>`).join("");
   const reference = `<details id="reference-sources"${state.referenceOpen ? " open" : ""}><summary>Reference sources</summary>
     ${kv([["Myrient",status("Retired","muted","info")],["PlanetEmu",status("Deferred","muted","wait")],["Internet Archive general search","Discovery reference"]])}</details>`;
   return scroll("settings-sources",`<div class="settings-body"><div class="settings-intro"><h2>Available sources</h2>
-    <p class="small muted">Enable adapters and set the order to try them. The study uses fictional listings.</p></div>
+    <p class="small muted">Enable sources and set the order to try them. The initial order and availability are fixture settings.</p></div>
     <div class="panel">${lines}</div><div style="margin-top:10px">${reference}</div></div>`);
 }
 function renderSharingSettings() {
@@ -924,7 +946,7 @@ function renderStorage() {
   } else if (state.storage === "review") {
     action = btn("apply-cleanup","Apply simulated cleanup",{icon:"play",kind:"primary",disabled:!selected.length,title:selected.length ? undefined : "Select at least one cleanup candidate"});
     remainder = `<div class="panel block"><div><h2>Review cleanup candidates</h2><p class="muted small">Select the fixture paths to include. Verified output is outside this list.</p></div>
-      ${cleanupFixtures.map((item,index) => `<label class="check"><input type="checkbox" data-bind="storage-selected" data-index="${index}"${state.storageSelected[index] ? " checked" : ""}>
+      ${cleanupFixtures.map((item,index) => `<label class="check"><input id="storage-candidate-${index}" type="checkbox" data-bind="storage-selected" data-index="${index}"${state.storageSelected[index] ? " checked" : ""}>
         <span><span class="filepath">${esc(item.path)}</span><span class="small muted" style="display:block">${esc(item.reason)} · ${item.size} MiB</span></span></label>`).join("")}
       <div class="small muted">${countText(selected.length,"candidate")} selected · ${sizes} MiB</div></div>`;
   } else if (state.storage === "applying") {
@@ -979,8 +1001,7 @@ function renderHandoff() {
       <div>${btn("prepare-remaining","Prepare remaining sources",{icon:"arrow"})}</div></section>` : ""}
     <details class="panel" id="handoff-files"${state.handoffFiles ? " open" : ""}><summary>Verified components · ${run.verified.length}</summary>
       <ul style="margin:4px 0;padding-left:24px">${run.verified.map(id => `<li>${esc(getRow(id).name)}</li>`).join("")}</ul></details>
-    </div>${footer('<span class="muted">Retro Distro reviews import and determines catalog changes.</span>',
-      btn("mock-open-distro","Open in Retro Distro",{icon:"arrow",kind:"primary"}))}`;
+    </div>${footer('<span class="muted">Open this folder in Retro Distro’s source scan to review the import.</span>')}`;
 }
 const navigation = [["Browse","search"],["Plan","list"],["Catalog","layers"],["Activity","activity"],["Handoff","folder"],["Settings","settings"]];
 const screens = {
@@ -990,11 +1011,17 @@ const screens = {
 function renderSidebar() {
   const current = state.screen === "Download" ? "Plan" : state.screen;
   const dark = theme === "dark";
+  const outsideRun = runActive() && state.screen !== "Activity";
+  const outsideStorage = state.storage === "applying" && !(state.screen === "Settings" && state.settingsTab === "storage");
+  const operation = (action,summary,label) => `<div class="sidebar-operation"><span class="small num">${esc(summary)}</span>
+    <button type="button" class="btn" data-action="${action}" aria-label="${attr(label)}">${ico("stop")}<span class="op-label">${esc(label)}</span></button></div>`;
+  const control = (outsideRun ? operation("stop-run",`${state.run.verified.length} / ${state.run.ids.length} verified`,"Stop run") : "") +
+    (outsideStorage ? operation("stop-cleanup","Cleanup simulation","Stop cleanup") : "");
   return `<div class="brand"><span class="brand-mark">${ico("fetch")}</span><span class="brand-name">Retro Fetcher</span></div>
     <nav class="nav" aria-label="App sections">${navigation.map(([screen,icon]) => `<button type="button"
       class="nav-item" data-action="navigate" data-value="${screen}"${current === screen ? ' aria-current="page"' : ""}>
       ${ico(icon)}<span class="nav-label">${screen}</span></button>`).join("")}</nav>
-    <div class="sidebar-footer"><button class="btn ghost theme-button" type="button" data-action="theme"
+    <div class="sidebar-footer">${control}<button class="btn ghost theme-button" type="button" data-action="theme"
       aria-label="Dark mode" aria-pressed="${dark}">${ico(dark ? "moon" : "sun")}<span class="nav-label">${dark ? "Dark" : "Light"} mode</span><span class="switch" aria-hidden="true"></span></button></div>`;
 }
 function renderStudyOptions() {
@@ -1007,7 +1034,8 @@ function renderStudyOptions() {
     return `<div class="row wrap">${select("scenario","Run scenario",state.scenario,scenarioNames.map(name => [name,`Run · ${name}`]))}
       ${state.screen === "Activity" ? seg("activity-detail-style","Component detail layout",state.activityDetail,[["persistent","Persistent details"],["on-demand","On-demand details"]]) : ""}</div>
       <div class="row wrap">${state.run?.scenario === "Running" ? btn("advance-run","Advance simulation",{icon:"play"}) : ""}
-      ${state.run?.scenario === "Waiting" ? btn("source-ready","Simulate source ready",{icon:"play"}) : ""}</div>`;
+      ${state.run?.scenario === "Waiting" ? btn("source-ready","Simulate source ready",{icon:"play"}) : ""}
+      ${state.screen === "Activity" && state.activityContext === "catalog" && state.discovery === "searching" ? btn("finish-discovery","Finish source discovery",{icon:"check"}) : ""}</div>`;
   }
   if (state.screen === "Browse") return `<div class="row"><strong class="small">Picked catalogs tray</strong>
     ${seg("tray-style","Picked catalogs tray",state.tray,[["compact","Compact"],["expanded","Expanded"]])}</div>`;
@@ -1021,7 +1049,8 @@ function focusRef(element) {
   const {action,value,group,id} = element.dataset || {};
   if (element.id) return {id:element.id};
   if (!action) return null;
-  return {action,value,group,dataId:id,classes:element.classList.contains("identity") ? "identity" : undefined};
+  const classes = ["identity","icon"].find(className => element.classList.contains(className));
+  return {action,value,group,dataId:id,classes};
 }
 function focusElement(ref) {
   if (!ref) return null;
@@ -1113,7 +1142,7 @@ function exportChoices() {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url),0);
 }
-function openReview(origin="Plan",retry=false) {
+function openReview(origin="Plan",retry=false,source=state.source) {
   if (!retry) {
     state.retryIds = [];
     state.retryBase = null;
@@ -1121,6 +1150,7 @@ function openReview(origin="Plan",retry=false) {
   state.reviewOrigin = origin;
   state.reviewScope = "catalog";
   state.reviewDownloadOnly = retry && !state.run?.share;
+  state.reviewSource = source;
   state.scroll["review-body"] = 0;
   state.scroll["review-list"] = 0;
   transition("Download");
@@ -1131,18 +1161,20 @@ function prepareRetry(origin) {
   state.retryBase = state.run;
   if (state.retryIds.length) {
     const alternate = origin === "Handoff" && sourceFor("archive")?.enabled ? "archive" : state.run.source;
-    state.source = alternate;
-    openReview(origin,true);
+    openReview(origin,true,alternate);
   }
 }
 function startRun() {
   const items = reviewItems();
-  if (!items.length || !sourceActive()) return;
+  if (!items.length || runActive()) return;
   const isRetry = state.retryIds.length > 0 && state.retryBase;
   const ids = items.map(row => row.id);
   const share = canShareReview() && !state.reviewDownloadOnly;
-  state.run = isRetry ? {...state.retryBase, active:ids.slice(0,2), failed:[], scenario:"Running", source:state.source, share} :
-    {ids, verified:[], active:ids.slice(0,2), failed:[], source:state.source, share, scenario:"Running", transfer:0};
+  const source = state.reviewSource;
+  const transfer = source === "torrent" ? state.sessionPrimary?.transferred || 0 : 0;
+  state.run = isRetry ? {...state.retryBase, attempt:ids, active:ids.slice(0,2),
+    failed:state.retryBase.failed.filter(id => !ids.includes(id)), scenario:"Running", source, share, transfer} :
+    {ids, attempt:ids, verified:[], active:ids.slice(0,2), failed:[], source, share, scenario:"Running", transfer};
   state.scenario = "Running";
   state.activitySelected = ids[0];
   state.activityContext = "run";
@@ -1154,15 +1186,20 @@ function startRun() {
   state.scroll["activity-list"] = 0;
   state.detailOpen = false;
   state.rechecked = false;
-  state.sessionPrimary = state.sessionPrimary || share;
+  if (share && !state.sessionPrimary) state.sessionPrimary = {transferred:0,uploaded:0};
   state.retryIds = [];
   state.retryBase = null;
   transition("Activity");
 }
+function invalidLimit(field,value) {
+  if (!value) return false;
+  if (field === "upload") return !/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value));
+  return !/^\d+(?:\.\d{1,3})?$/.test(value) || Number(value) <= 0 || !Number.isFinite(Number(value));
+}
 function saveSettings() {
   const upload = state.draft.upload.trim(), ratio = state.draft.ratio.trim();
-  if (upload && (!/^[1-9]\d*$/.test(upload) || !Number.isSafeInteger(Number(upload)))) state.settingsError = "upload";
-  else if (ratio && (!/^\d+(?:\.\d{1,3})?$/.test(ratio) || Number(ratio) <= 0 || !Number.isFinite(Number(ratio)))) state.settingsError = "ratio";
+  if (invalidLimit("upload",upload)) state.settingsError = "upload";
+  else if (invalidLimit("ratio",ratio)) state.settingsError = "ratio";
   else {
     state.settingsError = "";
     state.draft.upload = upload;
@@ -1176,6 +1213,14 @@ function setPage(group,index) {
   state.pages[group] = index;
   if (group === "activity") state.scroll["activity-list"] = 0;
   else state.scroll[`plan-${group}-${state.planCatalog}`] = 0;
+}
+function selectPlanCatalog(id) {
+  if (state.planCatalog === id) return;
+  state.planCatalog = id;
+  state.romSelected = rowsFor(id)[0]?.id;
+  state.fileSelected = null;
+  setPage("rom",0);
+  setPage("files",0);
 }
 function resetStudy() {
   state = fresh();
@@ -1220,22 +1265,24 @@ function actions(button) {
     case "pick-catalog": state.picked = state.picked.includes(value) ? state.picked.filter(id => id !== value) : [...state.picked,value]; break;
     case "add-to-plan":
       state.planCatalogs = [...new Set([...state.planCatalogs,...state.picked])];
-      state.planCatalog = state.picked[0];
+      selectPlanCatalog(state.picked[0]);
       state.picked = [];
-      setPage("rom",0);
-      setPage("files",0);
       transition("Plan");
       break;
     case "use-catalog":
       state.planCatalogs = [...new Set([...state.planCatalogs,value])];
-      state.planCatalog = value;
+      selectPlanCatalog(value);
       transition("Plan");
       break;
     case "toggle-tray": state.tray = state.tray === "expanded" ? "compact" : "expanded"; break;
-    case "catalog-search":
-      state.activityContext = ["Running","Waiting"].includes(state.run?.scenario) ? "run" : "catalog";
+    case "discover-sources":
+      if (runActive()) break;
+      state.discovery = "searching";
+      state.discoveryCatalog = state.planCatalog;
+      state.activityContext = "catalog";
       transition("Activity");
       break;
+    case "finish-discovery": state.discovery = "ready"; break;
     case "review-download": openReview(); break;
     case "back-review": transition(state.reviewOrigin); break;
     case "start-run": startRun(); break;
@@ -1286,7 +1333,6 @@ function actions(button) {
     case "finish-cleanup": state.storage = "done"; break;
     case "mock-copy": toast("Simulated copy · "+destination); break;
     case "mock-open": toast("Simulated open · "+destination); break;
-    case "mock-open-distro": toast("Simulated handoff to Retro Distro."); break;
     case "recheck": state.rechecked = true; toast("Fixture output rechecked."); break;
     case "choices": openChoices(button); return;
     case "close-dialog": button.closest("dialog").close(); return;
@@ -1305,6 +1351,11 @@ function inputChange(element) {
   if (bind === "upload" || bind === "ratio") {
     state.draft[bind] = element.value;
     state.settingsNotice = "";
+    if (state.settingsError === bind && !invalidLimit(bind,element.value.trim())) {
+      state.settingsError = "";
+      render(focusRef(element));
+      return;
+    }
     const save = document.querySelector('[data-action="save-settings"]');
     if (save) {
       save.disabled = !dirty();
@@ -1318,13 +1369,7 @@ function inputChange(element) {
   const value = element.value;
   const focus = focusRef(element);
   switch (bind) {
-    case "planCatalog":
-      state.planCatalog = value;
-      state.romSelected = rowsFor(value)[0]?.id;
-      state.fileSelected = null;
-      setPage("rom",0);
-      setPage("files",0);
-      break;
+    case "planCatalog": selectPlanCatalog(value); break;
     case "source":
       state.source = value;
       setPage("files",0);
@@ -1368,6 +1413,7 @@ document.addEventListener("input",event => {
 document.addEventListener("toggle",event => {
   if (event.target.id === "reference-sources") state.referenceOpen = event.target.open;
   if (event.target.id === "handoff-files") state.handoffFiles = event.target.open;
+  if (event.target.dataset.diagnostic) state.diagnosticOpen[event.target.dataset.diagnostic] = event.target.open;
 },true);
 document.addEventListener("keydown",event => {
   const tab = event.target.closest('[role="tab"]');

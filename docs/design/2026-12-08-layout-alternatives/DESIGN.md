@@ -9,7 +9,7 @@ Make crowded desktop views readable at 1000 × 680 and larger, while keeping the
 ## Approved exploration scope
 
 - Plan A: full-width ROM review and Torrent files page tabs.
-- Plan B: ROM table alongside a wider torrent-file inspector; explicit width controls supplement pointer resizing.
+- Plan B: ROM table alongside a wider torrent-file inspector; explicit width controls compare the narrower and wider states. Native pointer resizing is feasible but is not implemented in the portable study.
 - Activity: full-width Components, Diagnostics and Sharing; compare persistent component details with an inline panel opened on demand.
 - Settings: Sources, Storage and Torrent Sharing tabs, shared preference-save state, independent Storage review flow.
 - Browse: compact and expanded picks tray with search/results/actions together.
