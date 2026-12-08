@@ -282,6 +282,9 @@ pub(crate) struct FetcherWindow {
     plan_sort: Option<TableSort>,
     show_size_distribution: bool,
     show_dat_hashes: bool,
+    show_rom_details: bool,
+    plan_review_tab: plan_flow::PlanReviewTab,
+    plan_focus: plan_flow::PlanPanelFocus,
     plan_stage: plan_flow::PlanStage,
     batch_sharing_page: Option<plan_flow::BatchSharingPage>,
     plan_scroll: ScrollHandle,
@@ -367,6 +370,22 @@ impl FetcherWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_catalog_browser_factory(
+            appearance,
+            preferences_path,
+            CatalogBrowser::new,
+            window,
+            cx,
+        )
+    }
+
+    fn with_catalog_browser_factory(
+        appearance: theme::Preference,
+        preferences_path: Option<PathBuf>,
+        browser_factory: fn(&mut Window, &mut Context<CatalogBrowser>) -> CatalogBrowser,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let revision = env!("RETRO_FETCHER_BUILD_REVISION");
         let revision = revision.get(..7).unwrap_or(revision);
         let suffix = if env!("RETRO_FETCHER_BUILD_DIRTY") == "true" {
@@ -384,7 +403,7 @@ impl FetcherWindow {
                 cx.notify();
             }
         });
-        let catalog_browser = cx.new(|cx| CatalogBrowser::new(window, cx));
+        let catalog_browser = cx.new(|cx| browser_factory(window, cx));
         let catalog_browser_subscription = cx.subscribe(&catalog_browser, |this, _, event, cx| {
             this.handle_catalog_browser_event(event, cx);
         });
@@ -558,6 +577,9 @@ impl FetcherWindow {
             plan_sort: None,
             show_size_distribution: false,
             show_dat_hashes: false,
+            show_rom_details: false,
+            plan_review_tab: Default::default(),
+            plan_focus: plan_flow::PlanPanelFocus::new(window, cx),
             plan_stage: plan_flow::PlanStage::default(),
             batch_sharing_page: None,
             plan_scroll,
@@ -1169,6 +1191,7 @@ impl FetcherWindow {
                         this.plan_scroll.set_offset(Point::default());
                         this.page = 0;
                         this.plan_filter = None;
+                        this.reset_plan_panels();
                         this.torrent_review_page = None;
                         this.row_count = row_count;
                         this.update_plan_overview();
@@ -1790,7 +1813,6 @@ impl FetcherWindow {
                             }
                             (Some(Work::SetRegion), Ok(())) => {
                                 this.plan_filter = None;
-                                this.torrent_review_page = None;
                                 this.status = "Plan region updated".into();
                             }
                             (Some(Work::CheckSources), Ok(())) => {
@@ -1970,6 +1992,7 @@ impl FetcherWindow {
             .as_ref()
             .map_or(0, |session| session.review_rows().count());
         self.update_plan_overview();
+        self.revalidate_torrent_page();
         self.refresh_page(cx);
     }
 
@@ -1991,6 +2014,7 @@ impl FetcherWindow {
 
     fn update_review_rows(&mut self, cx: &mut Context<Self>) {
         self.update_plan_overview();
+        self.revalidate_torrent_page();
         self.project_review_rows(true, cx);
     }
 
@@ -2697,12 +2721,17 @@ impl FetcherWindow {
                         |row| {
                             row.child(
                                 Button::new("show-torrent-review-from-status")
+                                    .debug_selector(|| "plan-footer-torrent-files".into())
                                     .small()
-                                    .label(if self.torrent_review_page.is_some() {
-                                        "Go to torrent files"
-                                    } else {
-                                        "Review torrent files"
-                                    })
+                                    .label(
+                                        if self.plan_review_tab
+                                            == plan_flow::PlanReviewTab::TorrentFiles
+                                        {
+                                            "Go to torrent files"
+                                        } else {
+                                            "Review torrent files"
+                                        },
+                                    )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         torrent_review::reveal_files(this, window, cx);
                                     })),
@@ -2779,7 +2808,8 @@ fn has_more_below(scroll: &ScrollHandle) -> bool {
 }
 
 impl Render for FetcherWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.restore_requested_plan_focus(window, cx);
         let content = match self.section {
             Section::BrowseCatalogs => self.catalog_browser.clone().into_any_element(),
             Section::Plan => self.render_plan(cx).into_any_element(),

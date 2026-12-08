@@ -6,6 +6,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+#[cfg(test)]
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, Div, Edges, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
@@ -469,13 +471,17 @@ impl TableDelegate for ReviewTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        sort_header(
+        let header = sort_header(
             ("plan-sort", column),
             self.column(column, cx).name,
             column,
             self.sort,
-        )
-        .on_click(cx.listener(move |table, _, _, cx| {
+        );
+        #[cfg(test)]
+        let header = header.when(column == 1, |header| {
+            header.debug_selector(|| "plan-size-header".into())
+        });
+        header.on_click(cx.listener(move |table, _, _, cx| {
             let sort = TableSort::next(table.delegate().sort, column);
             table.delegate_mut().sort = sort;
             cx.notify();
@@ -498,6 +504,10 @@ impl TableDelegate for ReviewTable {
             return div();
         };
         let cell = v_flex().min_w_0().h_full().justify_center().text_xs();
+        #[cfg(test)]
+        let cell = cell.when(row == 0 && column == 1, |cell| {
+            cell.debug_selector(|| "plan-size-first-cell".into())
+        });
         match column {
             0 => cell
                 .child(name_cell(("plan-set-name", row), &entry.set).font_semibold())

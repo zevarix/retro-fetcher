@@ -89,6 +89,13 @@ impl EventEmitter<BrowserEvent> for CatalogBrowser {}
 
 impl CatalogBrowser {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::initialize(window, cx);
+        this.observe_progress(cx);
+        this.refresh(cx);
+        this
+    }
+
+    pub(crate) fn initialize(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search systems, series or versions")
         });
@@ -112,7 +119,7 @@ impl CatalogBrowser {
             // Clearing table selection during filtering does not clear the
             // inspector's pinned identity. Hidden selection is stated in view.
         });
-        let mut this = Self {
+        Self {
             feed: Arc::new(CatalogFeed::new()),
             index: None,
             refreshed_at: None,
@@ -144,10 +151,14 @@ impl CatalogBrowser {
             _refresh_task: None,
             _import_task: None,
             _progress_task: None,
-        };
-        this.observe_progress(cx);
-        this.refresh(cx);
-        this
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_initial_tasks(&self) -> bool {
+        self.refresh_operation.is_some()
+            || self._refresh_task.is_some()
+            || self._progress_task.is_some()
     }
 
     pub(crate) fn set_admission_blocker(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
