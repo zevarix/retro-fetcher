@@ -1,7 +1,9 @@
 use super::{MenuState, menu_trigger};
-use gpui::accesskit;
+use gpui::{
+    AccessibleAction, AppContext as _, Element as _, IntoElement as _, RenderOnce as _, Role,
+    TestAppContext, accesskit,
+};
 use gpui_kit::component::button::Button;
-use gpui_kit::*;
 
 #[gpui::test]
 fn rendered_filter_trigger_handles_its_expand_collapse_actions(cx: &mut TestAppContext) {
