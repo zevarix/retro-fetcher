@@ -703,7 +703,8 @@ function updateSessionTorrent(run,uploaded=0) {
   if (!state.sessionPrimary && run.share) state.sessionPrimary = {transferred:0,uploaded:0};
   const torrent = state.sessionPrimary;
   if (!torrent) return;
-  torrent.transferred = run.transfer;
+  // A new attempt can begin at zero; the session observation retains prior receipt.
+  torrent.transferred = Math.max(torrent.transferred, run.transfer);
   if (run.share && state.sharing === "running" && run.verified.length) {
     torrent.uploaded = Math.max(torrent.uploaded,uploaded);
   }
@@ -851,7 +852,7 @@ function renderSharing() {
       ${btn("sharing-action","Stop sharing",{icon:"stop",kind:"danger",extra:`data-id="${item.id}" data-value="stopped"`})}`;
     return `<section class="panel block"><div class="row"><span class="blue">${ico("network")}</span><h3 class="grow" style="overflow-wrap:anywhere">${esc(item.name)}</h3>
       ${status(statusLabel,item.state === "running" ? "blue" : "muted",item.state === "running" ? "network" : "pause",true)}</div>
-      <div class="row wrap"><span class="num"><strong>${item.download} MiB</strong> transferred</span><span class="muted">·</span>
+      <div class="row wrap"><span class="num"><strong>${item.download} MiB</strong> received this session</span><span class="muted">·</span>
         <span class="num"><strong>${item.upload} MiB</strong> uploaded</span><span class="muted">·</span>
         <span class="muted num">${countText(item.peers,"peer")}</span><span class="grow"></span>${controls}</div></section>`;
   }).join("");
@@ -890,17 +891,20 @@ function renderActivity() {
     const verified = run.verified.length;
     const transferring = run.active.length;
     const failed = run.failed.length;
+    const unresolved = run.unresolved.length;
     const remaining = total-verified-transferring-failed;
+    const queued = remaining-unresolved;
     const group = (name,value) => `<span class="${name}" style="width:${100*value/total}%"></span>`;
     meter = `<section class="panel status-meter" aria-label="Approved component progress">
       <div class="row wrap"><strong class="grow">Demo run · ${countText(new Set(run.ids.map(id => getRow(id).catalog)).size,"catalog")}</strong>
         ${status(...runLabels[run.scenario],true)}</div>
-      <div class="bar" role="img" aria-label="${verified} verified, ${transferring} transferring, ${failed} failed, ${remaining} remaining">
+      <div class="bar" role="img" aria-label="${verified} verified, ${transferring} transferring, ${failed} failed, ${queued} ${active ? "queued" : "remaining"}, ${unresolved} unresolved">
         ${group("verified",verified)}${group("active",transferring)}${group("failed",failed)}${group("queued",remaining)}</div>
       <div class="row wrap small legend"><span class="good num"><strong>${verified} of ${total}</strong> verified</span>
         ${transferring ? `<span class="blue num">${transferring} transferring</span>` : ""}${failed ? `<span class="bad num">${failed} failed</span>` : ""}
-        ${remaining ? `<span class="muted num">${remaining} ${run.scenario === "Running" ? "queued" : "remaining"}</span>` : ""}
-        ${run.source === "torrent" ? `<span class="muted num push">Torrent transfer · ${run.transfer} of 160 MiB</span>` : ""}</div>
+        ${queued ? `<span class="muted num">${queued} ${run.scenario === "Running" ? "queued" : "remaining"}</span>` : ""}
+        ${unresolved ? `<span class="warn num">${unresolved} unresolved</span>` : ""}
+        ${run.source === "torrent" ? `<span class="muted num push">This attempt · ${run.transfer} of 160 MiB</span>` : ""}</div>
     </section>`;
     foot = `<strong class="num">${countText(total,"approved component")}</strong><span class="muted">· ${esc(sourceFor(run.source)?.name)}</span>`;
     if (active) actions = btn("stop-run","Stop",{icon:"stop",kind:"danger"});
