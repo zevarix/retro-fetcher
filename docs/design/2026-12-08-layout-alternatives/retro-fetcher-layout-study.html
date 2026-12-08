@@ -565,6 +565,7 @@ function planSelection(scope="catalog") {
   return rows.filter(row => scopeIds.includes(row.catalog));
 }
 const runActive = () => ["Running","Waiting"].includes(state.run?.scenario);
+const cleanupActive = () => state.storage === "applying";
 function renderPlan() {
   const current = currentCatalog();
   const request = planSelection();
@@ -652,6 +653,8 @@ function renderReview() {
   const requested = state.retryIds.length ? state.retryIds.map(getRow) : planSelection(state.reviewScope);
   const excluded = requested.length-approved.length;
   const share = canShareReview();
+  const blocked = runActive() ? "Stop the current run first" : cleanupActive() ? "Stop workspace cleanup first" :
+    !approved.length ? "An approved component is required" : "";
   const body = approved.map(row => `<tr><td><span class="truncate" style="display:block;font-weight:650">${esc(row.name)}</span>
     <span class="subline truncate" style="display:block">${esc(catalogFor(row.catalog).name)} · ${row.region}</span></td>
     <td class="num">${sizeText(row.size)}</td><td>${status("In approval","blue","check")}</td></tr>`).join("");
@@ -669,14 +672,14 @@ function renderReview() {
     <div class="panel work"><div class="work-heading"><h2>Component list</h2><span class="small muted num">${approved.length} in approval</span></div>
       ${scroll("review-list",approved.length ? table([["Requested component","60%"],["DAT size","16%"],["Review state","24%"]],body,"Components in download approval") : empty("No components in approval","Return to Plan and choose an available source."))}</div></div>
     ${footer('<span class="muted">Simulation uses fixture data. No transfer is started.</span>',
-      btn("start-run","Start simulation",{icon:"play",kind:"primary",disabled:!approved.length || runActive(),title:runActive() ? "Stop the current run first" : approved.length ? undefined : "An approved component is required"}))}`;
+      btn("start-run","Start simulation",{icon:"play",kind:"primary",disabled:Boolean(blocked),title:blocked || undefined}))}`;
 }
 const scenarioNames = ["Empty","Waiting","Running","Stopped","Partial","Complete"];
 const activityTabs = [["components","Components","list"],["diagnostics","Diagnostics","alert"],["sharing","Sharing","network"]];
 const activityStatuses = {
   verified:["Verified","good","check"], active:["Transferring","blue","download"],
   queued:["Queued","muted","wait"], stopped:["Stopped","warn","stop"],
-  waiting:["Waiting","warn","wait"], failed:["Failed","bad","fail"]
+  waiting:["Waiting","warn","wait"], unresolved:["Unresolved","warn","alert"], failed:["Failed","bad","fail"]
 };
 const runLabels = {
   Waiting:["Waiting for source","warn","wait"], Running:["Running","blue","activity"],
@@ -692,10 +695,24 @@ function runFixture(ids,scenario,source="torrent",share=true) {
   const verified = ids.slice(0,counts.verified);
   const active = ids.slice(counts.verified,counts.verified+counts.active);
   const failed = scenario === "Partial" ? ids.slice(counts.verified) : [];
-  return {ids:[...ids], attempt:[...ids], verified,failed,active,source,share, scenario,
+  return {ids:[...ids], attempt:[...ids], verified,failed,active,unresolved:[],source,share, scenario,
     transfer:scenario === "Complete" ? 160 : scenario === "Partial" ? 151 : scenario === "Waiting" ? 0 : 96};
 }
+function updateSessionTorrent(run,uploaded=0) {
+  if (!run || run.source !== "torrent") return;
+  if (!state.sessionPrimary && run.share) state.sessionPrimary = {transferred:0,uploaded:0};
+  const torrent = state.sessionPrimary;
+  if (!torrent) return;
+  torrent.transferred = run.transfer;
+  if (run.share && state.sharing === "running" && run.verified.length) {
+    torrent.uploaded = Math.max(torrent.uploaded,uploaded);
+  }
+}
 function switchScenario(scenario) {
+  if (cleanupActive() && ["Running","Waiting"].includes(scenario)) {
+    toast("Stop workspace cleanup before selecting an active run.");
+    return;
+  }
   state.scenario = scenario;
   state.run = scenario === "Empty" ? null : runFixture(rowsFor("cart").map(row => row.id),scenario);
   state.activitySelected = state.run?.active[0] || state.run?.ids[0] || null;
@@ -707,15 +724,14 @@ function switchScenario(scenario) {
   state.pages.activity = 0;
   state.scroll["activity-list"] = 0;
   state.rechecked = false;
-  if (state.run && !state.sessionPrimary) {
-    state.sessionPrimary = {transferred:state.run.transfer,uploaded:state.run.verified.length ? (scenario === "Complete" ? 32 : 8) : 0};
-  }
+  updateSessionTorrent(state.run,scenario === "Complete" ? 32 : 8);
 }
 function statusForRun(id) {
   const run = state.run;
   if (run.verified.includes(id)) return "verified";
   if (run.failed.includes(id)) return "failed";
   if (run.active.includes(id)) return "active";
+  if (run.unresolved.includes(id)) return "unresolved";
   if (run.scenario === "Waiting") return "waiting";
   if (run.scenario === "Stopped") return "stopped";
   return "queued";
@@ -725,17 +741,17 @@ function updateRun(scenario) {
   if (!run) return;
   run.active = [];
   if (scenario === "Partial" || scenario === "Complete") {
-    const candidates = run.attempt.filter(id => !run.verified.includes(id));
+    const alreadyVerified = new Set(run.verified);
+    const attempted = new Set(run.attempt);
+    const candidates = run.attempt.filter(id => !alreadyVerified.has(id));
     const count = scenario === "Complete" ? candidates.length : Math.max(0,Math.floor(run.ids.length*20/24)-run.verified.length);
     run.verified = [...run.verified,...candidates.slice(0,count)];
-    run.failed = run.ids.filter(id => !run.verified.includes(id));
-    scenario = run.failed.length ? "Partial" : "Complete";
+    const verified = new Set(run.verified);
+    run.failed = [...run.failed.filter(id => !attempted.has(id)),...candidates.filter(id => !verified.has(id))];
+    scenario = run.verified.length === run.ids.length ? "Complete" : "Partial";
     if (run.source === "torrent") {
-      run.transfer = scenario === "Complete" ? 160 : 151;
-      if (state.sessionPrimary) state.sessionPrimary.transferred = Math.max(state.sessionPrimary.transferred,run.transfer);
-      if (state.sessionPrimary && run.share && state.sharing === "running" && run.verified.length) {
-        state.sessionPrimary.uploaded = Math.max(state.sessionPrimary.uploaded,scenario === "Complete" ? 32 : 8);
-      }
+      run.transfer = Math.max(run.transfer,scenario === "Complete" ? 160 : 151);
+      updateSessionTorrent(run,scenario === "Complete" ? 32 : 8);
     }
   }
   state.scenario = scenario;
@@ -758,6 +774,7 @@ function activityDetail(row) {
   const description = key === "failed" ? ((row.index % 2) ? "DAT digest mismatch" : "Expected byte size mismatch") :
     key === "verified" ? "Fixture output passed the expected size and DAT SHA-1 checks." :
     key === "active" ? "Transferring the selected fixture component." :
+    key === "unresolved" ? "This component had no eligible source for the latest attempt." :
     key === "stopped" ? "Verified components are retained. Resume to review the remainder." :
     "Verification is pending for this approved component.";
   return `<aside class="detail-side" data-scroll="activity-detail-${row.id}" aria-label="Selected component details"><div class="row"><h2 class="grow">Component details</h2>
@@ -944,7 +961,8 @@ function renderStorage() {
     else remainder = `<div class="strip tint">${ico("info")}<strong>${countText(cleanupFixtures.length,"candidate")}</strong><span class="muted">· 44 MiB in temporary fixture data</span></div>`;
     if (state.storageAvailable !== "empty") action = btn("review-cleanup","Review cleanup",{icon:"list",kind:"primary"});
   } else if (state.storage === "review") {
-    action = btn("apply-cleanup","Apply simulated cleanup",{icon:"play",kind:"primary",disabled:!selected.length,title:selected.length ? undefined : "Select at least one cleanup candidate"});
+    const blocked = runActive() ? "Stop the current run first" : !selected.length ? "Select at least one cleanup candidate" : "";
+    action = btn("apply-cleanup","Apply simulated cleanup",{icon:"play",kind:"primary",disabled:Boolean(blocked),title:blocked || undefined});
     remainder = `<div class="panel block"><div><h2>Review cleanup candidates</h2><p class="muted small">Select the fixture paths to include. Verified output is outside this list.</p></div>
       ${cleanupFixtures.map((item,index) => `<label class="check"><input id="storage-candidate-${index}" type="checkbox" data-bind="storage-selected" data-index="${index}"${state.storageSelected[index] ? " checked" : ""}>
         <span><span class="filepath">${esc(item.path)}</span><span class="small muted" style="display:block">${esc(item.reason)} · ${item.size} MiB</span></span></label>`).join("")}
@@ -1166,15 +1184,17 @@ function prepareRetry(origin) {
 }
 function startRun() {
   const items = reviewItems();
-  if (!items.length || runActive()) return;
-  const isRetry = state.retryIds.length > 0 && state.retryBase;
+  if (!items.length || runActive() || cleanupActive()) return;
+  const prior = state.retryIds.length ? state.retryBase : null;
   const ids = items.map(row => row.id);
   const share = canShareReview() && !state.reviewDownloadOnly;
   const source = state.reviewSource;
-  const transfer = source === "torrent" ? state.sessionPrimary?.transferred || 0 : 0;
-  state.run = isRetry ? {...state.retryBase, attempt:ids, active:ids.slice(0,2),
-    failed:state.retryBase.failed.filter(id => !ids.includes(id)), scenario:"Running", source, share, transfer} :
-    {ids, attempt:ids, verified:[], active:ids.slice(0,2), failed:[], source, share, scenario:"Running", transfer};
+  const resume = source === "torrent" && prior?.source === source && prior.scenario === "Stopped";
+  const transfer = resume ? prior.transfer : 0;
+  const failed = prior ? prior.failed.filter(id => !ids.includes(id)) : [];
+  const unresolved = prior ? prior.ids.filter(id => !ids.includes(id) && !prior.verified.includes(id) && !failed.includes(id)) : [];
+  state.run = {ids:prior?.ids || ids, attempt:ids, verified:prior?.verified || [], active:ids.slice(0,2),
+    failed, unresolved, source, share, scenario:"Running", transfer};
   state.scenario = "Running";
   state.activitySelected = ids[0];
   state.activityContext = "run";
@@ -1186,7 +1206,7 @@ function startRun() {
   state.scroll["activity-list"] = 0;
   state.detailOpen = false;
   state.rechecked = false;
-  if (share && !state.sessionPrimary) state.sessionPrimary = {transferred:0,uploaded:0};
+  updateSessionTorrent(state.run);
   state.retryIds = [];
   state.retryBase = null;
   transition("Activity");
@@ -1289,9 +1309,12 @@ function actions(button) {
     case "stop-run": updateRun("Stopped"); toast("Simulation stopped. Verified components are retained."); break;
     case "retry-run": prepareRetry("Activity"); break;
     case "prepare-remaining": prepareRetry("Handoff"); break;
-    case "advance-run":
-      updateRun(state.run.verified.length >= Math.floor(state.run.ids.length*20/24) ? "Complete" : "Partial");
+    case "advance-run": {
+      const run = state.run;
+      const recovery = run.attempt.length < run.ids.length;
+      updateRun(recovery || run.verified.length >= Math.floor(run.ids.length*20/24) ? "Complete" : "Partial");
       break;
+    }
     case "source-ready":
       state.run.scenario = "Running";
       state.run.active = state.run.ids.filter(id => !state.run.verified.includes(id)).slice(0,2);
@@ -1328,7 +1351,9 @@ function actions(button) {
       break;
     case "inspect-storage": state.storage = "inspected"; break;
     case "review-cleanup": state.storage = "review"; break;
-    case "apply-cleanup": state.storage = "applying"; break;
+    case "apply-cleanup":
+      if (state.storage === "review" && state.storageSelected.some(Boolean) && !runActive()) state.storage = "applying";
+      break;
     case "stop-cleanup": state.storage = "stopped"; break;
     case "finish-cleanup": state.storage = "done"; break;
     case "mock-copy": toast("Simulated copy · "+destination); break;
