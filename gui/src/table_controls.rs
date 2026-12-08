@@ -109,7 +109,6 @@ impl RenderOnce for AccessibleMenu {
         });
         let parent = window.current_view();
         let open = state.read(cx).open;
-        let focus = state.read(cx).focus.clone();
         if open && state.read(cx).menu.is_none() {
             let menu = PopupMenu::build(window, cx, self.build);
 
@@ -135,8 +134,6 @@ impl RenderOnce for AccessibleMenu {
             });
         }
         let menu = state.read(cx).menu.clone();
-        let activate = state.downgrade();
-        let activation_focus = focus.clone();
         let changed = state.downgrade();
         Popover::new(SharedString::from(format!("{}-popover", self.id)))
             .appearance(false)
@@ -145,26 +142,7 @@ impl RenderOnce for AccessibleMenu {
             .when_some(menu.as_ref(), |popover, menu| {
                 popover.track_focus(&menu.focus_handle(cx))
             })
-            .trigger(
-                self.button
-                    .dropdown_caret(true)
-                    .aria_expanded(open)
-                    .track_focus(&focus)
-                    .on_click(move |event, window, cx| {
-                        // Mouse-down already opens the surrounding popover.
-                        // Keyboard/native Press directly activates this button.
-                        if event.is_keyboard() {
-                            activation_focus.focus(window, cx);
-                            _ = activate.update(cx, |state, _| {
-                                state.open = !state.open;
-                                if !state.open {
-                                    state.menu = None;
-                                }
-                            });
-                            cx.notify(parent);
-                        }
-                    }),
-            )
+            .trigger(menu_trigger(self.button, &state, parent, cx))
             .on_open_change(move |open, _, cx| {
                 _ = changed.update(cx, |state, _| {
                     state.open = *open;
@@ -181,3 +159,31 @@ impl RenderOnce for AccessibleMenu {
             })
     }
 }
+
+fn menu_trigger(button: Button, state: &Entity<MenuState>, parent: EntityId, cx: &App) -> Button {
+    let open = state.read(cx).open;
+    let focus = state.read(cx).focus.clone();
+    let activate = state.downgrade();
+    let activation_focus = focus.clone();
+    button
+        .dropdown_caret(true)
+        .aria_expanded(open)
+        .track_focus(&focus)
+        .on_click(move |event, window, cx| {
+            // Mouse-down already opens the surrounding popover.
+            // Keyboard/native Press directly activates this button.
+            if event.is_keyboard() {
+                activation_focus.focus(window, cx);
+                _ = activate.update(cx, |state, _| {
+                    state.open = !state.open;
+                    if !state.open {
+                        state.menu = None;
+                    }
+                });
+                cx.notify(parent);
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests;
