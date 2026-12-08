@@ -8,6 +8,7 @@ use gpui_base::{
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
 };
@@ -18,11 +19,86 @@ use retro_fetcher::sources::{
     GithubReleaseScope, ProviderId, SharingSettings, SourceDefinition, SourceId, SourcePreferences,
 };
 
-use super::FetcherWindow;
+use crate::review::display_text;
+
+use super::{FetcherWindow, Section};
 
 mod sharing;
 
 pub(super) use sharing::SharingInputs;
+
+::gpui::actions!(settings, [EnterSettingsPanel]);
+
+const TAB_STRIP_CONTEXT: &str = "SettingsTabStrip";
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum SettingsTab {
+    #[default]
+    Sources,
+    Storage,
+    TorrentSharing,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 3] = [Self::Sources, Self::Storage, Self::TorrentSharing];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Sources => 0,
+            Self::Storage => 1,
+            Self::TorrentSharing => 2,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sources => "Sources",
+            Self::Storage => "Storage",
+            Self::TorrentSharing => "Torrent Sharing",
+        }
+    }
+
+    fn selector(self) -> &'static str {
+        match self {
+            Self::Sources => "settings-sources-tab",
+            Self::Storage => "settings-storage-tab",
+            Self::TorrentSharing => "settings-sharing-tab",
+        }
+    }
+}
+
+pub(super) struct SettingsFocus {
+    roots: [FocusHandle; 3],
+    anchors: [Option<WeakFocusHandle>; 3],
+    pending: Option<(SettingsTab, Option<FocusHandle>)>,
+    _subscriptions: [Subscription; 3],
+}
+
+impl SettingsFocus {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<FetcherWindow>) -> Self {
+        let roots = SettingsTab::ALL.map(|_| cx.focus_handle());
+        let subscriptions = SettingsTab::ALL.map(|tab| {
+            let index = tab.index();
+            cx.on_focus_out(&roots[index], window, move |view, event, _, _| {
+                view.settings_focus.anchors[index] = Some(event.blurred);
+            })
+        });
+        Self {
+            roots,
+            anchors: Default::default(),
+            pending: None,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum PreferenceField {
+    ArchiveItem,
+    GithubRelease,
+    MinervaScope,
+    SharingLimits,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum InsertionEdge {
@@ -100,6 +176,80 @@ impl<T: 'static> Render for ReorderDrag<T> {
 }
 
 impl FetcherWindow {
+    pub(crate) fn bind_settings_keys(cx: &mut App) {
+        cx.bind_keys([KeyBinding::new(
+            "tab",
+            EnterSettingsPanel,
+            Some(TAB_STRIP_CONTEXT),
+        )]);
+    }
+
+    pub(super) fn select_settings_tab(
+        &mut self,
+        tab: SettingsTab,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_tab = tab;
+        self.settings_focus.pending = None;
+        cx.notify();
+    }
+
+    fn focus_settings_panel(&self, window: &mut Window, cx: &mut App) {
+        let index = self.settings_tab.index();
+        let root = &self.settings_focus.roots[index];
+        if !root.is_rendered(window) {
+            return;
+        }
+        let remembered = self.settings_focus.anchors[index]
+            .as_ref()
+            .and_then(WeakFocusHandle::upgrade)
+            .filter(|handle| root.contains(handle, window));
+        let fallback = match self.settings_tab {
+            SettingsTab::TorrentSharing if !self.preferences_busy() => self.sharing.rate_focus(cx),
+            _ => root.clone(),
+        };
+        let target = remembered.as_ref().unwrap_or_else(|| {
+            if root.contains(&fallback, window) {
+                &fallback
+            } else {
+                root
+            }
+        });
+        target.focus(window, cx);
+    }
+
+    pub(super) fn request_settings_panel_focus(&mut self, window: &Window, cx: &App) {
+        self.settings_focus.pending = Some((self.settings_tab, window.focused(cx)));
+    }
+
+    pub(super) fn restore_requested_settings_focus(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((tab, origin)) = self.settings_focus.pending.take() else {
+            return;
+        };
+        let owner = cx.weak_entity();
+        // Resolve the remembered control after the Settings panel remounts.
+        window.defer(cx, move |window, cx| {
+            let _ = owner.update(cx, |view, cx| {
+                if view.section != Section::Sources || view.settings_tab != tab {
+                    return;
+                }
+                let focused = window.focused(cx);
+                let origin_unmounted = focused.is_none()
+                    && origin
+                        .as_ref()
+                        .is_some_and(|handle| !handle.is_rendered(window));
+                if focused == origin || origin_unmounted {
+                    view.focus_settings_panel(window, cx);
+                }
+            });
+        });
+    }
+
     pub(super) fn preferences_ready(&self) -> bool {
         !self.loading_preferences && !self.preferences_read_failed
     }
@@ -115,6 +265,18 @@ impl FetcherWindow {
         !self.preferences_ready() || self.saving_preferences
     }
 
+    fn clear_preference_validation(&mut self, field: PreferenceField) {
+        if self.preference_validation_field == Some(field) {
+            self.preference_validation_field = None;
+            self.preference_validation_error = None;
+        }
+    }
+
+    fn show_preference_validation(&mut self, field: PreferenceField, error: String) {
+        self.preference_validation_field = Some(field);
+        self.preference_validation_error = Some(error);
+    }
+
     fn set_source_enabled(&mut self, id: SourceId, enabled: bool, cx: &mut Context<Self>) {
         if !self.preferences_busy() && self.preferences.set_enabled(id, enabled) {
             self.preferences_dirty = true;
@@ -127,8 +289,10 @@ impl FetcherWindow {
         let Some(path) = self.preferences_path.clone() else {
             return;
         };
+        if self.loading_preferences || self.saving_preferences {
+            return;
+        }
         self.loading_preferences = true;
-        self.error = None;
         let window = self.window;
         let task = cx.background_spawn(async move { SourcePreferences::open(&path) });
         self._preferences_task = Some(cx.spawn(async move |this, cx| {
@@ -149,20 +313,24 @@ impl FetcherWindow {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => {
                         this.preferences_read_failed = true;
-                        this.error = Some(error.to_string());
+                        this.preference_io_error = Some(error.to_string());
                     }
                 }
                 if !this.preferences_read_failed {
+                    this.preference_io_error = None;
+                    this.clear_preference_validation(PreferenceField::SharingLimits);
                     this.apply_sharing_settings(cx);
                 }
                 cx.notify();
             });
         }));
+        cx.notify();
     }
 
     fn save_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.preferences_path.clone() else {
-            self.error = Some("A local application data folder is unavailable.".into());
+            self.preference_io_error =
+                Some("A local application data folder is unavailable.".into());
             cx.notify();
             return;
         };
@@ -178,19 +346,20 @@ impl FetcherWindow {
         }) {
             Ok(settings) => settings,
             Err(error) => {
-                self.error = Some(error);
+                self.show_preference_validation(PreferenceField::SharingLimits, error);
                 cx.notify();
                 return;
             }
         };
-        self.sharing.set_values(sharing, window, cx);
-        self.error = None;
+        self.clear_preference_validation(PreferenceField::SharingLimits);
         let sharing_changed = sharing != self.saved_sharing_settings();
         if !self.preferences_dirty && !sharing_changed {
+            self.sharing.set_values(sharing, window, cx);
             cx.notify();
             return;
         }
         self.saving_preferences = true;
+        let window = self.window;
         let expected = self.saved_preferences.clone();
         let task = cx.background_spawn(async move {
             if let Some(parent) = path.parent() {
@@ -205,14 +374,20 @@ impl FetcherWindow {
                 this.saving_preferences = false;
                 match result {
                     Ok(saved) => {
+                        // Only a confirmed write may replace the literal draft.
+                        let _ = window.update(cx, |_, window, cx| {
+                            this.sharing
+                                .set_values(saved.sharing_settings(), window, cx);
+                        });
                         this.preferences = saved.clone();
                         this.saved_preferences = Some(saved);
                         this.preferences_dirty = false;
+                        this.preference_io_error = None;
                         this.status = "Preferences saved".into();
                         this.apply_sharing_settings(cx);
                         this.refresh_catalog_readiness(cx);
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.preference_io_error = Some(error.to_string()),
                 }
                 cx.notify();
             });
@@ -227,6 +402,8 @@ impl FetcherWindow {
         let value = self.new_source.read(cx).value();
         let item = value.trim();
         if item.is_empty() {
+            self.clear_preference_validation(PreferenceField::ArchiveItem);
+            cx.notify();
             return;
         }
         match internet_archive_item_id(item)
@@ -234,11 +411,13 @@ impl FetcherWindow {
         {
             Ok(()) => {
                 self.preferences_dirty = true;
-                self.error = None;
+                self.clear_preference_validation(PreferenceField::ArchiveItem);
                 self.new_source
                     .update(cx, |input, cx| input.set_value("", window, cx));
             }
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => {
+                self.show_preference_validation(PreferenceField::ArchiveItem, error.to_string());
+            }
         }
         cx.notify();
     }
@@ -253,12 +432,14 @@ impl FetcherWindow {
         {
             Ok(()) => {
                 self.preferences_dirty = true;
-                self.error = None;
+                self.clear_preference_validation(PreferenceField::GithubRelease);
                 self.github_release
                     .update(cx, |input, cx| input.set_value("", window, cx));
                 self.update_review_rows(cx);
             }
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => {
+                self.show_preference_validation(PreferenceField::GithubRelease, error.to_string());
+            }
         }
         cx.notify();
     }
@@ -275,11 +456,13 @@ impl FetcherWindow {
         match self.preferences.set_minerva_custom_scope(scope) {
             Ok(changed) => {
                 self.preferences_dirty |= changed;
-                self.error = None;
+                self.clear_preference_validation(PreferenceField::MinervaScope);
                 self.minerva_scope
                     .update(cx, |input, cx| input.set_value("", window, cx));
             }
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => {
+                self.show_preference_validation(PreferenceField::MinervaScope, error.to_string());
+            }
         }
         cx.notify();
     }
@@ -311,92 +494,122 @@ impl FetcherWindow {
     }
 
     pub(super) fn render_sources(&self, cx: &Context<Self>) -> impl IntoElement {
-        let busy = self.preferences_busy();
-        let has_changes =
-            self.preferences_dirty || self.sharing.changed(self.saved_sharing_settings(), cx);
-        let show_unsaved = !busy && has_changes;
-        let theme = cx.theme();
-        let save_status = if self.preferences_read_failed {
-            "Reload preferences before saving."
-        } else if self.saving_preferences {
-            "Saving your changes."
-        } else if self.loading_preferences {
-            "Loading preferences."
-        } else if has_changes {
-            "Unsaved changes"
-        } else {
-            "No changes to save."
-        };
-        let (editable, reference): (Vec<_>, Vec<_>) = self
-            .preferences
-            .ordered_sources()
-            .partition(|(source, _)| source.availability.is_available());
-
         v_flex()
             .size_full()
             .min_h_0()
             .p_4()
             .gap_3()
             .child(div().text_xl().font_bold().child("Settings"))
-            .when(self.preferences_read_failed, |view| {
-                view.child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().text_sm().child("Preferences could not be read."))
-                        .child(
-                            Button::new("reload-sources")
-                                .label("Retry")
-                                .small()
-                                .disabled(self.loading_preferences)
-                                .on_click(cx.listener(|this, _, _, cx| this.load_preferences(cx))),
-                        ),
-                )
-            })
             .child(
-                v_flex()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
+                div()
+                    .flex_shrink_0()
+                    .key_context(TAB_STRIP_CONTEXT)
+                    .on_action(cx.listener(|this, _: &EnterSettingsPanel, window, cx| {
+                        this.focus_settings_panel(window, cx);
+                    }))
                     .child(
-                        v_flex()
-                            .id("source-catalog")
-                            .size_full()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.settings_scroll)
-                            .lock_scroll_axis()
-                            .child(
-                                v_flex()
-                                    .flex_none()
-                                    .gap_4()
-                                    .pr_3()
-                                    .child(self.render_storage(cx))
-                                    .child(
-                                        v_flex()
-                                            .gap_1()
-                                            .child(div().text_lg().font_semibold().child("Sources"))
-                                            .child(
-                                                div().text_sm().text_color(theme.muted_foreground).child(
-                                                    "Searches check enabled, compatible sources in priority order. Drag a row or use its arrows to move it.",
-                                                ),
-                                            ),
-                                    )
-                                    .child(self.render_editable_sources(&editable, cx))
-                                    .child(self.render_sharing_settings(cx))
-                                    .child(render_reference_sources(&reference, cx)),
-                            ),
-                    )
-                    .child(
-                        Scrollbar::vertical(&self.settings_scroll).mode(ScrollbarMode::Always),
+                        TabBar::new("settings-tabs")
+                            .small()
+                            .underline()
+                            .selected_index(self.settings_tab.index())
+                            .children(SettingsTab::ALL.map(|tab| {
+                                Tab::new()
+                                    .label(tab.label())
+                                    .debug_selector(move || tab.selector().into())
+                            }))
+                            .on_click(cx.listener(|this, index: &usize, window, cx| {
+                                this.select_settings_tab(SettingsTab::ALL[*index], window, cx);
+                            })),
                     ),
             )
+            .child(self.render_settings_panel(cx))
+            .child(self.render_preference_strip(cx))
+    }
+
+    fn render_settings_panel(&self, cx: &Context<Self>) -> impl IntoElement {
+        let tab = self.settings_tab;
+        let root = &self.settings_focus.roots[tab.index()];
+        let (id, scroll, content) = match tab {
+            SettingsTab::Sources => (
+                "source-catalog",
+                &self.settings_scroll,
+                self.render_source_inventory(cx).into_any_element(),
+            ),
+            SettingsTab::Storage => (
+                "settings-storage-scroll",
+                &self.storage_scroll,
+                self.render_storage(cx).into_any_element(),
+            ),
+            SettingsTab::TorrentSharing => (
+                "settings-sharing-scroll",
+                &self.sharing_settings_scroll,
+                self.render_sharing_settings(cx).into_any_element(),
+            ),
+        };
+
+        v_flex()
+            .id(("settings-panel", tab.index()))
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .role(Role::TabPanel)
+            .aria_label(tab.label())
+            .track_focus(root)
+            .border_1()
+            .border_color(cx.theme().transparent)
+            .rounded(cx.theme().radius)
+            .focus(|panel| panel.border_color(cx.theme().ring))
+            .child(
+                v_flex()
+                    .id(id)
+                    .size_full()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .lock_scroll_axis()
+                    .child(v_flex().flex_none().pr_3().child(content)),
+            )
+            .child(Scrollbar::vertical(scroll).mode(ScrollbarMode::Always))
+    }
+
+    fn render_preference_strip(&self, cx: &Context<Self>) -> impl IntoElement {
+        let busy = self.preferences_busy();
+        let has_changes =
+            self.preferences_dirty || self.sharing.changed(self.saved_sharing_settings(), cx);
+        let show_unsaved = !busy && has_changes;
+        let theme = cx.theme();
+        let save_status = if self.saving_preferences {
+            "Saving your changes."
+        } else if self.loading_preferences {
+            "Loading preferences."
+        } else if self.preferences_read_failed {
+            "Reload preferences before saving."
+        } else if has_changes {
+            "Unsaved changes"
+        } else {
+            "No changes to save."
+        };
+        v_flex()
+            .flex_shrink_0()
+            .gap_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .pt_3()
+            .when_some(
+                self.preference_validation_error.as_deref(),
+                |strip, error| {
+                    strip.child(preference_error("preference-validation-error", error, cx))
+                },
+            )
+            .when_some(self.preference_io_error.as_deref(), |strip, error| {
+                strip.child(preference_error("preference-io-error", error, cx))
+            })
             .child(
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .pt_3()
                     .child(
                         div()
                             .flex_1()
@@ -407,8 +620,18 @@ impl FetcherWindow {
                             })
                             .child(save_status),
                     )
+                    .when(self.preferences_read_failed, |row| {
+                        row.child(
+                            Button::new("reload-sources")
+                                .debug_selector(|| "reload-sources".into())
+                                .label("Retry")
+                                .disabled(self.loading_preferences)
+                                .on_click(cx.listener(|this, _, _, cx| this.load_preferences(cx))),
+                        )
+                    })
                     .child(
                         Button::new("save-sources")
+                            .debug_selector(|| "save-sources".into())
                             .label(if self.saving_preferences {
                                 "Saving preferences"
                             } else {
@@ -416,13 +639,25 @@ impl FetcherWindow {
                             })
                             .primary()
                             .disabled(busy || !has_changes)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.save_preferences(window, cx)
-                                }),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_preferences(window, cx);
+                            })),
                     ),
             )
+    }
+
+    fn render_source_inventory(&self, cx: &Context<Self>) -> impl IntoElement {
+        let (editable, reference): (Vec<_>, Vec<_>) = self
+            .preferences
+            .ordered_sources()
+            .partition(|(source, _)| source.availability.is_available());
+        v_flex()
+            .gap_4()
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
+                "Searches check enabled, compatible sources in priority order. Drag a row or use its arrows to move it.",
+            ))
+            .child(self.render_editable_sources(&editable, cx))
+            .child(render_reference_sources(&reference, cx))
     }
 
     fn render_editable_sources(
@@ -892,6 +1127,17 @@ impl FetcherWindow {
     }
 }
 
+fn preference_error(id: &'static str, error: &str, cx: &App) -> impl IntoElement {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .min_w_0()
+        .text_sm()
+        .text_color(cx.theme().danger)
+        .whitespace_normal()
+        .child(display_text(error))
+}
+
 fn catalog_reorder_target(
     row: Stateful<Div>,
     id: SourceId,
@@ -999,18 +1245,405 @@ mod reorder_tests {
 }
 
 #[cfg(test)]
-mod preference_tests {
+pub(super) mod preference_tests {
     use super::super::catalog_picker::CatalogContext;
     use super::super::{FetcherWindow, Section};
+    use super::SettingsTab;
     use crate::batch_workflow::BatchApproval;
+    use crate::catalog_browser::CatalogBrowser;
     use crate::catalog_document::CatalogDocument;
     use crate::theme;
-    use gpui_kit::{TestAppContext, px, size};
-    use retro_fetcher::application::{BatchSelection, Session, SourcePreferences};
-    use retro_fetcher::sources::SourceId;
+    use gpui::{
+        AppContext, Entity, Focusable as _, KeyUpEvent, Keystroke, TestAppContext,
+        VisualTestContext, px, size,
+    };
+    use retro_fetcher::application::{BatchSelection, RatioLimit, Session, SourcePreferences};
+    use retro_fetcher::sources::{SharingSettings, SourceId};
     use std::fs;
+    use std::num::NonZeroU64;
     use std::path::Path;
     use std::time::{Duration, Instant};
+
+    pub(in crate::window) fn offline_settings_window(
+        path: &Path,
+        cx: &mut TestAppContext,
+    ) -> (Entity<FetcherWindow>, VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            FetcherWindow::bind_settings_keys(cx);
+        });
+        let path = path.to_owned();
+        let window = cx.open_window(size(px(1000.), px(680.)), move |window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = FetcherWindow::with_catalog_browser_factory(
+                    theme::Preference::for_test(),
+                    Some(path),
+                    CatalogBrowser::initialize,
+                    window,
+                    cx,
+                );
+                view.section = Section::Sources;
+                view
+            });
+            gpui_base::Root::new(view, window, cx)
+        });
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        let view = window.root(cx).unwrap().read_with(cx, |root, _| {
+            root.view()
+                .clone()
+                .downcast::<FetcherWindow>()
+                .ok()
+                .unwrap()
+        });
+        let mut cx = VisualTestContext::from_window(*window, cx);
+        settings_frame(&mut cx);
+        (view, cx)
+    }
+
+    pub(in crate::window) fn settings_frame(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    pub(in crate::window) fn close_settings_window(
+        view: &Entity<FetcherWindow>,
+        cx: &mut VisualTestContext,
+    ) {
+        let runtime = view.update(cx, |view, _| {
+            view._sharing_task = None;
+            view.sharing_runtime.take()
+        });
+        if let Some(runtime) = runtime {
+            runtime.shutdown().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !runtime.is_closed() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(runtime.is_closed(), "the owned sharing service must finish");
+        }
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    fn preferences_fixture(path: &Path) -> SourcePreferences {
+        let mut preferences = SourcePreferences::default();
+        preferences.set_enabled(SourceId::BitTorrentMagnet, false);
+        preferences.set_enabled(SourceId::InternetArchiveItems, true);
+        preferences.save(path, None).unwrap();
+        preferences
+    }
+
+    fn enter_ratio(view: &Entity<FetcherWindow>, value: &str, cx: &mut VisualTestContext) {
+        let ratio = view.read_with(cx, |view, _| view.sharing.ratio_input());
+        cx.update(|window, cx| {
+            ratio.update(cx, |input, cx| input.set_value("", window, cx));
+            ratio.read(cx).focus_handle(cx).focus(window, cx);
+        });
+        settings_frame(cx);
+        cx.simulate_input(value);
+        settings_frame(cx);
+        assert_eq!(
+            ratio.read_with(cx, |input, _| input.value().to_string()),
+            value
+        );
+    }
+
+    pub(in crate::window) fn click_settings(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("Expected a rendered {selector} control"));
+        cx.simulate_click(bounds.center(), Default::default());
+        settings_frame(cx);
+    }
+
+    pub(in crate::window) fn save_settings(cx: &mut VisualTestContext) {
+        click_settings("save-sources", cx);
+        cx.run_until_parked();
+        settings_frame(cx);
+    }
+
+    fn press_tab_key(key: &'static str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        });
+        settings_frame(cx);
+    }
+
+    #[gpui::test]
+    fn settings_tabs_preserve_invalid_draft_and_save_both_preferences(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let path = owned.path().join("preferences.json");
+        let preferences = preferences_fixture(&path);
+        let original = fs::read(&path).unwrap();
+        let mut document = CatalogDocument::new();
+        let mut session = None;
+        document
+            .admit_session(ready_catalog(owned.path(), 'a'), &mut session)
+            .unwrap();
+        let mut approval = BatchApproval::prepare(document.batch(), &preferences).unwrap();
+        let folder = owned.path().join("approved");
+        let (_, snapshot) = approval
+            .run_mut()
+            .approve_download_destination(&folder, &preferences)
+            .unwrap();
+        let approved_bytes = fs::read(&snapshot).unwrap();
+        let fingerprint = approval.run().saved_plan_sha256().unwrap().to_owned();
+        let (view, ref mut cx) = offline_settings_window(&path, cx);
+        view.update(cx, |view, cx| {
+            view.catalog_context = CatalogContext::from_document(&document, &preferences);
+            view.catalog_document = document;
+            view.session = session;
+            view.batch_flow.approval = Some(approval);
+            view.set_source_enabled(SourceId::InternetArchiveItems, false, cx);
+            view.error = Some("An unrelated workflow failed.".into());
+        });
+        click_settings("settings-sources-tab", cx);
+        press_tab_key("end", cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.settings_tab, SettingsTab::Sources)
+        });
+        let tab_focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        press_tab_key("space", cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.settings_tab, SettingsTab::TorrentSharing)
+        });
+        cx.update(|window, _| assert!(tab_focus.is_focused(window)));
+
+        enter_ratio(&view, "1.2345", cx);
+        let ratio_focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        click_settings("settings-storage-tab", cx);
+        save_settings(cx);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&snapshot).unwrap(), approved_bytes);
+        super::super::storage::tests::inspect_owned_storage(&view, folder, cx);
+        click_settings("settings-sharing-tab", cx);
+        press_tab_key("tab", cx);
+        cx.update(|window, _| assert!(ratio_focus.is_focused(window)));
+        view.read_with(cx, |view, cx| {
+            assert!(view.status.starts_with("Storage measured."));
+            assert_eq!(view.error.as_deref(), Some("An unrelated workflow failed."));
+            assert!(view.preferences_dirty);
+            assert!(!view.preferences.is_enabled(SourceId::InternetArchiveItems));
+            assert_eq!(
+                view.sharing.ratio_input().read(cx).value().as_ref(),
+                "1.2345"
+            );
+            assert_eq!(
+                view.preference_validation_error.as_deref(),
+                Some("Enter a positive ratio with up to three decimal places, such as 0.500.")
+            );
+        });
+        assert!(cx.debug_bounds("preference-validation-error").is_some());
+
+        view.update(cx, |view, cx| {
+            view.section = Section::Plan;
+            cx.notify();
+        });
+        settings_frame(cx);
+        click_settings("nav-settings", cx);
+        view.read_with(cx, |view, _| {
+            assert!(view.section == Section::Sources);
+            assert_eq!(view.settings_tab, SettingsTab::TorrentSharing);
+        });
+        cx.update(|window, _| assert!(ratio_focus.is_focused(window)));
+
+        enter_ratio(&view, "1.25", cx);
+        save_settings(cx);
+        let saved = SourcePreferences::open(&path).unwrap();
+        assert!(!saved.is_enabled(SourceId::InternetArchiveItems));
+        assert_eq!(
+            saved
+                .sharing_settings()
+                .ratio_limit
+                .unwrap()
+                .thousandths()
+                .get(),
+            1250
+        );
+        view.read_with(cx, |view, cx| {
+            assert!(!view.preferences_dirty);
+            assert!(!view.sharing.changed(view.saved_sharing_settings(), cx));
+            assert!(view.preference_validation_error.is_none());
+            assert_eq!(
+                view.batch_flow
+                    .approval
+                    .as_ref()
+                    .unwrap()
+                    .run()
+                    .saved_plan_sha256(),
+                Some(fingerprint.as_str())
+            );
+        });
+        assert_eq!(fs::read(&snapshot).unwrap(), approved_bytes);
+        close_settings_window(&view, cx);
+    }
+
+    #[gpui::test]
+    fn settings_tabs_failed_save_retains_literal_and_feedback(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let path = owned.path().join("preferences.json");
+        let preferences = preferences_fixture(&path);
+        let original = fs::read(&path).unwrap();
+        let mut session = ready_catalog(owned.path(), 'a');
+        let folder = owned.path().join("download");
+        session
+            .approve_download_destination(&folder, &preferences)
+            .unwrap();
+        let (view, ref mut cx) = offline_settings_window(&path, cx);
+        view.update(cx, |view, cx| {
+            view.set_source_enabled(SourceId::InternetArchiveItems, false, cx);
+        });
+        click_settings("settings-sharing-tab", cx);
+        enter_ratio(&view, "1.20", cx);
+        let mut external = preferences.clone();
+        external.add_internet_archive_item("external-edit").unwrap();
+        external.save(&path, Some(&preferences)).unwrap();
+        let external_bytes = fs::read(&path).unwrap();
+        save_settings(cx);
+        let io_error = view.read_with(cx, |view, cx| {
+            assert!(!view.saving_preferences);
+            assert!(view.preferences_dirty);
+            assert_eq!(
+                view.sharing.ratio_input().read(cx).value().as_ref(),
+                "1.20",
+                "a write conflict must retain the literal draft"
+            );
+            view.preference_io_error.as_ref().unwrap().clone()
+        });
+        assert!(io_error.contains("changed since they were loaded"));
+        assert_eq!(fs::read(&path).unwrap(), external_bytes);
+
+        enter_ratio(&view, "1.2345", cx);
+        click_settings("settings-storage-tab", cx);
+        save_settings(cx);
+        super::super::storage::tests::inspect_owned_storage(&view, folder, cx);
+        click_settings("settings-sharing-tab", cx);
+        view.read_with(cx, |view, cx| {
+            assert!(view.status.starts_with("Storage measured."));
+            assert_eq!(
+                view.sharing.ratio_input().read(cx).value().as_ref(),
+                "1.2345"
+            );
+            assert_eq!(view.preference_io_error.as_deref(), Some(io_error.as_str()));
+            assert_eq!(
+                view.preference_validation_error.as_deref(),
+                Some("Enter a positive ratio with up to three decimal places, such as 0.500.")
+            );
+        });
+        assert!(cx.debug_bounds("preference-io-error").is_some());
+        assert!(cx.debug_bounds("preference-validation-error").is_some());
+        assert_eq!(fs::read(&path).unwrap(), external_bytes);
+
+        fs::write(&path, original).unwrap();
+        enter_ratio(&view, "1.20", cx);
+        save_settings(cx);
+        let saved = SourcePreferences::open(&path).unwrap();
+        assert!(!saved.is_enabled(SourceId::InternetArchiveItems));
+        assert_eq!(
+            saved
+                .sharing_settings()
+                .ratio_limit
+                .unwrap()
+                .thousandths()
+                .get(),
+            1200
+        );
+        view.read_with(cx, |view, cx| {
+            assert!(!view.preferences_dirty);
+            assert!(!view.sharing.changed(view.saved_sharing_settings(), cx));
+            assert!(view.preference_io_error.is_none());
+            assert!(view.preference_validation_error.is_none());
+        });
+        close_settings_window(&view, cx);
+    }
+
+    #[gpui::test]
+    fn settings_tabs_normalize_unchanged_ratio_without_writing(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let path = owned.path().join("preferences.json");
+        let baseline = preferences_fixture(&path);
+        let mut preferences = baseline.clone();
+        preferences
+            .set_sharing_settings(SharingSettings {
+                ratio_limit: Some(RatioLimit::from_thousandths(NonZeroU64::new(1200).unwrap())),
+                ..SharingSettings::default()
+            })
+            .unwrap();
+        preferences.save(&path, Some(&baseline)).unwrap();
+        let mut original = fs::read(&path).unwrap();
+        // Preserve deliberate byte-level differences that a redundant Save would rewrite.
+        original.extend(b" \n");
+        fs::write(&path, &original).unwrap();
+        let (view, ref mut cx) = offline_settings_window(&path, cx);
+        click_settings("settings-sharing-tab", cx);
+        enter_ratio(&view, "1.20", cx);
+        save_settings(cx);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(
+                view.sharing.ratio_input().read(cx).value().as_ref(),
+                "1.200"
+            );
+            assert!(!view.preferences_dirty);
+            assert!(!view.sharing.changed(view.saved_sharing_settings(), cx));
+        });
+
+        let mut external = preferences.clone();
+        external.add_internet_archive_item("external-edit").unwrap();
+        external.save(&path, Some(&preferences)).unwrap();
+        let external_bytes = fs::read(&path).unwrap();
+        enter_ratio(&view, "1.30", cx);
+        save_settings(cx);
+        let io_error = view.read_with(cx, |view, _| view.preference_io_error.clone().unwrap());
+        enter_ratio(&view, "1.20", cx);
+        save_settings(cx);
+        assert_eq!(fs::read(&path).unwrap(), external_bytes);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(
+                view.sharing.ratio_input().read(cx).value().as_ref(),
+                "1.200"
+            );
+            assert!(!view.sharing.changed(view.saved_sharing_settings(), cx));
+            assert_eq!(view.preference_io_error.as_deref(), Some(io_error.as_str()));
+        });
+        close_settings_window(&view, cx);
+    }
+
+    #[gpui::test]
+    fn settings_tabs_read_failure_retry_is_shared(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let path = owned.path().join("preferences.json");
+        fs::write(&path, b"{invalid preferences").unwrap();
+        let (view, ref mut cx) = offline_settings_window(&path, cx);
+        click_settings("settings-storage-tab", cx);
+        assert!(cx.debug_bounds("preference-io-error").is_some());
+        view.read_with(cx, |view, _| {
+            assert!(!view.preferences_ready());
+            assert!(view.preferences_read_failed);
+        });
+        click_settings("save-sources", cx);
+        assert_eq!(fs::read(&path).unwrap(), b"{invalid preferences");
+        fs::rename(&path, owned.path().join("malformed.json")).unwrap();
+        let expected = preferences_fixture(&path);
+
+        click_settings("reload-sources", cx);
+        cx.run_until_parked();
+        settings_frame(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.settings_tab, SettingsTab::Storage);
+            assert!(view.preferences_ready());
+            assert_eq!(view.saved_preferences.as_ref(), Some(&expected));
+            assert!(view.preference_io_error.is_none());
+        });
+        assert!(cx.debug_bounds("preference-io-error").is_none());
+        close_settings_window(&view, cx);
+    }
 
     fn ready_catalog(folder: &Path, identity: char) -> Session {
         let path = folder.join(format!("{identity}.json"));

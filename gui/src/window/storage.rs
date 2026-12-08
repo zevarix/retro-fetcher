@@ -263,7 +263,7 @@ impl FetcherWindow {
             .as_ref()
             .and_then(|runtime| runtime.cache_reader_lease());
         self.storage.start(folder.clone(), action);
-        self.settings_scroll.set_offset(Point::default());
+        self.storage_scroll.set_offset(Point::default());
         let check = Arc::new(StorageCheck::default());
         let output = self.begin(Work::Storage(action, Arc::clone(&check)), cx);
         self.sync_catalog_browser(cx);
@@ -320,7 +320,7 @@ impl FetcherWindow {
         };
         let folder = review.folder().to_owned();
         self.storage.start(folder, StorageAction::Apply);
-        self.settings_scroll.set_offset(Point::default());
+        self.storage_scroll.set_offset(Point::default());
         let check = Arc::new(StorageCheck::default());
         let output = self.begin(Work::Storage(StorageAction::Apply, Arc::clone(&check)), cx);
         self.sync_catalog_browser(cx);
@@ -370,7 +370,7 @@ impl FetcherWindow {
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius)
             .bg(cx.theme().popover)
-            .child(div().text_lg().font_semibold().child("Storage"))
+            .child(div().text_lg().font_semibold().child("Workspace storage"))
             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
                 "Inspect a download folder, then review the exact cache files before removing them.",
             ))
@@ -424,6 +424,7 @@ impl FetcherWindow {
                             .gap_2()
                             .child(
                                 Button::new("storage-stop")
+                                    .debug_selector(|| "storage-stop".into())
                                     .label(if stopping { "Stopping…" } else { "Stop" })
                                     .disabled(stopping)
                                     .on_click(cx.listener(|this, _, _, cx| this.request_stop(cx))),
@@ -494,6 +495,7 @@ impl FetcherWindow {
                     .child(
                         h_flex().gap_2()
                             .child(Button::new("storage-apply")
+                                .debug_selector(|| "storage-apply".into())
                                 .label("Remove reviewed files")
                                 .danger()
                                 .disabled(busy || review.entries().is_empty())
@@ -611,18 +613,19 @@ impl FetcherWindow {
                         .disabled(page == 0)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.storage.page = this.storage.page.saturating_sub(1);
-                            this.settings_scroll.set_offset(Point::default());
+                            this.storage_scroll.set_offset(Point::default());
                             cx.notify();
                         })),
                 )
                 .child(
                     Button::new("storage-details-next")
+                        .debug_selector(|| "storage-details-next".into())
                         .label("Next")
                         .small()
                         .disabled(page + 1 >= pages)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.storage.page = (page + 1).min(pages.saturating_sub(1));
-                            this.settings_scroll.set_offset(Point::default());
+                            this.storage_scroll.set_offset(Point::default());
                             cx.notify();
                         })),
                 ),
@@ -778,14 +781,302 @@ pub(super) fn render_storage_progress(progress: &StorageProgress, cx: &App) -> D
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{StorageAction, StorageContents, StorageState, progress_detail, storage_path};
-    use retro_fetcher::application::{
-        CacheCleanupDisposition, CacheCleanupItemResult, CacheCleanupResult, StoragePhase,
-        StorageProgress, WorkspaceStorage,
+pub(super) mod tests {
+    use super::{
+        FetcherWindow, StorageAction, StorageContents, StorageState, Work, progress_detail,
+        storage_path,
     };
-    use std::io;
-    use std::path::{Path, PathBuf};
+    use crate::window::sources::SettingsTab;
+    use crate::window::sources::preference_tests::{
+        click_settings, close_settings_window, offline_settings_window, save_settings,
+        settings_frame,
+    };
+    use gpui::{
+        Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, Point,
+        TestAppContext, VisualTestContext, point, px,
+    };
+    use retro_fetcher::application::{
+        CacheCleanupDisposition, CacheCleanupItemResult, CacheCleanupResult, Session,
+        SourcePreferences, StoragePhase, StorageProgress, WorkspaceStorage,
+    };
+    use retro_fetcher::sources::SourceId;
+    use std::path::{Component, Path, PathBuf};
+    use std::sync::{Arc, atomic::Ordering};
+    use std::{fs, io};
+
+    pub(in crate::window) fn inspect_owned_storage(
+        view: &Entity<FetcherWindow>,
+        folder: PathBuf,
+        cx: &mut VisualTestContext,
+    ) {
+        view.update(cx, |view, cx| {
+            view.check_storage(folder, StorageAction::Inspect, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    fn click_before_worker_settles(selector: &'static str, cx: &mut VisualTestContext) {
+        let position = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("Expected a rendered {selector} control"))
+            .center();
+        let modifiers = Modifiers::default();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                }),
+                cx,
+            );
+        });
+        settings_frame(cx);
+    }
+
+    fn partial_archive_workspace(
+        root: &Path,
+        preferences: &SourcePreferences,
+    ) -> (PathBuf, PathBuf, PathBuf) {
+        // Each key is SHA-256 of the transfer locator for the matching synthetic
+        // Internet Archive file. The last partial lacks a valid ownership marker.
+        const LOCATOR_KEYS: [&str; 12] = [
+            "22b12f92e3e9534a7d0b75c38d6a98afbfb9ec1b4289e254f51cc02b1f795a09",
+            "d1716efcc787aefd19c1c9837d8bd685808effa32f2e7a042632df5f586ec830",
+            "bf20b21becc718caf430032e7c190c45971fc9e2daa5b9197d0f2169b9d1f745",
+            "5d79be117af03110e9d2206b26af004f4369c69336f52b222e5902267f125982",
+            "a7096ae71769f9a88550bc264c05f060ed868e3c3842b1d6f1e74c39664824e1",
+            "e2556bbf31c98dcbac9e0c71014ca1ec51c98fb5a16bf3c4f600f66b75d1207a",
+            "5ec6786e02e3cf525a275d97f10c0b16ea1c63d5bd735a301e94028ac609deeb",
+            "414e9b71fdbe068d8459249fca680e9625c32f5b1ffc448d25db6acd95f5494b",
+            "d4fb6a50cfb886cdf5e3f129a9d2979418bc363dcac4b292fcaacbee06d1bca3",
+            "36cc2a2fb04b99539dd410f7119d463b9a5a005ffe6721844e029857603a7dbd",
+            "489ab80ca76cdc8448711c8bb404eace10cbee4534ec679a80c508d6d068ddff",
+            "4da462b9bb0fb63495b02c971b1de0a67ad4feb4914f11f4269af1c5e7484367",
+        ];
+        let roms = (0..LOCATOR_KEYS.len())
+            .map(|index| {
+                format!(
+                    r#"{{"name":"transfer-{index}.bin","size":3,
+                        "hashes":{{"md5":"900150983cd24fb0d6963f7d28e17f72"}},
+                        "source":{{"internet_archive":{{"item_id":"owned-fixture",
+                            "file_path":"transfer-{index}.bin","file_size":3,
+                            "file_md5":"900150983cd24fb0d6963f7d28e17f72"}}}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let plan = root.join("storage-plan.json");
+        fs::write(
+            &plan,
+            format!(
+                r#"{{"schema_version":2,"catalog":{{"sha256":"{}","header":{{"name":"Owned"}}}},
+                    "sets":[{{"name":"Owned set","roms":[{roms}]}}]}}"#,
+                "a".repeat(64)
+            ),
+        )
+        .unwrap();
+        let folder = root.join("download");
+        let mut session = Session::open_plan(&plan).unwrap();
+        let (workspace, _) = session
+            .approve_download_destination(&folder, preferences)
+            .unwrap();
+        // Simulate a started workspace with the exact identity bound by approval.
+        fs::write(
+            workspace.join("reviewed-plan.sha256"),
+            session.saved_plan_sha256().unwrap(),
+        )
+        .unwrap();
+        fs::File::create(workspace.join("run.lock")).unwrap();
+        fs::create_dir(workspace.join("verified")).unwrap();
+        let cache = workspace.join("downloads");
+        fs::create_dir(&cache).unwrap();
+        let (unowned, owned) = LOCATOR_KEYS.split_last().unwrap();
+        for key in owned {
+            fs::write(cache.join(format!("{key}.part")), b"a").unwrap();
+            fs::write(
+                cache.join(format!("{key}.resume.json")),
+                format!(
+                    r#"{{"key":"{key}","etag":"\"owned\"","resource_sha256":"{}"}}"#,
+                    "b".repeat(64)
+                ),
+            )
+            .unwrap();
+        }
+        let retained = cache.join(format!("{unowned}.part"));
+        fs::write(&retained, b"unowned").unwrap();
+        let sentinel = folder.join("retain.txt");
+        fs::write(&sentinel, b"separate user file").unwrap();
+        (folder, retained, sentinel)
+    }
+
+    #[gpui::test]
+    fn settings_tabs_keep_reviewed_storage_candidates(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let path = owned.path().join("preferences.json");
+        let mut preferences = SourcePreferences::default();
+        preferences.set_enabled(SourceId::BitTorrentMagnet, false);
+        preferences.set_enabled(SourceId::InternetArchiveItems, true);
+        preferences.save(&path, None).unwrap();
+        let (folder, retained, sentinel) = partial_archive_workspace(owned.path(), &preferences);
+        assert!(folder.starts_with(owned.path()));
+        let (view, ref mut cx) = offline_settings_window(&path, cx);
+        let source_offset = view.read_with(cx, |view, _| {
+            assert!(view.settings_scroll.max_offset().y > px(80.));
+            view.settings_scroll.set_offset(point(px(0.), px(-80.)));
+            view.settings_scroll.offset()
+        });
+        settings_frame(cx);
+        click_settings("settings-storage-tab", cx);
+        view.update(cx, |view, cx| {
+            view.check_storage(folder.clone(), StorageAction::ReviewIncomplete, cx);
+        });
+        cx.run_until_parked();
+        settings_frame(cx);
+        let (entries, retained_entries) = view.read_with(cx, |view, _| {
+            let StorageContents::Review(review) = &view.storage.contents else {
+                panic!("expected a real cleanup review: {:?}", view.storage.error);
+            };
+            assert_eq!(view.settings_scroll.offset(), source_offset);
+            assert_eq!(view.storage_scroll.offset(), Point::default());
+            assert_eq!(review.folder(), folder);
+            assert_eq!(review.entries().len(), 22);
+            assert!(!review.retained().is_empty());
+            (review.entries().to_vec(), review.retained().to_vec())
+        });
+        let reviewed_files = entries
+            .iter()
+            .map(|entry| {
+                assert!(
+                    entry
+                        .relative_path
+                        .components()
+                        .all(|part| matches!(part, Component::Normal(_)))
+                );
+                let file = folder.join(&entry.relative_path);
+                let bytes = fs::read(&file).unwrap();
+                (file, bytes)
+            })
+            .collect::<Vec<_>>();
+        let storage_offset = view.read_with(cx, |view, _| {
+            let max = view.storage_scroll.max_offset().y;
+            assert!(max > px(80.));
+            view.storage_scroll.set_offset(point(px(0.), -max));
+            view.storage_scroll.offset()
+        });
+        settings_frame(cx);
+        click_settings("settings-sharing-tab", cx);
+        click_settings("settings-storage-tab", cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.storage_scroll.offset(), storage_offset);
+        });
+        click_settings("storage-details-next", cx);
+        let page = view.read_with(cx, |view, _| {
+            assert_eq!(view.storage.page, 1);
+            assert_eq!(view.storage_scroll.offset(), Point::default());
+            assert_eq!(view.settings_scroll.offset(), source_offset);
+            view.storage.page
+        });
+
+        click_settings("settings-sources-tab", cx);
+        view.update(cx, |view, cx| {
+            assert_eq!(view.settings_scroll.offset(), source_offset);
+            assert!(
+                view.preferences
+                    .set_enabled(SourceId::InternetArchiveItems, false)
+            );
+            view.preferences_dirty = true;
+            cx.notify();
+        });
+        settings_frame(cx);
+        save_settings(cx);
+        assert!(
+            !SourcePreferences::open(&path)
+                .unwrap()
+                .is_enabled(SourceId::InternetArchiveItems)
+        );
+        click_settings("settings-sharing-tab", cx);
+        click_settings("settings-storage-tab", cx);
+        view.read_with(cx, |view, _| {
+            let StorageContents::Review(review) = &view.storage.contents else {
+                panic!("tab navigation and Save must preserve the reviewed candidates");
+            };
+            assert_eq!(view.storage.folder.as_deref(), Some(folder.as_path()));
+            assert_eq!(review.folder(), folder);
+            assert_eq!(review.entries(), entries.as_slice());
+            assert_eq!(review.retained(), retained_entries.as_slice());
+            assert_eq!(view.storage.page, page);
+        });
+        for (file, bytes) in &reviewed_files {
+            assert_eq!(&fs::read(file).unwrap(), bytes);
+        }
+        assert_eq!(fs::read(&sentinel).unwrap(), b"separate user file");
+        assert_eq!(fs::read(&retained).unwrap(), b"unowned");
+
+        click_settings("storage-apply", cx);
+        cx.run_until_parked();
+        settings_frame(cx);
+        view.read_with(cx, |view, _| {
+            let StorageContents::Result(result) = &view.storage.contents else {
+                panic!("expected a recorded Apply result: {:?}", view.storage.error);
+            };
+            assert_eq!(result.items.len(), entries.len());
+            assert!(
+                result
+                    .items
+                    .iter()
+                    .all(|item| item.disposition == CacheCleanupDisposition::Removed)
+            );
+            assert_eq!(view.settings_scroll.offset(), source_offset);
+        });
+        for (file, _) in &reviewed_files {
+            assert!(!file.try_exists().unwrap());
+        }
+
+        // VisualTestContext::simulate_click drains the test executor. Dispatch
+        // both clicks without draining it so Stop reaches this live inspection.
+        let check = view.update(cx, |view, cx| {
+            view.check_storage(folder.clone(), StorageAction::Inspect, cx);
+            match &view.work {
+                Some(Work::Storage(StorageAction::Inspect, check)) => Arc::clone(check),
+                _ => panic!("inspection did not begin"),
+            }
+        });
+        settings_frame(cx);
+        click_before_worker_settles("settings-sharing-tab", cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.settings_tab, SettingsTab::TorrentSharing);
+            assert!(matches!(
+                &view.work,
+                Some(Work::Storage(StorageAction::Inspect, active)) if Arc::ptr_eq(active, &check)
+            ));
+        });
+        assert!(cx.debug_bounds("storage-stop").is_none());
+        click_before_worker_settles("stop-current-work", cx);
+        assert!(check.stopped.load(Ordering::Relaxed));
+        cx.run_until_parked();
+        settings_frame(cx);
+        view.read_with(cx, |view, _| {
+            assert!(!view.busy());
+            assert!(matches!(view.storage.contents, StorageContents::Empty));
+            assert!(view.storage.message.contains("Storage check stopped"));
+            assert_eq!(view.settings_scroll.offset(), source_offset);
+        });
+        assert_eq!(fs::read(&sentinel).unwrap(), b"separate user file");
+        assert_eq!(fs::read(&retained).unwrap(), b"unowned");
+        close_settings_window(&view, cx);
+    }
 
     struct StorageBusyHost {
         progress: Option<StorageProgress>,

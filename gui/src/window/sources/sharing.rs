@@ -49,6 +49,15 @@ impl SharingInputs {
     pub(super) fn settings(&self, cx: &App) -> Result<SharingSettings, String> {
         parse_settings(&self.rate.read(cx).value(), &self.ratio.read(cx).value())
     }
+
+    pub(super) fn rate_focus(&self, cx: &App) -> FocusHandle {
+        self.rate.read(cx).focus_handle(cx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn ratio_input(&self) -> Entity<InputState> {
+        self.ratio.clone()
+    }
 }
 
 impl FetcherWindow {
@@ -57,7 +66,7 @@ impl FetcherWindow {
         v_flex()
             .gap_2()
             .pb_4()
-            .child(div().font_bold().child("Torrent sharing"))
+            .child(div().text_lg().font_semibold().child("Sharing limits"))
             .child(
                 h_flex()
                     .items_start()

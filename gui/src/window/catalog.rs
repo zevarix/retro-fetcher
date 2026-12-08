@@ -26,9 +26,8 @@ impl FetcherWindow {
             return;
         }
         if !self.preferences.internet_archive_enabled() {
-            self.section = Section::Sources;
             self.error = Some("Enable Internet Archive in Sources to check item listings.".into());
-            cx.notify();
+            self.open_source_settings(cx);
             return;
         }
         let preferences = self.preferences.clone();
@@ -75,10 +74,9 @@ impl FetcherWindow {
             return;
         }
         if !self.preferences.internet_archive_enabled() {
-            self.section = Section::Sources;
             self.error =
                 Some("Enable Internet Archive in Sources to search selected items.".into());
-            cx.notify();
+            self.open_source_settings(cx);
             return;
         }
         self.run_discovery(DiscoveryScope::InternetArchiveItems(items), cx);

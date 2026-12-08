@@ -293,7 +293,11 @@ pub(crate) struct FetcherWindow {
     batch_sharing_page: Option<plan_flow::BatchSharingPage>,
     plan_scroll: ScrollHandle,
     download_setup_scroll: ScrollHandle,
+    settings_tab: sources::SettingsTab,
+    settings_focus: sources::SettingsFocus,
     settings_scroll: ScrollHandle,
+    storage_scroll: ScrollHandle,
+    sharing_settings_scroll: ScrollHandle,
     row_details_scroll: ScrollHandle,
     torrent_review_page: Option<TorrentReviewPage>,
     torrent_files_scroll: ScrollHandle,
@@ -306,6 +310,9 @@ pub(crate) struct FetcherWindow {
     loading_preferences: bool,
     preferences_read_failed: bool,
     saving_preferences: bool,
+    preference_validation_error: Option<String>,
+    preference_validation_field: Option<sources::PreferenceField>,
+    preference_io_error: Option<String>,
     sharing: sources::SharingInputs,
     storage: storage::StorageState,
     sharing_runtime: Option<DesktopSharing>,
@@ -589,7 +596,11 @@ impl FetcherWindow {
             batch_sharing_page: None,
             plan_scroll,
             download_setup_scroll: ScrollHandle::new(),
+            settings_tab: sources::SettingsTab::default(),
+            settings_focus: sources::SettingsFocus::new(window, cx),
             settings_scroll: ScrollHandle::new(),
+            storage_scroll: ScrollHandle::new(),
+            sharing_settings_scroll: ScrollHandle::new(),
             row_details_scroll: ScrollHandle::new(),
             torrent_review_page: None,
             torrent_files_scroll: ScrollHandle::new(),
@@ -602,6 +613,9 @@ impl FetcherWindow {
             loading_preferences: false,
             preferences_read_failed: false,
             saving_preferences: false,
+            preference_validation_error: None,
+            preference_validation_field: None,
+            preference_io_error: None,
             sharing: sources::SharingInputs::new(window, cx),
             storage: storage::StorageState::default(),
             sharing_runtime: None,
@@ -1223,9 +1237,8 @@ impl FetcherWindow {
             return;
         }
         if !self.preferences.has_configured_discovery() {
-            self.section = Section::Sources;
             self.error = Some("Enable a source and choose where to search.".into());
-            cx.notify();
+            self.open_source_settings(cx);
             return;
         }
         self.run_discovery(DiscoveryScope::ConfiguredSources, cx);
@@ -1318,6 +1331,7 @@ impl FetcherWindow {
 
     fn open_source_settings(&mut self, cx: &mut Context<Self>) {
         self.section = Section::Sources;
+        self.settings_tab = sources::SettingsTab::Sources;
         cx.notify();
     }
 
@@ -2263,6 +2277,9 @@ impl FetcherWindow {
                             .as_ref()
                             .map_or_else(|| label.to_owned(), |(_, name)| name.clone());
                         Button::new(id)
+                            .when(section == Section::Sources, |button| {
+                                button.debug_selector(|| "nav-settings".into())
+                            })
                             .w_full()
                             .h(px(40.))
                             .text_sm()
@@ -2294,10 +2311,13 @@ impl FetcherWindow {
                                         )
                                     }),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 if section == Section::BrowseCatalogs {
                                     this.open_catalog_browser(cx);
                                 } else {
+                                    if section == Section::Sources && this.section != section {
+                                        this.request_settings_panel_focus(window, cx);
+                                    }
                                     this.section = section;
                                     this.restart_review = None;
                                     if section == Section::Plan {
@@ -2818,6 +2838,7 @@ impl Render for FetcherWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.restore_requested_plan_focus(window, cx);
         self.restore_requested_activity_focus(window, cx);
+        self.restore_requested_settings_focus(window, cx);
         let content = match self.section {
             Section::BrowseCatalogs => self.catalog_browser.clone().into_any_element(),
             Section::Plan => self.render_plan(cx).into_any_element(),
