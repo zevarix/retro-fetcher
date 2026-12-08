@@ -1,0 +1,225 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+
+const repo = 'https://github.com/zevarix/retro-fetcher';
+const steps = [
+  {
+    number: '01', title: 'Choose a catalog', href: '/browsing-catalogs/',
+    text: 'Open a DAT or FixDAT, or pick catalog metadata in Browse. Confirm the system, version and region.',
+  },
+  {
+    number: '02', title: 'Review and download', href: '/catalog-batches/',
+    text: 'Find candidates with your enabled sources, approve the files and destination, and track the transfer.',
+  },
+  {
+    number: '03', title: 'Verify the result', href: '/verification/',
+    text: 'Check acquired files against the catalog. Keep verified output and review any remaining components.',
+  },
+];
+
+const hero = {
+  title: 'Find the missing files in your retro collection.',
+  tagline: 'Discover sources, review downloads, and verify files against your catalogs. Free and open source, with a native desktop app and a command-line interface. <span class="fetcher-development">First public release in preparation.</span>',
+  actions: [
+    { text: 'Read the documentation', link: '/docs/', variant: 'primary' as const, icon: 'right-arrow' as const },
+    { text: 'Install a candidate', link: '/install/', variant: 'secondary' as const },
+  ],
+  image: {
+    html: `<div class="fetcher-art" aria-label="Illustration of the Retro Fetcher workflow">
+      <div class="fetcher-art-top">
+        <img src="/icons/retro-fetcher.png" width="128" height="128" alt="" />
+        <div><strong>Retro Fetcher</strong><span>Catalog to verified files</span></div>
+      </div>
+      <ol class="fetcher-art-steps">
+        <li><span>01</span><div><strong>Catalog metadata</strong><small>Expected files and hashes</small></div></li>
+        <li><span>02</span><div><strong>Reviewed download</strong><small>Exact source and selected files</small></div></li>
+        <li><span>03</span><div><strong>Verified output</strong><small>Checked against the DAT</small></div></li>
+      </ol>
+      <p>Workflow illustration</p>
+    </div>`,
+  },
+};
+---
+
+<StarlightPage frontmatter={{
+  title: 'Find missing retro collection files',
+  description: 'Find missing retro collection files using DAT or FixDAT metadata, review source candidates, and verify approved downloads with Retro Fetcher.',
+  template: 'splash',
+  hero,
+  editUrl: false,
+  prev: false,
+  next: false,
+}}>
+  <div class="fetcher-home not-content">
+    <div class="release-note" id="documentation-during-the-redesign">
+      <span class="release-label">In development</span>
+      <p>Read the <a href="/first-release-notes/">candidate notes</a> for current scope and qualification, or check <a href={repo + '/releases'}>GitHub Releases</a> for published packages.</p>
+    </div>
+
+    <section class="home-section" aria-labelledby="workflow-title">
+      <div class="section-intro">
+        <h2 id="workflow-title">How a run works</h2>
+        <p>Know what you need, choose what to obtain, and check what actually matches.</p>
+      </div>
+      <ol class="step-list">
+        {steps.map((step) => (
+          <li>
+            <a class="step-link" href={step.href}>
+              <span class="step-number" aria-hidden="true">{step.number}</span>
+              <h3>{step.title}</h3>
+              <p>{step.text}</p>
+              <span class="step-action">Read guide <span aria-hidden="true">→</span></span>
+            </a>
+          </li>
+        ))}
+      </ol>
+      <p class="sample-note" id="start-with-a-small-verified-download">
+        New here? <a href="/getting-started/">Try a small verified download</a> with an open-source Game Boy test program.
+      </p>
+    </section>
+
+    <section class="home-section companion" aria-labelledby="companion-title">
+      <div>
+        <span class="section-kicker">A companion, not a requirement</span>
+        <h2 id="companion-title">Use Retro Fetcher on its own, or alongside Retro Distro.</h2>
+        <p>Retro Distro identifies, organizes and exports the files you already have. Retro Fetcher reviews acquisitions for files described by a catalog or FixDAT. Bring the currently verified subset back into Retro Distro for a separate, reviewed import.</p>
+        <div class="inline-links">
+          <a href="/retro-distro-handoff/">Read the handoff guide <span aria-hidden="true">→</span></a>
+          <a href="https://retrodistro.com/">Visit Retro Distro <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+      <div class="companion-flow" aria-label="Optional Retro Distro workflow">
+        <div><strong>Retro Distro</strong><span>Find collection gaps</span></div>
+        <div class="flow-arrow"><span aria-hidden="true">↓</span> FixDAT metadata</div>
+        <div><strong>Retro Fetcher</strong><span>Review and verify acquisitions</span></div>
+        <div class="flow-arrow"><span aria-hidden="true">↓</span> Verified files</div>
+        <div><strong>Retro Distro</strong><span>Review import and completeness</span></div>
+      </div>
+    </section>
+
+    <section class="home-section" aria-labelledby="choose-a-guide">
+      <div class="section-intro">
+        <h2 id="choose-a-guide">Explore the guides</h2>
+        <p>Start with a walkthrough, or find the reference you need.</p>
+      </div>
+      <div class="guide-grid">
+        <a class="guide-link" href="/understanding-dats/"><strong>Understanding DATs</strong><span>Catalogs, FixDATs, regions and hashes</span><span aria-hidden="true">→</span></a>
+        <a class="guide-link" href="/activity/"><strong>Download activity</strong><span>Progress, recovery and diagnostics</span><span aria-hidden="true">→</span></a>
+        <a class="guide-link" href="/cli/"><strong>Command line</strong><span>Reviewed plans and reproducible runs</span><span aria-hidden="true">→</span></a>
+        <a class="guide-link" href="/contributing/"><strong>Contributing</strong><span>Build from source and develop the app</span><span aria-hidden="true">→</span></a>
+      </div>
+      <div class="guide-footer"><a class="all-guides" href="/docs/">Browse all documentation <span aria-hidden="true">→</span></a><a id="terms-you-will-see" href="/docs/#terms-you-will-see">Glossary</a></div>
+    </section>
+
+    <footer class="home-footer">
+      <span>Retro Fetcher · Open source · Apache-2.0</span>
+      <nav aria-label="Project links">
+        <a href="/responsible-use/">Responsible use</a>
+        <a href={repo}>GitHub</a>
+        <a href={repo + '/discussions'}>Discussions</a>
+      </nav>
+    </footer>
+  </div>
+</StarlightPage>
+
+<style>
+  /* The landing page uses the existing Starlight color scheme and header.
+     The native screenshot slot is intentionally represented by a workflow
+     illustration, not a simulated application screen. */
+  :global(html:has(.fetcher-home) .hero) {
+    padding-block: clamp(2rem, 5vw, 4.5rem);
+    gap: clamp(1.5rem, 4vw, 3rem);
+  }
+  :global(html:has(.fetcher-home) .hero h1) {
+    font-size: clamp(2.25rem, 4.4vw, 3.65rem);
+    line-height: 1.08;
+    letter-spacing: -.035em;
+  }
+  :global(html:has(.fetcher-home) .hero .tagline) {
+    max-width: 38rem;
+    font-size: clamp(1rem, 1.65vw, 1.2rem);
+    line-height: 1.65;
+  }
+  :global(.fetcher-development) { display: block; margin-top: .9rem; font-size: .9rem; font-weight: 600; color: var(--sl-color-white); }
+  :global(html:has(.fetcher-home) .hero .actions) { gap: .85rem 1rem; }
+  :global(html:has(.fetcher-home) .hero .actions .sl-link-button) { min-height: 2.75rem; justify-content: center; }
+  :global(html:has(.fetcher-home) .hero .hero-html) { width: 100%; max-width: 26rem; }
+  :global(.fetcher-art) {
+    width: 100%;
+    padding: clamp(1rem, 3vw, 1.65rem);
+    background: var(--sl-color-gray-6);
+    border: 1px solid var(--sl-color-hairline);
+    border-top: 3px solid #e52c32;
+    border-radius: 1rem;
+    color: var(--sl-color-white);
+    box-shadow: 0 18px 48px -28px #0006;
+  }
+  :global(.fetcher-art-top) {
+    display: flex; align-items: center; gap: .9rem;
+    border-bottom: 1px solid var(--sl-color-hairline);
+    padding-bottom: 1rem; margin-bottom: .65rem;
+  }
+  :global(.fetcher-art-top img) { width: 5.25rem; height: 5.25rem; object-fit: contain; flex: none; }
+  :global(.fetcher-art-top strong) { display: block; font-size: 1.25rem; line-height: 1.25; }
+  :global(.fetcher-art-top div span) { display: block; font-size: .85rem; color: var(--sl-color-gray-2); margin-top: .3rem; }
+  :global(.fetcher-art-steps) { display: grid; gap: .55rem; list-style: none; padding: 0; margin: 0; }
+  :global(.fetcher-art-steps li) { display: flex; align-items: center; gap: .8rem; padding: .85rem .9rem; background: var(--sl-color-bg); border: 1px solid var(--sl-color-hairline); border-radius: .5rem; }
+  :global(.fetcher-art-steps li > span) { font-size: .8rem; font-family: var(--sl-font-mono); color: var(--sl-color-text-accent); }
+  :global(.fetcher-art-steps strong) { display: block; font-size: .95rem; line-height: 1.25; }
+  :global(.fetcher-art-steps small) { display: block; color: var(--sl-color-gray-2); font-size: .8rem; margin-top: .2rem; }
+  :global(.fetcher-art > p) { font-size: .75rem; color: var(--sl-color-gray-2); margin-top: .8rem; text-align: center; }
+
+  .fetcher-home { color: var(--sl-color-gray-2); }
+  .fetcher-home h2, .fetcher-home h3, .fetcher-home strong { color: var(--sl-color-white); }
+  .fetcher-home h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); line-height: 1.2; letter-spacing: -.025em; }
+  .fetcher-home a { color: var(--sl-color-text-accent); }
+  .fetcher-home a:focus-visible { outline: 2px solid var(--sl-color-text-accent); outline-offset: 4px; }
+  .release-note { display: flex; align-items: flex-start; gap: .85rem; padding: 1rem 1.15rem; border: 1px solid var(--sl-color-hairline); border-radius: .65rem; background: var(--sl-color-gray-6); font-size: .9rem; }
+  .release-label { flex: none; color: var(--sl-color-white); font-weight: 600; padding: .12rem .55rem; border-radius: .25rem; border: 1px solid var(--sl-color-gray-4); font-size: .8rem; }
+  .release-note p { margin: 0; }
+  .home-section { padding-block: clamp(2rem, 6vw, 4.25rem); border-bottom: 1px solid var(--sl-color-hairline); }
+  .section-intro { margin-bottom: 1.6rem; }
+  .section-intro p { margin-top: .55rem; }
+  .step-list { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .85rem; }
+  .step-list li { min-width: 0; display: flex; }
+  .step-link { display: flex; flex-direction: column; gap: .75rem; padding: 1.35rem 1.2rem; border: 1px solid var(--sl-color-hairline); border-radius: .65rem; width: 100%; text-decoration: none; transition: border-color 160ms ease, transform 160ms ease; background: var(--sl-color-gray-6); }
+  .step-link h3 { font-size: 1.18rem; line-height: 1.3; font-weight: 650; }
+  .step-link p { color: var(--sl-color-gray-2); font-size: .95rem; line-height: 1.6; }
+  .step-number { font-size: .78rem; font-family: var(--sl-font-mono); border-top: 2px solid #e52c32; align-self: flex-start; padding-top: .5rem; color: var(--sl-color-gray-2); }
+  .step-action { font-size: .9rem; font-weight: 600; margin-top: auto; padding-top: .25rem; }
+  .step-link:hover { border-color: var(--sl-color-text-accent); transform: translateY(-2px); }
+  .sample-note { margin-top: 1.25rem; font-size: .95rem; }
+  .companion { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); align-items: center; gap: clamp(1.5rem, 6vw, 4rem); }
+  .section-kicker { display: block; font-size: .8rem; font-weight: 600; color: var(--sl-color-text-accent); margin-bottom: .8rem; }
+  .companion p { margin-top: 1rem; line-height: 1.7; }
+  .inline-links { display: flex; flex-wrap: wrap; gap: .8rem 1.5rem; margin-top: 1.15rem; font-size: .9rem; font-weight: 600; }
+  .companion-flow { padding: 1.2rem; background: var(--sl-color-gray-6); border: 1px solid var(--sl-color-hairline); border-radius: .65rem; }
+  .companion-flow > div:not(.flow-arrow) { border: 1px solid var(--sl-color-hairline); background: var(--sl-color-bg); padding: .75rem 1rem; border-radius: .4rem; }
+  .companion-flow strong { display: block; font-size: 1rem; }
+  .companion-flow span { display: block; font-size: .85rem; }
+  .companion-flow .flow-arrow { display: flex; align-items: center; justify-content: center; gap: .6rem; font-size: .8rem; padding: .35rem; }
+  .flow-arrow span { font-size: 1rem; color: var(--sl-color-text-accent); }
+  .guide-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+  .guide-link { min-width: 0; position: relative; padding: 1rem 2.7rem 1rem 1rem; display: grid; gap: .2rem; border: 1px solid var(--sl-color-hairline); border-radius: .45rem; text-decoration: none; transition: border-color 160ms ease; }
+  .guide-link > span:not([aria-hidden]) { font-size: .85rem; color: var(--sl-color-gray-2); }
+  .guide-link > span[aria-hidden] { position: absolute; right: 1rem; top: 50%; translate: 0 -50%; }
+  .guide-link:hover { border-color: var(--sl-color-text-accent); }
+  .guide-footer { display: flex; flex-wrap: wrap; align-items: baseline; gap: .65rem 1.5rem; margin-top: 1.25rem; font-size: .95rem; }
+  .all-guides { font-weight: 600; }
+  .home-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; padding-block: 1.7rem .5rem; font-size: .8rem; }
+  .home-footer nav { display: flex; gap: .75rem 1.25rem; flex-wrap: wrap; }
+  @media (max-width: 49.999rem) {
+    :global(html:has(.fetcher-home) .hero .hero-html) { order: 2; }
+    .step-list, .companion { grid-template-columns: 1fr; }
+    .release-note { flex-direction: column; gap: .55rem; }
+    .companion-flow { max-width: 30rem; width: 100%; }
+  }
+  @media (max-width: 35rem) {
+    :global(html:has(.fetcher-home) .hero) { padding-block: 1.5rem 2rem; }
+    .guide-grid { grid-template-columns: 1fr; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .step-link, .guide-link { transition: none; }
+    .step-link:hover { transform: none; }
+  }
+</style>

@@ -61,8 +61,12 @@ app's existing asset.
 
 When adding a page, add its canonical source and route to `scripts/pages.mjs`,
 include it in the explicit sidebar in `astro.config.mjs`, and run the build.
-Routes must be unique flat names such as `getting-started`; the empty route is
-reserved for the home page. Nested routes are not part of this site's mapping.
+Routes must be unique nonempty flat names such as `getting-started`. The
+canonical documentation overview is `/docs/`; existing guide URLs remain at
+the domain root. The product homepage is authored separately in
+[`src/pages/index.astro`](src/pages/index.astro) with the Starlight splash layout,
+shared search/theme controls and a homepage-only header. Nested routes are not
+part of the generated documentation mapping.
 Screenshot placeholders are literal text until the redesigned native application
 has been qualified. Design-study images should not be substituted for current
 application screenshots.

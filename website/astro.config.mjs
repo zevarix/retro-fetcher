@@ -37,11 +37,13 @@ export default defineConfig({
       favicon: '/icons/retro-fetcher.png',
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/zevarix/retro-fetcher' }],
       editLink: { baseUrl: `${repositoryUrl}/edit/${repositoryRefPath}/` },
+      components: { Header: './src/components/ProductHeader.astro' },
       sidebar: [
         {
           label: 'Start here',
           items: [
-            { label: 'Documentation overview', link: '/' },
+            { label: 'Product homepage', link: '/' },
+            { label: 'Documentation overview', slug: 'docs' },
             { label: 'Install a candidate', slug: 'install' },
             { label: 'First verified download', slug: 'getting-started' },
             { label: 'Understanding DATs', slug: 'understanding-dats' },
@@ -58,7 +60,6 @@ export default defineConfig({
             { label: 'Verification explained', slug: 'verification' },
             { label: 'Retro Distro handoff', slug: 'retro-distro-handoff' },
             { label: 'Troubleshooting', slug: 'troubleshooting' },
-
           ],
         },
         {

@@ -1,0 +1,39 @@
+---
+import DefaultHeader from '@astrojs/starlight/components/Header.astro';
+import SiteTitle from '@astrojs/starlight/components/SiteTitle.astro';
+import Search from '@astrojs/starlight/components/Search.astro';
+import ThemeSelect from '@astrojs/starlight/components/ThemeSelect.astro';
+const isHome = Astro.url.pathname === '/';
+---
+
+{isHome ? (
+  <div class="product-header">
+    <div class="product-title"><SiteTitle /></div>
+    <nav aria-label="Product navigation">
+      <a href="/docs/">Docs</a>
+      <a href="/install/">Install</a>
+      <a href="https://github.com/zevarix/retro-fetcher">GitHub</a>
+    </nav>
+    <div class="product-tools"><Search /><ThemeSelect /></div>
+  </div>
+) : <DefaultHeader />}
+
+<style>
+  .product-header { display: flex; align-items: center; gap: 1.3rem; justify-content: space-between; height: 100%; }
+  .product-title { min-width: 0; }
+  .product-header nav { margin-inline-start: auto; display: flex; align-items: center; gap: clamp(.75rem, 2vw, 1.5rem); font-size: .9rem; white-space: nowrap; }
+  .product-header nav a { color: var(--sl-color-gray-2); text-decoration: none; }
+  .product-header nav a:hover { color: var(--sl-color-white); text-decoration: underline; text-underline-offset: .25em; }
+  .product-tools { display: flex; flex: none; align-items: center; gap: .8rem; }
+  @media (max-width: 49.999rem) {
+    .product-header { gap: .75rem; }
+    .product-header nav { display: none; }
+    .product-title :global(.site-title) { font-size: clamp(1rem, 4vw, 1.2rem); gap: .5rem; }
+    .product-tools { gap: .5rem; }
+  }
+  @media (max-width: 22rem) {
+    .product-header { gap: .4rem; }
+    .product-tools { gap: .25rem; }
+    .product-title :global(.site-title) { font-size: .875rem; gap: .3rem; }
+  }
+</style>
