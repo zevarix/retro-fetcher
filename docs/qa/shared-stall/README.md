@@ -2,8 +2,10 @@
 
 This qualification helper retains an authentic result from the existing test-only
 loopback torrent engine. It uses deterministic synthetic bytes, production plan
-approval, production transfers and result writing, current-file Handoff and saved
-workspace reopen. It does not fabricate result records.
+approval through BatchSession/BatchRun, production transfers and result writing,
+current-file Handoff and saved batch workspace reopen. One catalog contains six
+rows; all persisted results retain the approved catalog/row origins. It does not
+fabricate result records or retrofit batch metadata onto a single-session run.
 
 ## Generation boundary
 
@@ -52,7 +54,9 @@ approval. Both failed rows must carry the same three-selected/two-unfinished
 shared-group observation. Physical traffic and verified-piece coverage remain
 distinct measurements. The seeders stop before the completed fixture is handed
 off. fixture.json exists only after validation and contains the actual observed
-summary. The production JSONL records are never rewritten.
+summary. The production JSONL records are never rewritten. BatchRun::open_workspace is
+checked both immediately after approval and after the actual transfer. The saved
+batch fingerprint, six result origins, and two verified Handoff origins must agree.
 
 ## Native checks
 
@@ -61,7 +65,8 @@ theme preferences from config/sources.json and config/theme. Leave ordinary user
 preferences and existing application instances untouched.
 
 1. Open the fixture's output folder through the native approved-workspace
-   workflow. Inspect the actual Activity screen and its counts.
+   workflow. The normal opener must load BatchRun, with one catalog and six rows;
+   Session fallback is a fixture failure. Inspect actual Activity and its counts.
 2. Inspect the one grouped stall and its two affected components. Check the phase,
    elapsed/idle duration, peer and seeder observations, physical received bytes
    and verified-member coverage. Unknown observations must remain unknown.

@@ -18,7 +18,9 @@ use super::{
     BATCH_PEERS, resolve, runtime, selected_file_by_path, start_fixture_seeder,
     start_fixture_seeder_selected, start_session,
 };
-use crate::application::{DownloadReporter, DownloadSelection, Session, SourcePreferences};
+use crate::application::{
+    BatchRun, BatchSession, DownloadReporter, DownloadSelection, Session, SourcePreferences,
+};
 use crate::directory::DirectoryAnchor;
 use crate::download::{RecoveryFailure, RowOutcome};
 use crate::plan::{Plan, ProviderLocator};
@@ -90,7 +92,7 @@ fn prepare_native_shared_stall_fixture() -> anyhow::Result<()> {
     write_json(
         &root.join("FIXTURE-OWNERSHIP.json"),
         &json!({
-            "kind": "retro-fetcher-165-native-stall-fixture-v1",
+            "kind": "retro-fetcher-165-native-batch-stall-fixture-v2",
             "source_revision": revision,
             "generator": module_path!(),
             "scope": "Only this newly created directory",
@@ -127,7 +129,7 @@ fn prepare_native_shared_stall_fixture() -> anyhow::Result<()> {
     write_json(
         &root.join("fixture.json"),
         &json!({
-            "kind": "retro-fetcher-165-native-stall-fixture-v1",
+            "kind": "retro-fetcher-165-native-batch-stall-fixture-v2",
             "source_revision": revision,
             "native_destination": "output",
             "source_preferences": "config/sources.json",
@@ -272,11 +274,22 @@ fn run_and_inspect(root: &Path, fixture: &SeedFixture) -> anyhow::Result<Value> 
     preferences.save(&config.join("sources.json"), None)?;
     fs::write(config.join("theme"), b"light\n")?;
     let plan_path = create_plan(root, fixture)?;
-    let mut app = Session::open_plan(&plan_path)?;
+    let mut draft = BatchSession::new();
+    let catalog = draft.add_session(Session::open_plan(&plan_path)?)?;
+    let mut app = draft.prepare_run(&preferences)?;
+    anyhow::ensure!(app.catalog_count() == 1 && app.reviewed_rows()?.len() == 6);
     let destination = root.join("output");
-    let (workspace, saved) = app.approve_download_destination(&destination, &preferences)?;
-    let approved_path = saved.ok_or_else(|| io::Error::other("Expected an owned approval"))?;
+    let (workspace, approved_path) =
+        app.approve_download_destination(&destination, &preferences)?;
     let approval_before = fs::read(&approved_path)?;
+    // The native opener must select BatchRun, without falling back to Session.
+    // Prove this before transferring, then recheck the actual results afterward.
+    let (approved, approved_reopen_path) = BatchRun::open_workspace(&destination)?;
+    anyhow::ensure!(approved_reopen_path == approved_path);
+    anyhow::ensure!(approved.catalog_count() == 1);
+    anyhow::ensure!(approved.saved_plan_sha256() == app.saved_plan_sha256());
+    let reviewed = app.reviewed_rows()?;
+    anyhow::ensure!(reviewed.iter().all(|row| row.origin.catalog == catalog));
     let peers = FixturePeers::claim(&fixture.peers)?;
     let mut log = Vec::new();
     let result = app.download_observed(
@@ -285,6 +298,7 @@ fn run_and_inspect(root: &Path, fixture: &SeedFixture) -> anyhow::Result<Value> 
         DownloadSelection::All,
         &AtomicBool::new(false),
         DownloadReporter {
+            storage_readers: None,
             output: &mut log,
             on_torrent_completed: None,
             on_progress: None,
@@ -306,7 +320,12 @@ fn run_and_inspect(root: &Path, fixture: &SeedFixture) -> anyhow::Result<Value> 
         RowOutcome::Unresolved,
         RowOutcome::NeedsReview,
     ];
-    for (row, expected) in status.rows.iter().zip(expected_outcomes) {
+    for ((row, expected), reviewed_row) in status.rows.iter().zip(expected_outcomes).zip(&reviewed)
+    {
+        anyhow::ensure!(
+            row.origin == Some(reviewed_row.origin),
+            "A result lost its approved catalog/row identity"
+        );
         anyhow::ensure!(
             row.outcome == expected,
             "Unexpected outcome for row {}: {:?}",
@@ -365,8 +384,20 @@ fn run_and_inspect(root: &Path, fixture: &SeedFixture) -> anyhow::Result<Value> 
     }
     let handoff = app.verified_handoff(&destination)?;
     anyhow::ensure!(handoff.verified_rows == 2 && handoff.remaining_rows == 4);
-    anyhow::ensure!(handoff.verified_row_indices == [2, 4]);
-    let (reopened, reopened_path) = Session::open_workspace(&destination)?;
+    anyhow::ensure!(handoff.catalogs.len() == 1);
+    anyhow::ensure!(handoff.catalogs[0].verified_row_indices == [2, 4]);
+    anyhow::ensure!(handoff.verified_origins == [reviewed[1].origin, reviewed[3].origin]);
+    let (reopened, reopened_path) = BatchRun::open_workspace(&destination)?;
+    anyhow::ensure!(reopened.catalog_count() == 1);
+    anyhow::ensure!(reopened.saved_plan_sha256() == app.saved_plan_sha256());
+    let reopened_rows = reopened.reviewed_rows()?;
+    anyhow::ensure!(
+        reopened_rows
+            .iter()
+            .map(|row| row.origin)
+            .collect::<Vec<_>>()
+            == reviewed.iter().map(|row| row.origin).collect::<Vec<_>>()
+    );
     anyhow::ensure!(reopened_path == approved_path);
     anyhow::ensure!(reopened.workspace_status(&destination)? == status);
     anyhow::ensure!(fs::read(&approved_path)? == approval_before);
@@ -375,6 +406,11 @@ fn run_and_inspect(root: &Path, fixture: &SeedFixture) -> anyhow::Result<Value> 
         &serde_json::to_value(&status)?,
     )?;
     Ok(json!({
+        "workspace_kind": "batch",
+        "native_batch_reopen_verified": true,
+        "catalog_count": reopened.catalog_count(),
+        "catalog_id": catalog.to_string(),
+        "row_origins": status.rows.iter().map(|row| row.origin).collect::<Vec<_>>(),
         "counts": {"verified": 2, "failed": 2, "unresolved": 1, "needs_review": 1},
         "failed_rows": [1, 3],
         "preserved_verified_rows": [2, 4],
