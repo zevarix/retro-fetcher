@@ -1,0 +1,97 @@
+name: Documentation site
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/documentation-pages.yml'
+      - 'docs/**'
+      - 'CONTRIBUTING.md'
+      - 'README.md'
+      - 'AGENTS.md'
+      - 'SECURITY.md'
+      - 'Cargo.toml'
+      - 'website/**'
+      - 'gui/Cargo.toml'
+      - 'gui/assets/retro-fetcher-256.png'
+      - 'gui/src/**'
+      - 'src/**'
+      - 'tests/**'
+      - 'tools/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/documentation-pages.yml'
+      - 'docs/**'
+      - 'CONTRIBUTING.md'
+      - 'README.md'
+      - 'AGENTS.md'
+      - 'SECURITY.md'
+      - 'Cargo.toml'
+      - 'website/**'
+      - 'gui/Cargo.toml'
+      - 'gui/assets/retro-fetcher-256.png'
+      - 'gui/src/**'
+      - 'src/**'
+      - 'tests/**'
+      - 'tools/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and check documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: documentation-build-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        working-directory: website
+    env:
+      ASTRO_TELEMETRY_DISABLED: '1'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Build and validate the static site
+        run: npm run build
+      - name: Upload the verified Pages artifact
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: website/dist
+
+  deploy:
+    name: Publish documentation
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: documentation-pages
+      cancel-in-progress: false
+    steps:
+      - name: Read Pages configuration
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Deploy the verified artifact
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

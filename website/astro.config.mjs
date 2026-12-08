@@ -25,6 +25,7 @@ function repositoryDocs() {
 }
 
 export default defineConfig({
+  site: 'https://retrofetcher.com',
   trailingSlash: 'always',
   markdown: { processor: unified({ remarkPlugins: [repositoryLinks] }) },
   integrations: [
