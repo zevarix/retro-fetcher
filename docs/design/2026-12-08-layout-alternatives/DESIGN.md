@@ -1,18 +1,32 @@
 # Retro Fetcher layout study — #169
 
-Status: initial owner preferences applied to the interactive study. Both Plan options remain reviewable; native implementation has not started under this design task.
+Status: approved design direction. On December 8, 2026, Peder approved the refined mockup with “approved, i like it”. Native implementation and platform acceptance are tracked separately from this design deliverable.
+
+## Approved direction
+
+| Surface | Approved presentation |
+| --- | --- |
+| Plan | Full-width ROM review and Torrent files tabs (Plan A) |
+| Activity | Full-width Components, Diagnostics and Sharing tabs, with component details opened on demand |
+| Settings | Sources, Storage and Torrent Sharing tabs |
+| Browse | Expanded picked-catalog tray, with its existing collapse control |
+| Shared controls | Consistent outer height and alignment within a row, with deliberate compact table and chip actions |
+
+The approval applies to HTML commit `8d31f991a57dacf682606c2fe07476b0fff70d04`, SHA-256 `35b79050f19f064b28c47a5b6762d1829690f6ab5aa9716ac08d8e71eb1c894a`, and its documented connected behavior. The artifact remains unchanged as a review reference. Alternative Plan B and persistent Activity details remain in the study for comparison history; they are not required shipping layout modes.
+
+Carry the selected hierarchy, spacing, legibility, state preservation, accessible focus and operation controls into the native app using current product data and behavior. Study-only scenario, viewport, layout-comparison and feedback controls stay outside the native product. Synthetic fixtures and simulated progress are prototype data.
 
 ## Outcome
 
-Make crowded desktop views readable at 1000 × 680 and larger, while keeping the current task, approved scope, operation progress, Stop, and next action clear. The owner will choose by interacting with alternatives instead of answering further speculative layout questions.
+Make crowded desktop views readable at 1000 × 680 and larger, while keeping the current task, approved scope, operation progress, Stop, and next action clear. The owner selected the direction by interacting with the alternatives.
 
 ## Initial feedback and refinement
 
-Peder's [initial feedback](initial-feedback.json) selects full-width Plan tabs, on-demand Activity component details and an expanded Browse picks tray. These are the starting preferences for this revision and remain editable. A newer saved browser preference or note takes precedence, and resetting the simulation restores the recorded layouts.
+Peder's [initial feedback](initial-feedback.json) selected full-width Plan tabs, on-demand Activity component details and an expanded Browse picks tray. Those preferences were subsequently approved as the design direction above. The study's controls remain editable for comparison; a newer saved browser preference or note takes precedence, and resetting the simulation restores the recorded layouts. Changing local review controls does not amend the recorded owner decision.
 
 The control-alignment feedback is addressed with shared outer heights: 34 logical pixels for regular app controls, 32 for the surrounding study controls, 28 for compact table actions and pagination, and 22 for removal buttons within pick chips. Adjacent selects, search fields, buttons and segmented-control containers align within their rows. Multiline notes retain their natural height. These values describe the HTML proposal; native sizing remains subject to the chosen component implementation.
 
-## Approved exploration scope
+## Exploration retained for reference
 
 - Plan A: full-width ROM review and Torrent files page tabs.
 - Plan B: ROM table alongside a wider torrent-file inspector; explicit width controls compare the narrower and wider states. Native pointer resizing is feasible but is not implemented in the portable study.
@@ -65,9 +79,9 @@ Taste is adapted to a dense native productivity app: readable typography, consis
 - [Activity](https://github.com/zevarix/retro-fetcher/blob/7a6136909cf9a2fe1f7306b09724eb45626b9879/gui/src/window/activity_view.rs)
 - [Sharing](https://github.com/zevarix/retro-fetcher/blob/7a6136909cf9a2fe1f7306b09724eb45626b9879/gui/src/window/sharing.rs)
 
-## Review
+## Reference walkthrough
 
-Inspect Plan A and B using the same selected catalog and file. Compare Activity detail choices and Browse tray sizes, then try Settings tabs with unsaved changes. Explore Running, Waiting, Stopped, Partial, Complete and Empty scenarios. Record preferences in Your choices and export them or describe them in chat.
+Start with the approved Plan A, on-demand Activity details and expanded Browse tray. Use Settings tabs with unsaved changes and explore Running, Waiting, Stopped, Partial, Complete and Empty scenarios. The original alternatives and feedback controls remain available for understanding the comparison and for any later explicitly reopened design decision.
 
 The completed candidate's exact identity and observed checks are recorded in [VERIFICATION.md](VERIFICATION.md). Browser checks establish prototype behavior; native acceptance remains separate.
 

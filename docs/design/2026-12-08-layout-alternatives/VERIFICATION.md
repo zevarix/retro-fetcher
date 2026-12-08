@@ -1,5 +1,9 @@
 # Layout study verification — #169
 
+## Owner approval
+
+On December 8, 2026, Peder approved the refined candidate below: “approved, i like it”. The selected direction is recorded in DESIGN.md. Approval does not change the reviewed HTML or turn browser evidence into native platform acceptance.
+
 ## Latest revision — initial feedback applied
 
 The refined HTML is at [`8d31f991a57dacf682606c2fe07476b0fff70d04`](https://github.com/zevarix/retro-fetcher/commit/8d31f991a57dacf682606c2fe07476b0fff70d04), SHA-256 `35b79050f19f064b28c47a5b6762d1829690f6ab5aa9716ac08d8e71eb1c894a`, 102,292 bytes. [Open this revision](https://raw.githack.com/zevarix/retro-fetcher/8d31f991a57dacf682606c2fe07476b0fff70d04/docs/design/2026-12-08-layout-alternatives/retro-fetcher-layout-study.html). Documentation-only commits retain this HTML identity.

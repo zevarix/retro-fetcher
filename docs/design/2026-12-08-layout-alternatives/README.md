@@ -1,16 +1,16 @@
 # Retro Fetcher layout alternatives
 
-An interactive, offline design study for [#169](https://github.com/zevarix/retro-fetcher/issues/169).
+The approved interactive, offline design reference for [#169](https://github.com/zevarix/retro-fetcher/issues/169), approved by Peder on December 8, 2026.
 
 [Open the reviewed live preview](https://raw.githack.com/zevarix/retro-fetcher/8d31f991a57dacf682606c2fe07476b0fff70d04/docs/design/2026-12-08-layout-alternatives/retro-fetcher-layout-study.html).
 
 Open **retro-fetcher-layout-study.html** directly in a desktop browser. It contains its own styles, scripts, interface icons and synthetic data. Nothing installs or contacts a provider.
 
-This revision starts from Peder's initial choices: **full-width Plan tabs, on-demand Activity details, and an expanded Browse picks tray**. All alternatives remain available. Existing browser choices and notes take precedence if you have since revised them. Reset restarts the fixture flow and restores the recorded layouts.
+The approved combination is **full-width Plan tabs, on-demand Activity details, and an expanded Browse picks tray**, together with the tabbed Settings layout and matched control heights. All comparison alternatives remain in the artifact. Existing browser choices and notes take precedence locally; use Your choices to restore the approved combination if needed. Reset restarts the fixture flow and restores the locally recorded layouts.
 
 Neighboring toolbar controls now share their outer height and alignment. Table actions, pagination and removable picks retain deliberately compact controls. The original feedback is preserved in [initial-feedback.json](initial-feedback.json).
 
-## Compare the choices
+## Explore the reference
 
 1. Start on **Plan**. Switch **A · Full-width tabs** and **B · Side-by-side inspector** above the app. Both use the same catalog and selected file. On B, widen or narrow the inspector using its explicit button.
 2. In **Activity**, choose a populated run scenario above the app, then compare **Persistent details** and **On-demand details**. Components, Diagnostics and Sharing use full-width page tabs.
@@ -30,5 +30,5 @@ From Plan, review a simulated download and approve its scope. Activity lets you 
 - [Native feasibility review](contract-review.md): current GPUI Kit support, product behavior, extension work and review findings.
 - [Verification notes](VERIFICATION.md): exact artifact identity, browser checks, independent review and remaining native work.
 
-This is a proposal for owner selection. It is not production GUI code or evidence of native Windows/macOS acceptance.
+The selected direction is recorded in [DESIGN.md](DESIGN.md). This portable prototype is the implementation reference; native Windows/macOS acceptance requires the built product.
 
