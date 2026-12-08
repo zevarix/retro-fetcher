@@ -169,13 +169,29 @@ impl FetcherWindow {
         self.dismiss_activity_details();
     }
 
+    fn activity_details_in_scope(&self) -> bool {
+        self.activity_details_open
+            && self.activity_selected_row.is_some_and(|ordinal| {
+                self.batch_flow.recovery.as_ref().map_or_else(
+                    || self.batch_flow.queue.contains_visible(ordinal),
+                    |review| review.runnable.contains(&ordinal),
+                )
+            })
+    }
+
     fn activity_component(&self, cx: &App) -> Option<QueueRowView<'_>> {
         let ordinal = self.activity_selected_row?;
-        self.activity_table
+        let on_page = self
+            .activity_table
             .read(cx)
             .delegate()
-            .displayed_row(ordinal)?;
-        self.batch_flow.queue.row(ordinal)
+            .displayed_row(ordinal)
+            .is_some();
+        if on_page || self.activity_details_in_scope() {
+            self.batch_flow.queue.row(ordinal)
+        } else {
+            None
+        }
     }
 
     fn activity_table_focus(&self, window: &Window, cx: &App) -> FocusHandle {
@@ -341,7 +357,9 @@ impl FetcherWindow {
             }
             current.is_some()
         });
-        if !selection_visible {
+        // Progress can reorder the current page without removing the inspected row
+        // from the filtered run. Keep the open card tied to its run-wide ordinal.
+        if !selection_visible && !self.activity_details_in_scope() {
             self.dismiss_activity_details();
             self.activity_details_scroll.set_offset(Point::default());
         }
@@ -397,8 +415,16 @@ impl FetcherWindow {
     }
 
     pub(super) fn page_activity(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let previous_page = self.activity_page;
         self.activity_page = self.activity_page.saturating_add_signed(direction);
         self.refresh_activity_page(cx);
+        if self.activity_page != previous_page
+            && self.activity_details_open
+            && self.activity_table.read(cx).selected_row().is_none()
+        {
+            self.dismiss_activity_details();
+            self.activity_details_scroll.set_offset(Point::default());
+        }
         self.activity_table
             .update(cx, |table, cx| table.scroll_to_row(0, cx));
         cx.notify();
@@ -1582,7 +1608,7 @@ fn activity_scroll(
 
 #[cfg(test)]
 mod tests {
-    use super::{ActivityTab, BatchRecoveryKind, FetcherWindow, Section};
+    use super::{ACTIVITY_PAGE_SIZE, ActivityTab, BatchRecoveryKind, FetcherWindow, Section};
     use crate::activity::queue::QueueSeed;
     use crate::activity::{ActivityWriter, DownloadPhase, QueueFilter};
     use crate::batch_workflow::BatchApproval;
@@ -1715,13 +1741,14 @@ mod tests {
         frame(cx);
     }
 
-    #[gpui::test]
-    fn activity_tabs_retain_component_identity_and_detail_focus(cx: &mut TestAppContext) {
-        let owned = tempfile::tempdir().unwrap();
-        let (approval, folder) = approved_run(owned.path(), "component", 235);
-        let (view, ref mut cx) = offline_window(owned.path(), cx);
-        let stop = Arc::new(AtomicBool::new(false));
-        let writer = view.update(cx, |view, cx| {
+    fn start_activity_run(
+        view: &Entity<FetcherWindow>,
+        approval: &BatchApproval,
+        folder: &Path,
+        stop: Arc<AtomicBool>,
+        cx: &mut VisualTestContext,
+    ) -> ActivityWriter {
+        view.update(cx, |view, cx| {
             view.section = Section::Activity;
             view.show_batch_activity = true;
             let attempt = view
@@ -1731,8 +1758,8 @@ mod tests {
             view.batch_flow.queue.begin_attempt(attempt);
             let writer = view.begin(
                 Work::Download {
-                    folder: folder.clone(),
-                    stop: stop.clone(),
+                    folder: folder.to_path_buf(),
+                    stop,
                     action: DownloadAction::Batch,
                 },
                 cx,
@@ -1740,7 +1767,7 @@ mod tests {
             writer.seed_queue(
                 QueueSeed::from_run(
                     approval.run(),
-                    &folder,
+                    folder,
                     attempt,
                     None,
                     DownloadPhase::Transferring,
@@ -1748,7 +1775,16 @@ mod tests {
                 .unwrap(),
             );
             writer
-        });
+        })
+    }
+
+    #[gpui::test]
+    fn activity_tabs_retain_component_identity_and_detail_focus(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let (approval, folder) = approved_run(owned.path(), "component", 235);
+        let (view, ref mut cx) = offline_window(owned.path(), cx);
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = start_activity_run(&view, &approval, &folder, stop.clone(), cx);
         deliver_progress(&view, &writer, cx);
 
         click("activity-components-tab", cx);
@@ -1911,6 +1947,131 @@ mod tests {
         cx.update(|window, cx| {
             assert!(view.read(cx).activity_focus.empty_table.is_focused(window));
         });
+    }
+
+    #[gpui::test]
+    fn activity_tabs_live_sort_keeps_open_details_across_pages(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let (approval, folder) = approved_run(owned.path(), "component", 235);
+        let (view, ref mut cx) = offline_window(owned.path(), cx);
+        let writer = start_activity_run(
+            &view,
+            &approval,
+            &folder,
+            Arc::new(AtomicBool::new(false)),
+            cx,
+        );
+        deliver_progress(&view, &writer, cx);
+        view.update(cx, |view, cx| {
+            view.set_activity_queue_filter(QueueFilter::Remaining, cx);
+            view.activity_table.update(cx, |table, cx| {
+                table.delegate_mut().sort = Some(TableSort {
+                    column: 2,
+                    descending: true,
+                });
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.page_activity(1, cx);
+            view.activity_table
+                .update(cx, |table, cx| table.set_selected_row(0, cx));
+        });
+        frame(cx);
+        let (ordinal, origin) = view.read_with(cx, |view, _| {
+            let ordinal = view.activity_selected_row.unwrap();
+            assert_eq!(
+                view.batch_flow.queue.visible_position(ordinal),
+                Some(ACTIVITY_PAGE_SIZE)
+            );
+            (ordinal, view.batch_flow.queue.row(ordinal).unwrap().origin)
+        });
+        let (details, close) = view.read_with(cx, |view, _| {
+            (
+                view.activity_focus.details.clone(),
+                view.activity_focus.close.clone(),
+            )
+        });
+        cx.update(|window, cx| details.focus(window, cx));
+        activate("enter", cx);
+        cx.update(|window, _| assert!(close.is_focused(window)));
+        view.update(cx, |view, cx| {
+            view.activity_table
+                .read(cx)
+                .vertical_scroll_handle
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(point(px(0.), px(-320.)));
+            assert!(view.activity_details_scroll.max_offset().y >= px(20.));
+            view.activity_details_scroll
+                .set_offset(point(px(0.), px(-20.)));
+            cx.notify();
+        });
+        frame(cx);
+
+        writer.report_download(DownloadProgress::RowStarted {
+            row: ordinal,
+            origin: Some(origin),
+            name: "Synthetic transfer",
+            source: None,
+            expected_digest: None,
+        });
+        writer.report_download(DownloadProgress::Transferring {
+            received: 2,
+            total: 3,
+            rate: None,
+        });
+        deliver_progress(&view, &writer, cx);
+
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.batch_flow.queue.visible_position(ordinal), Some(0));
+            assert_eq!(view.activity_selected_row, Some(ordinal));
+            assert_eq!(view.activity_page, 1);
+            let table = view.activity_table.read(cx);
+            assert!(table.delegate().displayed_row(ordinal).is_none());
+            assert!(
+                view.activity_details_open,
+                "live sort moved the component, which still matches the filter"
+            );
+            assert_eq!(
+                table
+                    .vertical_scroll_handle
+                    .0
+                    .borrow()
+                    .base_handle
+                    .offset()
+                    .y,
+                px(-320.)
+            );
+            assert_eq!(view.activity_details_scroll.offset().y, px(-20.));
+            let component = view.activity_component(cx).unwrap();
+            assert_eq!(component.origin, origin);
+            assert_eq!(component.bytes, Some((2, 3)));
+        });
+        assert!(cx.debug_bounds("activity-details-close").is_some());
+        cx.update(|window, _| assert!(close.is_focused(window)));
+
+        activate("space", cx);
+        assert!(cx.debug_bounds("activity-details-close").is_none());
+        cx.update(|window, cx| {
+            assert!(
+                view.read(cx)
+                    .activity_table
+                    .focus_handle(cx)
+                    .is_focused(window)
+            )
+        });
+
+        view.update(cx, |view, cx| view.page_activity(-1, cx));
+        frame(cx);
+        cx.update(|window, cx| details.focus(window, cx));
+        activate("enter", cx);
+        assert!(cx.debug_bounds("activity-details-close").is_some());
+        view.update(cx, |view, cx| view.page_activity(1, cx));
+        frame(cx);
+        assert!(cx.debug_bounds("activity-details-close").is_none());
     }
 
     #[gpui::test]

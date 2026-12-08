@@ -713,6 +713,14 @@ impl ActivityQueue {
     pub(crate) fn visible_len(&self) -> usize {
         self.visible.total
     }
+    /// Check filtered run membership independently of sort order and page.
+    pub(crate) fn contains_visible(&self, ordinal: usize) -> bool {
+        ordinal
+            .checked_sub(1)
+            .and_then(|index| self.visible.bits.get(index))
+            .copied()
+            .unwrap_or(false)
+    }
     pub(crate) fn query(&self) -> &str {
         &self.query
     }
@@ -1677,6 +1685,10 @@ mod tests {
         reporter.report(DownloadProgress::Verifying);
         deliver(&mut reporter, &mut queue);
         assert_eq!(queue.visible_rows(0, 200)[0].row, 1);
+        assert!(queue.contains_visible(1));
+        assert!(!queue.contains_visible(0));
+        assert!(!queue.contains_visible(2));
+        assert!(!queue.contains_visible(5));
         assert_eq!(queue.row(1).unwrap().phase, QueuePhase::Verifying);
         assert!(!queue.apply(old));
         reporter.report(DownloadProgress::RowFinished {
@@ -1685,7 +1697,9 @@ mod tests {
         });
         deliver(&mut reporter, &mut queue);
         assert_eq!(queue.visible_len(), 0);
+        assert!(!queue.contains_visible(1));
         queue.set_filter(QueueFilter::Failed);
+        assert!(queue.contains_visible(1));
         assert_eq!(queue.visible_rows(0, 200)[0].row, 1);
         assert_eq!(queue.counts().failed, 1);
         assert_eq!(queue.query(), "component");
