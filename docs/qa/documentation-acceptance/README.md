@@ -5,8 +5,9 @@ Owner: [#211](https://github.com/zevarix/retro-fetcher/issues/211).
 This is the internal capture and walkthrough plan for the maintained guides and
 their website presentation. It is not a native acceptance report. Unchecked
 walkthroughs remain pending until an executor records the actual result and
-evidence. Three capture briefs now have partial image coverage; none of the ten
-briefs is complete. Keep this file outside the published page map.
+evidence. S01–S03 are complete for the bounded first-download sample; S04, S07
+and S10 have partial image coverage, and four other briefs remain pending.
+Keep this file outside the published page map.
 
 ## Baseline and boundaries
 
@@ -24,9 +25,10 @@ historical Markdown record in the repository.
   review. Reopening, Handoff and Storage must follow the selected saved run.
 - [The first image slice #224](https://github.com/zevarix/retro-fetcher/issues/211#issuecomment-7544257441)
   published Browse, Components and Diagnostics. The retained-image slice below
-  adds Sources controls, saved sharing limits and reopened Activity. Ten capture
-  briefs remain in six guides, with partial image coverage for S04, S07 and S10.
-  A brief can require more than one image.
+  adds Sources controls, saved sharing limits and reopened Activity. The later
+  [first-download walkthrough](2026-12-09-first-download.md) completes S01–S03
+  with four native sample images. Seven briefs remain in five guides, including
+  the partial coverage for S04, S07 and S10. A brief can require several images.
 - This work does not close the broader collection/provider campaign in
   [#167](https://github.com/zevarix/retro-fetcher/issues/167), qualify a public
   release, or complete the download/changelog work in
@@ -115,18 +117,19 @@ original build caption. Do not relabel its pixels with a newer commit. Recheck
 changed destination, saved-run chooser and Storage/Handoff behavior against the
 #221 implementation.
 
-## Ten remaining guide capture briefs
+## Ten guide capture briefs
 
-Seven briefs remain pending; S04, S07 and S10 have partial image coverage. This
-describes the available illustrations, not completed guide walkthroughs. Asset
-names are proposed unless explicitly marked as published below. Use
+S01–S03 have qualified images and a completed Windows/Intel Mac first-download
+walkthrough. S04, S07 and S10 remain partial; S05, S06, S08 and S09 are pending.
+The remaining guide walkthroughs are tracked separately below. Asset names are
+proposed unless explicitly marked as published. Use
 `docs/screenshots/` for approved images and register each actual file in
 [the asset map](../../../website/scripts/pages.mjs). Preserve the textual steps.
 
 | Brief | Image coverage | Remaining observation |
 | --- | --- | --- |
-| S01–S03 | Pending | Exact sample review, approval, completed Activity and current Handoff. |
-| S04 | Partial: Sources controls | Enabled public scopes and saved confirmation, with persistence walkthrough. |
+| S01–S03 | Complete: four sample images | Native Windows/Intel Mac and both shell-specific CLI paths passed; see the first-download record. |
+| S04 | Partial: Sources controls | Source-ordering/control walkthrough and final saved-state illustration. |
 | S05 | Pending | Selected batch scope and unresolved/skipped counts in review. |
 | S06 | Pending | Privacy-safe selected-run partial Handoff and current folder. |
 | S07 | Partial: reopened stopped run | Eligible retry review and separate explicit-restart explanation. |
@@ -137,7 +140,7 @@ names are proposed unless explicitly marked as published below. Use
 ### S01 — Sample review
 
 - Guide: [Getting started — review the candidate](../../getting-started.md#3-open-the-dat-and-review-the-candidate).
-  Proposed asset: `sample-review.png`.
+  Published asset: `sample-review.png`.
 - Required state: Plan's ROM review shows the sample DAT, its one expected
   `dmg-acid2.gb` component and the exact
   `mattcurrie/dmg-acid2@v1.0` candidate before approval. Listing evidence must
@@ -148,13 +151,16 @@ names are proposed unless explicitly marked as published below. Use
   no personal repository scopes, home directory or unrelated status message.
 - Platform/review: walk on both platforms; publish one clearly labelled native
   image. Check its exact candidate text and compact layout.
-- Remaining dependency: locate an accepted sample-specific image or execute the
-  current sample flow. A generic synthetic catalog cannot replace this brief.
+- Completed: both native platforms discovered the exact public release and
+  opened ROM details through ordinary navigation. Normal and compact review
+  layouts were inspected. The published Mac frame shows the catalog, expected
+  component, release scope and tentative listing evidence. See the
+  [first-download record](2026-12-09-first-download.md).
 
 ### S02 — Download approval
 
 - Guide: [Getting started — approve and download](../../getting-started.md#4-approve-and-download).
-  Proposed asset: `sample-download-review.png`.
+  Published asset: `sample-download-review.png`.
 - Required state: one selected sample, reviewed destination, successful output
   checks and a ready-to-start control. Keep selection and destination evidence
   visible together.
@@ -165,13 +171,15 @@ names are proposed unless explicitly marked as published below. Use
   cropping the image into an apparent success.
 - Platform/review: verify folder selection and path behavior on Windows and
   macOS; inspect the approved native image at normal and compact layout.
-- Remaining dependency: post-#221 destination behavior must be present. An older
-  new-folder-only approval capture needs source/state reconciliation or recapture.
+- Completed: the post-#221 candidate passed typed-path entry on Windows and
+  native folder selection on both platforms. Chooser Cancel preserved the prior
+  review. Normal and compact review layouts were inspected; the published Mac
+  image shows the checked destination and ready action for the fresh sample run.
 
 ### S03 — Completed verified sample
 
 - Guide: [Getting started — completed sample](../../getting-started.md#4-approve-and-download).
-  Proposed asset: `sample-verified.png`.
+  Published assets: `sample-verified.png` and `sample-handoff.png`.
 - Required state: Activity identifies the one verified sample component and its
   next action. The walkthrough separately records Handoff at 1 verified,
   0 remaining; transferred bytes alone are insufficient.
@@ -181,8 +189,10 @@ names are proposed unless explicitly marked as published below. Use
   were downloaded or reused. Do not label reused existing bytes a fresh transfer.
 - Platform/review: verify completed result and Handoff on both platforms; a
   single representative Activity image can serve the guide.
-- Remaining dependency: accepted sample-specific completion and Handoff
-  evidence, with current source/build identity.
+- Completed: both native runs downloaded 32,768 bytes into initially empty
+  destinations, recorded one verified component, and returned 1 verified / 0
+  remaining from Handoff. Independent output hashing matched the sample DAT.
+  The guide uses separate Mac Activity and current-Handoff images from that run.
 
 ### S04 — Sources and saved preferences
 
@@ -202,9 +212,12 @@ names are proposed unless explicitly marked as published below. Use
   illustrates editable toggles, grouped MiNERVA scopes and ordering controls.
   The shown routes are disabled; **No changes to save** is not evidence of a
   successful save. The caption preserves this distinction.
-- Remaining dependency: capture enabled public scopes and saved confirmation,
-  then record save/reopen persistence. The inspected #204 Sources candidate also
-  lacks a saved confirmation and has an unrelated footer; it was not published.
+- Remaining dependency: complete the Sources guide's ordering/control checks
+  and qualify its final saved-state illustration. The first-download record
+  now covers enabling the public GitHub scope, saving and reopening preferences
+  on both platforms, with retained saved/persisted images. It does not establish
+  the complete source-ordering or other-provider walkthrough. The inspected #204
+  Sources candidate lacks a saved confirmation and was not published.
 
 ### S05 — Batch review
 
@@ -337,7 +350,7 @@ names are proposed unless explicitly marked as published below. Use
 ## Already published assets and retained evidence
 
 [The screenshot provenance record](../../screenshots/README.md) owns the hashes,
-crop details and qualification of the six maintained site images:
+crop details and qualification of the ten maintained site images:
 
 | Asset | Existing claim and reuse boundary |
 | --- | --- |
@@ -347,14 +360,21 @@ crop details and qualification of the six maintained site images:
 | `settings-sources.png` | Windows, light, 1500 × 1020 client capture; controls with shown routes disabled. It does not show the enabled/saved state required to complete S04. |
 | `settings-sharing-limits.png` | Windows, dark, 1920 × 1200 client capture; saved example limits and confirmation. It does not establish an active sharing session. |
 | `activity-reopened-run.png` | Windows, light, 1920 × 1200 client capture; reopened stopped synthetic run and recovery actions. It does not display the retry or explicit-restart review. |
+| `sample-review.png` | Intel macOS, light, 2560 × 1656 original window; the exact public sample's ROM details and tentative GitHub listing match. |
+| `sample-download-review.png` | Intel macOS, light, 2560 × 1656 original window; one selected file, checked neutral destination and ready Start action. |
+| `sample-verified.png` | Intel macOS, light, 2560 × 1656 original window; one verified sample after a fresh 32,768-byte download. |
+| `sample-handoff.png` | Intel macOS, light, 2560 × 1656 original window; the same sample's current-file check at 1 verified / 0 remaining. This is not S06's partial result. |
 
-The Mac images retain their actual `3f9a1af` qualification-fixture provenance.
+The three original Mac Browse/Activity images retain their actual `3f9a1af`
+qualification-fixture provenance.
 The Windows Settings images retain `424c287`; reopened Activity retains
 `2b44a78`. Their original pixels and build labels are unchanged. The retained
 image review used guide/source base `75587df50519e68bddb7221cb9752638b4f7c5dd`.
 Source compatibility and publication inspection are recorded in the provenance
-file; this slice did not launch a new native session or perform the 20-guide
-walkthrough. Refresh images if relevant displayed behavior/layout changes or a
+file; that retained-image publication did not launch a native session or perform
+the 20-guide walkthrough. The later first-download images use the clean
+`2b44a78` candidate against guide base `455e1c1`, with fresh native runs on both
+platforms. Refresh images if relevant displayed behavior/layout changes or a
 new caption would exceed their evidence.
 
 The [#211 audit comment](https://github.com/zevarix/retro-fetcher/issues/211#issuecomment-7543722852)
@@ -375,6 +395,12 @@ Each row needs a recorded disposition and the relevant evidence before #211
 closes. A source-only or historical guide can be accepted through its named
 source/command checks; mark unperformed runtime checks explicitly. Do not expand
 a documentation audit into an unrecorded broad provider campaign.
+
+**Recorded disposition:** [Getting started](2026-12-09-first-download.md) passed
+the bounded sample workflow on Windows and Intel macOS, including the separate
+PowerShell and POSIX CLI examples. The other 19 guides still require their final
+dispositions; supporting sample observations do not complete their additional
+batch, ordering, recovery, Storage, sharing or receiving-application scenarios.
 
 | Guide | Required check and expected interpretation | Evidence to retain |
 | --- | --- | --- |
@@ -467,6 +493,12 @@ Remaining dependency or owning issue:
 The published guide map remains 20 pages. This internal plan does not add a
 sidebar route. Follow [website maintenance](../../../website/README.md).
 
+The [first-download record](2026-12-09-first-download.md#website-checks-and-limits)
+also records the completed 390 × 844, light/dark phone-width checks for the
+homepage and the three guides published in #226. Their prior desktop checks
+remain valid. The publishing PR records the new Getting Started page's exact
+build, deployment and post-publication checks.
+
 - [ ] Run `npm run build` from `website/` on the exact proposed tree; retain
   the result for the generated pages, search index and local link/asset/anchor
   checks. Record any environment limitation instead of implying the build ran.
@@ -503,4 +535,3 @@ sidebar route. Follow [website maintenance](../../../website/README.md).
   checks, image provenance and remaining limitations in #211.
 - [ ] Verify resulting integration/deployment state if publication is performed.
   Do not infer delivery from a local edit, successful build or submitted action.
-
