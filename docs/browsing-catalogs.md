@@ -27,10 +27,11 @@ import. A pick refers to a particular metadata identity. If a mirror refresh
 lists a newer version, inspect it and explicitly replace the pick if desired.
 A retained pick is not silently redirected to the new catalog version.
 
-> **Screenshot placeholder — Browse:** Show the search and publisher filter,
-> a selected catalog with metadata identity, the expanded picks tray, and the
-> add-to-plan action in the accepted native build. Use a small, redistributable
-> or synthetic catalog.
+[![Native Browse view with two synthetic DATs picked, the selected catalog details, search and publisher filter, and the expanded tray with Add 2 to plan.](screenshots/browse-picks.png)](screenshots/browse-picks.png)
+
+*Intel macOS, light theme. Two synthetic catalogs are picked, not yet imported.
+Scroll the selected catalog details for the metadata SHA-256, then choose
+**Add 2 to plan**. The capture is cropped to the Browse controls.*
 
 ## Review the scope in Plan
 

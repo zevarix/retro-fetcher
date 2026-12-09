@@ -100,6 +100,18 @@ export const assets = [
     source: 'gui/assets/retro-fetcher-256.png',
     output: 'icons/retro-fetcher.png',
   },
+  {
+    source: 'docs/screenshots/browse-picks.png',
+    output: 'screenshots/browse-picks.png',
+  },
+  {
+    source: 'docs/screenshots/activity-components.png',
+    output: 'screenshots/activity-components.png',
+  },
+  {
+    source: 'docs/screenshots/activity-diagnostics.png',
+    output: 'screenshots/activity-diagnostics.png',
+  },
 ];
 
 export function pageFile(page) {
