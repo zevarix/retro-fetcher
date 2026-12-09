@@ -36,6 +36,25 @@ of the identified ordinary-DAT observations; they do not reclassify the older
 executables as the new build. The new portable request, packaged mixed-run
 recovery and return workflow keep their separate acceptance under #233–#235.
 
+Subsequently, [PR #246](https://github.com/zevarix/retro-fetcher/pull/246) landed
+as `eec533ec46fbf967c4678bf23a75289d2ace3693`, tree
+`57299a5c6ae476fb4cc48735d34339636cbac473`. The maintainer and independent
+reviewer read its complete nine-file delta. Collection-return export adds a
+desktop action and CLI options, and also refactors the shared Handoff checker:
+it verifies a held file and checks that the path still identifies that file
+afterward. Ordinary DAT Handoff therefore no longer has byte-identical code to
+the native evidence build. Its documented current-file, count, Copy/Open,
+Recheck and Stop contract remains consistent with the inspected source, but
+the older native receipts establish only their identified build and fixture.
+They are not native acceptance of `eec533e` or its new return workflow.
+
+The new **Save collection return…** action is visible whenever a batch has a
+qualified folder, even for ordinary DAT-only runs. It requires an exact
+original request in that approved run. The Handoff guide distinguishes that
+requirement from its ordinary DAT/FixDAT folder procedure. New packaged
+collection-return qualification remains with #234/#235; source consistency
+does not complete it.
+
 ## Instruction and review method
 
 The current **Technical Instructor** skill and its documentation reference were
@@ -88,9 +107,9 @@ reports remain authoritative for their exact fixtures, builds and platforms.
 | [Torrent sharing](../../torrent-sharing.md) | Targets/companions, approved sharing scope, actual controls/states, limits and persistence. | S09/S10 qualification is separate from this audit. A visible session does not establish uploaded bytes or enforcement of an example limit. |
 | [Settings](../../settings.md) | Draft retention, shared preference Save versus Storage apply, selected-run scope and exact controls. | S04's saved-source walkthrough is retained. The separate [Storage record](2026-12-09-recovery-storage-sharing.md) records fresh Windows and Intel Mac completed/incomplete removal, selected-run chooser Cancel and exact preservation. Retained legacy observations keep their limits. |
 | [Verification](../../verification.md) | Listing, resource, DAT and current-Handoff distinctions; digest eligibility and all supplied checks. | The first-download report proves sample success; the batch report records missing/restored current files. No new checksum-mismatch walkthrough was performed here. |
-| [Handoff](../../retro-distro-handoff.md) | Current-file qualification and new, legacy and direct workspace layouts; ordinary receiving controls and separate scan/hash and completeness/Archive evidence. | Retain the bounded Fetcher-side batch report. The continuation adds an actual Windows stopped check, unchanged 641-file inventory and successful Recheck. Receiving-app execution and the Mac stopped check require their separate records; no new legacy/single-plan result is inferred. |
-| [Troubleshooting](../../troubleshooting.md) | Reopen, eligible retry, exact explicit-restart fallback, selected-run Storage and failure boundaries. | The separate [recovery/Storage record](2026-12-09-recovery-storage-sharing.md) records Windows Cancel/retry, injected invalid-partial classification, successful CLI restart and desktop refresh, plus bounded removal/preservation. Mac restart and recovery Cancel remain unperformed. The missing desktop action remains #240. |
-| [CLI](../../cli.md) | Command names/flags, raw input approval digest, frozen row identities, source preferences and direct-workspace publication. | Retain first-download and batch command receipts. New Windows preview/status/explicit restart against an exact desktop snapshot passed, including fresh 32 KiB verification and 637-file preservation. Broader adapter qualification and a Mac restart are not inferred. |
+| [Handoff](../../retro-distro-handoff.md) | Current-file qualification and new, legacy and direct workspace layouts; ordinary receiving controls and separate scan/hash and completeness/Archive evidence. | Retain the bounded Fetcher-side batch report. The continuation adds actual Windows and Intel Mac Stop/Recheck observations, preserving 641 and seven files respectively. The Mac fixture reused a generated 64 MiB file. Receiving-app execution remains pending; no new legacy/single-plan result or native current-main acceptance is inferred. |
+| [Troubleshooting](../../troubleshooting.md) | Reopen, eligible retry, exact explicit-restart fallback, selected-run Storage and failure boundaries. | The separate [recovery/Storage record](2026-12-09-recovery-storage-sharing.md) records Windows and Intel Mac Cancel/retry, injected invalid-partial classification, successful CLI restart and desktop refresh, plus bounded removal/preservation. Both platforms reproduced the missing batch desktop action tracked in #240. |
+| [CLI](../../cli.md) | Command names/flags, raw input approval digest, frozen row identities, source preferences and direct-workspace publication. | Retain first-download and batch command receipts. Windows and Intel Mac explicit restarts against their exact desktop snapshots each freshly verified the 32 KiB sample and preserved 637 and 1,225 other files respectively. Broader adapter or new collection-return command qualification is not inferred. |
 | [Privacy and responsible use](../../responsible-use.md) | Local configuration/plan/workspace boundaries and peer/upload behavior, including disabled BitTorrent policy. | Native not applicable to the explanatory page. Every new asset still needs publication privacy review. This is not a formal privacy audit. |
 | [FAQ](../../faq.md) | Answers checked against the current guides and source contracts. | Native not applicable to the FAQ itself. Generated onward links are part of the site gate. |
 | [Contributor workflow](../../contributor-workflow.md) | Responsibility map, entry points, layout and existing D2 topology. | Native not applicable to the architecture map. No diagram regeneration was required. |
@@ -113,7 +132,7 @@ an unshown behavior.
 | Recovery and restart | [batch_recovery.rs](../../../gui/src/window/batch_recovery.rs): `review_recovery`, `open_activity_run`; [Activity view](../../../gui/src/window/activity_view.rs); [single-plan controls](../../../gui/src/window/recovery.rs) and their [Plan caller](../../../gui/src/window/plan_flow.rs); [CLI](../../../src/cli.rs). |
 | Storage scope and removal | [Storage UI](../../../gui/src/window/storage.rs) and [core Storage](../../../src/download/storage.rs): inventory, selected-run review, candidate/ownership rechecks and retained-file reasons. |
 | Torrent selection and sharing | [Torrent review](../../../gui/src/window/torrent_review.rs), [Sharing UI](../../../gui/src/window/sharing.rs), [sharing service](../../../src/torrent/sharing_service.rs), and [window coordinator](../../../gui/src/window.rs). |
-| Current Handoff | [Core Handoff](../../../src/download/handoff.rs): `inspect_run_with_progress`; [desktop coordinator](../../../gui/src/window/handoff.rs). |
+| Current Handoff | [Core Handoff](../../../src/download/handoff.rs): `inspect_run_with_progress`, `inspect_current`, `check_files`; [desktop coordinator](../../../gui/src/window/handoff.rs). The integration-base reconciliation distinguishes the later held-file refactor from the older native receipts. |
 | Packaging and contributor map | [Packaging script](../../../tools/package-candidate.py), [root manifest](../../../Cargo.toml), [desktop manifest](../../../gui/Cargo.toml), [diagram source](../../diagrams/contributor-workflow.d2). |
 
 ### Desktop batch restart finding

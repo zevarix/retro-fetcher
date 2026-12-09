@@ -25,6 +25,9 @@ This guide covers DAT/FixDAT batches. A direct Internet Archive URL review has a
    without a selected usable source and components skipped or outside the
    selected regions. You can approve a useful subset without completing every
    catalog.
+   If **Download review needs attention** appears, correct the reported problem
+   and use the offered **Review sources** or **Review again** action. Confirm
+   that the resulting summary describes the catalogs you intend to download.
 4. Choose the download folder, then **Check folder**. Resolve any reported
    output-path conflicts and wait for **Folder checked for this reviewed batch.**
    Review torrent sharing when it applies, or choose **Download only**. Start

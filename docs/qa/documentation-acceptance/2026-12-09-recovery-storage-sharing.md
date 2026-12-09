@@ -76,8 +76,39 @@ and `77b17b57474282582144d79988df786304106a121032d0ee55d5234f1c9906f6`.
 All eight owned process identities exited and all seven temporary tasks were
 removed. The normal foreground was restored. The summary receipt SHA-256 is
 `9d41cc92ecf270678cbeb45aab02e6b727bae26d1574b17af1d0cbae8778ec8c`.
-This closes the Windows stopped check observation; an equivalent Mac result
-requires its own evidence.
+This closes the Windows stopped check observation. The separate Mac result
+follows; it uses its own approved fixture and receipts.
+
+### Fresh Intel Mac stopped Handoff
+
+The first 400-row, three-byte reuse check completed before Stop became
+actionable. No Stop was submitted, and all 810 files remained exact. That
+timing-limited attempt is not counted as stopped-check evidence.
+
+A separate generated **64 MiB** file, repeating bytes 0 through 255, provided
+one bounded actionable check. Its SHA-256 is
+`281e519df3077b557c6b03f5da83c4e8d397219259615dd7c3308f89cae8f2a6`;
+the input also supplies MD5, SHA-1 and CRC32. Ordinary native approval reused
+the existing output with zero network payload. Its saved run fingerprint is
+`50d2d614bf509ed3323933b61d0a052a810234da9e78974aa178978e64db5621`.
+
+At `2026-12-09T22:51:15Z`, actual **Recheck verified folder → Stop** actions
+both returned zero. The resulting native view said **Verified-folder check
+stopped**, with no qualified-folder Copy/Open controls. The executor and
+maintainer personally inspected the original normal Light frame,
+`large-stopped-handoff.png`: 2560 × 1658 pixels, 239,172 bytes, SHA-256
+`fc0dde719579e0ea08b96c4da0b64baba78995950dc408766653859ca16bc79e`.
+It remains evidence-only. A subsequent successful Recheck reported
+**1 verified / 0 remaining**. Both comparisons preserved all **seven files**
+in bytes, SHA-256, modification times and inode identity, including the visible
+64 MiB file, its private verified copy and the five actual run-state files.
+
+The stopped-check receipt SHA-256 is
+`235d0d0178dc966677b2ea952b0128843baf92307658e9c974b1416cbd7c9f12`;
+the successful Recheck preservation receipt is
+`7977da5150e6eff3e2843616771a83073fd41d9bcb5997b1377d33b05283aa92`.
+The prepared-input receipt is
+`e924fee62215d0947ceb2bbac316d0f925639178e5a2f12b3f387c5b5207f683`.
 
 ## S07 — Eligible recovery
 
@@ -221,7 +252,45 @@ The independent comparison receipt is
 The CLI review/result receipts are
 `adcd046b4bcd97a49127445fa360a170fa326901bf04215920da2b27826a3619`
 and `a99b29f77c607698b7f7953ecff164ce809bdaf1172d7fdc8eeec1f8fe7d31c6`.
-The equivalent Intel Mac explicit restart remains unperformed.
+
+### Fresh Intel Mac explicit restart and desktop refresh
+
+A new genuinely approved 401-row run has saved fingerprint
+`ec755ba4cb4c1be24cb5c4df60acf405229812c1f5b8b6f7af8a90d0b377f268`.
+After actual Stop, the final public-sample row received a deliberately invalid
+two-byte owned partial and resume marker. Actual native retry classified row
+401 as **Partial needs restart**; the next review showed **0 eligible /
+400 recorded verified / 1 blocked** and no per-row batch restart action.
+This independently reproduces #240 on Intel macOS. As on Windows, the supplied
+cache fault is not evidence of an interrupted network connection.
+
+The documented CLI fallback used the exact saved `reviewed-plan.json`, the
+full printed approval digest above, the visible destination as `--workspace`,
+the isolated source preferences and **`--restart-row 401`**. Between
+`2026-12-09T22:48:12.001936Z` and `22:48:13.186844Z`, the unchanged CLI
+downloaded and verified **32,768 bytes** from the public sample source and
+exited zero. The target SHA-256 is
+`464e14b7d42e7feea0b7ede42be7071dc88913f75b9ffa444299424b63d1dff1`.
+
+Only the two deliberately supplied fault files were removed. Four expected
+files were added: actual JSONL/CSV results and the private/visible verified
+copies. All **1,225 other files** retained their paths, bytes, hashes,
+modification times and inode identities; the inventory changed from 1,227 to
+1,229 files. Reopening the selected saved run through Download's existing-folder
+chooser refreshed the native current Handoff to **401 verified / 0 remaining**,
+personally inspected by the executor.
+
+The exact apply-plan, command-result and preservation receipt SHA-256 values
+are, respectively:
+
+- `856395a51ed5f01c1a8d217dcd59c9c446e9c1f6a6de646d192c4c506607846c`
+- `2552efaef5419851a84d2c0fce173ee5fb42cf27a84c394ceaf6ca6dbd3d963d`
+- `6b40854f9f5b10da8f1cca906ed04ba56a2be3dbc5f6bd1d5e2a8b922292abff`
+
+The small `fresh-completed-slice-02.json` retains these exact receipt contents,
+the stopped-Handoff evidence and the native torrent observations below. Its
+SHA-256 is
+`e4da247288a8423bad5cdca606b0d201ce3cb684429d82ffce017e31ed7488d7`.
 
 ## S08 — Selected-run Storage
 
@@ -378,9 +447,38 @@ download-only review frames were personally inspected by both executor and
 maintainer and are published with their unchanged build labels.
 
 This passes the bounded Windows S09 review and S10 choice checks. It does not
-qualify fresh metadata discovery, a live sharing session, or the equivalent
-Intel Mac walkthrough. The separate disposable loopback variant below has its
-own source, artifact and runtime boundary.
+qualify fresh metadata discovery or a live sharing session. The Intel Mac
+observations are recorded separately next. The disposable loopback variant
+has its own source, artifact and runtime boundary.
+
+### Unchanged Intel Mac review walkthrough
+
+The unchanged native application opened the same genuine-fixture portable
+plan. **Plan → Torrent files** showed the **24 KiB DAT target** in normal
+Light and the **8 KiB companion** in compact Dark, with **Transfer estimate
+unavailable / Verified output · 24.0 KiB**. The expanded Download sharing
+review showed only the raw target, the full expected torrent hash and the
+whole-piece limitation. **Download only** was checked, **Sharing Off** was
+visible and the primary action was **Start download**. No torrent approval or
+transfer occurred. The later proposed off/on toggle was interrupted and is
+not counted as a completed choice-persistence check.
+
+The executor and maintainer personally inspected the following unmodified
+evidence-only originals:
+
+| Original | Pixels | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| `torrent-files-normal-light.png` | 2560 × 1658 | 363,777 | `6321f78c42a4371ae2176a81e5ff87b44d18353a3135ecf4ceecf71049c027db` |
+| `torrent-companion-min-dark.png` | 2000 × 1416 | 346,718 | `482cdcad7a8dcd697d74c6f1666d2c00362f8b492b2885c3b2d83614c2fa1d6a` |
+| `torrent-sharing-scope-scroll.png` | 2560 × 1600 | 418,408 | `90c5ccd8a6d1aa3ae3ee994c0ecc48fdf841d180eaa387c49bda4b11f3540aba` |
+
+The final image captures the scrolled application client. Wheel input over the
+nested Reviewed batch card did not scroll the outer Download view; moving
+over the Sharing card did. An offscreen accessibility press did not expand the
+review, while native focus followed by Space did. These are recorded interaction
+limits, not an established product defect. The completed-slice receipt above
+binds the observations. Metadata review does not establish peer discovery,
+successful transfer, sharing controls or a native current-main run.
 
 ### Initial disposable fixture and corrected transport
 
@@ -567,6 +665,29 @@ All three are Mach-O x86_64 executables; the GUI retains the QA loopback marker.
 The build receipt SHA-256 is
 `8b659160523f04104c1addd33a7539f06c41a5bca91ea97174419d079c5da695`.
 Artifact admission is separate from the native runtime and endpoint checks.
+
+### Intel Mac runtime hold
+
+After the completed unchanged-build observations, a native test action was
+explicitly canceled before returning a result. Its exclusive action log and
+no-apply receipt were absent. Readback found the same expanded Download-only
+review and an empty proposed torrent destination. No canceled action was
+silently replayed. Further Mac input, app close/launch, v2 sharing runtime and
+receiver initialization were held pending the user's reply, as recorded in the
+[owning issue](https://github.com/zevarix/retro-fetcher/issues/211#issuecomment-7569003722).
+
+The `2026-12-09T23:14:09.293707Z` read-only preservation check found the ordinary
+Fetcher and Retro Distro processes and the idle QA process with unchanged start
+identities and executable paths. All **3,839 ordinary config files** remained
+present; **3,838 hashes** were unchanged. One existing active sharing ledger
+advanced only its contribution counters, including **524,288 additional
+confirmed payload bytes**; approved scope, member indices, limits and active
+intent remained unchanged. This is ongoing ordinary-session activity, not QA
+upload or a claim that every ordinary ledger byte stayed frozen. The corrected
+v2 GUI/seeder had not launched, and the intended receiver root did not exist.
+The hold receipt SHA-256 is
+`afcdce9c3cae0dfe474ba2ada559ca367843ed8f3e503af00525ff2fa31a5811`.
+The idle QA app's normal close and final preservation check remain pending.
 
 ## Preservation, cleanup and limits
 

@@ -17,6 +17,11 @@ that the larger collection is complete. Keep the original saved plan too when
 using a CLI single-plan workspace, which does not automatically retain a JSON
 plan snapshot.
 
+**Save collection return…** requires the exact original collection request
+included in the approved run and its companion FixDAT. For the ordinary
+DAT/FixDAT workflow described here, continue with the qualified folder and
+its **Copy folder path** or **Open folder** action.
+
 ## Start with your collection gaps
 
 1. In Retro Distro, open **Catalogs → Overview → Collection completeness**.

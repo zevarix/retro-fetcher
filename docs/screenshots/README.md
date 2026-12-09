@@ -12,6 +12,14 @@ The first-download section below records a later, fresh sample walkthrough on
 Windows and Intel macOS against guide base
 `455e1c1b574212e0b8e4acf9436b209a4c71ade6`.
 
+The sample and partial-Handoff originals predate **Save collection return…**
+and the shared file-checking refactor introduced by PR #246 at `eec533e`.
+Their ordinary qualified-folder controls and counts remain relevant to the
+guide, with their actual build labels preserved. The
+[current-source reconciliation](../qa/documentation-acceptance/2026-12-09-guide-audit.md#integration-base-reconciliation)
+distinguishes source consistency from native acceptance of the newer action
+and implementation.
+
 ## Intel macOS Browse and Activity
 
 The original integrated qualification is
@@ -156,8 +164,10 @@ The image shows the reopened **Copper recovery sample** with 72 verified,
 **View Handoff**. The fixture contains 1,000 owned synthetic rows and reuses
 existing bytes; its accepted recovery reported zero received bytes. This is
 not a fresh network-transfer or collection-coverage claim. The screenshot
-does not display the eligible-retry or explicit-restart review, so S07 remains
-partial. The visible `2b44a78` label and recorded stopped state are preserved.
+does not display the eligible-retry or explicit-restart review. Those later
+observations are recorded in the
+[recovery continuation](../qa/documentation-acceptance/2026-12-09-recovery-storage-sharing.md).
+The visible `2b44a78` label and recorded stopped state are preserved.
 
 ## Intel macOS first verified download
 

@@ -29,7 +29,10 @@ The latest full source audit uses
 `7200ef19cbd87b5a31e9fe7bd3e53da3e379a23b`. Its relevant application/build
 inputs match the qualified `2b44a78` candidate. The source audit and bounded
 new or retained native observations are recorded separately in the two reports
-linked above.
+linked above. Its integration-base supplements inspect #242 and #246 through
+`eec533e`. The later shared Handoff refactor and collection-return action keep
+their own current-build native acceptance; older screenshots and receipts are
+not relabelled as evidence of those changes.
 
 - [Integrated redesign acceptance #204](https://github.com/zevarix/retro-fetcher/issues/204)
   supplies the redesigned Plan, Browse, Activity and Settings baseline.
@@ -159,11 +162,11 @@ proposed unless explicitly marked as qualified or published. Use
 | S01–S03 | Complete: four sample images | Native Windows/Intel Mac and both shell-specific CLI paths passed; see the first-download record. |
 | S04 | Complete: saved Sources configuration | Windows/Intel Mac ordering, scopes, save/relaunch and sample discovery; known presentation findings remain explicit in the Sources record. |
 | S05 | Complete: two qualified Mac originals for catalogs and download review | Bounded Windows/Intel Mac native and separate Windows CLI checks passed. See S07 for the distinct recovery observations. |
-| S06 | Complete: one qualified Mac original for selected-run partial Handoff | Windows/Intel Mac current-file, Recheck, Copy/Open and no-folder checks passed. The continuation adds an actual Windows stopped check and successful Recheck with 641 files unchanged. Mac stopped-check and receiving Retro Distro observations remain separate. |
-| S07 | Complete: stopped run and eligible-retry review | Fresh Windows Cancel/retry, invalid-partial classification, CLI restart and desktop refresh passed. Fresh Mac Cancel/retry also passed; the explicit-restart supplement retains its own receipt review. #240 tracks the missing batch desktop action. |
+| S06 | Complete: one qualified Mac original for selected-run partial Handoff | Windows/Intel Mac current-file, Recheck, Copy/Open and no-folder checks passed. Actual Stop/Recheck supplements preserved 641 Windows files and seven Mac files. Receiving Retro Distro execution remains pending. |
+| S07 | Complete: stopped run and eligible-retry review | Fresh Windows and Intel Mac Cancel/retry, invalid-partial classification, CLI restart and desktop refresh passed. Each restart freshly verified 32 KiB and preserved all other files. #240 tracks the missing batch desktop action reproduced on both platforms. |
 | S08 | Complete: selected-run inspection and incomplete-removal review | Fresh Windows and Intel Mac completed/incomplete cleanup and chooser Cancel passed, preserving sibling-run cache and every other file. Retained Mac legacy observations keep their stated limits. |
-| S09 | Complete: genuine-fixture target and companion review | Windows normal/compact navigation passed. The reopened estimate is unavailable; current Intel Mac fixture navigation remains unperformed. |
-| S10 | Complete: saved limits, Download-only choice and an actual sharing session | Windows choice, actual local transfer, Pause/Resume/Stop and relaunch persistence passed. The active original retains its QA loopback label. Mac runtime remains separately qualified. |
+| S09 | Complete: genuine-fixture target and companion review | Windows and Intel Mac target/companion navigation passed, including normal Light and compact Dark. Both correctly displayed the unavailable transfer estimate and 24 KiB verified-output estimate. |
+| S10 | Complete: saved limits, Download-only choice and an actual sharing session | Windows choice, actual local transfer, Pause/Resume/Stop and relaunch persistence passed. The active original retains its QA loopback label. Mac reviewed the expanded target-only scope with Download only checked; its off/on toggle and live runtime remain pending after an input hold. |
 
 ### S01 — Sample review
 
@@ -274,9 +277,8 @@ proposed unless explicitly marked as qualified or published. Use
   its actual composition, preview, approval, download/status and Handoff commands;
   it remains distinct from the native walkthrough.
 - Remaining coverage: the [recovery continuation](2026-12-09-recovery-storage-sharing.md)
-  adds Windows and qualified retained Mac eligible-retry evidence, plus the
-  actual Windows CLI partial restart and desktop refresh. The equivalent Mac
-  restart remains unperformed. See the
+  adds fresh Windows/Intel Mac Cancel and eligible retry, plus actual CLI
+  partial restarts and desktop refresh on both platforms. See the
   [batch record](2026-12-09-batch-handoff.md), including the CLI summary wording
   finding and the limits of per-component byte counters.
 
@@ -310,16 +312,22 @@ proposed unless explicitly marked as qualified or published. Use
   0 remaining, and all 641 files stayed unchanged. The original stopped frame
   remains evidence-only; see the
   [continuation record](2026-12-09-recovery-storage-sharing.md#s06-supplement--stopped-handoff-on-windows).
-- Remaining coverage: Mac stopped-check and receiving Retro Distro generation,
-  scan/hash/import and completeness observations retain their own boundaries.
-  The partial-Handoff image does not establish those actions or S07 recovery.
+- Mac stopped-check supplement: an approved generated 64 MiB reuse fixture
+  exposed an actionable Recheck → Stop, with no qualified-folder Copy/Open
+  controls. A subsequent Recheck reported 1 verified / 0 remaining; all seven
+  files retained their bytes and metadata at both stages. The earlier small
+  fixture completed too quickly and is not counted as Stop evidence.
+- Remaining coverage: receiving Retro Distro generation, scan/hash/import and
+  completeness execution remains pending. The partial-Handoff image does not
+  establish those actions or S07 recovery. Older identified builds do not
+  establish native acceptance of the later collection-return Handoff refactor.
 
 ### S07 — Recovery and explicit restart
 
 - Guide: [Troubleshooting — continue a selected transfer](../../troubleshooting.md#continue-a-selected-transfer).
   Published illustrations: `activity-reopened-run.png` and `recovery-review.png`.
-  The separate Windows explicit-restart observation is recorded below;
-  the remaining Mac observations keep full platform acceptance open.
+  Separate Windows and Intel Mac explicit-restart observations are recorded
+  below; the published image illustrates eligible retry, not explicit restart.
 - Required state: the controlled stopped/failed run, preserved verified work,
   exact eligible retry subset and selected run identity. A checkpoint requiring
   restart must show the separate progress-loss explanation before restart.
@@ -350,8 +358,11 @@ proposed unless explicitly marked as qualified or published. Use
   claim. Exact identities and comparison receipts are in the recovery record.
 - Fresh Mac supplement: Cancel preserved all 456 files in a 400-row stopped
   run; Resume reopened the 352-row eligible review, and Retry completed all
-  400 while preserving earlier output. The explicit restart has its separate
-  continuation record. The audit found and natively reproduced the missing per-row
+  400 while preserving earlier output. A separate 401-row run reproduced
+  invalid-partial exclusion. The exact CLI restart freshly verified 32 KiB,
+  removed only two fault files and preserved 1,225 other files; reopening
+  refreshed current Handoff to 401 verified / 0 remaining. The audit found and
+  natively reproduced the missing per-row
   batch restart action; [#240](https://github.com/zevarix/retro-fetcher/issues/240)
   owns it. The guide describes the verified CLI fallback and separate
   single-plan controls. No invented desktop restart review is documented.
@@ -402,9 +413,11 @@ proposed unless explicitly marked as qualified or published. Use
   actual two-piece geometry. The reopened UI correctly reports **Transfer
   estimate unavailable / Verified output · 24.0 KiB**; its known 32 KiB piece
   window is not presented as an available UI estimate.
-- Remaining dependency: the current Intel Mac fixture walkthrough is
-  unperformed. Open plan did not parse the `.torrent` or demonstrate public-peer
-  discovery. Those claims are outside these review images.
+- Fresh Intel Mac supplement: the same genuine-fixture portable plan showed
+  the 24 KiB target in normal Light and 8 KiB companion in compact Dark, with
+  the same unavailable transfer estimate. The executor and maintainer inspected
+  both original frames. Open plan did not parse the `.torrent` or demonstrate
+  public-peer discovery. Those claims are outside these review images.
 
 ### S10 — Sharing choice, session controls and limits
 
@@ -436,9 +449,13 @@ proposed unless explicitly marked as qualified or published. Use
   the 24 KiB target and admitted target-only sharing. Pause survived relaunch,
   Resume restored Sharing, and Stop survived a second relaunch with no app
   endpoint. All 10 run files and 641 earlier files stayed unchanged. The seeder
-  supplied 32 KiB; application confirmed shared bytes remained zero. Mac runtime
-  observations retain their own boundary. An empty HTTPS-only Sharing tab or
-  visible controls alone do not establish these outcomes.
+  supplied 32 KiB; application confirmed shared bytes remained zero.
+- Fresh Intel Mac choice: the expanded review displayed the target-only scope,
+  full torrent hash and whole-piece note with Download only checked and Sharing
+  Off. The proposed off/on toggle was interrupted; it is not counted as passed.
+  The corrected fixture build is admitted, but native runtime and cleanup are
+  held pending the user's reply. An empty HTTPS-only Sharing tab or visible
+  controls alone do not establish an actual session result.
 
 ## Qualified assets and retained evidence
 
@@ -527,11 +544,11 @@ The [batch/Handoff record](2026-12-09-batch-handoff.md) retains bounded
 Windows/Intel Mac review, skip, shared-run, continuation and Fetcher-side
 Handoff checks plus the separate Windows CLI workflow. The
 [recovery/Storage/torrent report](2026-12-09-recovery-storage-sharing.md)
-adds new Windows and qualified retained Mac observations, including actual
-Windows CLI partial restart and refreshed desktop results. Positive sharing,
-missing platform checks, the Mac stopped check and receiving
-Retro Distro observations remain separately identified; a completed source
-audit does not declare those unperformed actions passed.
+adds fresh Windows and Intel Mac recovery, CLI partial restart, Storage,
+stopped-Handoff/Recheck and torrent-review observations. It separately records
+the actual Windows sharing session. The remaining Mac sharing runtime,
+receiving Retro Distro execution and final cleanup stay explicit; a completed
+source audit does not declare those unperformed actions passed.
 
 | Guide | Required check and expected interpretation | Evidence to retain |
 | --- | --- | --- |
@@ -546,7 +563,7 @@ audit does not declare those unperformed actions passed.
 | [Torrent sharing](../../torrent-sharing.md) | Review targets/companions and transfer/output estimates; distinguish metadata/peer wait/verification; verify reviewed sharing choice, separate controls and saved limits. | S09/S10 and exact authorized fixture/session evidence. |
 | [Settings](../../settings.md) | Inspect Sources/Storage/Torrent Sharing navigation, saved preference behavior and selected-run Storage scope. Canceling the run picker retains the prior review. | S04/S08/S10 with platform-specific navigation and persistence results. |
 | [Verification](../../verification.md) | Preserve listing vs transport vs DAT vs current-Handoff distinctions; verify the examples against source and controlled successful/mismatched/current-file cases. | Current expected hashes, source references and observed result classification. |
-| [Handoff](../../retro-distro-handoff.md) | Open the intended saved run, qualify a useful partial subset, recheck current bytes and use its returned folder. Confirm new, legacy and direct CLI layout descriptions. Follow receiving-app instructions only on an authorized isolated Retro Distro fixture. | S06 image and bounded Windows/Intel Mac Fetcher-side checks qualified; the continuation adds Windows Stop/Recheck and exact preservation. Mac stopped-check and receiving-app results need their own evidence. New legacy/single-plan behavior is not inferred. |
+| [Handoff](../../retro-distro-handoff.md) | Open the intended saved run, qualify a useful partial subset, recheck current bytes and use its returned folder. Confirm new, legacy and direct CLI layout descriptions. Follow receiving-app instructions only on an authorized isolated Retro Distro fixture. | S06 image and bounded Windows/Intel Mac Fetcher-side checks qualified; the continuation adds actual Stop/Recheck and exact preservation on both platforms. Receiving-app execution remains pending. New legacy/single-plan behavior or native acceptance of later source changes is not inferred. |
 | [Troubleshooting](../../troubleshooting.md) | Exercise intended stopped/failed, eligible retry, explicit restart where applicable, source replacement and selected-run Storage review paths. Confirm only reviewed cache is removed. | S07/S08 and preservation comparison; distinguish instructions verified by source from actions actually performed. |
 | [CLI](../../cli.md) | Check examples/flags against the identified CLI; run the bounded sample preview/approval/status/Handoff path and relevant recovery command. Preserve exact input digest and direct workspace semantics. | Command/version/output receipts; platform shell used; no broad adapter claim from the sample. |
 | [Privacy and responsible use](../../responsible-use.md) | Check data/peer/upload boundaries against source and the capture redaction review. Download only must not imply anonymous peer communication. | Source mapping and publication privacy checklist. |
