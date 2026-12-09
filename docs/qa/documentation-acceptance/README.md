@@ -9,10 +9,10 @@ evidence. S01–S03 are complete for the bounded first-download sample, and S04
 is complete for the bounded Sources walkthrough. S05/S06 now have three
 qualified Intel Mac originals, and their bounded Windows and Intel Mac native
 walkthroughs passed. The [recovery, Storage and torrent continuation](2026-12-09-recovery-storage-sharing.md)
-adds an eligible retry review, selected-run Storage inspection/removal, genuine
-torrent target/companion review and the Download-only choice on Windows.
-S07 and S10 retain remaining observations; S08/S09 image coverage is complete,
-with platform-specific walkthrough gaps recorded below. The
+adds eligible retry, selected-run Storage, genuine torrent target/companion
+review, the Download-only choice and an actual isolated sharing session.
+All ten capture briefs now have qualified images; the 20-image inventory and
+platform-specific walkthrough boundaries are recorded below. The
 [20-guide source audit](2026-12-09-guide-audit.md) records all maintained guides.
 Image coverage and source review do not complete unperformed native scenarios.
 Keep this file outside the published page map.
@@ -46,10 +46,10 @@ linked above.
   [batch and partial-Handoff walkthrough](2026-12-09-batch-handoff.md) supplies
   three qualified Mac originals for S05/S06 and completed bounded native
   walkthroughs on Windows and Intel macOS. The recovery/Storage/torrent
-  continuation adds six qualified Windows originals for S07–S10. A brief can
-  require several images; positive sharing-session controls and the remaining
-  platform observations are not inferred from review images. The separate
-  Windows invalid-partial and CLI-restart result is recorded explicitly.
+  continuation adds seven qualified Windows originals for S07–S10. A brief can
+  require several images. The actual labelled sharing-session fixture and its
+  controls/persistence are separate from metadata-only review images. The
+  invalid-partial and CLI-restart results are recorded explicitly.
 - This work does not close the broader collection/provider campaign in
   [#167](https://github.com/zevarix/retro-fetcher/issues/167), qualify a public
   release, or complete the download/changelog work in
@@ -147,8 +147,8 @@ S01–S03 have qualified images and a completed Windows/Intel Mac first-download
 walkthrough. S04 has a saved-state image and a bounded Sources walkthrough on
 both platforms. S05/S06 image coverage is complete with three qualified Mac
 originals; bounded native checks passed on Windows and Intel macOS.
-S07 and S10 remain partial. S08 and S09 have qualified Windows images;
-their remaining native platform checks are explicit below.
+S07–S10 have qualified Windows images; platform-specific native results and
+remaining checks are explicit below.
 The remaining guide walkthroughs are tracked separately below. Asset names are
 proposed unless explicitly marked as qualified or published. Use
 `docs/screenshots/` for approved images and register each actual file in
@@ -160,10 +160,10 @@ proposed unless explicitly marked as qualified or published. Use
 | S04 | Complete: saved Sources configuration | Windows/Intel Mac ordering, scopes, save/relaunch and sample discovery; known presentation findings remain explicit in the Sources record. |
 | S05 | Complete: two qualified Mac originals for catalogs and download review | Bounded Windows/Intel Mac native and separate Windows CLI checks passed. See S07 for the distinct recovery observations. |
 | S06 | Complete: one qualified Mac original for selected-run partial Handoff | Windows/Intel Mac current-file, Recheck, Copy/Open and no-folder checks passed. The continuation adds an actual Windows stopped check and successful Recheck with 641 files unchanged. Mac stopped-check and receiving Retro Distro observations remain separate. |
-| S07 | Recovery images qualified; platform observations remain | Fresh Windows Cancel/retry, actual invalid-partial classification, CLI restart and desktop refresh passed. Retained Mac retry passed; Mac recovery Cancel and explicit restart remain unperformed. #240 tracks the missing batch desktop action. |
-| S08 | Complete: selected-run inspection and incomplete-removal review | Fresh Windows completed/incomplete cleanup passed. Retained Mac completed cleanup passed; Mac incomplete discard remains unperformed. |
+| S07 | Complete: stopped run and eligible-retry review | Fresh Windows Cancel/retry, invalid-partial classification, CLI restart and desktop refresh passed. Fresh Mac Cancel/retry also passed; the explicit-restart supplement retains its own receipt review. #240 tracks the missing batch desktop action. |
+| S08 | Complete: selected-run inspection and incomplete-removal review | Fresh Windows and Intel Mac completed/incomplete cleanup and chooser Cancel passed, preserving sibling-run cache and every other file. Retained Mac legacy observations keep their stated limits. |
 | S09 | Complete: genuine-fixture target and companion review | Windows normal/compact navigation passed. The reopened estimate is unavailable; current Intel Mac fixture navigation remains unperformed. |
-| S10 | Partial: saved sharing limits and reviewed Download-only choice | Windows choice check passed. Eligible session controls and remaining Mac observations still need their own qualification. |
+| S10 | Complete: saved limits, Download-only choice and an actual sharing session | Windows choice, actual local transfer, Pause/Resume/Stop and relaunch persistence passed. The active original retains its QA loopback label. Mac runtime remains separately qualified. |
 
 ### S01 — Sample review
 
@@ -348,8 +348,10 @@ proposed unless explicitly marked as qualified or published. Use
   files. Reopening that same saved run refreshed Activity and current Handoff
   to 201 verified / 0 remaining. This cache fault is not an interrupted-network
   claim. Exact identities and comparison receipts are in the recovery record.
-- Remaining dependency: Mac recovery Cancel and explicit restart are
-  unperformed. The audit found and natively reproduced the missing per-row
+- Fresh Mac supplement: Cancel preserved all 456 files in a 400-row stopped
+  run; Resume reopened the 352-row eligible review, and Retry completed all
+  400 while preserving earlier output. The explicit restart has its separate
+  continuation record. The audit found and natively reproduced the missing per-row
   batch restart action; [#240](https://github.com/zevarix/retro-fetcher/issues/240)
   owns it. The guide describes the verified CLI fallback and separate
   single-plan controls. No invented desktop restart review is documented.
@@ -376,8 +378,10 @@ proposed unless explicitly marked as qualified or published. Use
   and every other file. Chooser Cancel preserved all 433 baseline files.
 - Retained Mac proof independently requalifies one named-run 3-byte completed
   cleanup with 2,032 other entries unchanged and chooser/picker Cancel. Its
-  private-path originals remain unpublished. Mac incomplete discard and legacy
-  removal remain unperformed. See the bounded recovery/Storage report.
+  private-path originals remain unpublished. The fresh Mac fixture also passed
+  completed/incomplete removal: one 3-byte cache followed by two files / 195 B,
+  with all 818 other files unchanged. Chooser Cancel preserved all 821 files.
+  No new legacy-removal result is inferred. See the recovery/Storage report.
 
 ### S09 — Torrent targets and companions
 
@@ -405,9 +409,8 @@ proposed unless explicitly marked as qualified or published. Use
 ### S10 — Sharing choice, session controls and limits
 
 - Guide: [Torrent sharing — sharing and limits](../../torrent-sharing.md#understand-desktop-sharing-before-approving).
-  Qualified illustrations: `settings-sharing-limits.png` and
-  `sharing-choice.png`; S10 remains partial. The eligible-session image
-  `sharing-session.png` still requires its actual controlled session.
+  Qualified illustrations: `settings-sharing-limits.png`,
+  `sharing-choice.png` and `sharing-session.png`.
 - Required state: the reviewed sharing/Download only choice; an eligible session
   in Activity → Sharing with its independent Pause/Resume/Stop controls; saved
   upload-rate and ratio settings in Settings → Torrent Sharing.
@@ -429,15 +432,18 @@ proposed unless explicitly marked as qualified or published. Use
   review scope and toggles Sharing On/Off with **Download only**. Its primary
   action changes between **Download and share** and **Start download**. The
   published compact Dark frame shows Download only checked before any transfer.
-- Remaining dependency: an eligible active session's controls and the remaining
-  Mac observations. A separately labelled loopback fixture is under qualification;
-  an empty HTTPS-only Sharing tab is insufficient. Record actual uploaded bytes
-  separately from visible eligibility and controls.
+- Actual Windows session: the labelled v2 loopback fixture genuinely verified
+  the 24 KiB target and admitted target-only sharing. Pause survived relaunch,
+  Resume restored Sharing, and Stop survived a second relaunch with no app
+  endpoint. All 10 run files and 641 earlier files stayed unchanged. The seeder
+  supplied 32 KiB; application confirmed shared bytes remained zero. Mac runtime
+  observations retain their own boundary. An empty HTTPS-only Sharing tab or
+  visible controls alone do not establish these outcomes.
 
 ## Qualified assets and retained evidence
 
 [The screenshot provenance record](../../screenshots/README.md) owns the hashes,
-crop details and qualification of the 19 maintained images, including six
+crop details and qualification of the 20 maintained images, including seven
 new Windows recovery/Storage/torrent originals. The exact build, deployment and
 live website evidence for this continuation must be recorded in
 [PR #241](https://github.com/zevarix/retro-fetcher/pull/241) and #211; native
@@ -464,6 +470,7 @@ qualification alone does not establish website delivery or acceptance.
 | `torrent-targets.png` | Windows, light, 1296 × 839 original frame; one 24 KiB DAT target in a genuine metadata-derived portable review. The reopened transfer estimate is unavailable. |
 | `torrent-companions.png` | Windows, dark, 1016 × 719 original frame; one 8 KiB companion with output scope unchanged. This is not a peer/transfer result. |
 | `sharing-choice.png` | Windows, dark, 1016 × 719 scrolled original frame; Download only checked, Sharing Off, target-only reviewed scope and Start download. No transfer was submitted. |
+| `sharing-session.png` | Windows, dark, 1016 × 719 original frame; a real local transfer has verified the target and admitted Sharing, with Pause/Stop and zero confirmed shared bytes. The QA loopback title and caption identify the disposable transport fixture. |
 
 The three original Mac Browse/Activity images retain their actual `3f9a1af`
 qualification-fixture provenance.

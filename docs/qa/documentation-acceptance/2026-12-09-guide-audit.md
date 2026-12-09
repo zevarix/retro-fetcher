@@ -86,7 +86,7 @@ reports remain authoritative for their exact fixtures, builds and platforms.
 | [Catalog batches](../../catalog-batches.md) | Editable versus frozen definitions, row identity, shared destination, approval/recovery and Handoff. | Retain the [batch report](2026-12-09-batch-handoff.md). New S07 observations must be read separately; the explicit desktop-restart gap is #240. |
 | [Activity](../../activity.md) | Selected-transfer versus catalog counts, diagnostics, recovery and independent sharing ownership. | Retained Components/Diagnostics images keep their scope. The [recovery record](2026-12-09-recovery-storage-sharing.md) adds native retry, failed-partial classification and desktop refresh after successful CLI restart. Eligible sharing-session checks retain their own boundary. |
 | [Torrent sharing](../../torrent-sharing.md) | Targets/companions, approved sharing scope, actual controls/states, limits and persistence. | S09/S10 qualification is separate from this audit. A visible session does not establish uploaded bytes or enforcement of an example limit. |
-| [Settings](../../settings.md) | Draft retention, shared preference Save versus Storage apply, selected-run scope and exact controls. | S04's saved-source walkthrough is retained. The separate [Storage record](2026-12-09-recovery-storage-sharing.md) records actual Windows completed/incomplete removal and qualified retained Mac completed removal; Mac incomplete discard remains unperformed. |
+| [Settings](../../settings.md) | Draft retention, shared preference Save versus Storage apply, selected-run scope and exact controls. | S04's saved-source walkthrough is retained. The separate [Storage record](2026-12-09-recovery-storage-sharing.md) records fresh Windows and Intel Mac completed/incomplete removal, selected-run chooser Cancel and exact preservation. Retained legacy observations keep their limits. |
 | [Verification](../../verification.md) | Listing, resource, DAT and current-Handoff distinctions; digest eligibility and all supplied checks. | The first-download report proves sample success; the batch report records missing/restored current files. No new checksum-mismatch walkthrough was performed here. |
 | [Handoff](../../retro-distro-handoff.md) | Current-file qualification and new, legacy and direct workspace layouts; ordinary receiving controls and separate scan/hash and completeness/Archive evidence. | Retain the bounded Fetcher-side batch report. The continuation adds an actual Windows stopped check, unchanged 641-file inventory and successful Recheck. Receiving-app execution and the Mac stopped check require their separate records; no new legacy/single-plan result is inferred. |
 | [Troubleshooting](../../troubleshooting.md) | Reopen, eligible retry, exact explicit-restart fallback, selected-run Storage and failure boundaries. | The separate [recovery/Storage record](2026-12-09-recovery-storage-sharing.md) records Windows Cancel/retry, injected invalid-partial classification, successful CLI restart and desktop refresh, plus bounded removal/preservation. Mac restart and recovery Cancel remain unperformed. The missing desktop action remains #240. |
@@ -182,3 +182,15 @@ not an observed wrong-run transfer. Enabling the intended isolated source,
 saving preferences and choosing **Review again** produced the correct new
 review. A focused product correction must preserve valid same-run review
 retention and the original saved run's recovery state.
+
+### Restored sharing-label finding
+
+The independently reviewed Windows sharing walkthrough also observed a
+recognizable target filename becoming a bare torrent identifier after a
+stopped job was restored. [#245](https://github.com/zevarix/retro-fetcher/issues/245)
+records the original native frames and the source path: restored stopped jobs
+return before the display review is loaded, so the card uses its identifier
+fallback. The stopped intent, no-network state, accounting and approvals were
+preserved. This is a bounded usability follow-up, and the guide now accurately
+describes the identifier fallback. Any product correction must preserve those
+stopped-state semantics and handle unavailable metadata honestly.

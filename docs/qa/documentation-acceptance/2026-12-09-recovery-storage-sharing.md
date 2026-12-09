@@ -539,6 +539,35 @@ Its explicitly formatted local projection has SHA-256
 `b201f16cc98ba6ed6fd8d69ba14b51acf12e4c3c61cd667d8e7fa5437a09c539`;
 that projection is not assigned the raw receipt's hash.
 
+### Intel Mac corrected-fixture build admission
+
+The same base and complete v2 patch were built on Intel macOS with Rust
+1.100.1 and SDK 15.5 in a new owned target. Available disk space made a second
+full cache copy unsuitable. The preparation used successful APFS `clonefile`
+calls for 112,509 files / 55,234,839,839 logical bytes, with distinct inodes and
+one link per cloned regular file. There was no full-copy fallback or shared
+hardlink write. The accepted original cache metadata stayed exact.
+
+Formatting passed. The locked/offline, two-job optimized workspace/binary/seeder
+build exited zero after 504.513 seconds, finishing at
+`2026-12-09T22:54:32.282416Z`. All 232 prepared source files matched the exact
+manifest before and after compilation. The accepted source's 231 original
+files, five protected executables and the two ordinary app process identities
+remained unchanged. No GUI or seeder ran during the build. Independent cleanup
+at `22:56:07.832100Z` found no owned build process, compiler or open handle on
+the new artifacts.
+
+| Corrected Intel Mac artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Desktop | 57,247,416 | `a0ecc83273aa370fc6d4e9ef0e272c30d5b9ecf4eb3a13ec527511586796f7ea` |
+| CLI | 22,419,224 | `18d0a404c484e95af0611c522a4cbea359e0d42590c59a77c033645aab19485c` |
+| Bounded seeder | 15,137,176 | `c7905cd981fdebae91f77cfda49443e2b783c67de279b008e5c53001151c5d01` |
+
+All three are Mach-O x86_64 executables; the GUI retains the QA loopback marker.
+The build receipt SHA-256 is
+`8b659160523f04104c1addd33a7539f06c41a5bca91ea97174419d079c5da695`.
+Artifact admission is separate from the native runtime and endpoint checks.
+
 ## Preservation, cleanup and limits
 
 The unchanged Windows QA app closed at `2026-12-09T21:57:38.5165506Z` and
