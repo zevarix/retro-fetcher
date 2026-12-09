@@ -1,0 +1,120 @@
+# Maintained-guide source audit
+
+Owner: [#211](https://github.com/zevarix/retro-fetcher/issues/211). Audit date:
+December 9, 2026. Guide and application base:
+`7200ef19cbd87b5a31e9fe7bd3e53da3e379a23b`.
+
+All **20 maintained guides** in the [page map](../../../website/scripts/pages.mjs)
+were read against their relevant implementation. This record establishes source
+and instruction consistency. Native walkthroughs, command execution, published
+images and rendered-site checks retain their own evidence and limits; a source
+read does not turn an unperformed action into a passed walkthrough.
+
+The qualified native candidate `2b44a78efb5e1cb15e4b6493d2c3ec4abad2d6fc`
+has the same application source and dependency/build inputs as this audit base.
+The comparison changes documentation, website, funding and ignore files only.
+The `src` tree is `7c73c76785843c20b49a64afc672591f28a71553`, and the `gui`
+tree is `816437d25e86696fb64e7c64bc0ab020327f1f65` at both revisions. Retained
+screenshots keep their actual older build labels.
+
+## Instruction and review method
+
+The current **Technical Instructor** skill and its documentation reference were
+applied, together with Engineering Discipline and Acceptance Testing. The skill
+source was `zevarix/skills` at
+`1b0414ccc09e1cd9db1dce6dd138877aac1e51aa`; the current Next workflow was read
+from that revision rather than relying on the older installed copy.
+
+The changes put prerequisites, actual controls, expected results and recovery
+steps together. In particular:
+
+- Recovery identifies the saved run, eligible subset, exclusions, Cancel and
+  confirmation. An explicit restart explains the progress loss and the exact
+  snapshot, approval digest, run row and destination required by the CLI.
+- Storage follows inspection, selected-run review, cancellation or apply, and
+  result inspection. Incomplete discard is separate from completed-cache
+  cleanup and from saving preferences.
+- Sharing distinguishes the new run's approval from existing sessions, gives
+  the per-session controls and expected states, and requires saving limits.
+- Verification states the admission requirement: expected size and at least
+  one MD5, SHA-1 or SHA-256 digest. Eligible files are checked against every
+  supplied digest, including CRC32.
+- The contributor guide's stale claim to describe `aed227f` was removed. Its
+  existing diagram and current responsibility map remain valid.
+
+The author read the eight-file prose diff. A separate reviewer checked that
+same diff, including the consequential source paths below, and found no blocking
+prose errors. The initial reviewed diff SHA-256 was
+`e2cccfa3eb548789cb129d1b3312c2a57cf0327dc2166e1fb4b672f003d2ffea`.
+Later assets, captions, records and issue links require the final exact-head
+review recorded on the integration PR. Both reviews use RCS at
+`274a8e1b57dbc07afdf035bbd81cd22c4de7fb50`.
+
+## Guide dispositions
+
+Every row below passed its stated **source audit**. The last column records the
+separate execution boundary; it is not a blanket native Passed status. Existing
+reports remain authoritative for their exact fixtures, builds and platforms.
+
+| Maintained guide | Source checks | Execution evidence and remaining limits |
+| --- | --- | --- |
+| [Overview](../../README.md) | Page map, task routes, terms and integrated-redesign boundaries. | Native not applicable to the index. Generated navigation and links are part of the site gate. |
+| [Install](../../install.md) | Package identity, local state, path separation and shared destinations. | Retain identified Windows/Intel Mac launch evidence from the first-download report. Fresh extraction/update, Linux and Apple Silicon package exercises were not performed in this audit. |
+| [Getting started](../../getting-started.md) | Exact public sample, source enablement, approval and output/Handoff route. | Retain the bounded Windows/Intel Mac native and PowerShell/POSIX CLI passes in the [first-download report](2026-12-09-first-download.md). |
+| [Understanding DATs](../../understanding-dats.md) | Catalog bytes, sets/components, FixDAT scope, ZIP admission and region projection. | The controlled batch supports the documented counts. No new native World/untagged walkthrough was performed; region behavior is source-checked. |
+| [Browse catalogs](../../browsing-catalogs.md) | Current labels, independent inspection/picks, identity retention, collapse and import. | Retain #204/#208's bounded qualification and the published image's recorded fixture boundary. No new catalog-mirror workflow was executed here. |
+| [Sources](../../sources.md) | Defaults, save/order/scopes, discovery versus transfer, CLI preferences and sharing enablement. | Retain the bounded native passes and Intel Mac HTTPS supplement in the [Sources report](2026-12-09-sources.md). #230 and #231 remain open findings. |
+| [Catalog batches](../../catalog-batches.md) | Editable versus frozen definitions, row identity, shared destination, approval/recovery and Handoff. | Retain the [batch report](2026-12-09-batch-handoff.md). New S07 observations must be read separately; the explicit desktop-restart gap is #240. |
+| [Activity](../../activity.md) | Selected-transfer versus catalog counts, diagnostics, recovery and independent sharing ownership. | Retained Components/Diagnostics images keep their scope. Recovery and eligible sharing-session checks require their own records. |
+| [Torrent sharing](../../torrent-sharing.md) | Targets/companions, approved sharing scope, actual controls/states, limits and persistence. | S09/S10 qualification is separate from this audit. A visible session does not establish uploaded bytes or enforcement of an example limit. |
+| [Settings](../../settings.md) | Draft retention, shared preference Save versus Storage apply, selected-run scope and exact controls. | S04's saved-source walkthrough is retained. S08/S10 require current or qualified retained evidence; this source audit performed no removal. |
+| [Verification](../../verification.md) | Listing, resource, DAT and current-Handoff distinctions; digest eligibility and all supplied checks. | The first-download report proves sample success; the batch report records missing/restored current files. No new checksum-mismatch walkthrough was performed here. |
+| [Handoff](../../retro-distro-handoff.md) | Current-file qualification and new, legacy and direct workspace layouts. | Retain the bounded Fetcher-side batch report. Stopped-check and receiving Retro Distro steps remain unperformed; no new legacy/single-plan native result is inferred. |
+| [Troubleshooting](../../troubleshooting.md) | Reopen, eligible retry, exact explicit-restart fallback, selected-run Storage and failure boundaries. | Native/CLI recovery and Storage receipts are separate. The missing desktop action remains a product issue, not a documentation implementation. |
+| [CLI](../../cli.md) | Command names/flags, raw input approval digest, frozen row identities, source preferences and direct-workspace publication. | Retain first-download and batch command receipts. The new recovery command must retain its own actual outcome; broader adapter qualification is not inferred. |
+| [Privacy and responsible use](../../responsible-use.md) | Local configuration/plan/workspace boundaries and peer/upload behavior, including disabled BitTorrent policy. | Native not applicable to the explanatory page. Every new asset still needs publication privacy review. This is not a formal privacy audit. |
+| [FAQ](../../faq.md) | Answers checked against the current guides and source contracts. | Native not applicable to the FAQ itself. Generated onward links are part of the site gate. |
+| [Contributor workflow](../../contributor-workflow.md) | Responsibility map, entry points, layout and existing D2 topology. | Native not applicable to the architecture map. No diagram regeneration was required. |
+| [Contributing](../../../CONTRIBUTING.md) | Root default-members versus desktop checks, declared Rust version and documentation build. | Applicable site checks are recorded on the integration PR. A prose-only shipping diff does not require a new Rust test/build campaign. |
+| [Candidate build](../../candidate-build.md) | Clean exact HEAD, new output outside checkout, toolchain/Python requirements and package fields. | `python3 tools/package-candidate.py --help` passed locally and matched the documented options. No new full package or reproducibility run was performed by this audit. |
+| [First-candidate notes](../../first-release-notes.md) | Explicit historical `aed227f` scope and links to current guidance. | Native not applicable to an historical record. Its old destination/redesign wording remains identified history. |
+
+## Consequential source trace
+
+These links resolve to this report's source revision in Git history. The named
+functions make the checks repeatable without treating a screenshot as proof of
+an unshown behavior.
+
+| Contract | Implementation inspected |
+| --- | --- |
+| DAT admission and verification | [plan.rs](../../../src/plan.rs): `Plan::open_dat`, `read_dat_zip`, `Rom::review_reason`, `Hashes::has_verification_digest`; [verification.rs](../../../src/verification.rs): supplied-hash verification. |
+| Region projection and Browse | [regions.rs](../../../src/application/regions.rs): `regions_in_name`, `regional_plan`, `validate_frozen_region`; [Browse view](../../../gui/src/catalog_browser/view.rs) and [model](../../../gui/src/catalog_browser/model.rs). |
+| Preferences and sharing limits | [preferences.rs](../../../src/sources/preferences.rs), [Sources UI](../../../gui/src/window/sources.rs), [sharing fields](../../../gui/src/window/sources/sharing.rs). |
+| Frozen run, snapshot and publication | [batch_run.rs](../../../src/application/batch_run.rs): `SavedRun::reconcile_workspace`, `SavedRun::retry_row`, `direct_cli_layout`; [desktop_destination.rs](../../../src/download/desktop_destination.rs); [workspace_plan.rs](../../../src/download/workspace_plan.rs); [saved-run chooser](../../../gui/src/window/workspace_runs.rs). |
+| Recovery and restart | [batch_recovery.rs](../../../gui/src/window/batch_recovery.rs): `review_recovery`, `open_activity_run`; [Activity view](../../../gui/src/window/activity_view.rs); [single-plan controls](../../../gui/src/window/recovery.rs) and their [Plan caller](../../../gui/src/window/plan_flow.rs); [CLI](../../../src/cli.rs). |
+| Storage scope and removal | [Storage UI](../../../gui/src/window/storage.rs) and [core Storage](../../../src/download/storage.rs): inventory, selected-run review, candidate/ownership rechecks and retained-file reasons. |
+| Torrent selection and sharing | [Torrent review](../../../gui/src/window/torrent_review.rs), [Sharing UI](../../../gui/src/window/sharing.rs), [sharing service](../../../src/torrent/sharing_service.rs), and [window coordinator](../../../gui/src/window.rs). |
+| Current Handoff | [Core Handoff](../../../src/download/handoff.rs): `inspect_run_with_progress`; [desktop coordinator](../../../gui/src/window/handoff.rs). |
+| Packaging and contributor map | [Packaging script](../../../tools/package-candidate.py), [root manifest](../../../Cargo.toml), [desktop manifest](../../../gui/Cargo.toml), [diagram source](../../diagrams/contributor-workflow.d2). |
+
+### Desktop batch restart finding
+
+[Issue #240](https://github.com/zevarix/retro-fetcher/issues/240) records the
+independently source-confirmed gap: batch Activity reports and excludes partials
+that need a restart, but its path has no per-row restart review/action. The
+existing **Review partial restart…** and **Discard partial & restart** controls
+belong to the separate single-plan Plan Details path. Completed #16 and open
+#167 were reviewed during deduplication; neither is an active implementation
+owner for this bounded follow-up.
+
+The corrected fallback uses the selected run's retained `reviewed-plan.json`,
+the full Plan SHA-256 printed for that exact file, the one-based frozen run row,
+the visible destination and the intended source preferences. The chooser's
+12-character **Review** prefix is derived from that saved fingerprint. A
+canonical run-directory key is a separate identity even if its value happens
+to match. Passing the internal workspace explicitly selects direct-CLI
+publication behavior, so it is not interchangeable with the visible folder.
+
+`git diff --check` and the packaging help check passed during the author and
+source-review stages. The final PR records the exact integration head, site
+build/link results, native observations, image review and remaining gaps.

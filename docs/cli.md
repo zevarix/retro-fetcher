@@ -232,6 +232,11 @@ To export the latest recorded outcome for every row after retries, add `--export
 
 Use the one-based run row from `workspace-status` for retry/restart. See [Troubleshooting](troubleshooting.md#continue-the-correct-work) for the distinction between selected-transfer recovery and a new review for previously source-less components.
 
+To restart a desktop batch's partial transfer through the CLI, follow the
+[saved-snapshot and destination steps](troubleshooting.md#when-a-partial-transfer-must-start-again).
+They identify the exact input plan, approval digest, and visible download folder
+needed to address that run while preserving publication into its destination.
+
 ## Download from an Internet Archive URL
 
 Paste a public item or exact file link into **Review URL** in the desktop, or open it from the CLI. Item links show the public listing with files excluded until you include them. Exact file links begin with that file included. Review the path, size, and listed MD5 before starting a download.

@@ -5,10 +5,9 @@ the acquired bytes, and prepares the verified results for use. Its native deskto
 app and CLI share a Rust core. Retro Distro can supply a FixDAT and later review
 the verified files through its own import workflow.
 
-This guide is a map of the implemented workflow and the code that owns it. It
-follows source revision
-[`aed227f`](https://github.com/zevarix/retro-fetcher/tree/aed227f47dc276f678b7b6252c632b7486dbdf82).
-For installation and runnable user walkthroughs, start with the
+This guide is a map of the implemented workflow and the code that owns it.
+The linked modules define each operation's current contracts. For installation
+and runnable user walkthroughs, start with the
 [documentation index](README.md) and [first verified download](getting-started.md).
 
 ## The concepts to learn first
@@ -182,7 +181,7 @@ run in a shared desktop destination retains its own saved snapshot. The distinct
 | Situation | Correct continuation |
 | --- | --- |
 | Transfer stopped or a selected source failed | Reopen the approved run and review Resume/Retry in the same workspace. Existing output is checked before reuse. |
-| A partial checkpoint requires a restart | Use its explicit per-row restart review. Ordinary retry does not silently discard the partial. |
+| A partial checkpoint requires a restart | Ordinary retry excludes it. Batch recovery currently requires the CLI's explicit `--restart-row` operation; single-plan recovery has a separate Plan Details review. See the [restart procedure](troubleshooting.md#when-a-partial-transfer-must-start-again). |
 | Components never had selected sources | Use **Prepare remaining sources** to create a new draft, find and review those sources, then approve its outputs. It can share the original visible destination if compatible. |
 | A selected file needs a different provider or locator | Review a replacement plan with separate recovery state. Its outputs can share a compatible destination; retain the original run and completed output. |
 | Files changed outside the app | Recheck Handoff against the actual files. A stored result is a record of an earlier check. |

@@ -287,6 +287,74 @@ unperformed; this image demonstrates Fetcher's current-file qualification.
 The acceptance report separately records run selection, external-file-change
 checks, platform coverage, presentation findings and remaining observations.
 
+## Windows recovery review
+
+The new recovery image accompanies
+[Continue a selected transfer](../troubleshooting.md#continue-a-selected-transfer).
+It is a fresh Windows 11 Pro, build 26300, x86_64 native capture from December 9,
+2026, at 96 DPI in the Light theme. The original **1296 × 839 pixel** frame
+contains the **1280 × 800 pixel client** and native window border/title bar.
+Only its filename changed for publication; no crop, redaction, resampling or
+generated image was used. The maintainer personally inspected the original
+and confirmed the publication copy is byte-identical.
+
+The unchanged application source is
+`2b44a78efb5e1cb15e4b6493d2c3ec4abad2d6fc`, with source compatibility through
+guide base `7200ef19cbd87b5a31e9fe7bd3e53da3e379a23b` recorded in the
+[guide audit](../qa/documentation-acceptance/2026-12-09-guide-audit.md).
+Its freshly checked GUI executable SHA-256 is
+`a29dcebfb2856c2a7e85be242a486348a2083dd71435f93cd55c8b8e270a9a97`.
+The capture time is `2026-12-09T21:21:41.1869573Z`. This capture retains that
+original title and build label.
+
+| Published image | Original native capture | Bytes | Original and published SHA-256 |
+| --- | --- | ---: | --- |
+| [Eligible retry review](recovery-review.png) | `retry-review-light.png` | 83,213 | `76e81865d9aec3c1b37e523bfca4dd79a34b870d4aec9f898e1d992880819e2c` |
+
+The stopped synthetic run has **80 verified / 119 pending / 1 stopped**.
+Its review contains **120 eligible / 80 recorded verified**, the selected
+neutral destination, and **Cancel** / **Retry remaining**. The frame explains
+the review boundary; the walkthrough separately records actual cancellation,
+confirmation and preservation in the
+[recovery record](../qa/documentation-acceptance/2026-12-09-recovery-storage-sharing.md).
+The existing synthetic bytes were reused, with
+no received-payload claim. This image does not illustrate explicit partial
+restart or repair the missing batch restart action tracked in
+[#240](https://github.com/zevarix/retro-fetcher/issues/240).
+
+## Windows selected-run Storage
+
+These fresh originals accompany
+[Inspect storage before removing cache](../troubleshooting.md#inspect-storage-before-removing-cache).
+They share the Windows platform and unchanged executable identity in
+[Windows recovery review](#windows-recovery-review). Both were captured on
+December 9, 2026, at 96 DPI. Publication changes only their filenames, and
+the maintainer personally inspected their original pixels and copied hashes.
+
+| Published image | Theme / client size | Original pixels | Bytes | Original and published SHA-256 |
+| --- | --- | --- | ---: | --- |
+| [Selected-run inspection](storage-inspection.png) | Light / 1280 × 800 | 1296 × 839, native frame included | 71,159 | `3605148df05e27c958a2c556827315fc918def6cddc97a7245367dd712787723` |
+| [Incomplete removal review](storage-removal-review.png) | Dark / 1000 × 680 | 1016 × 719, native frame included | 66,048 | `4bf69bd141213fb2e0af34099b4a4f011b52d6c0587c052d32d5ee20c4003fc6` |
+
+The original local names are `storage-inspection-light.png` and
+`storage-incomplete-review-dark-compact.png`. Both show the owned Maple run,
+Review fingerprint
+`988f19ac133a56212f3c1b9662434d84082993c767612e9ebeea01eca7618369`.
+Inspection shows three output and three Handoff files, one completed cache,
+two incomplete files and a retained unknown file. The second frame is the
+same run's incomplete-discard review after the completed cache was removed.
+It is naturally scrolled, without cropping, so both exact candidate paths,
+the progress-loss warning and review actions are visible; the selected-folder
+summary is above the viewport.
+
+The [Storage walkthrough](../qa/documentation-acceptance/2026-12-09-recovery-storage-sharing.md#s08--selected-run-storage)
+separately records chooser Cancel, actual completed-cache removal and actual
+incomplete discard, with independently compared preservation of sibling-run
+cache, verified output and unrelated files. These five synthetic cache inputs
+were added to genuinely approved/completed owned runs. They are not evidence
+of an interrupted network transfer. The visible paths are neutral test paths;
+no private home directory, collection content or ordinary sharing job appears.
+
 ## Publication review and refresh
 
 All three Windows originals were retrieved byte-exactly, checked against their

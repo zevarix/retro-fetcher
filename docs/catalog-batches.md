@@ -174,8 +174,8 @@ Choose recovery for the saved run whose transfers you want to continue. A new or
 | What remains | Action |
 | --- | --- |
 | Selected transfers were stopped or have not run yet | Reopen the download folder, choose the saved run if needed, and review **Resume** or **Retry remaining**. |
-| A selected transfer failed | Inspect its reason, resolve the relevant source or local prerequisite, then review **Retry failed** or the individual row. |
-| A partial transfer requires a restart | Use the explicit per-row restart review. Bulk retry excludes rows that require this decision. |
+| A selected transfer failed | Inspect the component's details, resolve the relevant source or local prerequisite, then review **Retry failed**. |
+| A partial transfer requires a restart | Bulk retry excludes rows that require this decision. Use the retained plan and the CLI's explicit `--restart-row` operation; see the [restart procedure](troubleshooting.md#when-a-partial-transfer-must-start-again). |
 | A component never had a selected source | Use **Prepare remaining sources…** to make a new review. The same destination can be used when output paths do not conflict. |
 | A selected file needs a different source | Create a replacement review. It gets separate recovery state and can share a compatible destination. Keep the original run intact. |
 | Output may have changed outside Fetcher | Recheck Handoff against the actual files before using its folder. |

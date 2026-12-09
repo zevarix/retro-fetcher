@@ -125,6 +125,18 @@ export const assets = [
     output: 'screenshots/activity-reopened-run.png',
   },
   {
+    source: 'docs/screenshots/recovery-review.png',
+    output: 'screenshots/recovery-review.png',
+  },
+  {
+    source: 'docs/screenshots/storage-inspection.png',
+    output: 'screenshots/storage-inspection.png',
+  },
+  {
+    source: 'docs/screenshots/storage-removal-review.png',
+    output: 'screenshots/storage-removal-review.png',
+  },
+  {
     source: 'docs/screenshots/sample-review.png',
     output: 'screenshots/sample-review.png',
   },

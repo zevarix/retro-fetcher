@@ -43,12 +43,14 @@ the settings relate to upload behavior and the separate sharing controls.
 
 ## Storage
 
-Storage is an inspection and reviewed-removal workflow, not a source preference
-or a global delete command. Choose a download folder and select the intended
-saved run if several share it. Inspection and removal review apply to that
-run's workspace, preserving neighboring runs and unrelated files. Canceling the
-run chooser retains the previous review. Storage distinguishes completed-cache
-candidates, incomplete discard candidates and protected or retained files.
+Storage inspects one saved run and lets you review its eligible cache before
+removal. Use **Inspect current download folder** for the open run or
+**Choose another folder…** for a different destination, then select the intended
+saved run if several share it. Check the selected folder and run summary.
+Inspection and removal review apply to that run's workspace, preserving
+neighboring runs and unrelated files. Canceling the run chooser retains the
+previous review. Storage distinguishes completed-cache candidates, incomplete
+discard candidates and protected or retained files.
 
 - Choose **Review completed cache…** to inspect eligible completed
   transfer-cache files.
@@ -56,6 +58,8 @@ candidates, incomplete discard candidates and protected or retained files.
   partial transfer progress. It also includes completed-cache candidates.
 - Choose **Remove reviewed files** only after the current candidates and
   consequences match your intent.
+- Use **Back to inspection** to leave a removal review without removing files,
+  or **Inspect again** after an operation to see the current inventory.
 
 Storage has its own review and apply actions, independent of saving source
 preferences. Do not manually remove the hidden workspace just to reclaim

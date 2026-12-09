@@ -34,9 +34,30 @@ These checks follow the [DAT parser](../src/plan.rs),
 
 ### Continue a selected transfer
 
-Reopen the approved download folder in the desktop. If several saved runs share
-it, choose the intended run, then inspect Activity. Use the offered Resume/Retry
-review for eligible selected components. In the CLI:
+Keep the complete original download folder, including hidden state. Finish or
+stop any active operation before reviewing another attempt.
+
+1. Choose **Open download folder** in Plan and select the original destination.
+   If **Choose a saved run** appears, select the intended run. **Cancel** leaves
+   the current plan in place.
+2. Open **Activity → Components**. Check the catalog, component, recorded outcome,
+   and **Details** for the work you want to continue.
+3. Choose **Resume** or **Retry remaining…** for eligible unfinished work, or
+   **Retry failed…** for eligible failures. These actions open a review before
+   starting transfers.
+4. Confirm the download folder, eligible count, and recorded verified count.
+   Read the exclusions: components without sources, blocked components, and
+   partial transfers that require a restart do not enter this bulk retry.
+5. Choose **Cancel** to return without starting work, or **Retry remaining** /
+   **Retry failed** to apply the displayed review.
+
+The retry keeps the same approved sources and saved run. Recorded verified rows
+stay outside the bulk retry; existing output encountered by the runner is
+checked before reuse. A successful retry can still leave unresolved catalog
+components. Use Handoff to qualify the files currently available.
+
+For CLI recovery, inspect and preview the exact saved plan before applying a row
+retry:
 
 ```sh
 retro-fetcher workspace-status reviewed.json --workspace collection-download
@@ -48,11 +69,6 @@ Replace `PLAN_SHA256` with the exact input file's reviewed digest. Replace `4`
 with the one-based run row from `workspace-status`; a filtered table position or
 catalog-local index may refer to a different component in a batch.
 
-Use `--restart-row 4` only after that row reports a partial requiring restart and
-you have reviewed the loss of its saved transfer progress. Multiple components
-can share one physical transfer checkpoint. Ordinary retry does not silently
-discard a checkpoint that requires an explicit restart.
-
 ![Reopened stopped run on Windows showing 72 verified, 927 pending and one stopped component, with Resume, Retry remaining and View Handoff controls.](screenshots/activity-reopened-run.png)
 
 Windows, light theme, development build `2b44a78`: this reopened synthetic run
@@ -61,6 +77,69 @@ Resume or Retry remaining review to inspect the work to continue. The fixture
 reuses existing bytes; this image does not show a fresh network transfer.
 [View full-size screenshot](screenshots/activity-reopened-run.png) ·
 [Capture provenance](screenshots/README.md#windows-reopened-run)
+
+![Windows retry review for a stopped 200-component synthetic run, with 120 eligible rows, 80 recorded verified rows, and Cancel and Retry remaining controls.](screenshots/recovery-review.png)
+
+Windows, light theme, development build `2b44a78`: the retry review contains
+only the 120 unfinished rows in this controlled run. **Cancel** returns without
+starting work; **Retry remaining** applies the shown review. The 80 recorded
+verified rows stay outside it. This fixture reuses existing synthetic bytes.
+[View full-size screenshot](screenshots/recovery-review.png) ·
+[Capture provenance](screenshots/README.md#windows-recovery-review)
+
+#### When a partial transfer must start again
+
+Use `--restart-row 4` in place of `--retry-row 4` only after that row reports a
+partial requiring restart and you have reviewed the loss of its saved transfer
+progress. Multiple components can share one physical transfer checkpoint.
+Verified output is preserved. Ordinary retry does not silently discard a
+checkpoint that requires an explicit restart.
+
+The current batch Activity view reports these rows but does not offer a per-row
+restart action; [issue #240](https://github.com/zevarix/retro-fetcher/issues/240)
+tracks that desktop gap. To address a desktop batch through the CLI:
+
+1. Locate that run's retained snapshot at
+   `<download-folder>/.retro-fetcher/runs/<run-key>/reviewed-plan.json`.
+   Older desktop runs may instead keep it directly under `.retro-fetcher/`.
+   Replace `SAVED_RUN_PLAN` below with the complete snapshot path and
+   `DOWNLOAD_FOLDER` with the visible destination you opened in the desktop.
+2. Preview the snapshot and inspect its current workspace status:
+
+   ```sh
+   retro-fetcher preview "SAVED_RUN_PLAN"
+   retro-fetcher workspace-status "SAVED_RUN_PLAN" --workspace "DOWNLOAD_FOLDER"
+   ```
+
+   Check the catalog names, reviewed scope, and selected row. When the desktop
+   shows **Review** followed by 12 characters in its saved-run chooser, those
+   characters must match the start of the snapshot's printed **Plan SHA-256**.
+   The run-directory key is a different identity and must not be substituted
+   for the approval digest.
+3. After reviewing the loss of the selected partial's progress, replace
+   `PLAN_SHA256` with the full digest just printed and `RUN_ROW` with the
+   one-based row whose status says **Partial needs restart**:
+
+   ```sh
+   retro-fetcher download "SAVED_RUN_PLAN" --workspace "DOWNLOAD_FOLDER" --approve PLAN_SHA256 --restart-row RUN_ROW
+   ```
+
+Pass the visible download folder as `--workspace` to preserve publication into
+that destination. Passing the internal run directory explicitly uses the CLI's
+private-workspace behavior and does not publish into its parent. Use the same
+[local source preferences](sources.md#use-the-same-settings-in-the-cli) as the
+desktop. If reconciliation reports a different approval or duplicate recovery
+histories, keep the files intact and investigate the selected snapshot and
+destination before retrying.
+
+Single-plan recovery has a separate
+**Review partial restart…** control in Plan's component details when eligible;
+its **Discard partial & restart** action confirms the displayed progress loss.
+These controls are distinct from the batch retry review. See the
+[batch recovery selection](../gui/src/window/batch_recovery.rs) and
+[single-plan recovery controls](../gui/src/window/recovery.rs). The CLI checks the
+[input approval](../src/cli.rs) before
+[reconciling the saved workspace](../src/application/batch_run.rs).
 
 ### Find sources that were never selected
 
@@ -98,34 +177,57 @@ owns this separate lifecycle.
 
 ## Inspect storage before removing cache
 
-Open **Settings → Storage** and choose a download folder. If several saved
-runs share it, select the intended run. Inspection and removal review apply to
-that run's workspace; neighboring runs and unrelated files are outside its
-cleanup scope. Canceling the run chooser retains the previous Storage review.
-Inspection reads the current files and reports logical sizes; compressed or
-shared storage can occupy a different amount on disk.
+Storage works on one saved run at a time. Have its complete download folder
+available, then finish or stop active work and wait for it to settle. Inspection
+reads current files; choosing an inspection or a removal review removes nothing.
 
-1. Finish or stop active work and wait for it to settle.
-2. Inspect the selected run, then choose **Review completed cache…** for completed
+1. Open **Settings → Storage**. Choose **Inspect current download folder** for the
+   open run, or **Choose another folder…** to select a different destination.
+2. If **Choose a saved run** appears, select the intended run. Check the
+   **Selected download folder** and run summary before proceeding. **Cancel**
+   retains the previous Storage review.
+3. Read the inventory, including retained files and any repair reasons. Reported
+   sizes are logical file sizes; shared or compressed storage can occupy a
+   different amount on disk.
+4. Choose **Review completed cache…** for completed
    cache candidates or **Review incomplete discard…** to also include eligible
    partial downloads and their resume data. The latter review includes completed
    cache candidates as well.
-3. Read the exact candidates and any retained/protected-file reasons.
-4. Choose **Remove reviewed files** only when that review matches your intent.
-   Inspect again afterward to see the current result.
+5. Read **Review removal**, its exact candidates, and the progress-loss warning
+   if incomplete files are selected. Choose **Back to inspection** to leave this
+   review without removing files.
+6. Choose **Remove reviewed files** when that review matches your intent. Read
+   the removal result, then choose **Inspect again** to measure the current state.
 
 Incomplete discard loses saved download progress and may require downloading
 that data again. The cleanup path retains final output, qualified Handoff files,
-plans, results, and sharing records; it rechecks ownership, file identity, and
-sharing requirements before removal. Stopping cleanup prevents further removals
-but does not restore files already removed. See the
+plans, results, and sharing records. Neighboring runs and unrelated files are
+outside the selected run's cleanup scope. Removal rechecks ownership, file
+identity, and sharing requirements; changed or protected files are retained.
+If cleanup reports a changed candidate, inspect again before preparing another
+review. **Stop** prevents further removals but does not restore files already
+removed. See the
 [Storage implementation](../src/download/storage.rs) and
 [desktop controls](../gui/src/window/storage.rs).
 
-> **Screenshot placeholder — storage review:** Show inspection followed by an
-> explicit cache-removal review, with retained output and the incomplete-discard
-> consequence visible. Include the selected saved-run identity and use an isolated
-> sample workspace.
+![Windows Storage inspection for Maple storage sample, separating download output and Handoff files from one completed cache, two incomplete files and other retained files.](screenshots/storage-inspection.png)
+
+Windows, light theme, development build `2b44a78`: **Maple storage sample** is
+the selected saved run. Its output and Handoff files appear separately from the
+cache categories. Inspection has removed nothing; choose the appropriate review
+to inspect exact candidates.
+[View full-size screenshot](screenshots/storage-inspection.png) ·
+[Capture provenance](screenshots/README.md#windows-selected-run-storage)
+
+![Compact Windows Storage removal review, scrolled to show two incomplete cache paths, the saved-progress warning, Remove reviewed files and Back to inspection.](screenshots/storage-removal-review.png)
+
+Windows, dark theme, development build `2b44a78`: after the separate completed
+cache cleanup, this review selects **two incomplete files / 195 B** from the
+same Maple run. The compact view is scrolled to show both paths and the warning
+that their saved progress will be discarded. **Back to inspection** leaves the
+review without removing files; **Remove reviewed files** applies it.
+[View full-size screenshot](screenshots/storage-removal-review.png) ·
+[Capture provenance](screenshots/README.md#windows-selected-run-storage)
 
 ## Startup and file dialogs
 
