@@ -483,7 +483,10 @@ fn frozen_run_survives_draft_selection_region_edit_and_membership_changes() -> i
 
     let destination = root.path().join("visible-downloads");
     let (workspace, saved_path) = run.approve_download_destination(&destination, &preferences())?;
-    assert_eq!(workspace, destination.join(".retro-fetcher"));
+    assert_eq!(
+        workspace.parent(),
+        Some(destination.join(".retro-fetcher/runs").as_path())
+    );
     assert!(saved_path.is_file());
     let error = run
         .download(
@@ -852,18 +855,12 @@ fn remaining_source_draft_preserves_the_completed_workspace_and_downloads_only_n
     assert!(remaining.complete_catalog_work(token, next_catalog)?);
     let mut next = remaining.prepare_run(&preferences)?;
     assert_eq!(next.estimate()?.selected, 1);
-    assert!(
-        next.check_download_destination(&old_destination, &preferences)
-            .is_err()
-    );
-    assert!(
-        next.approve_download_destination(&old_destination, &preferences)
-            .is_err()
-    );
+    next.check_download_destination(&old_destination, &preferences)?;
     assert_eq!(fs::read(&old_saved)?, old_plan_bytes);
 
-    let next_destination = root.path().join("continued");
+    let next_destination = old_destination.clone();
     let (next_workspace, _) = next.approve_download_destination(&next_destination, &preferences)?;
+    assert_ne!(next_workspace, old_workspace);
     seed(&next, &next_workspace, 2)?;
     let mut transferred = Vec::new();
     next.download_observed(

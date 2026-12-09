@@ -108,6 +108,16 @@ impl BatchRun {
         ))
     }
 
+    /// Open the exact run selected from the destination's saved-run summaries.
+    pub fn open_workspace_run(destination: &Path, run_id: &str) -> io::Result<(Self, PathBuf)> {
+        let layout = DesktopDestination::open_run(destination, run_id)?;
+        let saved = download::open_workspace_run(&layout.workspace)?;
+        Ok((
+            Self::from_definition(saved.plan, Some(saved.fingerprint))?,
+            saved.path,
+        ))
+    }
+
     /// Count eligible rows that this frozen approval never assigned a source.
     /// Failed or stopped selected transfers belong to this run's Retry flow.
     pub fn remaining_source_count(&self) -> io::Result<usize> {
@@ -128,7 +138,8 @@ impl BatchRun {
     /// The full catalog order, row identities and region scope survive. Previously
     /// selected rows are excluded from the new draft regardless of their recorded
     /// outcome: this does not claim those files still exist. The new sources need
-    /// a separate review and destination; old transfer failures still use Retry.
+    /// a separate reviewed run; old transfer failures still use Retry. Disjoint
+    /// new outputs may share the original destination.
     pub fn remaining_sources_draft(&self) -> io::Result<BatchSession> {
         if self.remaining_source_count()? == 0 {
             return Err(io::Error::new(
@@ -329,11 +340,21 @@ impl BatchRun {
         destination: &Path,
         preferences: &SourcePreferences,
     ) -> io::Result<()> {
+        self.check_download_destination_with_stop(destination, preferences, &AtomicBool::new(false))
+    }
+
+    pub fn check_download_destination_with_stop(
+        &self,
+        destination: &Path,
+        preferences: &SourcePreferences,
+        stopped: &AtomicBool,
+    ) -> io::Result<()> {
         self.check_start(preferences)?;
-        download::check_download_destination(
+        download::check_download_destination_with_stop(
             destination,
             self.definition.as_borrowed(),
             self.fingerprint.as_deref(),
+            stopped,
         )
     }
 
@@ -363,9 +384,28 @@ impl BatchRun {
         destination: &Path,
         preferences: &SourcePreferences,
     ) -> io::Result<(PathBuf, PathBuf)> {
+        self.approve_download_destination_with_stop(
+            destination,
+            preferences,
+            &AtomicBool::new(false),
+        )
+    }
+
+    pub fn approve_download_destination_with_stop(
+        &mut self,
+        destination: &Path,
+        preferences: &SourcePreferences,
+        stopped: &AtomicBool,
+    ) -> io::Result<(PathBuf, PathBuf)> {
         // Preflight publication before preparing any visible folder or workspace.
         self.check_start(preferences)?;
-        let layout = DesktopDestination::prepare(destination)?;
+        let layout = DesktopDestination::prepare_for_plan_with_stop(
+            destination,
+            self.definition.as_borrowed(),
+            self.fingerprint.as_deref(),
+            stopped,
+        )?;
+        crate::verification::check_stopped(stopped)?;
         let saved = self.bind_workspace(&layout.workspace)?;
         Ok((layout.workspace, saved))
     }
@@ -392,9 +432,12 @@ impl BatchRun {
     }
 
     pub(super) fn bound_workspace(&self, destination: &Path) -> io::Result<DesktopDestination> {
-        let layout = DesktopDestination::open(destination)?;
-        let saved = download::open_workspace_run(&layout.workspace)?;
-        if saved.fingerprint != self.reviewed_fingerprint()? || saved.plan != self.definition {
+        let layout = DesktopDestination::open_for_plan(
+            destination,
+            self.definition.as_borrowed(),
+            self.fingerprint.as_deref(),
+        )?;
+        if layout.approved_fingerprint.as_deref() != Some(self.reviewed_fingerprint()?) {
             return Err(io::Error::other(
                 "This workspace is not approved for the exact reviewed batch",
             ));
@@ -670,9 +713,30 @@ impl SavedRun {
     /// Reconcile the already-read, approved input without rereading its path.
     pub(crate) fn reconcile_workspace(self, workspace: &Path) -> io::Result<Self> {
         match self {
-            Self::Single(session) => Ok(Self::Single(session)),
+            Self::Single(session) => {
+                let layout = session.bound_destination(workspace)?;
+                if layout.output.is_none() {
+                    return Ok(Self::Single(session));
+                }
+                let saved = download::open_workspace_plan(&layout.workspace)?;
+                if session.effective_plan() != &saved.plan {
+                    return Err(io::Error::other(
+                        "This workspace belongs to a different reviewed plan",
+                    ));
+                }
+                Ok(Self::Single(Box::new(Session::new(
+                    saved.plan,
+                    Some(saved.fingerprint),
+                ))))
+            }
             Self::Batch(requested) => {
-                let (saved, _) = BatchRun::open_workspace(workspace)?;
+                let layout = DesktopDestination::open_for_plan(
+                    workspace,
+                    requested.definition.as_borrowed(),
+                    requested.fingerprint.as_deref(),
+                )?;
+                let saved = download::open_workspace_run(&layout.workspace)?;
+                let saved = BatchRun::from_definition(saved.plan, Some(saved.fingerprint))?;
                 if requested.definition != saved.definition {
                     return Err(io::Error::other(
                         "This workspace belongs to a different reviewed batch",
@@ -706,16 +770,39 @@ impl SavedRun {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn approve_batch_workspace(
         &mut self,
         workspace: &Path,
         preferences: &SourcePreferences,
     ) -> io::Result<Option<PathBuf>> {
+        self.approve_batch_workspace_with_stop(workspace, preferences, &AtomicBool::new(false))
+    }
+
+    pub(crate) fn approve_batch_workspace_with_stop(
+        &mut self,
+        workspace: &Path,
+        preferences: &SourcePreferences,
+        stopped: &AtomicBool,
+    ) -> io::Result<Option<PathBuf>> {
+        crate::verification::check_stopped(stopped)?;
+        let shared = DesktopDestination::uses_shared_output(workspace)?;
         match self {
+            Self::Single(session) if shared => session
+                .approve_download_destination_with_stop(workspace, preferences, stopped)
+                .map(|(_, saved)| saved),
             Self::Single(_) => Ok(None),
-            Self::Batch(run) => run
-                .approve_workspace(&DesktopDestination::open(workspace)?.workspace, preferences)
-                .map(Some),
+            Self::Batch(run) if shared => run
+                .approve_download_destination_with_stop(workspace, preferences, stopped)
+                .map(|(_, saved)| Some(saved)),
+            Self::Batch(run) => run.approve_workspace(workspace, preferences).map(Some),
+        }
+    }
+
+    pub(crate) fn workspace(&self, destination: &Path) -> io::Result<DesktopDestination> {
+        match self {
+            Self::Single(session) => session.bound_destination(destination),
+            Self::Batch(run) => run.bound_workspace(destination),
         }
     }
 

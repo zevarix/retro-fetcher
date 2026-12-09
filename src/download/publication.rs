@@ -1,6 +1,6 @@
 //! Publish only verified data into the user-visible download folder.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -9,16 +9,21 @@ use std::sync::atomic::AtomicBool;
 use sha2::{Digest, Sha256};
 
 use crate::directory::DirectoryAnchor;
-use crate::plan::{Hashes, ProviderLocator};
+use crate::plan::{Hashes, PlanKind, ProviderLocator, Rom};
 use crate::run_plan::{RunRow, RunView};
 use crate::torrent::TorrentFile;
-use crate::verification::check_stopped;
+use crate::verification::{PreparedDownload, SevenZipBudget, check_stopped};
 
 use super::{anchored_parents, ensure_directory, portable_relative_path, recovery};
 
 pub(super) struct Publication {
     root: DirectoryAnchor,
     records: DirectoryAnchor,
+}
+
+#[cfg(test)]
+thread_local! {
+    static EXISTING_FILE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Reject conflicting portable output names before creating a destination.
@@ -62,6 +67,179 @@ pub(crate) fn preflight(run: &RunView<'_>) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Inspect only this run's proposed paths. Existing bytes never acquire a
+/// completion claim here; each admitted row is verified again when staged.
+pub(super) fn check_destination(
+    run: &RunView<'_>,
+    output: &Path,
+    workspace: &Path,
+    stopped: &AtomicBool,
+) -> io::Result<()> {
+    let root = DirectoryAnchor::open(output)?;
+    let legacy = super::metadata_if_present(&output.join("reviewed-plan.sha256"))?.is_some()
+        || (super::metadata_if_present(&output.join("reviewed-plan.json"))?.is_some()
+            && super::workspace_plan::open_workspace_run(output).is_ok());
+    let mut torrent_checks = HashSet::new();
+    let mut file_checks = HashSet::new();
+    for row in run.rows() {
+        check_stopped(stopped)?;
+        if row.rom.skipped || row.plan.kind().review_reason(row.rom).is_some() {
+            continue;
+        }
+        let Some(source) = &row.rom.source else {
+            continue;
+        };
+        // Reuse an identical observation only inside this one review. Native
+        // aliases and different digest/source expectations remain independent;
+        // publication rechecks the current target at its own effect boundary.
+        match source {
+            ProviderLocator::BitTorrent(source) if !torrent_checks.insert(source) => continue,
+            ProviderLocator::BitTorrent(_) => {}
+            _ if !file_checks.insert((
+                row.rom.name.as_str(),
+                row.rom.size,
+                digest_values(&row.rom.hashes),
+                source,
+            )) =>
+            {
+                continue;
+            }
+            _ => {}
+        }
+        let name = match source {
+            ProviderLocator::BitTorrent(source) => &source.path,
+            _ => &row.rom.name,
+        };
+        let relative = output_path(name)?;
+        if legacy && reserved_legacy_path(&relative) {
+            return Err(occupied(
+                &relative,
+                "the path is reserved for an existing run's recovery data",
+            ));
+        }
+        let Some(parents) = existing_parents(&root, &relative)? else {
+            continue;
+        };
+        let mut file = match recovery::open_regular(&root.path().join(&relative)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(occupied(&relative, &error.to_string())),
+        };
+        match source {
+            ProviderLocator::BitTorrent(source) => {
+                let verified = if super::metadata_if_present(workspace)?.is_some() {
+                    open_published_torrent(workspace, source, true, stopped)
+                        .map_err(|error| existing_conflict(&relative, error))?
+                } else {
+                    None
+                };
+                if verified.is_none() {
+                    return Err(occupied(
+                        &relative,
+                        "this run has no verification receipt for the existing original torrent file",
+                    ));
+                }
+            }
+            _ => {
+                let expected = (row.plan.kind() == PlanKind::ArchiveFiles)
+                    .then(|| super::transport_expectation(row.rom, source))
+                    .transpose()?;
+                verify_existing_file(
+                    &mut file,
+                    expected.as_ref().unwrap_or(row.rom),
+                    &mut io::sink(),
+                    stopped,
+                )
+                .map_err(|error| existing_conflict(&relative, error))?;
+            }
+        }
+        for parent in parents {
+            parent.verify_current()?;
+        }
+        root.verify_current()?;
+    }
+    root.verify_current()
+}
+
+fn occupied(relative: &Path, reason: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "Download path {relative:?} conflicts with existing content: {reason}. Preserve that content and choose another destination or review this run's output selection."
+        ),
+    )
+}
+
+fn existing_conflict(relative: &Path, error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::Interrupted {
+        error
+    } else {
+        occupied(relative, &error.to_string())
+    }
+}
+
+fn reserved_legacy_path(relative: &Path) -> bool {
+    let Some(first) = relative.iter().next().and_then(|part| part.to_str()) else {
+        return true;
+    };
+    let first = first.to_ascii_lowercase();
+    matches!(
+        first.as_str(),
+        "reviewed-plan.json"
+            | "reviewed-plan.sha256"
+            | "run.lock"
+            | "downloads"
+            | "verified"
+            | "files"
+            | "published-torrents"
+    ) || first.starts_with("results-")
+}
+
+/// Open every existing parent as a real native directory. A missing component
+/// means no target exists yet; a file, symlink or replaced parent is a conflict.
+fn existing_parents(
+    root: &DirectoryAnchor,
+    relative: &Path,
+) -> io::Result<Option<Vec<DirectoryAnchor>>> {
+    root.verify_current()?;
+    let mut parents = Vec::new();
+    let mut path = root.path().to_owned();
+    if let Some(parent) = relative.parent() {
+        for component in parent {
+            path.push(component);
+            match DirectoryAnchor::open(&path) {
+                Ok(anchor) => parents.push(anchor),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(occupied(relative, &error.to_string())),
+            }
+        }
+    }
+    for parent in &parents {
+        parent.verify_current()?;
+    }
+    root.verify_current()?;
+    Ok(Some(parents))
+}
+
+fn verify_existing_file(
+    file: &mut File,
+    rom: &Rom,
+    output: &mut impl Write,
+    stopped: &AtomicBool,
+) -> io::Result<()> {
+    #[cfg(test)]
+    EXISTING_FILE_READS.with(|reads| reads.set(reads.get() + 1));
+    file.rewind()?;
+    // None is deliberate: a final output is raw bytes, never a package to
+    // unpack. A container holding the expected member cannot satisfy this file.
+    PreparedDownload::from_file(file.try_clone()?, None, stopped)?.write_verified(
+        rom,
+        output,
+        stopped,
+        &mut SevenZipBudget::default(),
+    )
 }
 
 fn conflict(first: &RunRow<'_>, second: &RunRow<'_>, name: &str) -> io::Error {
@@ -150,6 +328,40 @@ impl Publication {
         stopped: &AtomicBool,
     ) -> io::Result<()> {
         self.publish(name, file, None, stopped)
+    }
+
+    /// Copy a currently verified ordinary output into this run's private
+    /// staging file. Completion and Handoff remain local to the new run.
+    pub(super) fn reuse_file(
+        &self,
+        rom: &Rom,
+        output: &mut impl Write,
+        stopped: &AtomicBool,
+    ) -> io::Result<bool> {
+        let relative = output_path(&rom.name)?;
+        let Some(parents) = existing_parents(&self.root, &relative)? else {
+            return Ok(false);
+        };
+        let path = self.root.path().join(&relative);
+        let mut file = match recovery::open_regular(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(occupied(&relative, &error.to_string())),
+        };
+        let held = same_file::Handle::from_file(file.try_clone()?)?;
+        verify_existing_file(&mut file, rom, output, stopped)
+            .map_err(|error| existing_conflict(&relative, error))?;
+        if same_file::Handle::from_file(recovery::open_regular(&path)?)? != held {
+            return Err(occupied(
+                &relative,
+                "the file changed while it was being verified",
+            ));
+        }
+        for parent in parents {
+            parent.verify_current()?;
+        }
+        self.root.verify_current()?;
+        Ok(true)
     }
 
     pub(super) fn publish_torrent(
@@ -285,8 +497,19 @@ impl Publication {
         verify()?;
         if !self.check_existing(&relative, &digest, stopped)? {
             verify()?;
-            temp.persist_noclobber(self.root.path().join(relative))
-                .map_err(|error| error.error)?;
+            match temp.persist_noclobber(self.root.path().join(&relative)) {
+                Ok(_) => {}
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                    // A disjoint run needs no destination-wide lock. If another
+                    // writer won this exact path, only current matching bytes
+                    // may satisfy our publication; different bytes survive.
+                    verify()?;
+                    if !self.check_existing(&relative, &digest, stopped)? {
+                        return Err(error.error);
+                    }
+                }
+                Err(error) => return Err(error.error),
+            }
         }
         Ok(())
     }
@@ -371,17 +594,11 @@ pub(super) fn open_published_torrent_observed(
 ) -> io::Result<Option<(File, [u8; 32])>> {
     source.validate()?;
     let workspace: PathBuf = workspace.components().collect();
-    if workspace
-        .file_name()
-        .is_none_or(|name| name != super::desktop_destination::STATE)
-    {
-        return Ok(None);
-    }
-    let Some(output) = workspace.parent() else {
+    let Some(output) = super::desktop_destination::output_for_workspace(&workspace)? else {
         return Ok(None);
     };
     let state = DirectoryAnchor::open(&workspace)?;
-    let root = DirectoryAnchor::open(output)?;
+    let root = DirectoryAnchor::open(&output)?;
     let records = match DirectoryAnchor::open(&workspace.join("published-torrents")) {
         Ok(records) => records,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -416,6 +633,8 @@ pub(super) fn open_published_torrent_observed(
         ));
     }
     if verify_bytes {
+        #[cfg(test)]
+        EXISTING_FILE_READS.with(|reads| reads.set(reads.get() + 1));
         let mut sink = ObservedSink {
             observe,
             write_error: None,
@@ -462,6 +681,119 @@ impl<F: FnMut(usize) -> io::Result<()>> Write for ObservedSink<F> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn one_review_reuses_only_identical_existing_file_verification_expectations() -> io::Result<()>
+    {
+        use crate::plan::Plan;
+        use crate::run_plan::{BatchPlan, BorrowedPlan};
+        let owned = tempfile::tempdir()?;
+        fs::write(owned.path().join("owned.bin"), b"abc")?;
+        let mut plans = Vec::new();
+        for name in ["First catalog", "Second catalog"] {
+            let mut plan = Plan::from_dat(format!(
+                "<datafile><header><name>{name}</name></header><game name='Owned'><rom name='owned.bin' size='3' md5='900150983cd24fb0d6963f7d28e17f72'/></game></datafile>"
+            ).as_bytes())?;
+            plan.sets_mut()[0].roms[0].source = Some(ProviderLocator::InternetArchive {
+                item_id: "owned-fixture".into(),
+                file_path: "owned.bin".into(),
+                file_size: Some(3),
+                file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+            });
+            plan.upgrade();
+            plans.push(BatchPlan { plan, region: None });
+        }
+        let check = |plans: &[BatchPlan]| -> io::Result<()> {
+            let view = RunView::new(BorrowedPlan::Batch(plans))?;
+            preflight(&view)?;
+            check_destination(
+                &view,
+                owned.path(),
+                &owned.path().join("uncreated-state"),
+                &AtomicBool::new(false),
+            )
+        };
+        EXISTING_FILE_READS.with(|reads| reads.set(0));
+        check(&plans)?;
+        assert_eq!(EXISTING_FILE_READS.with(|reads| reads.get()), 1);
+        // The shared MD5 does not erase an additional, contradictory SHA-256
+        // expectation from the other catalog at this exact same output path.
+        plans[1].plan.sets_mut()[0].roms[0].hashes.sha256 = Some("0".repeat(64));
+        EXISTING_FILE_READS.with(|reads| reads.set(0));
+        assert!(check(&plans).is_err());
+        assert_eq!(EXISTING_FILE_READS.with(|reads| reads.get()), 2);
+        assert_eq!(fs::read(owned.path().join("owned.bin"))?, b"abc");
+        assert_eq!(fs::read_dir(owned.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn existing_output_verification_honors_stop_without_changing_the_file() -> io::Result<()> {
+        use std::sync::atomic::Ordering;
+        struct StopOutput<'a>(&'a AtomicBool);
+        impl Write for StopOutput<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.store(true, Ordering::Relaxed);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let owned = tempfile::tempdir()?;
+        let state = owned.path().join("private-test-state");
+        fs::create_dir(&state)?;
+        fs::write(owned.path().join("owned.bin"), b"abc")?;
+        let publication = Publication::open(owned.path(), &state)?;
+        let plan = crate::plan::Plan::from_dat(b"<datafile><game name='Owned'><rom name='owned.bin' size='3' md5='900150983cd24fb0d6963f7d28e17f72'/></game></datafile>")?;
+        let stopped = AtomicBool::new(false);
+        let error = publication
+            .reuse_file(&plan.sets()[0].roms[0], &mut StopOutput(&stopped), &stopped)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(fs::read(owned.path().join("owned.bin"))?, b"abc");
+        Ok(())
+    }
+
+    #[test]
+    fn competing_publications_preserve_the_winner_without_a_destination_lock() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let barrier = std::sync::Barrier::new(2);
+        let outcomes = std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for (name, bytes) in [("first", b"abc"), ("second", b"xyz")] {
+                let root = root.path();
+                let barrier = &barrier;
+                workers.push(scope.spawn(move || -> io::Result<()> {
+                    let state = root.join(name);
+                    fs::create_dir(&state)?;
+                    let publication = Publication::open(root, &state)?;
+                    let mut file = tempfile::tempfile_in(&state)?;
+                    file.write_all(bytes)?;
+                    barrier.wait();
+                    publication.publish_file("same.bin", &mut file, &AtomicBool::new(false))
+                }));
+            }
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(outcomes.iter().filter(|result| result.is_ok()).count(), 1);
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter_map(|result| result.as_ref().err())
+                .next()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let bytes = fs::read(root.path().join("same.bin"))?;
+        assert!(bytes == b"abc" || bytes == b"xyz");
+        assert_eq!(fs::read_dir(root.path())?.count(), 3);
+        Ok(())
+    }
 
     #[test]
     fn publishes_unchanged_torrent_container_and_preserves_a_collision() -> io::Result<()> {
@@ -534,6 +866,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let state = root.path().join(super::super::desktop_destination::STATE);
         fs::create_dir(&state)?;
+        fs::write(state.join("reviewed-plan.sha256"), "d".repeat(64))?;
         let publication = Publication::open(root.path(), &state)?;
         let source = TorrentFile {
             info_hash: "c".repeat(40),

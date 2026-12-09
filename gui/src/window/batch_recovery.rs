@@ -9,7 +9,7 @@ use gpui_kit::*;
 use retro_fetcher::application::{
     BatchRun, CompletedTorrent, DesktopSharing, DesktopSharingSettings, DownloadProgress,
     DownloadReporter, DownloadSelection, RecoveryFailure, RowOutcome, SourcePreferences,
-    WorkspaceStatus,
+    WorkspaceStatus, list_download_runs,
 };
 use retro_fetcher::sources::SourceId;
 
@@ -69,7 +69,21 @@ impl BatchRecoveryReview {
 }
 
 pub(super) fn open_activity_run(folder: &Path, expected_fingerprint: &str) -> io::Result<BatchRun> {
-    let (run, _) = BatchRun::open_workspace(folder)?;
+    let mut matching = list_download_runs(folder)?
+        .into_iter()
+        .filter(|run| run.plan_sha256 == expected_fingerprint);
+    let saved = matching.next()
+        .ok_or_else(|| io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "This folder no longer contains the batch shown in Activity. Reopen its saved workspace.",
+        ))?;
+    if matching.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "This folder contains duplicate recovery histories for the same review. Restore one unambiguous saved history before resuming.",
+        ));
+    }
+    let (run, _) = BatchRun::open_workspace_run(folder, &saved.run_id)?;
     if run.saved_plan_sha256() != Some(expected_fingerprint) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

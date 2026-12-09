@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio_util::bytes::Bytes;
 
-pub(crate) use desktop_destination::{DesktopDestination, check_download_destination};
+pub(crate) use desktop_destination::{DesktopDestination, check_download_destination_with_stop};
+pub use desktop_destination::{DownloadRun, list_download_runs, list_download_runs_with_stop};
 pub use handoff::{BatchVerifiedHandoff, HandoffPhase, HandoffProgress, VerifiedHandoff};
 pub(crate) use handoff::{
     inspect as verified_handoff, inspect_run as verified_batch_handoff,
@@ -105,10 +106,7 @@ pub(crate) fn workspace_status_view(
     folder: &Path,
 ) -> io::Result<WorkspaceStatus> {
     let mut status = recovery::inspect_view(run, fingerprint, folder)?;
-    if folder
-        .file_name()
-        .is_none_or(|name| name != desktop_destination::STATE)
-    {
+    if desktop_destination::output_for_workspace(folder)?.is_none() {
         return Ok(status);
     }
     let stopped = AtomicBool::new(false);
@@ -1311,6 +1309,29 @@ fn stage_rom<'a>(
     } else {
         false
     };
+    if !existing_verified
+        && !matches!(source, ProviderLocator::BitTorrent(_))
+        && let Some(output) = &workspace.publication
+    {
+        reporter.progress(DownloadProgress::Verifying);
+        workspace.cache.verify_current()?;
+        let mut temporary = tempfile::NamedTempFile::new_in(workspace.cache.path())?;
+        if output.reuse_file(rom, temporary.as_file_mut(), stopped)? {
+            temporary.as_file().sync_all()?;
+            verification::check_stopped(stopped)?;
+            workspace.verify_root()?;
+            workspace.cache.verify_current()?;
+            workspace.verified.verify_current()?;
+            for parent in &parents {
+                parent.verify_current()?;
+            }
+            temporary
+                .persist_noclobber(&destination)
+                .map_err(|error| error.error)?;
+            active.progress.downloaded = Some(0);
+            return Ok(Outcome::AlreadyVerified);
+        }
+    }
     if let Some(reviewed) = active.restart.take() {
         transfer::restart_partial(source, &workspace.cache, reviewed)?;
     }

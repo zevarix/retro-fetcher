@@ -4,9 +4,10 @@ pub use crate::torrent::TorrentCacheLease;
 
 pub use crate::download::{
     CacheCleanupDisposition, CacheCleanupEntry, CacheCleanupItemResult, CacheCleanupResult,
-    CacheCleanupReview, StorageCategory, StoragePhase, StorageProgress, StorageUsage,
-    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_workspace_storage,
-    review_workspace_cache_cleanup, review_workspace_cache_cleanup_with_readers,
+    CacheCleanupReview, DownloadRun, StorageCategory, StoragePhase, StorageProgress, StorageUsage,
+    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_workspace_storage, list_download_runs,
+    list_download_runs_with_stop, review_workspace_cache_cleanup,
+    review_workspace_cache_cleanup_with_readers,
 };
 
 mod batch_review;
@@ -137,6 +138,14 @@ impl Session {
     /// Reopen the approved plan stored with a desktop download workspace.
     pub fn open_workspace(workspace: &Path) -> io::Result<(Self, PathBuf)> {
         let saved = download::open_workspace_plan(&DesktopDestination::open(workspace)?.workspace)?;
+        Ok((Self::new(saved.plan, Some(saved.fingerprint)), saved.path))
+    }
+
+    /// Reopen exactly the run selected from `list_download_runs`. Its opaque
+    /// key is distinct from the retained plan's exact byte fingerprint.
+    pub fn open_workspace_run(destination: &Path, run_id: &str) -> io::Result<(Self, PathBuf)> {
+        let layout = DesktopDestination::open_run(destination, run_id)?;
+        let saved = download::open_workspace_plan(&layout.workspace)?;
         Ok((Self::new(saved.plan, Some(saved.fingerprint)), saved.path))
     }
 
@@ -428,8 +437,28 @@ impl Session {
         destination: &Path,
         preferences: &SourcePreferences,
     ) -> io::Result<(PathBuf, Option<PathBuf>)> {
+        self.approve_download_destination_with_stop(
+            destination,
+            preferences,
+            &AtomicBool::new(false),
+        )
+    }
+
+    /// Approve after a cancellable verification of existing output paths.
+    pub fn approve_download_destination_with_stop(
+        &mut self,
+        destination: &Path,
+        preferences: &SourcePreferences,
+        stopped: &AtomicBool,
+    ) -> io::Result<(PathBuf, Option<PathBuf>)> {
         self.check_workspace_approval(preferences)?;
-        let layout = DesktopDestination::prepare(destination)?;
+        let layout = DesktopDestination::prepare_for_plan_with_stop(
+            destination,
+            crate::run_plan::BorrowedPlan::Single(self.effective_plan()),
+            self.fingerprint.as_deref(),
+            stopped,
+        )?;
+        crate::verification::check_stopped(stopped)?;
         let plan = self.bind_workspace(&layout.workspace)?;
         Ok((layout.workspace, plan))
     }
@@ -478,13 +507,27 @@ impl Session {
 
     /// Find the workspace-owned copy for retry and torrent sharing.
     pub fn approved_workspace_plan_path(&self, workspace: &Path) -> io::Result<Option<PathBuf>> {
-        let layout = DesktopDestination::open(workspace)?;
+        let layout = self.bound_destination(workspace)?;
         download::workspace_plan_path(&layout.workspace, self.reviewed_fingerprint()?)
     }
 
     /// Locate the internal workspace for storing and reopening sharing approvals.
     pub fn download_workspace_path(destination: &Path) -> io::Result<PathBuf> {
         Ok(DesktopDestination::open(destination)?.workspace)
+    }
+
+    /// Locate this approved run without choosing another saved run in a shared
+    /// output folder. Sharing and retries retain this exact workspace binding.
+    pub fn download_workspace_path_for_run(&self, destination: &Path) -> io::Result<PathBuf> {
+        Ok(self.bound_destination(destination)?.workspace)
+    }
+
+    fn bound_destination(&self, destination: &Path) -> io::Result<DesktopDestination> {
+        DesktopDestination::open_for_plan(
+            destination,
+            crate::run_plan::BorrowedPlan::Single(self.effective_plan()),
+            self.fingerprint.as_deref(),
+        )
     }
 
     pub fn search(
@@ -755,7 +798,7 @@ impl Session {
         stopped: &AtomicBool,
         reporter: DownloadReporter<'_, impl Write>,
     ) -> io::Result<()> {
-        let layout = DesktopDestination::open(workspace)?;
+        let layout = self.bound_destination(workspace)?;
         self.run_observed(
             DownloadPaths {
                 workspace: &layout.workspace,
@@ -828,7 +871,7 @@ impl Session {
         download::workspace_status(
             self.effective_plan(),
             self.reviewed_fingerprint()?,
-            &DesktopDestination::open(workspace)?.workspace,
+            &self.bound_destination(workspace)?.workspace,
         )
     }
 
@@ -841,8 +884,9 @@ impl Session {
         settings: SeedOptions,
     ) -> io::Result<VerifiedSeed> {
         use torrent::seed::SeedStart;
+        let layout = self.bound_destination(workspace)?;
         match self
-            .seed_reviewed_rows(workspace, metainfo.into(), rows, settings, None)
+            .seed_reviewed_rows(&layout.workspace, metainfo.into(), rows, settings, None)
             .await?
         {
             SeedStart::Live(seed) => Ok(seed),
@@ -891,7 +935,7 @@ impl Session {
         row: usize,
     ) -> io::Result<PartialRestartReview> {
         download::review_partial_restart(
-            &DesktopDestination::open(workspace)?.workspace,
+            &self.bound_destination(workspace)?.workspace,
             self.reviewed_fingerprint()?,
             row,
             self.reviewed_source(row)?,
@@ -988,7 +1032,7 @@ impl Session {
         let fingerprint = self.fingerprint.as_deref().ok_or_else(|| {
             io::Error::other("Open the saved plan that was used for this workspace")
         })?;
-        let layout = DesktopDestination::open(workspace)?;
+        let layout = self.bound_destination(workspace)?;
         download::verified_handoff(
             self.effective_plan(),
             fingerprint,
@@ -1439,6 +1483,137 @@ mod tests {
             std::fs::remove_file(workspace.join("reviewed-plan.sha256"))?;
             assert!(Session::open_workspace(&workspace).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn separate_reviewed_runs_can_share_an_existing_download_folder() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let destination = root.path().join("arbitrary user destination");
+        std::fs::create_dir(&destination)?;
+        let sentinel = destination.join("unrelated.notes");
+        std::fs::write(&sentinel, b"user-owned sentinel")?;
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
+        let mut first = download_ready_dat(root.path())?;
+        let mut second = download_ready_dat(root.path())?;
+        second.plan.sets_mut()[0].roms[0].name = "separate-output.bin".into();
+        let (first_workspace, first_plan) =
+            first.approve_download_destination(&destination, &preferences)?;
+        let first_plan = first_plan.expect("first run records its own reviewed plan");
+        let retained = std::fs::read(&first_plan)?;
+        let (second_workspace, second_plan) =
+            second.approve_download_destination(&destination, &preferences)?;
+        assert_ne!(first_workspace, second_workspace);
+        assert_ne!(Some(&first_plan), second_plan.as_ref());
+        assert_eq!(std::fs::read(&first_plan)?, retained);
+        assert_eq!(std::fs::read(&sentinel)?, b"user-owned sentinel");
+        Ok(())
+    }
+
+    #[test]
+    fn shared_matching_output_is_verified_into_independent_recovery_and_handoff() -> io::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let destination = root.path().join("existing collection");
+        std::fs::create_dir(&destination)?;
+        std::fs::write(destination.join("sample.bin"), b"abc")?;
+        std::fs::write(
+            destination.join("reviewed-plan.json"),
+            b"unrelated ordinary file",
+        )?;
+        let preferences =
+            SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
+        let mut first = download_ready_dat(root.path())?;
+        let mut second = download_ready_dat(root.path())?;
+        second.plan.sets_mut()[0].name = "Another reviewed set".into();
+        let (first_workspace, first_plan) =
+            first.approve_download_destination(&destination, &preferences)?;
+        let (second_workspace, _) =
+            second.approve_download_destination(&destination, &preferences)?;
+        let first_plan = first_plan.unwrap();
+        let retained = std::fs::read(&first_plan)?;
+        let stopped = first.download(
+            &destination,
+            &preferences,
+            &AtomicBool::new(true),
+            &mut io::sink(),
+        );
+        assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        // Another run's native lock does not reserve the entire output folder.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(first_workspace.join("run.lock"))?;
+        held.try_lock().map_err(io::Error::other)?;
+        second.download(
+            &destination,
+            &preferences,
+            &AtomicBool::new(false),
+            &mut io::sink(),
+        )?;
+        assert_eq!(
+            second.workspace_status(&destination)?.rows[0].outcome,
+            RowOutcome::AlreadyVerified
+        );
+        assert_eq!(second.verified_handoff(&destination)?.verified_rows, 1);
+        assert_eq!(std::fs::read(&first_plan)?, retained);
+        drop(held);
+        first.download(
+            &destination,
+            &preferences,
+            &AtomicBool::new(false),
+            &mut io::sink(),
+        )?;
+        assert_eq!(
+            first.workspace_status(&destination)?.rows[0].outcome,
+            RowOutcome::AlreadyVerified
+        );
+        assert_eq!(first.verified_handoff(&destination)?.verified_rows, 1);
+        assert_ne!(first_workspace, second_workspace);
+        let runs = list_download_runs(&destination)?;
+        assert_eq!(runs.len(), 2);
+        assert!(Session::open_workspace(&destination).is_err());
+        for saved in &runs {
+            let (reopened, plan) = Session::open_workspace_run(&destination, &saved.run_id)?;
+            assert_eq!(
+                reopened.saved_plan_sha256(),
+                Some(saved.plan_sha256.as_str())
+            );
+            assert_eq!(plan, saved.plan_path);
+            assert_eq!(
+                reopened.download_workspace_path_for_run(&destination)?,
+                saved.workspace
+            );
+        }
+        let compact = root.path().join("compact-portable-plan.json");
+        std::fs::write(&compact, serde_json::to_vec(&first.plan)?)?;
+        let mut reconciled = SavedRun::open_for_workspace(&compact, &destination)?;
+        assert_eq!(
+            reconciled.reviewed_fingerprint()?,
+            first.saved_plan_sha256().unwrap()
+        );
+        assert_eq!(
+            reconciled.workspace_status(&destination)?.rows[0].outcome,
+            RowOutcome::AlreadyVerified
+        );
+        assert_eq!(
+            reconciled
+                .approve_batch_workspace_with_stop(
+                    &destination,
+                    &preferences,
+                    &AtomicBool::new(true)
+                )
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(std::fs::read(&first_plan)?, retained);
+        assert_eq!(std::fs::read(destination.join("sample.bin"))?, b"abc");
+        assert_eq!(
+            std::fs::read(destination.join("reviewed-plan.json"))?,
+            b"unrelated ordinary file"
+        );
         Ok(())
     }
 

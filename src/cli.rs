@@ -363,10 +363,13 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
             // Approval above binds the input bytes. A batch then retains one
             // canonical workspace definition and uses its actual saved hash.
             if retry.is_none()
-                && let Some(saved) =
-                    session.approve_batch_workspace(Path::new(workspace), &preferences)?
+                && let Some(saved) = session.approve_batch_workspace_with_stop(
+                    Path::new(workspace),
+                    &preferences,
+                    &stopped,
+                )?
             {
-                writeln!(output, "Reviewed batch saved to {saved:?}")?;
+                writeln!(output, "Reviewed run saved to {saved:?}")?;
                 writeln!(output, "Run SHA-256 {}", session.reviewed_fingerprint()?)?;
             }
             let result = if let Some((row, restart_partial)) = retry {
@@ -839,7 +842,7 @@ fn preview_run(run: &SavedRun, output: &mut impl Write) -> io::Result<()> {
 fn report_run_handoff(run: &SavedRun, workspace: &Path, output: &mut impl Write) -> io::Result<()> {
     let view = run.view()?;
     let fingerprint = run.reviewed_fingerprint()?;
-    let layout = crate::download::DesktopDestination::open(workspace)?;
+    let layout = run.workspace(workspace)?;
     if !view.is_batch() {
         return report_handoff(
             view.catalogs()[0].plan,

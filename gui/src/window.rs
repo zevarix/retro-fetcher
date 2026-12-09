@@ -57,6 +57,7 @@ mod sharing;
 mod storage;
 mod torrent_activity;
 mod torrent_review;
+mod workspace_runs;
 
 use batch::{ReviewExport, count_label};
 use document::{full_text_tooltip, remember_recent_dat};
@@ -83,14 +84,6 @@ enum InputKind {
     Plan,
 }
 
-enum OpenInput {
-    Workspace(PathBuf),
-    ArchiveUrl {
-        url: String,
-        preferences: SourcePreferences,
-    },
-}
-
 #[derive(Clone)]
 enum DiscoveryScope {
     ConfiguredSources,
@@ -100,7 +93,8 @@ enum DiscoveryScope {
 enum Work {
     Open,
     AddCatalog,
-    OpenWorkspace,
+    ReadSavedRuns(Arc<AtomicBool>),
+    OpenWorkspace(Arc<AtomicBool>),
     OpenArchiveUrl,
     Suggest,
     Search(Arc<AtomicBool>),
@@ -116,9 +110,9 @@ enum Work {
     CheckSources,
     ExportPlan,
     ExportCsv,
-    PrepareBatch,
+    PrepareBatch(Arc<AtomicBool>),
     PrepareRemainingSources,
-    CheckBatchDestination,
+    CheckBatchDestination(Arc<AtomicBool>),
     CheckWorkspace(PathBuf),
     VerifyHandoff,
     VerifyBatchHandoff(Arc<HandoffCheck>),
@@ -141,7 +135,6 @@ impl Work {
         match self {
             Self::Open => "Opening file",
             Self::AddCatalog => "Adding catalog",
-            Self::OpenWorkspace => "Opening approved workspace",
             Self::OpenArchiveUrl => "Reading Internet Archive listing",
             Self::Suggest => "Checking Internet Archive items",
             Self::Search(stop) if stop.load(Ordering::Relaxed) => "Stopping",
@@ -153,11 +146,17 @@ impl Work {
             | Self::CheckTorrent(stop)
             | Self::SearchAndCheckTorrents(stop)
             | Self::FindRemainingSources(stop)
+            | Self::ReadSavedRuns(stop)
+            | Self::OpenWorkspace(stop)
+            | Self::PrepareBatch(stop)
+            | Self::CheckBatchDestination(stop)
                 if stop.load(Ordering::Relaxed) =>
             {
                 "Stopping"
             }
             Self::CheckTorrent(_) => "Checking torrent metadata",
+            Self::ReadSavedRuns(_) => "Reading saved runs",
+            Self::OpenWorkspace(_) => "Opening approved workspace",
             Self::SearchAndCheckTorrents(_) => "Finding and checking torrents",
             Self::FindRemainingSources(_) => "Finding remaining sources",
             Self::Skip(true) if archive_review => "Excluding file",
@@ -169,9 +168,9 @@ impl Work {
             Self::CheckSources => "Checking saved sources",
             Self::ExportPlan => "Exporting plan",
             Self::ExportCsv => "Exporting review CSV",
-            Self::PrepareBatch => "Reviewing download batch",
+            Self::PrepareBatch(_) => "Reviewing download batch",
             Self::PrepareRemainingSources => "Preparing plan for remaining files",
-            Self::CheckBatchDestination => "Checking download folder",
+            Self::CheckBatchDestination(_) => "Checking download folder",
             Self::CheckWorkspace(_) => "Reading workspace outcomes",
             Self::VerifyHandoff => "Rechecking verified files",
             Self::VerifyBatchHandoff(check) if check.stopped.load(Ordering::Relaxed) => {
@@ -192,7 +191,11 @@ impl Work {
             | Self::CheckTorrent(stop)
             | Self::Search(stop)
             | Self::SearchAndCheckTorrents(stop)
-            | Self::FindRemainingSources(stop) => Some(stop),
+            | Self::FindRemainingSources(stop)
+            | Self::ReadSavedRuns(stop)
+            | Self::OpenWorkspace(stop)
+            | Self::PrepareBatch(stop)
+            | Self::CheckBatchDestination(stop) => Some(stop),
             Self::VerifyBatchHandoff(check) => Some(&check.stopped),
             Self::Storage(_, check) => Some(&check.stopped),
             _ => None,
@@ -349,6 +352,7 @@ pub(crate) struct FetcherWindow {
     error: Option<String>,
     workspace_error: Option<(Option<PathBuf>, String)>,
     picker_open: bool,
+    run_picker: Option<workspace_runs::RunPicker>,
     _table_subscription: Subscription,
     _table_sort_subscription: Subscription,
     _activity_sort_subscription: Subscription,
@@ -652,6 +656,7 @@ impl FetcherWindow {
             error: None,
             workspace_error: None,
             picker_open: false,
+            run_picker: None,
             _table_subscription: table_subscription,
             _table_sort_subscription: table_sort_subscription,
             _activity_sort_subscription: activity_sort_subscription,
@@ -673,7 +678,10 @@ impl FetcherWindow {
     }
 
     fn busy(&self) -> bool {
-        self.work.is_some() || self.picker_open || self.catalog_importing
+        self.work.is_some()
+            || self.picker_open
+            || self.run_picker.is_some()
+            || self.catalog_importing
     }
 
     fn is_archive_review(&self, cx: &App) -> bool {
@@ -756,6 +764,15 @@ impl FetcherWindow {
     }
 
     fn open_download_workspace_path(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.request_download_runs(folder, workspace_runs::RunPurpose::Open, cx);
+    }
+
+    fn open_download_workspace_run(
+        &mut self,
+        folder: PathBuf,
+        run_id: String,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy() {
             return;
         }
@@ -764,10 +781,11 @@ impl FetcherWindow {
             cx.notify();
             return;
         };
-        let output = self.begin(Work::OpenWorkspace, cx);
+        let stop = Arc::new(AtomicBool::new(false));
+        let output = self.begin(Work::OpenWorkspace(Arc::clone(&stop)), cx);
         let preferences = self.preferences.clone();
         let job = cx.background_spawn(async move {
-            let result = read_download_workspace(&folder, &preferences);
+            let result = read_download_workspace(&folder, &run_id, &preferences, &stop);
             (folder, preferences, result)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -858,6 +876,9 @@ impl FetcherWindow {
                         if opened_batch {
                             this.qualify_batch_handoff(None, cx);
                         }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                        this.status = "Opening saved run stopped".into();
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -1107,84 +1128,38 @@ impl FetcherWindow {
             self.open_source_settings(cx);
             return;
         }
-        self.open_input(
-            OpenInput::ArchiveUrl {
-                url: url.to_owned(),
-                preferences: self.preferences.clone(),
-            },
-            cx,
-        );
+        self.open_archive_url(url.to_owned(), cx);
     }
 
-    fn open_input(&mut self, input: OpenInput, cx: &mut Context<Self>) {
+    fn open_archive_url(&mut self, url: String, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
-        let work = match input {
-            OpenInput::Workspace(..) => Work::OpenWorkspace,
-            OpenInput::ArchiveUrl { .. } => Work::OpenArchiveUrl,
-        };
-        let activity = self.begin(work, cx);
+        let preferences = self.preferences.clone();
+        let activity = self.begin(Work::OpenArchiveUrl, cx);
         let mut writer = activity.clone();
         let job = cx.background_spawn(async move {
-            let (path, workspace, result) = match input {
-                OpenInput::Workspace(folder) => match Session::open_workspace(&folder) {
-                    Ok((session, path)) => (Some(path), Some(folder), Ok(session)),
-                    Err(error) => (None, None, Err(error)),
-                },
-                OpenInput::ArchiveUrl { url, preferences } => (
-                    None,
-                    None,
-                    Session::open_archive_url(&url, &preferences, &mut writer),
-                ),
-            };
-            let result = result.map(|session| {
+            Session::open_archive_url(&url, &preferences, &mut writer).map(|session| {
                 let estimate = session.estimate();
                 let row_count = session.review_rows().count();
-                let review = workspace.as_ref().map(|folder| {
-                    session
-                        .workspace_status(folder)
-                        .map(|status| WorkspaceReview {
-                            folder: folder.clone(),
-                            status,
-                        })
-                });
-                (session, estimate, row_count, review)
-            });
-            (path, workspace, result)
+                (session, estimate, row_count)
+            })
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (path, workspace, result) = job.await;
+            let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 let _ = this.finish(&activity);
                 match result {
-                    Ok((session, estimate, row_count, review)) => {
-                        this.legacy_workspace =
-                            workspace.is_some() && !session.is_archive_download();
-                        this.status = if workspace.is_some() {
-                            "Approved workspace opened"
-                        } else if session.is_archive_download() {
-                            "Internet Archive file review ready"
-                        } else {
-                            "File opened"
-                        }
-                        .into();
+                    Ok((session, estimate, row_count)) => {
+                        this.legacy_workspace = false;
+                        this.status = "Internet Archive file review ready".into();
                         this.document_title = session
                             .catalog_header()
                             .0
                             .filter(|name| !name.trim().is_empty())
                             .map(display_text)
-                            .or_else(|| {
-                                path.as_ref()
-                                    .and_then(|path| path.file_name())
-                                    .map(|name| display_text(&name.to_string_lossy()))
-                            })
-                            .or_else(|| {
-                                session
-                                    .is_archive_download()
-                                    .then(|| "Internet Archive".into())
-                            });
-                        this.saved_plan_path = session.saved_plan_sha256().and(path.clone());
+                            .or(Some("Internet Archive".into()));
+                        this.saved_plan_path = None;
                         this.download_only = false;
                         this.session = Some(session);
                         this.catalog_document = CatalogDocument::new();
@@ -1200,12 +1175,9 @@ impl FetcherWindow {
                         this.catalog_selection.clear();
                         this.dismissed_catalog_items.clear();
                         this.last_discovery_scope = None;
-                        this.document_path = path;
-                        this.resume_workspace = workspace;
+                        this.document_path = None;
+                        this.resume_workspace = None;
                         this.clear_workspace_review();
-                        if let Some(review) = review {
-                            this.set_workspace_review(review, cx);
-                        }
                         this.section = Section::Plan;
                         this.plan_scroll.set_offset(Point::default());
                         this.page = 0;
@@ -1544,7 +1516,7 @@ impl FetcherWindow {
                 | Work::Skip(_)
                 | Work::SetRegion
                 | Work::ExportCsv
-                | Work::OpenWorkspace
+                | Work::OpenWorkspace(_)
                 | Work::VerifyHandoff
         ) {
             self.handoff = None;
@@ -1576,7 +1548,10 @@ impl FetcherWindow {
         }
         if !matches!(
             work,
-            Work::SelectCatalog | Work::VerifyBatchHandoff(_) | Work::Storage(..)
+            Work::SelectCatalog
+                | Work::ReadSavedRuns(_)
+                | Work::VerifyBatchHandoff(_)
+                | Work::Storage(..)
         ) {
             self.error = None;
             self.workspace_error = None;
@@ -2312,6 +2287,9 @@ impl FetcherWindow {
                                     }),
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.run_picker.is_some() {
+                                    this.cancel_run_picker(cx);
+                                }
                                 if section == Section::BrowseCatalogs {
                                     this.open_catalog_browser(cx);
                                 } else {
@@ -2836,16 +2814,24 @@ fn has_more_below(scroll: &ScrollHandle) -> bool {
 
 impl Render for FetcherWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.restore_requested_plan_focus(window, cx);
-        self.restore_requested_activity_focus(window, cx);
-        self.restore_requested_settings_focus(window, cx);
-        let content = match self.section {
-            Section::BrowseCatalogs => self.catalog_browser.clone().into_any_element(),
-            Section::Plan => self.render_plan(cx).into_any_element(),
-            Section::Catalog => self.render_catalog(cx).into_any_element(),
-            Section::Sources => self.render_sources(cx).into_any_element(),
-            Section::Handoff => self.render_handoff(cx).into_any_element(),
-            Section::Activity => self.render_activity(cx).into_any_element(),
+        if self.run_picker.is_some() {
+            self.focus_run_picker(window, cx);
+        } else {
+            self.restore_requested_plan_focus(window, cx);
+            self.restore_requested_activity_focus(window, cx);
+            self.restore_requested_settings_focus(window, cx);
+        }
+        let content = if self.run_picker.is_some() {
+            self.render_run_picker(cx).into_any_element()
+        } else {
+            match self.section {
+                Section::BrowseCatalogs => self.catalog_browser.clone().into_any_element(),
+                Section::Plan => self.render_plan(cx).into_any_element(),
+                Section::Catalog => self.render_catalog(cx).into_any_element(),
+                Section::Sources => self.render_sources(cx).into_any_element(),
+                Section::Handoff => self.render_handoff(cx).into_any_element(),
+                Section::Activity => self.render_activity(cx).into_any_element(),
+            }
         };
         h_flex()
             .size_full()
@@ -2859,10 +2845,12 @@ impl Render for FetcherWindow {
                     .min_w_0()
                     .min_h_0()
                     .when(
-                        self.section == Section::Catalog
-                            || (self.section == Section::Handoff && !self.batch_handoff_visible())
-                            || (self.section == Section::Activity
-                                && !self.batch_activity_visible()),
+                        self.run_picker.is_none()
+                            && (self.section == Section::Catalog
+                                || (self.section == Section::Handoff
+                                    && !self.batch_handoff_visible())
+                                || (self.section == Section::Activity
+                                    && !self.batch_activity_visible())),
                         |view| view.child(self.render_catalog_context(cx)),
                     )
                     .child(div().flex_1().min_h_0().child(content))
@@ -2879,9 +2867,12 @@ fn input_path(input: &Entity<InputState>, cx: &App) -> Option<PathBuf> {
 
 fn read_download_workspace(
     folder: &Path,
+    run_id: &str,
     preferences: &SourcePreferences,
+    stopped: &AtomicBool,
 ) -> io::Result<OpenedDownload> {
-    match BatchRun::open_workspace(folder) {
+    batch_flow::check_stopped(stopped)?;
+    match BatchRun::open_workspace_run(folder, run_id) {
         Ok((run, saved_path)) => {
             let fingerprint = run
                 .saved_plan_sha256()
@@ -2893,10 +2884,13 @@ fn read_download_workspace(
                 .run()
                 .check_draft(&draft, preferences)
                 .and_then(|()| {
-                    approval
-                        .run()
-                        .check_download_destination(folder, preferences)
+                    approval.run().check_download_destination_with_stop(
+                        folder,
+                        preferences,
+                        stopped,
+                    )
                 });
+            batch_flow::check_stopped(stopped)?;
             let status = approval.run().workspace_status(folder);
             let queue = QueueSeed::from_run(
                 approval.run(),
@@ -2921,8 +2915,9 @@ fn read_download_workspace(
                 }),
             })
         }
-        Err(batch_error) => match Session::open_workspace(folder) {
+        Err(batch_error) => match Session::open_workspace_run(folder, run_id) {
             Ok((session, saved_path)) => {
+                batch_flow::check_stopped(stopped)?;
                 let status = session.workspace_status(folder);
                 Ok(OpenedDownload {
                     document: CatalogDocument::new(),

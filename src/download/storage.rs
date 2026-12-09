@@ -802,11 +802,11 @@ fn inspect(
         verification::check_stopped(stopped)?;
         for (path, rom) in &state.verified {
             known.insert(path.clone(), StorageCategory::VerifiedHandoff);
-            if layout.workspace != folder
+            if let Some(output) = &layout.output
                 && !matches!(state.source, ProviderLocator::BitTorrent(_))
                 && let Some(relative) = super::portable_relative_path(&rom.name)
             {
-                known.insert(folder.join(relative), StorageCategory::FinalOutput);
+                known.insert(output.join(relative), StorageCategory::FinalOutput);
             }
         }
         match &state.source {
@@ -818,8 +818,8 @@ fn inspect(
                 let published =
                     super::open_published_torrent(workspace.path(), source, false, stopped);
                 let has_published = matches!(&published, Ok(Some(_)));
-                if has_published {
-                    known.insert(folder.join(&source.path), StorageCategory::FinalOutput);
+                if has_published && let Some(output) = &layout.output {
+                    known.insert(output.join(&source.path), StorageCategory::FinalOutput);
                 }
                 if !marker.try_exists()? {
                     if state.complete && !has_published {
@@ -929,7 +929,27 @@ fn inspect(
             total_bytes: None,
         },
     };
-    let mut stack = vec![(folder.clone(), 0_usize)];
+    // Inventory only the selected run and its known final paths. A shared
+    // destination may contain a large collection or independently active runs.
+    for (path, category) in &known {
+        if *category != StorageCategory::FinalOutput {
+            continue;
+        }
+        progress.check()?;
+        if let Some(metadata) = super::metadata_if_present(path)?
+            && metadata.is_file()
+            && !is_link(&metadata)
+        {
+            add_usage(&mut storage.usage, *category, metadata.len())?;
+            progress.value.completed_files += 1;
+            progress.value.bytes_read = progress
+                .value
+                .bytes_read
+                .checked_add(metadata.len())
+                .ok_or_else(|| io::Error::other("Storage byte count exceeds its limit"))?;
+        }
+    }
+    let mut stack = vec![(workspace.path().to_owned(), 0_usize)];
     let mut visited_entries = 0_usize;
     while let Some((directory, depth)) = stack.pop() {
         if depth > MAX_STORAGE_DEPTH {
@@ -948,6 +968,16 @@ fn inspect(
                 ));
             }
             let path = entry.path();
+            if directory == workspace.path()
+                && (entry.file_name() == super::desktop_destination::STATE
+                    || (workspace
+                        .path()
+                        .file_name()
+                        .is_some_and(|name| name == super::desktop_destination::STATE)
+                        && entry.file_name() == "runs"))
+            {
+                continue;
+            }
             let metadata = fs::symlink_metadata(&path)?;
             if is_link(&metadata) {
                 storage.retained.push(format!(
@@ -1086,10 +1116,10 @@ fn qualify_candidate<F: FnMut(StorageProgress)>(
             retained: Vec::new(),
         });
     }
+    let output = super::desktop_destination::output_for_workspace(workspace.path())?;
     let retained_root = match &candidate.source {
-        ProviderLocator::BitTorrent(_) => workspace
-            .path()
-            .parent()
+        ProviderLocator::BitTorrent(_) => output
+            .as_deref()
             .ok_or_else(|| io::Error::other("The original download folder is unavailable"))?,
         _ => workspace.path(),
     };
