@@ -15,7 +15,7 @@ use retro_fetcher::application::{
 
 use crate::review::display_text;
 
-use super::{FetcherWindow, OpenInput, Work, input_path};
+use super::{FetcherWindow, Work, input_path};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum DownloadAction {
@@ -103,7 +103,7 @@ impl FetcherWindow {
 
     pub(super) fn open_approved_workspace(&mut self, cx: &mut Context<Self>) {
         if let Some(folder) = input_path(&self.workspace, cx) {
-            self.open_input(OpenInput::Workspace(folder), cx);
+            self.open_download_workspace_path(folder, cx);
         }
     }
 
@@ -192,11 +192,13 @@ impl FetcherWindow {
             cx,
             move |session, output| {
                 let (sharing_workspace, workspace_plan_path) = match action {
-                    DownloadAction::Batch => {
-                        session.approve_download_destination(&download_folder, &preferences)?
-                    }
+                    DownloadAction::Batch => session.approve_download_destination_with_stop(
+                        &download_folder,
+                        &preferences,
+                        &download_stop,
+                    )?,
                     _ => (
-                        Session::download_workspace_path(&download_folder)?,
+                        session.download_workspace_path_for_run(&download_folder)?,
                         session.approved_workspace_plan_path(&download_folder)?,
                     ),
                 };

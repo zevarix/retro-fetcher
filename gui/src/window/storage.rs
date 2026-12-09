@@ -13,8 +13,9 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
-    CacheCleanupDisposition, CacheCleanupResult, CacheCleanupReview, StoragePhase, StorageProgress,
-    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_workspace_storage,
+    CacheCleanupDisposition, CacheCleanupResult, CacheCleanupReview, DownloadRun, StoragePhase,
+    StorageProgress, WorkspaceStorage, apply_workspace_cache_cleanup, inspect_download_run_storage,
+    inspect_workspace_storage, review_download_run_cache_cleanup_with_readers,
     review_workspace_cache_cleanup_with_readers,
 };
 
@@ -23,6 +24,7 @@ use crate::review::display_text;
 
 use super::batch::count_label;
 use super::download_activity::format_bytes;
+use super::workspace_runs::{RunPurpose, run_detail, run_title};
 use super::{FetcherWindow, Work, input_path};
 
 const DETAIL_PAGE_SIZE: usize = 20;
@@ -91,6 +93,7 @@ enum StorageContents {
 #[derive(Default)]
 pub(super) struct StorageState {
     folder: Option<PathBuf>,
+    selection: Option<(PathBuf, DownloadRun)>,
     contents: StorageContents,
     page: usize,
     message: String,
@@ -217,7 +220,7 @@ impl FetcherWindow {
             let _ = this.update(cx, |this, cx| {
                 this.picker_open = false;
                 match selection {
-                    Ok(Some(folder)) => this.check_storage(folder, StorageAction::Inspect, cx),
+                    Ok(Some(folder)) => this.request_download_runs(folder, RunPurpose::Storage, cx),
                     Ok(None) => {}
                     Err(error) => {
                         this.storage.error = Some(format!("Could not choose a folder: {error}"));
@@ -233,8 +236,18 @@ impl FetcherWindow {
 
     fn inspect_current_storage(&mut self, cx: &mut Context<Self>) {
         if let Some(folder) = self.current_storage_folder(cx) {
-            self.check_storage(folder, StorageAction::Inspect, cx);
+            self.request_download_runs(folder, RunPurpose::Storage, cx);
         }
+    }
+
+    pub(super) fn inspect_storage_run(
+        &mut self,
+        destination: PathBuf,
+        run: DownloadRun,
+        cx: &mut Context<Self>,
+    ) {
+        self.storage.selection = Some((destination.clone(), run));
+        self.check_storage(destination, StorageAction::Inspect, cx);
     }
 
     fn inspect_selected_storage(&mut self, cx: &mut Context<Self>) {
@@ -262,6 +275,15 @@ impl FetcherWindow {
             .sharing_runtime
             .as_ref()
             .and_then(|runtime| runtime.cache_reader_lease());
+        let selected = self
+            .storage
+            .selection
+            .as_ref()
+            .filter(|(destination, _)| destination == &folder)
+            .cloned();
+        if selected.is_none() {
+            self.storage.selection = None;
+        }
         self.storage.start(folder.clone(), action);
         self.storage_scroll.set_offset(Point::default());
         let check = Arc::new(StorageCheck::default());
@@ -270,24 +292,43 @@ impl FetcherWindow {
         let worker = Arc::clone(&check);
         let job = cx.background_spawn(async move {
             match action {
-                StorageAction::Inspect => inspect_workspace_storage(
-                    &folder,
-                    sharing_root.as_deref(),
-                    &worker.stopped,
-                    |progress| worker.observe(progress),
-                )
+                StorageAction::Inspect => match &selected {
+                    Some((destination, run)) => inspect_download_run_storage(
+                        destination,
+                        run,
+                        sharing_root.as_deref(),
+                        &worker.stopped,
+                        |progress| worker.observe(progress),
+                    ),
+                    None => inspect_workspace_storage(
+                        &folder,
+                        sharing_root.as_deref(),
+                        &worker.stopped,
+                        |progress| worker.observe(progress),
+                    ),
+                }
                 .map(StorageContents::Inventory),
-                StorageAction::ReviewCompleted | StorageAction::ReviewIncomplete => {
-                    review_workspace_cache_cleanup_with_readers(
+                StorageAction::ReviewCompleted | StorageAction::ReviewIncomplete => match &selected
+                {
+                    Some((destination, run)) => review_download_run_cache_cleanup_with_readers(
+                        destination,
+                        run,
+                        sharing_root.as_deref(),
+                        readers,
+                        action == StorageAction::ReviewIncomplete,
+                        &worker.stopped,
+                        |progress| worker.observe(progress),
+                    ),
+                    None => review_workspace_cache_cleanup_with_readers(
                         &folder,
                         sharing_root.as_deref(),
                         readers,
                         action == StorageAction::ReviewIncomplete,
                         &worker.stopped,
                         |progress| worker.observe(progress),
-                    )
-                    .map(StorageContents::Review)
+                    ),
                 }
+                .map(StorageContents::Review),
                 StorageAction::Apply => unreachable!("apply consumes its exact review"),
             }
         });
@@ -400,9 +441,16 @@ impl FetcherWindow {
                     }),
             )
             .when_some(self.storage.folder.as_ref(), |card, folder| {
+                let display_folder = self.storage.selection.as_ref()
+                    .map_or(folder, |(destination, _)| destination);
                 card.child(v_flex().gap_1()
                     .child(div().text_xs().font_semibold().child("Selected download folder"))
-                    .child(path_label(folder, cx)))
+                    .child(path_label(display_folder, cx)))
+            })
+            .when_some(self.storage.selection.as_ref(), |card, (_, run)| {
+                card.child(v_flex().gap_1()
+                    .child(div().text_sm().font_semibold().child(display_text(&run_title(run))))
+                    .child(div().text_xs().child(run_detail(run))))
             })
             .when(!self.storage.message.is_empty(), |card| {
                 card.child(div().text_sm().child(self.storage.message.clone()))
@@ -813,6 +861,170 @@ pub(super) mod tests {
             view.check_storage(folder, StorageAction::Inspect, cx)
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn shared_destination_storage_selects_one_run_and_cancel_retains_the_review(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::window::Section;
+        use crate::window::workspace_runs::{RunPurpose, tests::shared_runs_fixture};
+
+        let owned = tempfile::tempdir().unwrap();
+        let (destination, runs) = shared_runs_fixture(owned.path());
+        let (view, ref mut cx) =
+            offline_settings_window(&owned.path().join("preferences.json"), cx);
+        let draft = owned.path().join("First.json");
+        view.update(cx, |view, cx| view.open_saved_plan(draft.clone(), cx));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.section = Section::Sources;
+            view.settings_tab = SettingsTab::Storage;
+            view.inspect_storage_run(destination.clone(), runs[0].clone(), cx);
+        });
+        cx.run_until_parked();
+        settings_frame(cx);
+        view.read_with(cx, |view, _| {
+            let StorageContents::Inventory(inventory) = &view.storage.contents else {
+                panic!(
+                    "the selected run should be inspected: {:?}",
+                    view.storage.error
+                );
+            };
+            assert_eq!(inventory.workspace, runs[0].workspace);
+        });
+        view.update(cx, |view, cx| {
+            view.request_download_runs(destination.clone(), RunPurpose::Storage, cx);
+        });
+        cx.run_until_parked();
+        settings_frame(cx);
+        click_settings("saved-run-cancel", cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.storage.folder.as_ref(), Some(&destination));
+            assert!(matches!(
+                view.storage.contents,
+                StorageContents::Inventory(_)
+            ));
+            assert_eq!(view.document_path.as_ref(), Some(&draft));
+        });
+        view.update(cx, |view, cx| {
+            view.request_download_runs(destination.clone(), RunPurpose::Storage, cx);
+        });
+        cx.run_until_parked();
+        settings_frame(cx);
+        click_settings("saved-run-select-1", cx);
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let StorageContents::Inventory(inventory) = &view.storage.contents else {
+                panic!(
+                    "the second run should be inspected: {:?}",
+                    view.storage.error
+                );
+            };
+            assert_eq!(inventory.workspace, runs[1].workspace);
+            assert_eq!(view.storage.selection.as_ref().unwrap().0, destination);
+            assert_eq!(view.document_path.as_ref(), Some(&draft));
+        });
+        assert_eq!(
+            fs::read(destination.join("unrelated.txt")).unwrap(),
+            b"keep this file"
+        );
+        close_settings_window(&view, cx);
+    }
+
+    #[gpui::test]
+    fn storage_keeps_the_explicit_legacy_run_when_new_runs_share_its_folder(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::window::{
+            Section,
+            workspace_runs::{RunPurpose, tests::shared_runs_fixture},
+        };
+        use retro_fetcher::application::list_download_runs;
+
+        for direct_cli in [false, true] {
+            let owned = tempfile::tempdir().unwrap();
+            let (destination, runs) = shared_runs_fixture(owned.path());
+            let legacy = if direct_cli {
+                destination.clone()
+            } else {
+                destination.join(".retro-fetcher")
+            };
+            // Recreate the two retained pre-namespace layouts without changing
+            // their saved review bytes. The neighboring namespaced run stays.
+            for entry in fs::read_dir(&runs[0].workspace).unwrap() {
+                let entry = entry.unwrap();
+                fs::rename(entry.path(), legacy.join(entry.file_name())).unwrap();
+            }
+            fs::remove_dir(&runs[0].workspace).unwrap();
+            // A started legacy workspace binds its retained snapshot with this
+            // marker. It can then coexist with unrelated visible output files.
+            fs::write(legacy.join("reviewed-plan.sha256"), &runs[0].plan_sha256).unwrap();
+            let neighboring_review = fs::read(&runs[1].plan_path).unwrap();
+            let listed = list_download_runs(&destination).unwrap();
+            assert_eq!(listed.len(), 2);
+            let index = listed
+                .iter()
+                .position(|run| run.workspace == legacy)
+                .unwrap();
+            let (view, ref mut cx) =
+                offline_settings_window(&owned.path().join("preferences.json"), cx);
+            let draft = owned.path().join("First.json");
+            view.update(cx, |view, cx| view.open_saved_plan(draft.clone(), cx));
+            cx.run_until_parked();
+            view.update(cx, |view, cx| {
+                view.section = Section::Sources;
+                view.settings_tab = SettingsTab::Storage;
+                view.request_download_runs(destination.clone(), RunPurpose::Storage, cx);
+            });
+            cx.run_until_parked();
+            settings_frame(cx);
+            click_settings(
+                if index == 0 {
+                    "saved-run-select-0"
+                } else {
+                    "saved-run-select-1"
+                },
+                cx,
+            );
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                let StorageContents::Inventory(inventory) = &view.storage.contents else {
+                    panic!(
+                        "explicit legacy selection must remain inspectable: {:?}",
+                        view.storage.error
+                    );
+                };
+                assert_eq!(inventory.workspace, legacy);
+                assert_eq!(inventory.folder, destination);
+                assert_eq!(view.document_path.as_ref(), Some(&draft));
+            });
+            view.update(cx, |view, cx| {
+                view.review_storage(StorageAction::ReviewIncomplete, cx)
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                let StorageContents::Review(review) = &view.storage.contents else {
+                    panic!(
+                        "cleanup review must keep the explicitly selected legacy run: {:?}",
+                        view.storage.error
+                    );
+                };
+                assert_eq!(review.folder(), destination);
+                assert!(review.entries().is_empty());
+                assert_eq!(
+                    view.storage.selection.as_ref().unwrap().1.run_id,
+                    listed[index].run_id
+                );
+                assert_eq!(view.document_path.as_ref(), Some(&draft));
+            });
+            assert_eq!(fs::read(&runs[1].plan_path).unwrap(), neighboring_review);
+            assert_eq!(
+                fs::read(destination.join("unrelated.txt")).unwrap(),
+                b"keep this file"
+            );
+            close_settings_window(&view, cx);
+        }
     }
 
     fn click_before_worker_settles(selector: &'static str, cx: &mut VisualTestContext) {

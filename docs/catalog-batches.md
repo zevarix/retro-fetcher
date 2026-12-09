@@ -6,7 +6,7 @@ The desktop and CLI share a Rust core that retains several DAT or FixDAT catalog
 
 - [Install Retro Fetcher](install.md) and prepare the DATs, FixDATs, or saved DAT plans you want to use. A DAT describes expected files; it does not contain those files.
 - Configure the sources you intend to use on this installation. A portable plan carries selected source locators, but does not enable providers or supply local credentials and settings.
-- Choose a new, empty download folder for a new run, or a new folder whose parent already exists. Use **Open download folder** to continue an existing approved run instead of changing its plan.
+- Choose a download folder, including a populated folder or one used by earlier runs. A new folder's parent must already exist. Fetcher checks the proposed output paths and preserves unrelated files. Use **Open download folder** to continue a saved run; choose the intended run if several share the folder.
 
 This guide covers DAT/FixDAT batches. A direct Internet Archive URL review has a separate listing-verification workflow and cannot be added as a DAT catalog with `plan-batch`.
 
@@ -15,7 +15,7 @@ This guide covers DAT/FixDAT batches. A direct Internet Archive URL review has a
 1. Add local DATs/FixDATs to **Plan**, or choose catalogs in **Browse catalogs** and add them to the plan. Confirm each catalog's identity and intended region scope.
 2. Open **Catalogs in plan** to inspect the whole batch. Use **Find remaining sources**, or check an individual catalog, then review the resulting candidates and any required checks.
 3. Choose **Review selected download**. Confirm the exact selected catalogs and files, transfer and output estimates, and entries left unresolved or skipped. You can approve a useful subset without completing every catalog.
-4. Choose the new download folder. Review torrent sharing when it applies, or choose **Download only**, then start the download.
+4. Choose the download folder and resolve any reported output-path conflicts. Review torrent sharing when it applies, or choose **Download only**, then start the download.
 5. Use **Activity** to inspect progress and outcomes. After the run, check **Retro Distro handoff** for the currently verified subset and use the recovery guidance below for remaining work.
 
 **Export plan** is optional. Use it when you want a portable copy of the review; you can start a desktop download without exporting one first. Starting the run saves its approved definition in the workspace.
@@ -52,11 +52,11 @@ After a partial run, open **Activity** or **Retro Distro handoff** and choose **
 
 The app creates a new plan for entries that had no selected source in the original approval. Previously selected entries are skipped in this plan, preserving the original catalog order, row identities and regions. Failed or stopped transfers that already had sources remain available through the original run's **Retry** flow. This source-selection step makes no claim about whether an earlier file is still present; Handoff and Retry retain their current-file checks.
 
-Use **Find remaining sources**, inspect the resulting choices, then choose **Review selected download**. Choose a new download folder for the new approval. The original folder, approved plan, results and completed output stay intact. A changed source set cannot replace the original workspace's frozen approval.
+Use **Find remaining sources**, inspect the resulting choices, then choose **Review selected download**. You can use the earlier download folder when the new output paths do not conflict. Each approval has separate recovery state, so the original plan, results and completed output stay intact. A changed source set cannot replace the original run's frozen approval.
 
 Preparing again from the same run keeps a continuation plan already in progress. If the current draft has unrelated scope changes, the app offers a choice to keep it or start a new plan. Export an edited draft when you want to retain a portable copy before replacing it.
 
-This flow does not combine old and new output folders or copy previous completed files into the new destination. Review each verified folder through the ordinary Handoff workflow.
+Sharing a visible destination does not copy earlier completion claims into a new run. Review each run's verified subset through its ordinary Handoff workflow.
 
 ## Compose and approve a batch from the CLI
 
@@ -99,19 +99,29 @@ The CLI checks `--approve` against the exact input file bytes before it creates 
 
 Region-bearing definitions must already contain their effective scope. Import checks that excluded components and torrent piece companions agree with that scope. It rejects an inconsistent definition instead of silently projecting a different selection under its old fingerprint.
 
-Keep the complete download folder when reopening a desktop run. Its hidden `.retro-fetcher/` directory contains the reviewed plan, transfer cache, and results; the visible completed files alone do not restore the run. CLI workspaces keep that state directly in the chosen workspace. A CLI single-plan download does not automatically save `reviewed-plan.json`, so retain its original plan file as well. See the [workspace layout reference](contributor-workflow.md#know-which-files-belong-to-which-surface).
+Keep the complete download folder when reopening a desktop run. Its hidden `.retro-fetcher/` directory contains each run's reviewed plan, transfer cache, and results; the visible completed files alone do not restore a run. **Open download folder** offers a saved-run choice when several reviews share the folder. Existing single-run workspaces remain readable in place. Direct CLI workspaces keep their original layout. A CLI single-plan download in a direct workspace does not automatically save `reviewed-plan.json`, so retain its original plan file as well. See the [workspace layout reference](contributor-workflow.md#know-which-files-belong-to-which-surface).
+
+## Share a download folder
+
+Folder names, catalog systems, providers, and downstream applications do not restrict destination choice. Different runs can use one visible folder when their actual outputs are compatible. Files with the same name in different subdirectories remain distinct. Fetcher checks file/directory conflicts, filesystem aliases, and redirected paths before admission, then checks again when publishing.
+
+An existing file is reused only when its bytes can be verified for the current approved output. A different or unverifiable file produces a conflict identifying its path; it is never silently overwritten or renamed. Raw torrent containers require adequate current-run verification proof, so a matching filename or length alone is insufficient. An existing run can continue using its own verified publication records.
+
+In **Settings → Storage**, choose the saved run whose cache you want to inspect. The selected run's review lists the exact removable files. Other runs and unrelated destination contents remain outside that cleanup. Cancelling the run selector preserves the prior inspection or review.
+
+Folder review may read existing output files to verify their bytes. **Stop** cancels that check; checking a folder does not start a transfer or remove existing content.
 
 ## Stop, inspect, and retry
 
-Choose recovery from the saved run's result, rather than starting with a changed plan in the same folder:
+Choose recovery for the saved run whose transfers you want to continue. A new or changed review starts a separate run:
 
 | What remains | Action |
 | --- | --- |
-| Selected transfers were stopped or have not run yet | Reopen the download folder and review **Resume** or **Retry remaining**. |
+| Selected transfers were stopped or have not run yet | Reopen the download folder, choose the saved run if needed, and review **Resume** or **Retry remaining**. |
 | A selected transfer failed | Inspect its reason, resolve the relevant source or local prerequisite, then review **Retry failed** or the individual row. |
 | A partial transfer requires a restart | Use the explicit per-row restart review. Bulk retry excludes rows that require this decision. |
-| A component never had a selected source | Use **Prepare remaining sources…** to make a new review and approve a new destination. |
-| A selected file needs a different source | Create a replacement review and use a new destination. Keep the original run intact. |
+| A component never had a selected source | Use **Prepare remaining sources…** to make a new review. The same destination can be used when output paths do not conflict. |
+| A selected file needs a different source | Create a replacement review. It gets separate recovery state and can share a compatible destination. Keep the original run intact. |
 | Output may have changed outside Fetcher | Recheck Handoff against the actual files before using its folder. |
 
 Retry preserves the saved catalog order, selections, and workspace. Already verified rows are excluded from bulk retry; any existing output encountered during execution is checked before reuse. A successful retry can still leave components with no selected source.

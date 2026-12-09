@@ -23,7 +23,7 @@ plan snapshot.
    complete, then preview and save its FixDAT. Keep the original full DAT.
 2. In Fetcher, open that FixDAT or its saved plan, find and review exact sources,
    and choose **Review selected download**. Check the selected files and remaining
-   gaps, choose a new download folder, then start. **Export plan** is optional in
+   gaps, choose a download folder and resolve any output conflicts, then start. **Export plan** is optional in
    the desktop.
 3. Keep the complete download folder. The desktop saves the approved batch when
    you start and checks the current output for Handoff after the run. If the run

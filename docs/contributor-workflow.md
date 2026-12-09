@@ -153,9 +153,9 @@ Retro Distro import.
 
 | Surface | Layout and purpose |
 | --- | --- |
-| New desktop download folder | Publishes completed ordinary outputs under their reviewed names. Torrent output preserves the reviewed torrent member path and can remain a container. |
-| Desktop private workspace | `<destination>/.retro-fetcher/` holds approval, cache, results, and internal output. Its `verified/` tree contains DAT-qualified components. |
-| CLI workspace | The explicit `--workspace` directory holds `downloads/`, result records, and `verified/` for DAT runs. Existing unpacked workspaces retain that layout. |
+| Desktop download folder | One or more runs publish completed ordinary outputs under their reviewed names. Torrent output preserves the reviewed torrent member path and can remain a container. Existing unrelated contents are preserved. |
+| Desktop private workspace | New runs use `<destination>/.retro-fetcher/runs/<canonical-plan-sha256>/` for independent approval, cache, results, and internal output. Each `verified/` tree contains that run's DAT-qualified components. Legacy state directly under `.retro-fetcher/` remains readable in place. |
+| CLI workspace | A direct `--workspace` directory retains its original `downloads/`, result records, and `verified/` layout. When addressing a desktop destination, shared core resolution binds the supplied reviewed definition to its own saved run. |
 | Direct Internet Archive URL download | Uses listing size/MD5 verification and a separate `files/` output tree. It does not acquire DAT verification or a Retro Distro Handoff through download success. |
 
 The layout is resolved by
@@ -163,10 +163,17 @@ The layout is resolved by
 is handled by [publication.rs](../src/download/publication.rs). Direct URL review
 uses `PlanKind::ArchiveFiles` in [plan.rs](../src/plan.rs).
 
+`list_download_runs` supplies saved-run summaries for desktop Open and Storage.
+Its opaque selection key is distinct from the exact saved-plan byte fingerprint.
+The canonical definition digest determines a new run's location; recovery and
+Activity still bind the retained snapshot bytes. Consumers use the validated
+workspace/output pair instead of deriving ownership from directory names.
+
 Desktop approvals and CLI batch approvals retain `reviewed-plan.json` in the
-workspace. A CLI single-plan run instead binds its original input bytes with the
-`reviewed-plan.sha256` marker without automatically writing that JSON snapshot.
-Keep the original saved plan for that path. The distinction is implemented by
+workspace. A CLI single-plan run in a direct workspace binds its original input
+bytes with the `reviewed-plan.sha256` marker without automatically writing that
+JSON snapshot; retain the original saved plan for that path. A single-plan CLI
+run in a shared desktop destination retains its own saved snapshot. The distinction is implemented by
 `SavedRun::approve_batch_workspace` and `reconcile_workspace` in
 [batch_run.rs](../src/application/batch_run.rs).
 
@@ -176,14 +183,14 @@ Keep the original saved plan for that path. The distinction is implemented by
 | --- | --- |
 | Transfer stopped or a selected source failed | Reopen the approved run and review Resume/Retry in the same workspace. Existing output is checked before reuse. |
 | A partial checkpoint requires a restart | Use its explicit per-row restart review. Ordinary retry does not silently discard the partial. |
-| Components never had selected sources | Use **Prepare remaining sources** to create a new draft, find and review those sources, then approve a new destination. |
-| A selected file needs a different provider or locator | Review a replacement plan and use a new workspace. Keep the original run and its completed output. |
+| Components never had selected sources | Use **Prepare remaining sources** to create a new draft, find and review those sources, then approve its outputs. It can share the original visible destination if compatible. |
+| A selected file needs a different provider or locator | Review a replacement plan with separate recovery state. Its outputs can share a compatible destination; retain the original run and completed output. |
 | Files changed outside the app | Recheck Handoff against the actual files. A stored result is a record of an earlier check. |
 
 **Retry remaining** operates on eligible selected transfers in the saved run;
 **Prepare remaining sources** addresses previously source-less components.
-The latter does not combine output folders or transfer old completion claims to
-a new approval. See [catalog-batches.md](catalog-batches.md),
+The latter does not transfer old completion claims to a new approval, even when
+the visible destination is shared. See [catalog-batches.md](catalog-batches.md),
 [batch recovery](../gui/src/window/batch_recovery.rs), and
 [source continuation](../gui/src/window/continuation.rs).
 

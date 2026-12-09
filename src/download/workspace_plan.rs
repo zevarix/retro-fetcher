@@ -201,6 +201,14 @@ pub(super) fn require_unstarted_workspace(root: &DirectoryAnchor) -> io::Result<
     for entry in fs::read_dir(root.path())? {
         let entry = entry?;
         let name = entry.file_name();
+        if name == "runs" {
+            super::desktop_destination::validate_legacy_runs(root)?;
+            continue;
+        }
+        if name == super::desktop_destination::STATE {
+            super::desktop_destination::validate_sibling_state(root)?;
+            continue;
+        }
         if name != SNAPSHOT && name != "run.lock" {
             return Err(io::Error::other(
                 "The workspace contains transfer data but its approval marker is missing",

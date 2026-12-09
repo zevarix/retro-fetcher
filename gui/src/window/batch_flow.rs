@@ -220,14 +220,15 @@ impl FetcherWindow {
                 return;
             }
         };
-        let output = self.begin(Work::PrepareBatch, cx);
+        let stop = Arc::new(AtomicBool::new(false));
+        let output = self.begin(Work::PrepareBatch(Arc::clone(&stop)), cx);
         let mut document = std::mem::take(&mut self.catalog_document);
         let mut active = self.session.take();
         let previous = self.batch_flow.approval.take();
         let preferences = self.preferences.clone();
         let folder = input_path(&self.batch_destination, cx);
         let job = cx.background_spawn(async move {
-            let (approval, check) = match document.sync_active(&mut active) {
+            let (approval, mut check) = match document.sync_active(&mut active) {
                 Ok(()) => prepare_review(previous, document.batch(), &preferences),
                 Err(error) => (previous, Err(error)),
             };
@@ -235,12 +236,15 @@ impl FetcherWindow {
                 |(approval, folder)| {
                     let error = approval
                         .run()
-                        .check_download_destination(&folder, &preferences)
+                        .check_download_destination_with_stop(&folder, &preferences, &stop)
                         .err()
                         .map(|error| error.to_string());
                     BatchDestinationCheck { folder, error }
                 },
             );
+            if let Err(error) = check_stopped(&stop) {
+                check = Err(error);
+            }
             let context = CatalogContext::from_document(&document, &preferences);
             (
                 document,
@@ -258,10 +262,13 @@ impl FetcherWindow {
                 if !this.batch_flow.is_current(operation) {
                     return;
                 }
+                let Some(work) = this.finish(&output) else {
+                    return;
+                };
+                let check = work.read_result(check);
                 this.catalog_document = document;
                 this.session = active;
                 this.catalog_context = context;
-                let _ = this.finish(&output);
                 this.batch_flow.finish_operation(operation);
                 let ready = check.is_ok();
                 this.restore_batch_approval(approval, check);
@@ -307,24 +314,33 @@ impl FetcherWindow {
                 return;
             }
         };
-        let output = self.begin(Work::CheckBatchDestination, cx);
+        let stop = Arc::new(AtomicBool::new(false));
+        let output = self.begin(Work::CheckBatchDestination(Arc::clone(&stop)), cx);
         let preferences = self.preferences.clone();
         let job = cx.background_spawn(async move {
-            let error = approval
-                .run()
-                .check_download_destination(&folder, &preferences)
-                .err()
-                .map(|error| error.to_string());
-            (approval, BatchDestinationCheck { folder, error })
+            let result =
+                approval
+                    .run()
+                    .check_download_destination_with_stop(&folder, &preferences, &stop);
+            (approval, folder, result)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (approval, checked) = job.await;
+            let (approval, folder, result) = job.await;
             let _ = this.update(cx, |this, cx| {
                 if !this.batch_flow.is_current(operation) {
                     return;
                 }
+                let Some(work) = this.finish(&output) else {
+                    return;
+                };
+                let checked = BatchDestinationCheck {
+                    folder,
+                    error: work
+                        .read_result(result)
+                        .err()
+                        .map(|error| error.to_string()),
+                };
                 this.batch_flow.approval = Some(approval);
-                let _ = this.finish(&output);
                 this.batch_flow.finish_operation(operation);
                 this.status = if checked.error.is_none() {
                     "Download folder checked"
@@ -689,67 +705,68 @@ fn execute_batch(
     let mut bound = None;
     let mut seeded = false;
     let mut qualified_handoff = None;
-    let mut result = (|| {
-        check_stopped(stopped)?;
-        let (workspace, plan_path) = approval
-            .run_mut()
-            .approve_download_destination(&folder, preferences)?;
-        let fingerprint = approval
-            .run()
-            .saved_plan_sha256()
-            .ok_or_else(|| io::Error::other("The approved batch has no saved identity"))?
-            .to_owned();
-        bound = Some(fingerprint.clone());
-        seed_bound_batch_activity(
-            approval.run(),
-            &folder,
-            attempt.operation,
-            stopped,
-            output,
-            &mut seeded,
-        )?;
-        let sharing = &attempt.sharing;
-        let sharing_reviews: HashMap<_, _> = review
-            .sharing
-            .iter()
-            .map(|review| (review.info_hash.as_str(), review))
-            .collect();
-        let mut diagnostics = output.clone();
-        let mut completed = |completion: CompletedTorrent| {
-            if let Some(sharing) = sharing
-                && let Some(review) = sharing_reviews.get(completion.info_hash.as_str())
-                && let Err(error) = sharing.register_verified(
-                    &plan_path,
-                    &fingerprint,
-                    &workspace,
-                    review,
-                    completion,
-                )
-            {
-                let _ = writeln!(&mut diagnostics, "Torrent sharing could not start. {error}");
-            }
-        };
-        let mut report = |event: DownloadProgress<'_>| {
-            if let DownloadProgress::HandoffQualified(result) = event {
-                qualified_handoff = Some(result.clone());
-            }
-            on_progress(event);
-        };
-        approval.run().download_observed(
-            &folder,
-            preferences,
-            DownloadSelection::All,
-            stopped,
-            DownloadReporter {
+    let mut result =
+        (|| {
+            check_stopped(stopped)?;
+            let (workspace, plan_path) = approval
+                .run_mut()
+                .approve_download_destination_with_stop(&folder, preferences, stopped)?;
+            let fingerprint = approval
+                .run()
+                .saved_plan_sha256()
+                .ok_or_else(|| io::Error::other("The approved batch has no saved identity"))?
+                .to_owned();
+            bound = Some(fingerprint.clone());
+            seed_bound_batch_activity(
+                approval.run(),
+                &folder,
+                attempt.operation,
+                stopped,
                 output,
-                on_torrent_completed: sharing
-                    .as_ref()
-                    .map(|_| &mut completed as &mut dyn FnMut(CompletedTorrent)),
-                on_progress: Some(&mut report),
-                storage_readers: attempt.storage_readers.clone(),
-            },
-        )
-    })();
+                &mut seeded,
+            )?;
+            let sharing = &attempt.sharing;
+            let sharing_reviews: HashMap<_, _> = review
+                .sharing
+                .iter()
+                .map(|review| (review.info_hash.as_str(), review))
+                .collect();
+            let mut diagnostics = output.clone();
+            let mut completed = |completion: CompletedTorrent| {
+                if let Some(sharing) = sharing
+                    && let Some(review) = sharing_reviews.get(completion.info_hash.as_str())
+                    && let Err(error) = sharing.register_verified(
+                        &plan_path,
+                        &fingerprint,
+                        &workspace,
+                        review,
+                        completion,
+                    )
+                {
+                    let _ = writeln!(&mut diagnostics, "Torrent sharing could not start. {error}");
+                }
+            };
+            let mut report = |event: DownloadProgress<'_>| {
+                if let DownloadProgress::HandoffQualified(result) = event {
+                    qualified_handoff = Some(result.clone());
+                }
+                on_progress(event);
+            };
+            approval.run().download_observed(
+                &folder,
+                preferences,
+                DownloadSelection::All,
+                stopped,
+                DownloadReporter {
+                    output,
+                    on_torrent_completed: sharing
+                        .as_ref()
+                        .map(|_| &mut completed as &mut dyn FnMut(CompletedTorrent)),
+                    on_progress: Some(&mut report),
+                    storage_readers: attempt.storage_readers.clone(),
+                },
+            )
+        })();
     let was_stopped = result
         .as_ref()
         .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted)

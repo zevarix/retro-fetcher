@@ -305,7 +305,7 @@ impl FetcherWindow {
                         this.section = Section::Plan;
                         this.plan_stage = PlanStage::Review;
                         this.refresh_page(cx);
-                        this.status = format!("Plan prepared with {components} components to search. Find sources, then review a new download folder.");
+                        this.status = format!("Plan prepared with {components} components to search. Find sources, then review the download destination.");
                     }
                     Ok(Preparation::DifferentDraft(reason)) => {
                         this.batch_flow.continuation_conflict = Some(ContinuationConflict {
@@ -332,7 +332,7 @@ impl FetcherWindow {
             .rounded(cx.theme().radius).bg(plan_card(cx))
             .child(div().text_sm().font_semibold().child(continuation.origin_summary()))
             .child(div().text_xs().child("This new plan searches files without a previous source. Earlier selections stay in the original run and are skipped here. Failed or stopped files still use Retry in Activity."))
-            .child(div().text_xs().child("Review the new source choices and choose a new download folder. The earlier approval, results and output are preserved.")))
+            .child(div().text_xs().child("Review the new source choices and choose a download folder. You can reuse the earlier folder when output paths do not conflict. The earlier approval, results and output are preserved.")))
     }
 
     pub(super) fn render_continuation_conflict(&self, cx: &mut Context<Self>) -> Option<Div> {

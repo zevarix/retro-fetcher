@@ -915,7 +915,7 @@ impl FetcherWindow {
                             || input_path(&self.batch_destination, cx).is_none())
                         .on_click(cx.listener(|this, _, _, cx| this.check_batch_destination(cx)))))
                 .child(div().text_sm().text_color(cx.theme().muted_foreground)
-                    .child("Choose an empty folder or type a new path. Verified files keep their clean names in this folder."))
+                    .child("Choose a download folder or type a new path. Existing unrelated files are kept; conflicting output paths must be resolved before starting."))
                 .when_some(check, |view, check| view.child(div().text_sm()
                     .child(check.error.as_deref().map_or_else(
                         || "Folder checked for this reviewed batch.".into(), display_text))))
@@ -1224,7 +1224,7 @@ impl FetcherWindow {
                     .child(Button::new("browse-workspace").label("Browse…").disabled(self.busy())
                         .on_click(cx.listener(|this, _, _, cx| this.browse_workspace(cx)))))
                 .child(div().text_sm().text_color(cx.theme().muted_foreground)
-                    .child("For a new run, choose an empty folder or type a new path. To resume, choose the previous folder and open its workspace."))
+                    .child("Choose a download folder or type a new path. To resume, open the previous folder and choose its saved run."))
                 .when_some(self.workspace_error.as_ref(), |view, (_, error)| view.child(
                     div().text_sm().child(display_text(error))))
                 .child(h_flex().gap_2()

@@ -15,6 +15,7 @@ fn published_original_serves_verified_pieces_after_raw_cache_retirement() -> any
     let workspace_path = temporary.path().join(".retro-fetcher");
     let downloads = workspace_path.join("downloads");
     fs::create_dir_all(&downloads)?;
+    fs::write(workspace_path.join("reviewed-plan.sha256"), "d".repeat(64))?;
     let contents = vec![37_u8; 2 * PIECE];
     let mut metainfo = format!(
         "d4:infod6:lengthi{}e4:name10:member.bin12:piece lengthi{PIECE}e6:pieces40:",
