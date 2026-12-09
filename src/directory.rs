@@ -31,6 +31,45 @@ impl DirectoryAnchor {
         &self.path
     }
 
+    /// Open one ordinary file immediately beneath this held directory.
+    pub(crate) fn open_child_file(&self, name: &std::ffi::OsStr) -> io::Result<File> {
+        let mut components = Path::new(name).components();
+        if !matches!(components.next(), Some(std::path::Component::Normal(_)))
+            || components.next().is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Expected one file name",
+            ));
+        }
+        let path = self.path.join(name);
+        self.verify_current()?;
+        let before = fs::symlink_metadata(&path)?;
+        require_file(&before, &path)?;
+        #[cfg(unix)]
+        let file = {
+            use rustix::fs::{Mode, OFlags, openat};
+            File::from(openat(
+                self.held.as_file(),
+                name,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?)
+        };
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)?
+        };
+        require_file(&file.metadata()?, &path)?;
+        self.verify_current()?;
+        Ok(file)
+    }
+
     #[cfg(windows)]
     pub(crate) fn extended_path(&self) -> io::Result<PathBuf> {
         // Native persistence calls need the extended path syntax for long names.
@@ -56,6 +95,16 @@ impl DirectoryAnchor {
             self.path
         ))
     }
+}
+
+fn require_file(metadata: &fs::Metadata, path: &Path) -> io::Result<()> {
+    if !metadata.is_file() || is_link(metadata) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Choose an ordinary file at {path:?}"),
+        ));
+    }
+    Ok(())
 }
 
 fn open_directory(path: &Path) -> io::Result<Handle> {

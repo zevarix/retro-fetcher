@@ -128,7 +128,7 @@ impl Session {
     }
 
     pub fn open_dat(path: &Path) -> io::Result<Self> {
-        Ok(Self::new(Plan::open_dat(path)?, None))
+        Ok(Self::new(Plan::open_catalog(path)?, None))
     }
 
     pub fn open_plan(path: &Path) -> io::Result<Self> {

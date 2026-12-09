@@ -1944,15 +1944,18 @@ fn set_directory(index: usize, set_name: &str) -> String {
 
 pub(crate) fn portable_relative_path(name: &str) -> Option<PathBuf> {
     let parts = name.split('/');
-    if name.len() > 1024 || parts.clone().count() > 16 || !parts.clone().all(portable_component) {
+    if name.len() > 1024
+        || parts.clone().count() > 16
+        || !parts.clone().all(|part| portable_component(part, 240))
+    {
         return None;
     }
     Some(parts.collect())
 }
 
-fn portable_component(name: &str) -> bool {
+pub(crate) fn portable_component(name: &str, max_bytes: usize) -> bool {
     if name.is_empty()
-        || name.len() > 240
+        || name.len() > max_bytes
         || name.ends_with([' ', '.'])
         || name
             .chars()
