@@ -4,8 +4,9 @@ Owner: [#211](https://github.com/zevarix/retro-fetcher/issues/211).
 
 This is the internal capture and walkthrough plan for the maintained guides and
 their website presentation. It is not a native acceptance report. Unchecked
-items and the ten capture briefs below remain pending until an executor records
-the actual result and evidence. Keep this file outside the published page map.
+walkthroughs remain pending until an executor records the actual result and
+evidence. Three capture briefs now have partial image coverage; none of the ten
+briefs is complete. Keep this file outside the published page map.
 
 ## Baseline and boundaries
 
@@ -22,8 +23,10 @@ historical Markdown record in the repository.
   supersede instructions requiring a new visible destination for every desktop
   review. Reopening, Handoff and Storage must follow the selected saved run.
 - [The first image slice #224](https://github.com/zevarix/retro-fetcher/issues/211#issuecomment-7544257441)
-  published Browse, Components and Diagnostics. Ten text capture briefs remain
-  in six guides. A brief can require more than one image.
+  published Browse, Components and Diagnostics. The retained-image slice below
+  adds Sources controls, saved sharing limits and reopened Activity. Ten capture
+  briefs remain in six guides, with partial image coverage for S04, S07 and S10.
+  A brief can require more than one image.
 - This work does not close the broader collection/provider campaign in
   [#167](https://github.com/zevarix/retro-fetcher/issues/167), qualify a public
   release, or complete the download/changelog work in
@@ -114,10 +117,22 @@ changed destination, saved-run chooser and Storage/Handoff behavior against the
 
 ## Ten remaining guide capture briefs
 
-All ten briefs are pending in this plan. The filenames below are proposed
-publication names, not assertions that those assets exist. Use
+Seven briefs remain pending; S04, S07 and S10 have partial image coverage. This
+describes the available illustrations, not completed guide walkthroughs. Asset
+names are proposed unless explicitly marked as published below. Use
 `docs/screenshots/` for approved images and register each actual file in
 [the asset map](../../../website/scripts/pages.mjs). Preserve the textual steps.
+
+| Brief | Image coverage | Remaining observation |
+| --- | --- | --- |
+| S01–S03 | Pending | Exact sample review, approval, completed Activity and current Handoff. |
+| S04 | Partial: Sources controls | Enabled public scopes and saved confirmation, with persistence walkthrough. |
+| S05 | Pending | Selected batch scope and unresolved/skipped counts in review. |
+| S06 | Pending | Privacy-safe selected-run partial Handoff and current folder. |
+| S07 | Partial: reopened stopped run | Eligible retry review and separate explicit-restart explanation. |
+| S08 | Pending | Privacy-safe selected-run Storage inspection and removal review. |
+| S09 | Pending | Torrent targets, companions and separate estimates. |
+| S10 | Partial: saved sharing limits | Reviewed sharing choice and eligible session controls. |
 
 ### S01 — Sample review
 
@@ -172,7 +187,7 @@ publication names, not assertions that those assets exist. Use
 ### S04 — Sources and saved preferences
 
 - Guide: [Configure sources — desktop setup](../../sources.md#set-up-the-desktop).
-  Proposed asset: `settings-sources.png`.
+  Published illustration: `settings-sources.png`; S04 remains partial.
 - Required state: Settings → Sources with enabled routes, source ordering,
   configured scopes and a saved-preferences confirmation. Use an additional
   detail frame only if one readable frame cannot show the required fields.
@@ -183,9 +198,13 @@ publication names, not assertions that those assets exist. Use
   that the settings are an example, not provider-availability proof.
 - Platform/review: exercise save and source-order controls on both platforms;
   check the representative saved state at normal and compact geometry.
-- Remaining dependency: qualify
-  `combined-settings-sources-light-1280.png` from #204 or capture current state.
-  Its locator alone does not establish readable saved fields or publication safety.
+- Published state: the unchanged Windows #207 `sources-1000-light.png`
+  illustrates editable toggles, grouped MiNERVA scopes and ordering controls.
+  The shown routes are disabled; **No changes to save** is not evidence of a
+  successful save. The caption preserves this distinction.
+- Remaining dependency: capture enabled public scopes and saved confirmation,
+  then record save/reopen persistence. The inspected #204 Sources candidate also
+  lacks a saved confirmation and has an unrelated footer; it was not published.
 
 ### S05 — Batch review
 
@@ -221,14 +240,16 @@ publication names, not assertions that those assets exist. Use
   distinguish it from the run's historical Activity results.
 - Platform/review: exercise run choice, Recheck, Copy and Open where documented
   on both platforms; record the stopped/no-folder case separately.
-- Remaining dependency: prefer retained #222 selected-run evidence.
-  `combined-partial-handoff-two-of-three-dark-1280.png` from #204 is only a
-  candidate for the count/layout portion until its path/state is reconciled.
+- Remaining dependency: capture a privacy-safe selected-run partial Handoff.
+  The inspected Windows #222 Handoff original exposes a personal filesystem
+  path and was not published. The #204 partial-Handoff candidate predates the
+  new run layout and cannot complete this brief without reconciliation.
 
 ### S07 — Recovery and explicit restart
 
 - Guide: [Troubleshooting — continue a selected transfer](../../troubleshooting.md#continue-a-selected-transfer).
-  Proposed assets: `recovery-review.png` and, if needed,
+  Published illustration: `activity-reopened-run.png`; S07 remains partial.
+  Proposed additional assets: `recovery-review.png` and
   `recovery-restart-review.png`.
 - Required state: the controlled stopped/failed run, preserved verified work,
   exact eligible retry subset and selected run identity. A checkpoint requiring
@@ -240,9 +261,13 @@ publication names, not assertions that those assets exist. Use
 - Platform/review: walk open-folder/run choice, Cancel, eligible retry and any
   documented explicit restart on both platforms. Confirm original output is
   preserved and counts refer to run rows, not a filtered display position.
-- Remaining dependency: #222 has newer ordinary recovery evidence;
-  `combined-final-retry-one-eligible-dark-1000.png` is an older candidate.
-  An explicit-restart image/evidence is a distinct dependency if neither covers it.
+- Published state: Windows #222 `native27-reopened-stopped-run.png` shows
+  72 verified, 927 pending and one stopped component after reopening, plus
+  Resume, Retry remaining and View Handoff. It is an owned 1,000-row synthetic
+  reuse fixture, with no fresh network-transfer claim.
+- Remaining dependency: qualify the exact eligible-retry review and separately
+  capture the progress-loss explanation for an explicit restart. The Activity
+  image does not display either review or qualify a new walkthrough.
 
 ### S08 — Storage inspection and removal review
 
@@ -259,11 +284,11 @@ publication names, not assertions that those assets exist. Use
 - Platform/review: on both platforms verify chooser Cancel retains the prior
   review, inspection remains on the selected run, and reviewed removal preserves
   the other run. Reuse accepted platform-specific evidence where applicable.
-- Remaining dependency: prefer #222 named-run/legacy evidence.
-  `combined-storage-inspect-light-1280.png` and
-  `combined-storage-review-light-1280.png` predate the new selector. Mac's #222
-  copied legacy fixtures were inspected but not cleaned; do not label those
-  images as evidence of Mac legacy removal.
+- Remaining dependency: capture privacy-safe selected-run inspection and
+  removal review. The inspected Windows #222 chooser and review originals
+  expose personal filesystem paths and were not published. The #204 Storage
+  candidates predate the new selector. Mac's #222 copied legacy fixtures were
+  inspected but not cleaned; do not label them as evidence of Mac legacy removal.
 
 ### S09 — Torrent targets and companions
 
@@ -286,8 +311,8 @@ publication names, not assertions that those assets exist. Use
 ### S10 — Sharing choice, session controls and limits
 
 - Guide: [Torrent sharing — sharing and limits](../../torrent-sharing.md#understand-desktop-sharing-before-approving).
-  Proposed assets: `sharing-choice.png`, `sharing-session.png` and
-  `settings-torrent-sharing.png`.
+  Published illustration: `settings-sharing-limits.png`; S10 remains partial.
+  Proposed additional assets: `sharing-choice.png` and `sharing-session.png`.
 - Required state: the reviewed sharing/Download only choice; an eligible session
   in Activity → Sharing with its independent Pause/Resume/Stop controls; saved
   upload-rate and ratio settings in Settings → Torrent Sharing.
@@ -300,26 +325,37 @@ publication names, not assertions that those assets exist. Use
 - Platform/review: check choice persistence, saved normalized fields and the
   separate download/sharing control scopes on both platforms. Label each image
   by its actual native theme and platform.
-- Remaining dependency: settings candidates include
-  `combined-sharing-saved-normalized-dark-1280.png` and
-  `scoped-reopened-download-only-retained-light-1000.png`. Active-session
-  controls still need matching retained evidence or an authorized fixture.
-  An empty HTTPS-only Sharing tab is insufficient.
+- Published state: unchanged Windows #207 `sharing-1280-dark.png` shows an
+  unlimited upload rate, normalized ratio 1.200 and **Preferences saved**.
+  It illustrates saved values, not active uploads or enforcement of the limits.
+  The #204 normalized-settings candidate has an unrelated cleanup footer and
+  was not published.
+- Remaining dependency: qualify the reviewed sharing/Download only choice and
+  an eligible active session's controls. An empty HTTPS-only Sharing tab is
+  insufficient. Record the platform-specific walkthrough results separately.
 
 ## Already published assets and retained evidence
 
 [The screenshot provenance record](../../screenshots/README.md) owns the hashes,
-crop details and qualification of the three existing site images:
+crop details and qualification of the six maintained site images:
 
 | Asset | Existing claim and reuse boundary |
 | --- | --- |
 | `browse-picks.png` | Intel macOS, light, 2560 × 1560 crop; retained catalog picks. It does not qualify the new saved-run chooser. |
 | `activity-components.png` | Intel macOS, dark, 2560 × 1658 native window; recorded component outcomes. It does not establish current Handoff qualification. |
 | `activity-diagnostics.png` | Intel macOS, dark, 2560 × 900 crop; diagnostic summary/reason. The crop excludes private paths and does not prove unshown details. |
+| `settings-sources.png` | Windows, light, 1500 × 1020 client capture; controls with shown routes disabled. It does not show the enabled/saved state required to complete S04. |
+| `settings-sharing-limits.png` | Windows, dark, 1920 × 1200 client capture; saved example limits and confirmation. It does not establish an active sharing session. |
+| `activity-reopened-run.png` | Windows, light, 1920 × 1200 client capture; reopened stopped synthetic run and recovery actions. It does not display the retry or explicit-restart review. |
 
-These images retain their actual `3f9a1af` qualification-fixture provenance.
-Refresh them only if relevant displayed behavior/layout changes or a new caption
-would exceed their evidence. They are already registered site assets.
+The Mac images retain their actual `3f9a1af` qualification-fixture provenance.
+The Windows Settings images retain `424c287`; reopened Activity retains
+`2b44a78`. Their original pixels and build labels are unchanged. The retained
+image review used guide/source base `75587df50519e68bddb7221cb9752638b4f7c5dd`.
+Source compatibility and publication inspection are recorded in the provenance
+file; this slice did not launch a new native session or perform the 20-guide
+walkthrough. Refresh images if relevant displayed behavior/layout changes or a
+new caption would exceed their evidence.
 
 The [#211 audit comment](https://github.com/zevarix/retro-fetcher/issues/211#issuecomment-7543722852)
 contains the older candidate filename locators used above. The
@@ -467,3 +503,4 @@ sidebar route. Follow [website maintenance](../../../website/README.md).
   checks, image provenance and remaining limitations in #211.
 - [ ] Verify resulting integration/deployment state if publication is performed.
   Do not infer delivery from a local edit, successful build or submitted action.
+

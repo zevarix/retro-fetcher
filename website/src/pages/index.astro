@@ -56,6 +56,30 @@ const hero = {
       <p>Read the <a href="/first-release-notes/">candidate notes</a> for current scope and qualification, or check <a href={repo + '/releases'}>GitHub Releases</a> for published packages.</p>
     </div>
 
+    <section class="home-section" aria-labelledby="browse-preview-title">
+      <div class="section-intro">
+        <h2 id="browse-preview-title">Choose catalogs in the desktop app</h2>
+        <p>Keep your picks together while you browse, then add them to your plan. <a href="/browsing-catalogs/">Explore Browse catalogs <span aria-hidden="true">→</span></a></p>
+      </div>
+      <figure class="native-preview">
+        <img
+          src="/screenshots/browse-picks.png"
+          width="2560"
+          height="1560"
+          loading="lazy"
+          decoding="async"
+          alt="Retro Fetcher Browse catalogs with two catalogs picked and an expanded picks tray showing Add 2 to plan."
+        />
+        <figcaption>
+          <p>Intel macOS, light theme, using sample catalogs created for testing.</p>
+          <div class="native-preview-links">
+            <a href="/screenshots/browse-picks.png">View full-size screenshot</a>
+            <a href={repo + '/blob/main/docs/screenshots/README.md'}>Capture details</a>
+          </div>
+        </figcaption>
+      </figure>
+    </section>
+
     <section class="home-section" aria-labelledby="workflow-title">
       <div class="section-intro">
         <h2 id="workflow-title">How a run works</h2>
@@ -124,8 +148,7 @@ const hero = {
 
 <style>
   /* The landing page uses the existing Starlight color scheme and header.
-     The native screenshot slot is intentionally represented by a workflow
-     illustration, not a simulated application screen. */
+     The native preview reuses the documented capture without altering it. */
   :global(html:has(.fetcher-home) .hero) {
     padding-block: clamp(2rem, 5vw, 4.5rem);
     gap: clamp(1.5rem, 4vw, 3rem);
@@ -180,6 +203,11 @@ const hero = {
   .home-section { padding-block: clamp(2rem, 6vw, 4.25rem); border-bottom: 1px solid var(--sl-color-hairline); }
   .section-intro { margin-bottom: 1.6rem; }
   .section-intro p { margin-top: .55rem; }
+  .native-preview { margin: 0; }
+  .native-preview img { display: block; width: 100%; height: auto; border: 1px solid var(--sl-color-hairline); border-radius: .65rem; }
+  .native-preview figcaption { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .65rem 1.5rem; margin-top: 1rem; font-size: .85rem; line-height: 1.6; }
+  .native-preview figcaption p { margin: 0; }
+  .native-preview-links { display: flex; flex-wrap: wrap; gap: .65rem 1.25rem; }
   .step-list { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .85rem; }
   .step-list li { min-width: 0; display: flex; }
   .step-link { display: flex; flex-direction: column; gap: .75rem; padding: 1.35rem 1.2rem; border: 1px solid var(--sl-color-hairline); border-radius: .65rem; width: 100%; text-decoration: none; transition: border-color 160ms ease, transform 160ms ease; background: var(--sl-color-gray-6); }

@@ -1,7 +1,15 @@
 # Native documentation screenshots
 
-These captures illustrate actual application states using synthetic catalog
-metadata and public repository text files, not personal collections or mockups.
+These captures illustrate actual application states using controlled sample
+data, including synthetic catalogs and generated or public sample files.
+The source and capture records below identify what each image can demonstrate.
+The Windows additions were inspected against guide/source base
+`75587df50519e68bddb7221cb9752638b4f7c5dd`; this retained-image review did not
+launch a new native session or complete the guide walkthroughs in
+[#211](https://github.com/zevarix/retro-fetcher/issues/211).
+
+## Intel macOS Browse and Activity
+
 The original integrated qualification is
 [#204](https://github.com/zevarix/retro-fetcher/issues/204#issuecomment-7539948303).
 The screenshots below are from Intel macOS, 1280 × 800 client points at 2×
@@ -30,6 +38,103 @@ Only the published, privacy-checked PNGs are stored here.
 | browse-picks.png | `0d60c4335d09d79d3b2815d39f519e6a0c9429ad022914fe3c0a00348c123344` | `f41784741e22eead88be0c0ce3ea0a96d77dca24c23b129ec81236659dd3477f` |
 | activity-components.png | `7036d2117f336304a458abdeb973f48f5e51c10d0eebfaf06adfd4cf759cb5d0` | `7036d2117f336304a458abdeb973f48f5e51c10d0eebfaf06adfd4cf759cb5d0` |
 | activity-diagnostics.png | `61e8ed3e2a9ae7002f1b338667dfd9146e67a3b5d5c14272a6c9f90e126e0b84` | `7d144f4f6f8b836afccd63725c9b2521d9c8d1394775816c97f469ced976ee5b` |
+
+## Windows Settings
+
+The Sources and saved-sharing examples come from the accepted
+[#207 Settings candidate](https://github.com/zevarix/retro-fetcher/pull/217#issuecomment-7535402871),
+source `424c287912034997a13078dda3cd4cc26e952ceb`, tree
+`9444602639f92b28e26c1cf8de6e518037e81bcb`. The clean Windows x86_64
+executable SHA-256 is
+`c2f7289918d78b1d8ed48791c8127bf93afcc6d077dc67d86492251d6eeca3e0`.
+The original `identity.json` receipt has SHA-256
+`0209063e5a5de305fff721766ac4e84318b2343c4724cc6be427f94e1a45e5c9`.
+The integrated #204 record carries this unchanged Settings qualification.
+
+Both images are original application-client captures, without a native title
+bar, at 144 DPI (1.5× scale). No crop, redaction or image transformation was
+applied for publication. The selected receipts identify Windows and the binary
+architecture; they do not retain the exact Windows OS build.
+
+| Published image | Theme | Logical size | Pixels | Original capture | Capture time (UTC) |
+| --- | --- | --- | --- | --- | --- |
+| [Sources controls](settings-sources.png) | Light | 1000 × 680 | 1500 × 1020 | sources-1000-light.png | 2026-12-08T23:11:37.6896554Z |
+| [Saved sharing limits](settings-sharing-limits.png) | Dark | 1280 × 800 | 1920 × 1200 | sharing-1280-dark.png | 2026-12-08T23:37:26.4962256Z |
+
+| Published image | Bytes | Original and published SHA-256 |
+| --- | --- | --- |
+| settings-sources.png | 110221 | `a1dab0110333aadfa1d81ec138278c8349489b94451386f24637d18d523828f2` |
+| settings-sharing-limits.png | 76188 | `f02a63a9bbdd3ec1df78d003e674f5cda1aed03a030b48de811ba956f959df84` |
+
+The Sources capture receipt is
+`step-003-settings-result.json.step-2.json`, SHA-256
+`3f8c2e39ed899b2e0d9b428314e84b34750243bd14d88971bac68934ddfeb5b0`.
+The sharing theme-matrix receipt is
+`step-032-dark-layout-matrix-result.json.step-11.json`, SHA-256
+`a1f9b21dfd09663e1d5103119b6d768426d38c987943f921fc9796fdc67086c2`.
+The earlier combined-save exercise and canonical #217 acceptance record bind
+the normalized ratio to the saved preferences.
+
+The Sources image shows disabled editable routes, grouped MiNERVA scopes,
+ordering controls and **No changes to save**. It illustrates the controls; it
+does not show enabled public scopes or a successful save. The sharing image
+shows **Unlimited**, ratio **1.200** and **Preferences saved**. It demonstrates
+the saved example values, not an active sharing session or limit enforcement.
+The visible build labels are retained. Capture briefs S04 and S10 remain
+partial in the [documentation acceptance inventory](../qa/documentation-acceptance/README.md).
+
+For source compatibility, `gui/src/window/sources.rs` remains blob
+`b144a78102a9b681d96b7012a168d6c6a19cec81` across the captured Settings
+candidate, the integrated redesign and the audit base. The sharing-fields
+implementation remains blob `cbd73b7dff617c499d35600e5b893bae8b169b96`;
+the relevant preference and sharing-service behavior was also compared.
+This comparison supports reuse of these displayed controls without relabelling
+the older pixels as a new build.
+
+## Windows reopened run
+
+[Reopened Activity](activity-reopened-run.png) comes from the
+[Windows #222 qualification](https://github.com/zevarix/retro-fetcher/pull/222#issuecomment-7544614866),
+source `2b44a78efb5e1cb15e4b6493d2c3ec4abad2d6fc`, tree
+`bc14b6adeb80c9cc307124e45df2999a989f35a8`. The clean Windows x86_64
+executable SHA-256 is
+`a29dcebfb2856c2a7e85be242a486348a2083dd71435f93cd55c8b8e270a9a97`.
+Its application source and build inputs match the audit base; intervening
+changes concern documentation, images and website publication.
+
+| Published image | Theme | Logical size | Pixels | Original capture | Capture finished (UTC) |
+| --- | --- | --- | --- | --- | --- |
+| activity-reopened-run.png | Light | 1280 × 800 | 1920 × 1200 | native27-reopened-stopped-run.png | 2026-12-09T07:42:57.6472800Z |
+
+This is an original client capture at 144 DPI (1.5× scale), without the native
+title bar. Its 175930 bytes are unchanged. Original and published SHA-256:
+`67c47897c373b081670093e071b08ff50c9461bf6d4bf2830bddb11a7060459f`.
+The selected receipt does not retain the exact Windows OS build.
+
+The retained `capture-manifest.json` SHA-256 is
+`bd204dcfeac2dea9b4da74867d2e16cc354cbc751b18b0939a640758fa05ea06`.
+The `native27.result.json` SHA-256 is
+`886f9814f7585bc99ebc40dcd81ca0eda5eff7f7f3346978781b74ce2b245d21`.
+The image was captured successfully before a later harness wait for completion
+timed out after opening the Resume review. The whole `native27` job is not
+labelled passed. The canonical #222 record separately documents the inspected
+recovery review and subsequent completed recovery.
+
+The image shows the reopened **Copper recovery sample** with 72 verified,
+927 pending and one stopped component, plus **Resume**, **Retry remaining** and
+**View Handoff**. The fixture contains 1,000 owned synthetic rows and reuses
+existing bytes; its accepted recovery reported zero received bytes. This is
+not a fresh network-transfer or collection-coverage claim. The screenshot
+does not display the eligible-retry or explicit-restart review, so S07 remains
+partial. The visible `2b44a78` label and recorded stopped state are preserved.
+
+## Publication review and refresh
+
+All three Windows originals were retrieved byte-exactly, checked against their
+retained hashes and visually inspected at original resolution. The captions
+match visible states and controls. The selected images contain synthetic
+catalog names and no personal filesystem paths. Inspected Handoff and Storage
+originals with personal paths were excluded and remain recapture work.
 
 Refresh these images when relevant behavior or layout changes. Keep original
 qualification artifacts in their existing evidence workspace. Do not publish

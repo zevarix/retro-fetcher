@@ -53,9 +53,14 @@ you have reviewed the loss of its saved transfer progress. Multiple components
 can share one physical transfer checkpoint. Ordinary retry does not silently
 discard a checkpoint that requires an explicit restart.
 
-> **Screenshot placeholder — recovery review:** Show a controlled stopped or
-> failed run, its eligible retry subset, and the separate explicit-restart
-> explanation where applicable. Capture the accepted redesigned Activity screen.
+![Reopened stopped run on Windows showing 72 verified, 927 pending and one stopped component, with Resume, Retry remaining and View Handoff controls.](screenshots/activity-reopened-run.png)
+
+Windows, light theme, development build `2b44a78`: this reopened synthetic run
+retains 72 verified components, with 927 pending and one stopped. Use the offered
+Resume or Retry remaining review to inspect the work to continue. The fixture
+reuses existing bytes; this image does not show a fresh network transfer.
+[View full-size screenshot](screenshots/activity-reopened-run.png) ·
+[Capture provenance](screenshots/README.md#windows-reopened-run)
 
 ### Find sources that were never selected
 
@@ -158,3 +163,4 @@ Use the [security policy](../SECURITY.md) for a vulnerability report.
 See [Activity](activity.md) for progress and diagnostic interpretation,
 [Verification explained](verification.md) for integrity failures, and the
 [FAQ](faq.md) for common questions.
+
