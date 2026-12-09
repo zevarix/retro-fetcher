@@ -186,7 +186,7 @@ Cancel preserving Alpha's review while the separate Meadow Plan was selected.
 Separate incomplete discard is not covered. Mixed legacy layouts were inspected
 but not cleaned; no legacy-removal pass is claimed.
 
-## S09/S10 — Torrent and sharing preparation
+## S09/S10 — Torrent review and sharing
 
 The new owned v1 fixture has real infohash
 `f5428521147b6523349196778d18093cc1831a4c`. Its 408-byte `.torrent` has SHA-256
@@ -218,9 +218,27 @@ captured metainfo and completion admission; output reuse cannot manufacture it.
 The old #205 dummy-infohash rendering fixture and #204's empty Sharing tab are
 excluded as positive S09/S10 evidence.
 
-The disposable loopback transport variant is still under review. Native review,
-actual transfer and eligible sharing controls remain pending here until their
-results and exact modified-build identity are recorded.
+### Unchanged Windows review walkthrough
+
+The unchanged CLI accepted the genuine schema-7 input. Native **Open plan…**
+followed by **Plan → Torrent files** displayed one **DAT target · 24.0 KiB**
+and one **Companion only · 8.0 KiB**. Both group controls and the distinct output
+size were personally inspected at normal Light and compact Dark sizes. The
+reopened transfer estimate was correctly unavailable.
+
+In Download review, **Review approved files** expanded the target-only sharing
+scope. **Download only** switched the displayed choice to **Sharing Off** and
+the primary action to **Start download**; turning it off restored the sharing
+choice and **Download and share**. No transfer was started, and the proposed
+torrent destination remained absent. Original target, companion and
+download-only review frames were personally inspected by both executor and
+maintainer and are published with their unchanged build labels.
+
+This passes the bounded Windows S09 review and S10 choice checks. It does not
+qualify fresh metadata discovery, a live sharing session, or the equivalent
+Intel Mac walkthrough. The separate disposable loopback variant is being built
+after source review; its actual transfer/session result and exact modified-build
+identity remain pending here.
 
 ## Preservation, cleanup and limits
 

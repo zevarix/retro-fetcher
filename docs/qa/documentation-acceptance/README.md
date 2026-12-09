@@ -8,9 +8,13 @@ walkthroughs remain pending until an executor records the actual result and
 evidence. S01–S03 are complete for the bounded first-download sample, and S04
 is complete for the bounded Sources walkthrough. S05/S06 now have three
 qualified Intel Mac originals, and their bounded Windows and Intel Mac native
-walkthroughs passed. S07 and S10 have partial image
-coverage; S08 and S09 remain pending. Image coverage does not complete the
-additional guide scenarios recorded below.
+walkthroughs passed. The [recovery, Storage and torrent continuation](2026-12-09-recovery-storage-sharing.md)
+adds an eligible retry review, selected-run Storage inspection/removal, genuine
+torrent target/companion review and the Download-only choice on Windows.
+S07 and S10 retain remaining observations; S08/S09 image coverage is complete,
+with platform-specific walkthrough gaps recorded below. The
+[20-guide source audit](2026-12-09-guide-audit.md) records all maintained guides.
+Image coverage and source review do not complete unperformed native scenarios.
 Keep this file outside the published page map.
 
 ## Baseline and boundaries
@@ -20,6 +24,12 @@ The source audit for this plan used commit
 `9933d913bc2ba11d39e3aefe967f8a863a7456e1`. The 20 maintained guide paths come
 from [the website page map](../../../website/scripts/pages.mjs), not every
 historical Markdown record in the repository.
+
+The latest full source audit uses
+`7200ef19cbd87b5a31e9fe7bd3e53da3e379a23b`. Its relevant application/build
+inputs match the qualified `2b44a78` candidate. The source audit and bounded
+new or retained native observations are recorded separately in the two reports
+linked above.
 
 - [Integrated redesign acceptance #204](https://github.com/zevarix/retro-fetcher/issues/204)
   supplies the redesigned Plan, Browse, Activity and Settings baseline.
@@ -35,9 +45,10 @@ historical Markdown record in the repository.
   completes S04 and replaces its earlier controls-only image. The new
   [batch and partial-Handoff walkthrough](2026-12-09-batch-handoff.md) supplies
   three qualified Mac originals for S05/S06 and completed bounded native
-  walkthroughs on Windows and Intel macOS. Four capture briefs remain in
-  Troubleshooting and Torrent sharing:
-  S07/S10 are partial and S08/S09 are pending. A brief can require several images.
+  walkthroughs on Windows and Intel macOS. The recovery/Storage/torrent
+  continuation adds six qualified Windows originals for S07–S10. A brief can
+  require several images; positive sharing-session controls and the remaining
+  explicit-restart/platform observations are not inferred from review images.
 - This work does not close the broader collection/provider campaign in
   [#167](https://github.com/zevarix/retro-fetcher/issues/167), qualify a public
   release, or complete the download/changelog work in
@@ -135,7 +146,8 @@ S01–S03 have qualified images and a completed Windows/Intel Mac first-download
 walkthrough. S04 has a saved-state image and a bounded Sources walkthrough on
 both platforms. S05/S06 image coverage is complete with three qualified Mac
 originals; bounded native checks passed on Windows and Intel macOS.
-S07 and S10 remain partial; S08 and S09 are pending.
+S07 and S10 remain partial. S08 and S09 have qualified Windows images;
+their remaining native platform checks are explicit below.
 The remaining guide walkthroughs are tracked separately below. Asset names are
 proposed unless explicitly marked as qualified or published. Use
 `docs/screenshots/` for approved images and register each actual file in
@@ -145,12 +157,12 @@ proposed unless explicitly marked as qualified or published. Use
 | --- | --- | --- |
 | S01–S03 | Complete: four sample images | Native Windows/Intel Mac and both shell-specific CLI paths passed; see the first-download record. |
 | S04 | Complete: saved Sources configuration | Windows/Intel Mac ordering, scopes, save/relaunch and sample discovery; known presentation findings remain explicit in the Sources record. |
-| S05 | Complete: two qualified Mac originals for catalogs and download review | Bounded Windows/Intel Mac native and separate Windows CLI checks passed. S07 recovery remains pending. |
+| S05 | Complete: two qualified Mac originals for catalogs and download review | Bounded Windows/Intel Mac native and separate Windows CLI checks passed. See S07 for the distinct recovery observations. |
 | S06 | Complete: one qualified Mac original for selected-run partial Handoff | Windows/Intel Mac current-file, Recheck, Copy/Open and no-folder checks passed. Stopped-check and receiving Retro Distro steps remain unperformed. |
-| S07 | Partial: reopened stopped run | Eligible retry review and separate explicit-restart explanation. |
-| S08 | Pending | Privacy-safe selected-run Storage inspection and removal review. |
-| S09 | Pending | Torrent targets, companions and separate estimates. |
-| S10 | Partial: saved sharing limits | Reviewed sharing choice and eligible session controls. |
+| S07 | Partial: reopened stopped run and new eligible retry review | Fresh Windows Cancel/retry and retained Mac retry passed. Explicit-restart qualification is separate; #240 tracks the missing batch desktop action. |
+| S08 | Complete: selected-run inspection and incomplete-removal review | Fresh Windows completed/incomplete cleanup passed. Retained Mac completed cleanup passed; Mac incomplete discard remains unperformed. |
+| S09 | Complete: genuine-fixture target and companion review | Windows normal/compact navigation passed. The reopened estimate is unavailable; current Intel Mac fixture navigation remains unperformed. |
+| S10 | Partial: saved sharing limits and reviewed Download-only choice | Windows choice check passed. Eligible session controls and remaining Mac observations still need their own qualification. |
 
 ### S01 — Sample review
 
@@ -260,8 +272,9 @@ proposed unless explicitly marked as qualified or published. Use
   compact Dark states inspected. The separate Windows CLI supplement passed
   its actual composition, preview, approval, download/status and Handoff commands;
   it remains distinct from the native walkthrough.
-- Remaining coverage: S07 recovery is unperformed in this slice and remains
-  pending. See the
+- Remaining coverage: the [recovery continuation](2026-12-09-recovery-storage-sharing.md)
+  adds Windows and qualified retained Mac eligible-retry evidence. Explicit
+  restart remains separate. See the
   [batch record](2026-12-09-batch-handoff.md), including the CLI summary wording
   finding and the limits of per-component byte counters.
 
@@ -298,9 +311,8 @@ proposed unless explicitly marked as qualified or published. Use
 ### S07 — Recovery and explicit restart
 
 - Guide: [Troubleshooting — continue a selected transfer](../../troubleshooting.md#continue-a-selected-transfer).
-  Published illustration: `activity-reopened-run.png`; S07 remains partial.
-  Proposed additional assets: `recovery-review.png` and
-  `recovery-restart-review.png`.
+  Published illustrations: `activity-reopened-run.png` and `recovery-review.png`.
+  S07 remains partial until its separate explicit-restart observation is recorded.
 - Required state: the controlled stopped/failed run, preserved verified work,
   exact eligible retry subset and selected run identity. A checkpoint requiring
   restart must show the separate progress-loss explanation before restart.
@@ -315,14 +327,22 @@ proposed unless explicitly marked as qualified or published. Use
   72 verified, 927 pending and one stopped component after reopening, plus
   Resume, Retry remaining and View Handoff. It is an owned 1,000-row synthetic
   reuse fixture, with no fresh network-transfer claim.
-- Remaining dependency: qualify the exact eligible-retry review and separately
-  capture the progress-loss explanation for an explicit restart. The Activity
-  image does not display either review or qualify a new walkthrough.
+- New qualified state: unchanged Windows `2b44a78` shows **120 eligible /
+  80 recorded verified** in the owned 200-row run. Cancel preserved all 291
+  files; applying the retry completed all 200 while preserving the earlier
+  verified output. Normal Light and compact Dark frames were inspected; the
+  original normal Light frame is published. Retained Mac proof shows 951
+  eligible / 49 recorded verified and completed retry, but not recovery Cancel.
+- Remaining dependency: qualify the distinct partial-restart case and its
+  progress-loss explanation. The audit found no per-row restart action in batch
+  Activity; [#240](https://github.com/zevarix/retro-fetcher/issues/240) tracks it.
+  The guide describes the existing CLI fallback and separate single-plan
+  controls. No invented desktop restart review should be captured or documented.
 
 ### S08 — Storage inspection and removal review
 
 - Guide: [Troubleshooting — inspect storage](../../troubleshooting.md#inspect-storage-before-removing-cache).
-  Proposed assets: `storage-inspection.png` and `storage-removal-review.png`.
+  Qualified assets: `storage-inspection.png` and `storage-removal-review.png`.
 - Required state: selected saved-run identity, category counts, exact reviewed
   candidates, protected output and the incomplete-discard consequence. Include
   the chooser as a detail frame only if the procedure is otherwise unclear.
@@ -334,17 +354,20 @@ proposed unless explicitly marked as qualified or published. Use
 - Platform/review: on both platforms verify chooser Cancel retains the prior
   review, inspection remains on the selected run, and reviewed removal preserves
   the other run. Reuse accepted platform-specific evidence where applicable.
-- Remaining dependency: capture privacy-safe selected-run inspection and
-  removal review. The inspected Windows #222 chooser and review originals
-  expose personal filesystem paths and were not published. The #204 Storage
-  candidates predate the new selector. Mac's #222 copied legacy fixtures were
-  inspected but not cleaned; do not label them as evidence of Mac legacy removal.
+- New qualified state: normal Light inspection identifies the Maple saved run;
+  the scrolled compact Dark removal review shows both incomplete paths and the
+  progress-loss warning. The separate Windows removals deleted exactly one 3-byte
+  completed cache and two incomplete files / 195 B, preserving the sibling run
+  and every other file. Chooser Cancel preserved all 433 baseline files.
+- Retained Mac proof independently requalifies one named-run 3-byte completed
+  cleanup with 2,032 other entries unchanged and chooser/picker Cancel. Its
+  private-path originals remain unpublished. Mac incomplete discard and legacy
+  removal remain unperformed. See the bounded recovery/Storage report.
 
 ### S09 — Torrent targets and companions
 
 - Guide: [Torrent sharing — metadata and transfer](../../torrent-sharing.md#discovery-metadata-and-transfer).
-  Proposed assets: `torrent-targets.png` and, if needed,
-  `torrent-companions.png`.
+  Qualified assets: `torrent-targets.png` and `torrent-companions.png`.
 - Required state: Plan → Torrent files, selected DAT targets, companion
   requirements and separate Transfer estimate / Verified output figures.
   Neighboring piece bytes must not appear to be additional DAT-qualified output.
@@ -354,15 +377,22 @@ proposed unless explicitly marked as qualified or published. Use
 - Platform/review: inspect target/companion navigation and estimates on both
   platforms, including compact width. Publish enough frames to explain both
   groups without making the text illegible.
-- Remaining dependency: locate and qualify the applicable #205/PR #210 native
-  evidence or create a controlled current capture. Peer availability is outside
-  the claim of a metadata-review image.
+- New qualified state: the unchanged Windows app admits the genuine fixture's
+  derived portable plan and shows one 24 KiB target and one 8 KiB companion in
+  normal Light and compact Dark. Independent metadata checks establish the
+  actual two-piece geometry. The reopened UI correctly reports **Transfer
+  estimate unavailable / Verified output · 24.0 KiB**; its known 32 KiB piece
+  window is not presented as an available UI estimate.
+- Remaining dependency: the current Intel Mac fixture walkthrough is
+  unperformed. Open plan did not parse the `.torrent` or demonstrate public-peer
+  discovery. Those claims are outside these review images.
 
 ### S10 — Sharing choice, session controls and limits
 
 - Guide: [Torrent sharing — sharing and limits](../../torrent-sharing.md#understand-desktop-sharing-before-approving).
-  Published illustration: `settings-sharing-limits.png`; S10 remains partial.
-  Proposed additional assets: `sharing-choice.png` and `sharing-session.png`.
+  Qualified illustrations: `settings-sharing-limits.png` and
+  `sharing-choice.png`; S10 remains partial. The eligible-session image
+  `sharing-session.png` still requires its actual controlled session.
 - Required state: the reviewed sharing/Download only choice; an eligible session
   in Activity → Sharing with its independent Pause/Resume/Stop controls; saved
   upload-rate and ratio settings in Settings → Torrent Sharing.
@@ -380,17 +410,22 @@ proposed unless explicitly marked as qualified or published. Use
   It illustrates saved values, not active uploads or enforcement of the limits.
   The #204 normalized-settings candidate has an unrelated cleanup footer and
   was not published.
-- Remaining dependency: qualify the reviewed sharing/Download only choice and
-  an eligible active session's controls. An empty HTTPS-only Sharing tab is
-  insufficient. Record the platform-specific walkthrough results separately.
+- New qualified choice: the unchanged Windows app expands the target-only
+  review scope and toggles Sharing On/Off with **Download only**. Its primary
+  action changes between **Download and share** and **Start download**. The
+  published compact Dark frame shows Download only checked before any transfer.
+- Remaining dependency: an eligible active session's controls and the remaining
+  Mac observations. A separately labelled loopback fixture is under qualification;
+  an empty HTTPS-only Sharing tab is insufficient. Record actual uploaded bytes
+  separately from visible eligibility and controls.
 
 ## Qualified assets and retained evidence
 
 [The screenshot provenance record](../../screenshots/README.md) owns the hashes,
-crop details and qualification of the 13 published images, including the three
-new Mac batch/Handoff originals. The exact build, deployment and live website
-evidence for this publication must be recorded in
-[PR #239](https://github.com/zevarix/retro-fetcher/pull/239) and #211; native
+crop details and qualification of the 19 maintained images, including six
+new Windows recovery/Storage/torrent originals. The exact build, deployment and
+live website evidence for this continuation must be recorded in
+[PR #241](https://github.com/zevarix/retro-fetcher/pull/241) and #211; native
 qualification alone does not establish website delivery or acceptance.
 
 | Asset | Existing claim and reuse boundary |
@@ -408,6 +443,12 @@ qualification alone does not establish website delivery or acceptance.
 | `batch-catalogs.png` | Intel macOS, light, 2560 × 1656 original window; two named synthetic catalogs retain their identities, with two ready components and one without a source. This is a controlled public-sample fixture. |
 | `batch-download-review.png` | Intel macOS, light, 2560 × 1656 original window; checked destination and 2 selected / 1 unresolved / 0 skipped, with distinct unique-source and component-output estimates. Native success uses existing verified bytes. |
 | `handoff-partial.png` | Intel macOS, light, 2560 × 1656 original window; selected main run's current-file check at 2 verified / 1 remaining, with its qualified folder and Recheck. It does not qualify a stopped check or receiving Retro Distro steps. |
+| `recovery-review.png` | Windows, light, 1296 × 839 original frame; 120 eligible / 80 recorded verified with Cancel and Retry remaining. Actual preservation is recorded separately. |
+| `storage-inspection.png` | Windows, light, 1296 × 839 original frame; Maple selected-run categories and separate review actions before removal. |
+| `storage-removal-review.png` | Windows, dark, 1016 × 719 scrolled original frame; two incomplete candidates / 195 B, their exact paths and progress-loss warning. |
+| `torrent-targets.png` | Windows, light, 1296 × 839 original frame; one 24 KiB DAT target in a genuine metadata-derived portable review. The reopened transfer estimate is unavailable. |
+| `torrent-companions.png` | Windows, dark, 1016 × 719 original frame; one 8 KiB companion with output scope unchanged. This is not a peer/transfer result. |
+| `sharing-choice.png` | Windows, dark, 1016 × 719 scrolled original frame; Download only checked, Sharing Off, target-only reviewed scope and Start download. No transfer was submitted. |
 
 The three original Mac Browse/Activity images retain their actual `3f9a1af`
 qualification-fixture provenance.
@@ -457,15 +498,17 @@ the Intel Mac Custom HTTPS CLI supplement, with the recorded application
 presentation findings still open. These remain the two prior bounded passed
 guide dispositions.
 
-The [batch/Handoff record](2026-12-09-batch-handoff.md) adds two partial guide
-dispositions: Catalog batches has passed bounded Windows/Intel Mac review,
-skip, shared-run and continuation checks plus the separate Windows CLI workflow;
-S07 recovery remains pending. Handoff has passed the exercised Fetcher-side
-checks on both native platforms, with the stopped-check and receiving Retro
-Distro steps unperformed. The three new images
-do not increase the fully completed guide count. The other 16 guides still
-require their recorded dispositions; additional recovery, Storage, sharing and
-receiving-application scenarios are not inferred from these bounded results.
+The [20-guide audit](2026-12-09-guide-audit.md) now records source checks and
+execution dispositions for every maintained page, including the concrete
+not-applicable reasons for indexes, explanatory pages and historical notes.
+The [batch/Handoff record](2026-12-09-batch-handoff.md) retains bounded
+Windows/Intel Mac review, skip, shared-run, continuation and Fetcher-side
+Handoff checks plus the separate Windows CLI workflow. The
+[recovery/Storage/torrent report](2026-12-09-recovery-storage-sharing.md)
+adds new Windows and qualified retained Mac observations. Explicit restart,
+positive sharing, missing platform checks, stopped Handoff and receiving
+Retro Distro observations remain separately identified; a completed source
+audit does not declare those unperformed actions passed.
 
 | Guide | Required check and expected interpretation | Evidence to retain |
 | --- | --- | --- |
@@ -475,7 +518,7 @@ receiving-application scenarios are not inferred from these bounded results.
 | [Understanding DATs](../../understanding-dats.md) | Full DAT vs FixDAT, catalog identity, component counts and region semantics match the reviewed examples. Check World/untagged behavior against the guide's stated scope. | Source references and controlled plan/review observations; no whole-collection claim. |
 | [Browsing catalogs](../../browsing-catalogs.md) | Browse metadata, inspect catalog details, retain picks across navigation, inspect effective region scope and add the chosen catalogs to Plan. | Existing Browse image compatibility check and actual workflow record. |
 | [Configure sources](../../sources.md) | Save enabled providers, ordering and explicit scopes; reopen settings and discover the sample using the intended saved file. Distinguish discovery routes from transfer enablement and unsupported entries. | S04, preferences identity, controlled discovery observation. |
-| [Catalog batches](../../catalog-batches.md) | Review multiple catalogs and useful subsets; preserve selected/unresolved/skipped distinctions; continue a selected run vs prepare a new source draft; admit compatible shared destinations and explain actual conflicts. | Partial disposition in the batch record: S05 images, bounded Windows/Intel Mac native results and the separate Windows CLI workflow qualified; S07 recovery remains pending. Preserve F-BATCH/F-SHARED identities and preservation limits. |
+| [Catalog batches](../../catalog-batches.md) | Review multiple catalogs and useful subsets; preserve selected/unresolved/skipped distinctions; continue a selected run vs prepare a new source draft; admit compatible shared destinations and explain actual conflicts. | The batch record retains S05 and bounded native/CLI qualification. The recovery continuation adds eligible-retry evidence, with explicit-restart/platform limits separate. Preserve F-BATCH/F-SHARED identities and preservation limits. |
 | [Activity](../../activity.md) | Navigate Components/Diagnostics/Sharing; compare selected-transfer progress with catalog outcome counts; inspect a stopped/failed result and its recovery action. | Existing image compatibility, native observations and S07 as applicable. |
 | [Torrent sharing](../../torrent-sharing.md) | Review targets/companions and transfer/output estimates; distinguish metadata/peer wait/verification; verify reviewed sharing choice, separate controls and saved limits. | S09/S10 and exact authorized fixture/session evidence. |
 | [Settings](../../settings.md) | Inspect Sources/Storage/Torrent Sharing navigation, saved preference behavior and selected-run Storage scope. Canceling the run picker retains the prior review. | S04/S08/S10 with platform-specific navigation and persistence results. |

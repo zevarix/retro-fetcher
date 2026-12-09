@@ -124,6 +124,10 @@ tracks that desktop gap. To address a desktop batch through the CLI:
    retro-fetcher download "SAVED_RUN_PLAN" --workspace "DOWNLOAD_FOLDER" --approve PLAN_SHA256 --restart-row RUN_ROW
    ```
 
+After the command finishes, run `workspace-status` again to read that row's new
+outcome. Reopen the same download folder and select the same saved run in the
+desktop to refresh Activity; use Handoff to check the files currently available.
+
 Pass the visible download folder as `--workspace` to preserve publication into
 that destination. Passing the internal run directory explicitly uses the CLI's
 private-workspace behavior and does not publish into its parent. Use the same

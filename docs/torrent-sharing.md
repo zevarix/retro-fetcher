@@ -36,9 +36,23 @@ not that the transfer requires zero bytes. **Verified output** is the expected
 DAT-target size; it does not include companion bytes or claim that verification
 has already completed.
 
-> **Screenshot placeholder — torrent review:** Show a synthetic reviewed
-> multi-file torrent with selected targets, companion requirements, and
-> separate transfer/output estimates in the accepted native view.
+![Windows Plan Torrent files view showing one selected DAT target of 24 KiB, one companion, an unavailable transfer estimate and expected verified output of 24 KiB.](screenshots/torrent-targets.png)
+
+Windows, light theme, development build `2b44a78`: **DAT targets** shows the
+selected file from a controlled two-file torrent. This reopened plan retains
+its reviewed members and expected output size; its transfer estimate is
+unavailable. No download or verification is implied by this review.
+[View full-size screenshot](screenshots/torrent-targets.png) ·
+[Capture provenance](screenshots/README.md#windows-torrent-review-and-sharing-choice)
+
+![Compact Windows Torrent files view with Companions selected, showing one 8 KiB companion and the explanation that only verified DAT targets are published.](screenshots/torrent-companions.png)
+
+Windows, dark theme, development build `2b44a78`: **Companions** shows the
+8 KiB file needed for the target's boundary piece. It supplies transfer bytes
+without becoming another DAT-qualified output file. The expected output
+therefore remains **24.0 KiB**.
+[View full-size screenshot](screenshots/torrent-companions.png) ·
+[Capture provenance](screenshots/README.md#windows-torrent-review-and-sharing-choice)
 
 ## Why a torrent can wait
 
@@ -76,6 +90,16 @@ app reopens.
 
 The CLI downloads with payload upload disabled. Peer communication is still
 necessary for BitTorrent transfers; Download only is not an anonymity feature.
+
+![Compact Windows download review with Download only checked, Sharing Off, one reviewed target in the expanded file list, and Start download available.](screenshots/sharing-choice.png)
+
+Windows, dark theme, development build `2b44a78`: **Download only** is selected,
+so the review says **Sharing Off** and offers **Start download**. The expanded
+list shows the reviewed target; it does not grant a new sharing approval while
+Download only is selected. The companion is outside that sharing scope. This
+is a review state before any transfer starts.
+[View full-size screenshot](screenshots/sharing-choice.png) ·
+[Capture provenance](screenshots/README.md#windows-torrent-review-and-sharing-choice)
 
 ## Control an existing sharing session
 

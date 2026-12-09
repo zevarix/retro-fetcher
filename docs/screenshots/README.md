@@ -355,6 +355,40 @@ were added to genuinely approved/completed owned runs. They are not evidence
 of an interrupted network transfer. The visible paths are neutral test paths;
 no private home directory, collection content or ordinary sharing job appears.
 
+## Windows torrent review and sharing choice
+
+These fresh originals accompany [Torrents, peers, and sharing](../torrent-sharing.md).
+They use the unchanged Windows `2b44a78` application, OS, executable identity
+and 96 DPI scale recorded in [Windows recovery review](#windows-recovery-review).
+They were captured on December 9, 2026. Original native frames and build labels
+are unchanged; publication changes only filenames. The executor and maintainer
+personally inspected all three originals, and the copied hashes match.
+
+| Published image | Original capture | Theme / client size | Pixels | Bytes | Original and published SHA-256 |
+| --- | --- | --- | --- | ---: | --- |
+| [DAT targets](torrent-targets.png) | `torrent-targets-light.png` | Light / 1280 × 800 | 1296 × 839 | 66,550 | `16c9d8b285bb1a4745687b25efc71168eccceb7862c1440a9e12dece26c0578f` |
+| [Companions](torrent-companions.png) | `torrent-companions-dark-compact.png` | Dark / 1000 × 680 | 1016 × 719 | 64,641 | `b4cc0b563057084ce3ab2f04d912a03c0671711c2957c3559f2c48877263d09c` |
+| [Download-only choice](sharing-choice.png) | `torrent-download-only-reviewed.png` | Dark / 1000 × 680 | 1016 × 719 | 60,469 | `4d90c7fcf568d425cb6d803098c953b30ff9342f86f5f50af432cd15d75b9044` |
+
+The owned two-file v1 torrent has actual infohash
+`f5428521147b6523349196778d18093cc1831a4c`. Its 24 KiB DAT target crosses a
+16 KiB piece boundary and needs an 8 KiB companion. Metadata and payload hashes
+were independently checked. The native app opened an unapproved portable plan
+derived from that metadata; this operation does not parse the `.torrent` or
+establish public-peer availability. The
+[qualification record](../qa/documentation-acceptance/2026-12-09-recovery-storage-sharing.md)
+preserves those input and transport boundaries.
+
+The target and companion views retain separate roles and show **Transfer
+estimate unavailable / Verified output · 24.0 KiB**. No 32 KiB estimate is
+attributed to the UI. The sharing-choice image is naturally scrolled to the
+expanded scope and controls. **Download only** is checked, **Sharing Off** is
+visible, and **Start download** is offered. Only the target appears in the
+reviewed sharing scope; companion transfer membership is not sharing approval.
+No transfer was started in this review walkthrough, and its proposed destination
+remained absent. All displayed names, metadata and paths belong to the synthetic
+fixture; no personal collection or ordinary sharing session is shown.
+
 ## Publication review and refresh
 
 All three Windows originals were retrieved byte-exactly, checked against their
