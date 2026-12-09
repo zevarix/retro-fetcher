@@ -3,6 +3,7 @@ mod archive_url;
 mod batch;
 pub mod catalog_feed;
 mod cli;
+mod collection_request;
 mod dat;
 mod directory;
 mod discover_command;

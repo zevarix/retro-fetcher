@@ -134,7 +134,7 @@ impl BatchSession {
 
     /// Admit an already parsed catalog without reparsing its DAT or losing review.
     pub fn add_session(&mut self, session: Session) -> io::Result<CatalogId> {
-        let id = session.plan.catalog().sha256.parse()?;
+        let id = session.plan.catalog_id()?;
         self.add_sessions(vec![session])?;
         Ok(id)
     }
@@ -143,7 +143,7 @@ impl BatchSession {
     /// Validate borrowed metadata before copying saved identity and review state.
     pub fn add_session_copy(&mut self, session: &Session) -> io::Result<CatalogId> {
         session.require_dat()?;
-        let id = session.plan.catalog().sha256.parse()?;
+        let id = session.plan.catalog_id()?;
         let revision = self.admission_revision(std::iter::once((
             &session.plan,
             session.region().map(Region::label),
@@ -186,7 +186,7 @@ impl BatchSession {
         let mut additions = Vec::with_capacity(sessions.len());
         for session in sessions {
             session.require_dat()?;
-            let id = session.plan.catalog().sha256.parse()?;
+            let id = session.plan.catalog_id()?;
             additions.push(BatchCatalog {
                 id,
                 session,
@@ -504,7 +504,7 @@ impl BatchSession {
                 // state and must still match the original catalog's set names.
                 for entry in catalogs {
                     let mut session = Session::new(entry.plan, None);
-                    let id = session.plan.catalog().sha256.parse()?;
+                    let id = session.plan.catalog_id()?;
                     if let Some(label) = entry.region {
                         let region = session
                             .regions()
