@@ -98,6 +98,20 @@ impl FetcherWindow {
                 )
             })
             .child(self.render_batch_handoff_status(review, cx))
+            .when(self.has_saved_collection_return(), |view| {
+                view.child(
+                    h_flex().gap_2().flex_wrap().flex_shrink_0()
+                        .child(Button::new("open-saved-return-in-distro")
+                            .label("Open in Retro Distro")
+                            .primary()
+                            .disabled(self.busy())
+                            .on_click(cx.listener(|this, _, _, cx| this.open_saved_return_in_distro(false, cx))))
+                        .child(Button::new("choose-distro-for-saved-return")
+                            .label("Choose Retro Distro app…")
+                            .disabled(self.busy())
+                            .on_click(cx.listener(|this, _, _, cx| this.open_saved_return_in_distro(true, cx)))),
+                )
+            })
             .when(self.can_prepare_remaining_sources(), |view| view.child(
                 h_flex().flex_shrink_0().gap_2().flex_wrap()
                     .child(div().flex_1().min_w_0().text_xs().child("Components without selected sources need a new source review. The current download remains intact."))
