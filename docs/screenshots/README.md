@@ -45,7 +45,7 @@ Only the published, privacy-checked PNGs are stored here.
 
 ## Windows Settings
 
-The Sources and saved-sharing examples come from the accepted
+The saved-sharing example comes from the accepted
 [#207 Settings candidate](https://github.com/zevarix/retro-fetcher/pull/217#issuecomment-7535402871),
 source `424c287912034997a13078dda3cd4cc26e952ceb`, tree
 `9444602639f92b28e26c1cf8de6e518037e81bcb`. The clean Windows x86_64
@@ -55,45 +55,72 @@ The original `identity.json` receipt has SHA-256
 `0209063e5a5de305fff721766ac4e84318b2343c4724cc6be427f94e1a45e5c9`.
 The integrated #204 record carries this unchanged Settings qualification.
 
-Both images are original application-client captures, without a native title
-bar, at 144 DPI (1.5× scale). No crop, redaction or image transformation was
-applied for publication. The selected receipts identify Windows and the binary
+This is an original application-client capture, without a native title bar,
+at 144 DPI (1.5× scale). No crop, redaction or image transformation was applied
+for publication. The selected receipts identify Windows and the binary
 architecture; they do not retain the exact Windows OS build.
 
 | Published image | Theme | Logical size | Pixels | Original capture | Capture time (UTC) |
 | --- | --- | --- | --- | --- | --- |
-| [Sources controls](settings-sources.png) | Light | 1000 × 680 | 1500 × 1020 | sources-1000-light.png | 2026-12-08T23:11:37.6896554Z |
 | [Saved sharing limits](settings-sharing-limits.png) | Dark | 1280 × 800 | 1920 × 1200 | sharing-1280-dark.png | 2026-12-08T23:37:26.4962256Z |
 
-| Published image | Bytes | Original and published SHA-256 |
-| --- | --- | --- |
-| settings-sources.png | 110221 | `a1dab0110333aadfa1d81ec138278c8349489b94451386f24637d18d523828f2` |
-| settings-sharing-limits.png | 76188 | `f02a63a9bbdd3ec1df78d003e674f5cda1aed03a030b48de811ba956f959df84` |
-
-The Sources capture receipt is
-`step-003-settings-result.json.step-2.json`, SHA-256
-`3f8c2e39ed899b2e0d9b428314e84b34750243bd14d88971bac68934ddfeb5b0`.
+The original and published file has 76,188 bytes and SHA-256
+`f02a63a9bbdd3ec1df78d003e674f5cda1aed03a030b48de811ba956f959df84`.
 The sharing theme-matrix receipt is
 `step-032-dark-layout-matrix-result.json.step-11.json`, SHA-256
 `a1f9b21dfd09663e1d5103119b6d768426d38c987943f921fc9796fdc67086c2`.
 The earlier combined-save exercise and canonical #217 acceptance record bind
 the normalized ratio to the saved preferences.
 
-The Sources image shows disabled editable routes, grouped MiNERVA scopes,
-ordering controls and **No changes to save**. It illustrates the controls; it
-does not show enabled public scopes or a successful save. The sharing image
-shows **Unlimited**, ratio **1.200** and **Preferences saved**. It demonstrates
-the saved example values, not an active sharing session or limit enforcement.
-The visible build labels are retained. Capture briefs S04 and S10 remain
-partial in the [documentation acceptance inventory](../qa/documentation-acceptance/README.md).
+The image shows **Unlimited**, ratio **1.200** and **Preferences saved**.
+It demonstrates the saved example values, not an active sharing session or
+limit enforcement. The visible build label is retained. Capture brief S10
+remains partial in the
+[documentation acceptance inventory](../qa/documentation-acceptance/README.md).
 
 For source compatibility, `gui/src/window/sources.rs` remains blob
 `b144a78102a9b681d96b7012a168d6c6a19cec81` across the captured Settings
-candidate, the integrated redesign and the audit base. The sharing-fields
-implementation remains blob `cbd73b7dff617c499d35600e5b893bae8b169b96`;
-the relevant preference and sharing-service behavior was also compared.
-This comparison supports reuse of these displayed controls without relabelling
-the older pixels as a new build.
+candidate, the integrated redesign and the original retained-image audit base.
+The sharing-fields implementation remains blob
+`cbd73b7dff617c499d35600e5b893bae8b169b96`; the relevant preference and
+sharing-service behavior was also compared. The newer Sources image below
+replaces the former disabled-route illustration.
+
+## Sources and saved preferences
+
+[Sources settings](settings-sources.png) accompanies
+[Configure sources](../sources.md#set-up-the-desktop). It is a fresh native
+Intel Mac capture from the [Sources walkthrough](../qa/documentation-acceptance/2026-12-09-sources.md),
+using isolated preferences with the public `mattcurrie/dmg-acid2@v1.0` scope.
+GitHub Releases is enabled and first. The reordered MiNERVA group and its
+configured custom-directory example are disabled. The footer reads
+**Preferences saved** and the save strip reads **No changes to save.**
+
+Application source is `2b44a78efb5e1cb15e4b6493d2c3ec4abad2d6fc`, tree
+`bc14b6adeb80c9cc307124e45df2999a989f35a8`. Application and Cargo input objects
+match guide base `4e8115fee09aca25c92c513103ebb684f9e0f4bb`.
+The clean, separately bundled QA application's signed executable SHA-256 is
+`b5fd525beb894771817c8f879437866f4d894c00dc2cfb40b8f85a14b99c79ca`.
+Its local ad-hoc signature is not a public package or notarization claim.
+
+| Property | Observed value |
+| --- | --- |
+| Platform | Intel x86_64 macOS 15.8.3, build 24H241 |
+| Native theme | Light |
+| Client / frame | 1280 × 800 points, plus a 28-point title bar, at 2× scale |
+| Original pixels | 2560 × 1656 |
+| Original capture | `mac211-s04-saved-normal-light-native.png` |
+| Capture file timestamp (UTC) | 2026-12-09T18:11:30.454915Z |
+| Original and published bytes | 391,148 |
+| Original and published SHA-256 | `0626ce50751eef135e3f1e792f8571b0c1c32dc48c74e932001409a6f57f07bd` |
+
+Publication changes only the filename. The original bytes were copied intact;
+there is no crop, redaction, resampling or generated imagery. The maintainer
+personally inspected the original native pixels, visible scope/order, saved
+confirmation and publication privacy. This isolated configuration illustrates
+saved controls; it does not establish availability or transfer acceptance for
+the disabled providers. Platform walkthrough results and open presentation
+findings are recorded separately in the acceptance report.
 
 ## Windows reopened run
 
