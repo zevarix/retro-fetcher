@@ -19,6 +19,12 @@ plan snapshot.
 
 ## Start with your collection gaps
 
+If Retro Distro saved a collection request, keep its JSON beside the companion
+FixDAT. In Plan, choose **Open catalog or request…** to open the JSON. The CLI
+accepts the same file with `preview-dat` and `plan`. Fetcher checks the companion
+before showing the plan and retains the exact request with that catalog.
+You can add collection requests and ordinary DATs to the same batch.
+
 1. In Retro Distro, review completeness for the catalog and scope you want to
    complete, then preview and save its FixDAT. Keep the original full DAT.
 2. In Fetcher, open that FixDAT or its saved plan, find and review exact sources,

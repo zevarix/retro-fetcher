@@ -3,7 +3,7 @@
 //! The existing single-plan bytes remain a valid reviewed definition. A batch
 //! keeps each effective Plan intact; its global ordinals never become DAT IDs.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
@@ -26,6 +26,12 @@ pub(crate) const MAX_CATALOGS: usize = 256;
 /// Identity of the exact DAT bytes; display names and row positions are not IDs.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct CatalogId([u8; 32]);
+
+impl CatalogId {
+    pub(crate) fn from_digest(digest: [u8; 32]) -> Self {
+        Self(digest)
+    }
+}
 
 impl fmt::Display for CatalogId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -253,7 +259,7 @@ impl<'a> RunView<'a> {
                 .checked_add(plan.sets().len())
                 .ok_or_else(|| invalid("Combined batch set count cannot be represented"))?;
             view.catalogs.push(RunCatalog {
-                id: plan.catalog().sha256.parse()?,
+                id: plan.catalog_id()?,
                 plan,
                 region,
                 row_offset,
@@ -388,12 +394,24 @@ pub(crate) fn check_plans<'a>(plans: impl Iterator<Item = &'a Plan>) -> io::Resu
     let mut records = MAX_PLAN_RECORDS;
     let mut members = MAX_TORRENT_REVIEW_MEMBERS;
     let mut identities = HashSet::new();
+    let mut request_ids = HashMap::new();
     for plan in plans {
         plan.validate()?;
         catalogs = catalogs
             .checked_sub(1)
             .ok_or_else(|| invalid("A batch supports at most 256 catalogs"))?;
-        if !identities.insert(plan.catalog().sha256.to_ascii_lowercase()) {
+        let id = plan.catalog_id()?;
+        if let Some(origin) = &plan.catalog().collection_origin
+            && request_ids
+                .insert(origin.request_id(), id)
+                .is_some_and(|prior| prior != id)
+        {
+            return Err(invalid(&format!(
+                "Collection request {} has conflicting saved contents. Open the intended original.",
+                origin.request_id()
+            )));
+        }
+        if !identities.insert(id) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "This exact catalog is already in the batch",

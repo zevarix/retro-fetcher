@@ -14,6 +14,7 @@ use zip::read::{Config, ZipReadOptions};
 use zip::result::ZipError;
 use zip::unstable::read::ZipIterable;
 
+use crate::collection_request::CollectionOrigin;
 use crate::dat;
 use crate::discovery::Evidence;
 use crate::edgeemu::{EdgeEmuAsset, EdgeEmuCandidate};
@@ -21,6 +22,7 @@ use crate::github_releases::GithubReleaseAsset;
 use crate::https_manifest::HttpsManifestAsset;
 use crate::internet_archive::ItemListing;
 use crate::package::ArchiveFormat;
+use crate::run_plan::CatalogId;
 use crate::sources::SourceId;
 use crate::torrent::TorrentFile;
 
@@ -94,6 +96,8 @@ impl PlanKind {
 pub(crate) struct Catalog {
     pub sha256: String,
     pub header: CatalogHeader,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_origin: Option<Box<CollectionOrigin>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +182,16 @@ fn read_file_md5<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, 
 }
 
 impl Plan {
+    pub(crate) fn open_catalog(path: &Path) -> io::Result<Self> {
+        if path
+            .extension()
+            .is_some_and(|value| value.eq_ignore_ascii_case("json"))
+        {
+            return crate::collection_request::open(path);
+        }
+        Self::open_dat(path)
+    }
+
     pub(crate) fn open_dat(path: &Path) -> io::Result<Self> {
         let bytes = read_metadata(path)?;
         let zip_named = path
@@ -202,6 +216,7 @@ impl Plan {
             catalog: Catalog {
                 sha256: hex::encode(Sha256::digest(bytes)),
                 header: parsed.header,
+                collection_origin: None,
             },
             sets: parsed.sets,
             torrent_piece_review: None,
@@ -264,6 +279,7 @@ impl Plan {
                     name: Some(set.name.clone()),
                     ..CatalogHeader::default()
                 },
+                collection_origin: None,
             },
             sets: vec![set],
             torrent_piece_review: None,
@@ -340,6 +356,17 @@ impl Plan {
 
     pub(crate) fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    pub(crate) fn catalog_id(&self) -> io::Result<CatalogId> {
+        if let Some(origin) = &self.catalog.collection_origin {
+            return Ok(origin.catalog_id());
+        }
+        self.catalog.sha256.parse()
+    }
+
+    pub(crate) fn set_collection_origin(&mut self, origin: CollectionOrigin) {
+        self.catalog.collection_origin = Some(Box::new(origin));
     }
 
     pub(crate) fn sets(&self) -> &[GameSet] {
@@ -444,6 +471,13 @@ impl Plan {
             )));
         }
         validate_hex("catalog SHA-256", &self.catalog.sha256, 64)?;
+        if let Some(origin) = &self.catalog.collection_origin
+            && (self.kind != PlanKind::Dat || origin.fixdat_sha256() != self.catalog.sha256)
+        {
+            return Err(invalid_data(
+                "The saved collection request does not match this FixDAT",
+            ));
+        }
 
         if self.kind == PlanKind::ArchiveFiles
             && (self.sets.len() != 1 || self.sets[0].roms.is_empty())

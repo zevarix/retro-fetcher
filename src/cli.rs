@@ -21,8 +21,8 @@ const HELP: &str = "\
 Find, download, and verify files from a portable plan.
 
 Usage:
-  retro-fetcher preview-dat <dat>
-  retro-fetcher plan <dat> <new-plan.json>
+  retro-fetcher preview-dat <dat|collection-request.json>
+  retro-fetcher plan <dat|collection-request.json> <new-plan.json>
   retro-fetcher plan-batch <new-batch.json> <plan.json> [<next-plan.json> ...]
   retro-fetcher plan-torrent (--dat <dat> | --plan <plan.json>) <row> <magnet>
                              <new-plan.json> [--file-index <index>]
@@ -71,14 +71,15 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
         [flag] if flag == "--help" || flag == "-h" => writeln!(output, "{APP_VERSION}\n\n{HELP}"),
         [command, input] if command == "preview-dat" => {
             let path = Path::new(input);
-            let plan = Plan::open_dat(path).map_err(|error| path_error("read DAT", path, error))?;
+            let plan = Plan::open_catalog(path)
+                .map_err(|error| path_error("read DAT or collection request", path, error))?;
             preview(&plan, output)
         }
         [command, input, output_path] if command == "plan" => {
             let input = Path::new(input);
             let path = Path::new(output_path);
-            let plan =
-                Plan::open_dat(input).map_err(|error| path_error("read DAT", input, error))?;
+            let plan = Plan::open_catalog(input)
+                .map_err(|error| path_error("read DAT or collection request", input, error))?;
             plan.save(path)
                 .map_err(|error| path_error("save plan", path, error))?;
             writeln!(output, "Saved plan to {path:?}")
@@ -809,7 +810,15 @@ fn preview_run(run: &SavedRun, output: &mut impl Write) -> io::Result<()> {
         if let Some(version) = &header.version {
             writeln!(output, "Version {version:?}")?;
         }
-        writeln!(output, "DAT SHA-256 {}", catalog.id)?;
+        writeln!(output, "DAT SHA-256 {}", catalog.plan.catalog().sha256)?;
+        if let Some(origin) = &catalog.plan.catalog().collection_origin {
+            writeln!(
+                output,
+                "Collection request {} · SHA-256 {}",
+                origin.request_id(),
+                origin.request_sha256()
+            )?;
+        }
         if let Some(region) = catalog.region {
             writeln!(output, "Region {region:?}")?;
         }
@@ -979,6 +988,14 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
         writeln!(output, "Listing SHA-256 {}", catalog.sha256)?;
     } else {
         writeln!(output, "DAT SHA-256 {}", catalog.sha256)?;
+        if let Some(origin) = &catalog.collection_origin {
+            writeln!(
+                output,
+                "Collection request {} · SHA-256 {}",
+                origin.request_id(),
+                origin.request_sha256()
+            )?;
+        }
     }
     let rom_count: usize = sets.iter().map(|set| set.roms.len()).sum();
     writeln!(
