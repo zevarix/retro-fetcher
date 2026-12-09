@@ -1,10 +1,11 @@
 # Settings reference
 
 Settings control the current installation. They are not part of a portable
-plan's approved source identities. The desktop redesign separates Sources,
-Storage and Torrent Sharing into tabs; this reference describes the underlying
-settings and operations independently of their layout. Final native control
-placement is covered by the post-redesign audit.
+plan's approved source identities. Open **Settings** and choose **Sources**,
+**Storage**, or **Torrent Sharing**. The tabs retain preference drafts when you
+switch between them. **Save preferences** saves the shared Sources and Torrent
+Sharing draft; it does not apply a pending Storage removal review. Storage has
+its own inspection and explicit removal actions.
 
 ## Sources
 
@@ -24,18 +25,18 @@ new discovery; they do not replace the reviewed source in a saved approval.
 Unsupported, deferred and reference entries do not become working adapters
 merely because they appear in the list.
 
-Use Save preferences after changes. Existing saved settings, including
+Use **Save preferences** after changes. Existing saved settings, including
 legacy compatibility behavior, take precedence over clean-install defaults.
 The [source configuration guide](sources.md) describes scope fields,
 local JSON and CLI configuration.
 
 ## Torrent Sharing
 
-Maximum upload rate (whole KiB/s) and Automatically stop at ratio (positive
-ratio, up to three decimal places) are both off by default. Blank fields
-disable their corresponding limits. Save preferences for the intended local
-settings. Sharing participation is reviewed for the download; choose Download
-only for that run if you do not intend to upload.
+**Maximum upload rate (KiB/s)** (a whole number) and **Automatically stop at
+ratio** (a positive ratio, up to three decimal places) are both off by default.
+Blank fields disable their corresponding limits. Choose **Save preferences**
+for the intended local settings. Sharing participation is reviewed for the
+download; choose **Download only** for that run if you do not intend to upload.
 
 See [Torrent sharing](torrent-sharing.md#choose-sharing-limits) for how
 the settings relate to upload behavior and the separate sharing controls.
@@ -47,11 +48,12 @@ or a global delete command. Choose a download folder and inspect its current
 files. It distinguishes completed-cache candidates, incomplete discard
 candidates and protected or retained files.
 
-- Review completed cache to inspect eligible completed transfer-cache files.
-- Review incomplete discard only if you accept losing eligible partial
-  transfer progress. It also includes completed-cache candidates.
-- Apply a reviewed removal only after the current candidates and consequences
-  match your intent.
+- Choose **Review completed cache…** to inspect eligible completed
+  transfer-cache files.
+- Choose **Review incomplete discard…** only if you accept losing eligible
+  partial transfer progress. It also includes completed-cache candidates.
+- Choose **Remove reviewed files** only after the current candidates and
+  consequences match your intent.
 
 Storage has its own review and apply actions, independent of saving source
 preferences. Do not manually remove the hidden workspace just to reclaim

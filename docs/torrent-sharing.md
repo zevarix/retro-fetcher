@@ -24,9 +24,11 @@ Retro Fetcher reviews companion membership separately. Companion fragments
 can remain in the transfer cache; they do not become verified DAT output
 merely because they supplied bytes needed by a selected file.
 
-In Plan, the Torrent files tab lets you inspect this review independently
-of the ROM table. Check the selected targets, companion files, transfer
-estimate and verified output estimate before approval.
+In Plan, choose **Torrent files** to inspect this review independently of
+**ROM review**. Use **DAT targets** and **Companions** to inspect the two member
+groups. Compare **Transfer estimate** and **Verified output** before approval.
+Companions supply boundary bytes; only verified DAT targets are published as
+qualified components.
 
 > **Screenshot placeholder — torrent review:** Show a synthetic reviewed
 > multi-file torrent with selected targets, companion requirements, and
@@ -67,7 +69,7 @@ necessary for BitTorrent transfers; Download only is not an anonymity feature.
 
 ## Choose sharing limits
 
-The local settings apply to torrent sharing:
+Open **Settings → Torrent Sharing** for the local sharing limits:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -82,7 +84,7 @@ totals and status.
 
 > **Screenshot placeholder — sharing:** Show the reviewed sharing choice,
 > the session Sharing tab and its independent controls, and the saved
-> upload-rate/ratio fields after the redesigned Settings view is accepted.
+> upload-rate/ratio fields in the accepted native Settings view.
 
 Only share content you have permission to distribute. Peer-to-peer transfers
 expose network participation to other peers; see
