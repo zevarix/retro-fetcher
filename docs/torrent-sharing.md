@@ -82,9 +82,13 @@ Treat ratios and rates as sharing controls, not a guarantee about every network
 packet or the amount already uploaded. Inspect the reported confirmed upload
 totals and status.
 
-> **Screenshot placeholder — sharing:** Show the reviewed sharing choice,
-> the session Sharing tab and its independent controls, and the saved
-> upload-rate/ratio fields in the accepted native Settings view.
+![Windows Torrent Sharing settings with unlimited upload rate, stop ratio 1.200, and a Preferences saved confirmation.](screenshots/settings-sharing-limits.png)
+
+Windows, dark theme, development build `424c287`: the example has an unlimited
+upload rate and a saved stop ratio of 1.200. This screen confirms the preference
+values; inspect Activity's Sharing tab for the actual session and upload totals.
+[View full-size screenshot](screenshots/settings-sharing-limits.png) ·
+[Capture provenance](screenshots/README.md#windows-settings)
 
 Only share content you have permission to distribute. Peer-to-peer transfers
 expose network participation to other peers; see
@@ -93,3 +97,4 @@ expose network participation to other peers; see
 Implementation references: [sharing service](../src/torrent/sharing_service.rs),
 [sharing settings](../gui/src/window/sources/sharing.rs), and
 [torrent review](../gui/src/window/torrent_review.rs).
+

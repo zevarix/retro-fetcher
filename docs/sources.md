@@ -51,9 +51,13 @@ record](source-catalog.md) preserves the evidence and its limits.
 5. Return to the plan and find candidates. Review proposed files and any
    remaining checks before approving a download.
 
-> **Screenshot placeholder — Sources:** Show the native Settings **Sources**
-> tab with enabled sources, their search order, configured scopes, and the
-> saved-preferences confirmation.
+![Windows Sources settings with editable provider toggles off, grouped MiNERVA scopes, and move-up and move-down controls.](screenshots/settings-sources.png)
+
+Windows, light theme, development build `424c287`. The editable routes shown
+are disabled in this isolated example. Enable the routes and scopes you intend
+to use, then save your preferences.
+[View full-size screenshot](screenshots/settings-sources.png) ·
+[Capture provenance](screenshots/README.md#windows-settings)
 
 Search order applies separately to each component. The first applicable route
 with a candidate or a tie determines that component's result for the pass. A tie
@@ -203,3 +207,4 @@ responsible for each stage.
 
 For a compact list of settings and defaults, see the [Settings reference](settings.md).
 Review [Torrent sharing](torrent-sharing.md) before approving peer transfers.
+
