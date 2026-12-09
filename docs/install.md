@@ -101,14 +101,16 @@ Keep the installed program separate from its download destinations and settings:
 | Files | Purpose |
 | --- | --- |
 | Extracted package folder | One particular build, its executables, and `VERSION.json`. Extract each build into its own folder. |
-| Desktop download folder | Choose a new or empty writable folder for a new approved run. It contains completed downloads and a hidden `.retro-fetcher` workspace used for recovery. |
+| Desktop download folder | Choose a writable folder, including a populated folder or one used by earlier runs. Fetcher checks the proposed output paths and preserves unrelated files. Each run keeps its recovery state under hidden `.retro-fetcher/` storage. |
 | CLI workspace | The explicit `--workspace` directory retains the run's cache, results, and output. Keep the original reviewed plan for CLI single-plan runs. |
 | Source preferences | Installation-local source enablement, priority, scopes, and sharing settings. Plans do not carry these settings. |
 
-To resume an existing run, reopen its existing download folder or workspace;
-keep its private state and completed files together. A different reviewed run
-needs its own destination. The folder returned by Handoff is the appropriate
-source for a reviewed Retro Distro import.
+To resume an existing desktop run, reopen its download folder and choose the
+intended saved run if several share the folder. Keep its private state and
+completed files together. A different reviewed run can use the same destination
+when its proposed output paths are compatible; its approval and recovery state
+remain separate. Use the folder returned by Handoff as the source for a reviewed
+Retro Distro import.
 
 Source preferences are stored in `%LOCALAPPDATA%\Retro Fetcher\sources.json` on
 Windows. On Linux and macOS they use

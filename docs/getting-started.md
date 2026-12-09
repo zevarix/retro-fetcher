@@ -14,8 +14,9 @@ and a Handoff check reporting **1 verified, 0 remaining** for this sample DAT.
 - Choose a download folder for the sample. Internet access to GitHub and
   its release-asset host is required; this walkthrough does not use torrent peers.
 
-Screenshots are placeholders while the desktop redesign is underway. The steps
-describe actions and expected results rather than exact control positions.
+The desktop redesign is integrated. The remaining screenshot placeholders
+are capture briefs; they will be replaced with qualified native images of the
+sample states described below.
 
 ## 1. Create the sample DAT
 

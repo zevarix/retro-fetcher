@@ -46,8 +46,9 @@ retro-fetcher download "reviewed.json" --workspace "fetch-workspace" --approve P
 
 In the desktop, choose **View Handoff** in Activity or open **Retro Distro
 handoff**. Reopen an approved desktop run with **Open download folder** when
-needed. Activity keeps the run's recorded results; Handoff checks the files
-currently present. Selecting another catalog or editing a draft does not change
+needed, choosing the intended saved run if several share the folder. Activity
+keeps that run's recorded results; Handoff checks the files currently present
+for that run. Selecting another catalog or editing a draft does not change
 the saved batch being checked.
 
 During a batch check, progress identifies preparation, file checking, and
@@ -68,7 +69,7 @@ The combined and per-catalog counts describe the reviewed definition, including
 its remaining components. Finishing the selected transfers does not establish
 that every catalog entry is present.
 
-> **Screenshot placeholder — Handoff result:** After the desktop redesign is accepted, show a controlled partial batch with its catalog identities, verified/remaining counts, qualified folder, and recheck action. Capture the implemented native screen rather than the design mockup.
+> **Screenshot placeholder — Handoff result:** Show a controlled partial batch with its catalog identities, verified/remaining counts, qualified folder, and recheck action. Capture the implemented native screen rather than the design mockup.
 
 ### Batch and single-plan actions
 
@@ -98,13 +99,15 @@ empty Handoff result without offering a folder to copy or open.
 ## Use the qualified folder
 
 Always use the folder returned by Handoff as Retro Distro's source. It can differ
-from the clean visible download destination.
+from the visible download destination, which may contain files from several
+runs or unrelated content.
 
 | Folder | Purpose |
 | --- | --- |
-| New desktop download destination | Visible completed downloads, which may include the original torrent member or archive. |
-| `<destination>/.retro-fetcher/verified/` | Internal DAT-qualified output used by Handoff for new desktop runs. |
-| `<workspace>/verified/` | DAT-qualified output in CLI or older unpacked workspaces. |
+| Desktop download destination | Visible completed downloads from one or more runs, which may include the original torrent member or archive, alongside preserved unrelated files. |
+| `<destination>/.retro-fetcher/runs/<canonical-plan-sha256>/verified/` | Internal DAT-qualified output for one new desktop run. |
+| `<destination>/.retro-fetcher/verified/` | DAT-qualified output for a legacy desktop run, retained in place. |
+| `<workspace>/verified/` | DAT-qualified output in a direct CLI or older unpacked workspace. |
 | Workspace `downloads/` | Transfer cache and partial data; not a qualified import source. |
 
 Keep the Fetcher workspace and its output separate from the Retro Distro archive
@@ -140,8 +143,9 @@ Those pages own the receiving application's setup and approval details.
 
 For files still missing in Fetcher, use the saved run's Retry flow for selected
 transfers, or **Prepare remaining sources…** for components that had no selected
-source. The latter creates a new review and needs a new destination; it does not
-combine output folders. See [batch recovery](catalog-batches.md#stop-inspect-and-retry).
+source. The latter creates a new review that may use the same destination when
+its output paths are compatible. Each run retains its own approval, recovery
+history and Handoff result. See [batch recovery](catalog-batches.md#stop-inspect-and-retry).
 
 Implementation references: [Handoff inspection](../src/download/handoff.rs),
 [desktop Handoff actions](../gui/src/window/handoff.rs), and
