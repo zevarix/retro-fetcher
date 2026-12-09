@@ -71,8 +71,10 @@ impl FetcherWindow {
         self._task = Some(cx.spawn(async move |this, cx| {
             let (folder, result) = job.await;
             let _ = this.update(cx, |this, cx| {
-                let _ = this.finish(&output);
-                match result {
+                let Some(work) = this.finish(&output) else {
+                    return;
+                };
+                match work.read_result(result) {
                     Ok(mut runs) if runs.len() == 1 => {
                         let run = runs.remove(0);
                         this.use_download_run(folder, run, purpose, cx);
@@ -498,5 +500,34 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert!(error.to_string().contains("duplicate recovery histories"));
+    }
+
+    #[test]
+    fn stop_after_worker_success_discards_every_new_read_only_completion() {
+        use crate::window::Work;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        for kind in [
+            Work::ReadSavedRuns,
+            Work::OpenWorkspace,
+            Work::PrepareBatch,
+            Work::CheckBatchDestination,
+        ] {
+            let stopped = Arc::new(AtomicBool::new(false));
+            let work = kind(Arc::clone(&stopped));
+            let completed_before_stop = Ok("successfully read candidate");
+            // The worker has already returned success, but the UI has not
+            // accepted it. Stop must win at that last delivery boundary.
+            stopped.store(true, Ordering::Relaxed);
+            let result = work.read_result(completed_before_stop);
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        }
+        let work = Work::OpenWorkspace(Arc::new(AtomicBool::new(false)));
+        assert_eq!(
+            work.read_result(Ok("selected run")).unwrap(),
+            "selected run"
+        );
     }
 }

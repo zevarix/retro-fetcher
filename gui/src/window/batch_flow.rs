@@ -262,10 +262,13 @@ impl FetcherWindow {
                 if !this.batch_flow.is_current(operation) {
                     return;
                 }
+                let Some(work) = this.finish(&output) else {
+                    return;
+                };
+                let check = work.read_result(check);
                 this.catalog_document = document;
                 this.session = active;
                 this.catalog_context = context;
-                let _ = this.finish(&output);
                 this.batch_flow.finish_operation(operation);
                 let ready = check.is_ok();
                 this.restore_batch_approval(approval, check);
@@ -315,21 +318,29 @@ impl FetcherWindow {
         let output = self.begin(Work::CheckBatchDestination(Arc::clone(&stop)), cx);
         let preferences = self.preferences.clone();
         let job = cx.background_spawn(async move {
-            let error = approval
-                .run()
-                .check_download_destination_with_stop(&folder, &preferences, &stop)
-                .err()
-                .map(|error| error.to_string());
-            (approval, BatchDestinationCheck { folder, error })
+            let result =
+                approval
+                    .run()
+                    .check_download_destination_with_stop(&folder, &preferences, &stop);
+            (approval, folder, result)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (approval, checked) = job.await;
+            let (approval, folder, result) = job.await;
             let _ = this.update(cx, |this, cx| {
                 if !this.batch_flow.is_current(operation) {
                     return;
                 }
+                let Some(work) = this.finish(&output) else {
+                    return;
+                };
+                let checked = BatchDestinationCheck {
+                    folder,
+                    error: work
+                        .read_result(result)
+                        .err()
+                        .map(|error| error.to_string()),
+                };
                 this.batch_flow.approval = Some(approval);
-                let _ = this.finish(&output);
                 this.batch_flow.finish_operation(operation);
                 this.status = if checked.error.is_none() {
                     "Download folder checked"

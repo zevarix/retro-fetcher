@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 
-use super::{DesktopDestination, Outcome, recovery, workspace_plan};
+use super::{DesktopDestination, DownloadRun, Outcome, recovery, workspace_plan};
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::plan::{PlanKind, ProviderLocator, Rom};
 use crate::run_plan::RunView;
@@ -217,6 +217,11 @@ struct Inspection {
     candidates: Vec<Candidate>,
     sharing: Option<BTreeSet<String>>,
 }
+#[derive(Clone, Copy)]
+struct StorageTarget<'a> {
+    folder: &'a Path,
+    selected: Option<&'a DownloadRun>,
+}
 struct SourceState {
     source: ProviderLocator,
     complete: bool,
@@ -261,7 +266,40 @@ pub fn inspect_workspace_storage(
     stopped: &AtomicBool,
     progress: impl FnMut(StorageProgress),
 ) -> io::Result<WorkspaceStorage> {
-    Ok(inspect(folder, sharing_root, false, stopped, progress)?.storage)
+    Ok(inspect(
+        StorageTarget {
+            folder,
+            selected: None,
+        },
+        sharing_root,
+        false,
+        stopped,
+        progress,
+    )?
+    .storage)
+}
+
+/// Inspect one explicitly selected run in a shared destination. Revalidate its
+/// opaque selection key and exact snapshot hash before reading run state;
+/// caller-supplied labels and workspace paths do not establish ownership.
+pub fn inspect_download_run_storage(
+    destination: &Path,
+    selected: &DownloadRun,
+    sharing_root: Option<&Path>,
+    stopped: &AtomicBool,
+    progress: impl FnMut(StorageProgress),
+) -> io::Result<WorkspaceStorage> {
+    Ok(inspect(
+        StorageTarget {
+            folder: destination,
+            selected: Some(selected),
+        },
+        sharing_root,
+        false,
+        stopped,
+        progress,
+    )?
+    .storage)
 }
 
 pub fn review_workspace_cache_cleanup(
@@ -289,6 +327,51 @@ pub fn review_workspace_cache_cleanup_with_readers(
     stopped: &AtomicBool,
     progress: impl FnMut(StorageProgress),
 ) -> io::Result<CacheCleanupReview> {
+    review_target(
+        StorageTarget {
+            folder,
+            selected: None,
+        },
+        sharing_root,
+        readers,
+        discard_incomplete,
+        stopped,
+        progress,
+    )
+}
+
+/// Review cache belonging only to the selected run. The resulting review keeps
+/// its exact native workspace and snapshot binding through Apply.
+pub fn review_download_run_cache_cleanup_with_readers(
+    destination: &Path,
+    selected: &DownloadRun,
+    sharing_root: Option<&Path>,
+    readers: Option<torrent::TorrentCacheLease>,
+    discard_incomplete: bool,
+    stopped: &AtomicBool,
+    progress: impl FnMut(StorageProgress),
+) -> io::Result<CacheCleanupReview> {
+    review_target(
+        StorageTarget {
+            folder: destination,
+            selected: Some(selected),
+        },
+        sharing_root,
+        readers,
+        discard_incomplete,
+        stopped,
+        progress,
+    )
+}
+
+fn review_target(
+    target: StorageTarget<'_>,
+    sharing_root: Option<&Path>,
+    readers: Option<torrent::TorrentCacheLease>,
+    discard_incomplete: bool,
+    stopped: &AtomicBool,
+    progress: impl FnMut(StorageProgress),
+) -> io::Result<CacheCleanupReview> {
     let mut progress = Progress {
         stopped,
         observe: progress,
@@ -301,7 +384,7 @@ pub fn review_workspace_cache_cleanup_with_readers(
         },
     };
     let inspection = inspect(
-        folder,
+        target,
         sharing_root,
         discard_incomplete,
         stopped,
@@ -749,7 +832,7 @@ fn revalidate<F: FnMut(StorageProgress)>(
 }
 
 fn inspect(
-    folder: &Path,
+    target: StorageTarget<'_>,
     sharing_root: Option<&Path>,
     discard_incomplete: bool,
     stopped: &AtomicBool,
@@ -763,11 +846,21 @@ fn inspect(
         bytes_read: 0,
         total_bytes: None,
     });
-    let folder: PathBuf = folder.components().collect();
-    let layout = DesktopDestination::open(&folder)?;
+    let folder: PathBuf = target.folder.components().collect();
+    let layout = match target.selected {
+        Some(selected) => DesktopDestination::open_selected(&folder, selected, stopped)?,
+        None => DesktopDestination::open(&folder)?,
+    };
     let root = DirectoryAnchor::open(&folder)?;
     let workspace = DirectoryAnchor::open(&layout.workspace)?;
     let saved = workspace_plan::open_workspace_run(workspace.path())?;
+    if let Some(selected) = target.selected
+        && saved.fingerprint != selected.plan_sha256
+    {
+        return Err(io::Error::other(
+            "The selected saved run changed during inspection. Select and inspect the run again before reviewing cleanup.",
+        ));
+    }
     let view = RunView::new(saved.plan.as_borrowed())?;
     let status = recovery::inspect_view(&view, &saved.fingerprint, workspace.path())?;
     let cache_path = workspace.path().join("downloads");

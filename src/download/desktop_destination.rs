@@ -186,7 +186,32 @@ impl DesktopDestination {
     }
 
     pub(crate) fn open_run(destination: &Path, run_id: &str) -> io::Result<Self> {
-        let selected = list_download_runs(destination)?
+        let selected = Self::select_run(destination, run_id, &AtomicBool::new(false))?;
+        Self::from_workspace(selected.workspace)
+    }
+
+    /// Revalidate a displayed selection. Its labels and paths are never used
+    /// as authority, and a changed retained snapshot requires a fresh choice.
+    pub(crate) fn open_selected(
+        destination: &Path,
+        selected: &DownloadRun,
+        stopped: &AtomicBool,
+    ) -> io::Result<Self> {
+        let current = Self::select_run(destination, &selected.run_id, stopped)?;
+        if current.plan_sha256 != selected.plan_sha256 {
+            return Err(io::Error::other(
+                "The selected saved run changed. Select and inspect the run again before reviewing cleanup.",
+            ));
+        }
+        Self::from_matched(current.workspace, current.plan_sha256)
+    }
+
+    fn select_run(
+        destination: &Path,
+        run_id: &str,
+        stopped: &AtomicBool,
+    ) -> io::Result<DownloadRun> {
+        list_download_runs_with_stop(destination, stopped)?
             .into_iter()
             .find(|run| run.run_id == run_id)
             .ok_or_else(|| {
@@ -194,8 +219,7 @@ impl DesktopDestination {
                     io::ErrorKind::NotFound,
                     "The selected saved run is no longer present in this download folder",
                 )
-            })?;
-        Self::from_workspace(selected.workspace)
+            })
     }
 
     /// Resolve a known definition without selecting another run by recency or
@@ -474,7 +498,7 @@ fn is_state_workspace(root: &DirectoryAnchor) -> io::Result<bool> {
 }
 
 enum ExistingRun {
-    Snapshot(super::workspace_plan::WorkspaceRun),
+    Snapshot(Box<super::workspace_plan::WorkspaceRun>),
     Legacy(String),
 }
 
@@ -516,7 +540,7 @@ fn read_existing(
     };
     if has_snapshot(root.path())? {
         match super::workspace_plan::open_workspace_run(root.path()) {
-            Ok(saved) => return Ok(Some(ExistingRun::Snapshot(saved))),
+            Ok(saved) => return Ok(Some(ExistingRun::Snapshot(Box::new(saved)))),
             Err(error) => {
                 if let Some(fingerprint) = legacy() {
                     return Ok(Some(ExistingRun::Legacy(fingerprint)));

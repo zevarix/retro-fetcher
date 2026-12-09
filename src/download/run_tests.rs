@@ -40,10 +40,45 @@ fn source(index: u64) -> io::Result<ProviderLocator> {
 
 #[test]
 fn selected_run_cleanup_leaves_neighboring_locked_run_and_all_outputs_intact() -> io::Result<()> {
+    shared_cleanup_preserves_sibling(FirstWorkspace::Named)
+}
+
+#[test]
+fn selected_legacy_storage_keeps_its_binding_with_a_named_sibling() -> io::Result<()> {
+    for layout in [FirstWorkspace::DesktopLegacy, FirstWorkspace::DirectLegacy] {
+        shared_cleanup_preserves_sibling(layout)?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FirstWorkspace {
+    Named,
+    DesktopLegacy,
+    DirectLegacy,
+}
+
+fn fixture_file_bytes(folder: &Path) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
+    let mut files = Vec::new();
+    let mut pending = vec![folder.to_owned()];
+    while let Some(path) = pending.pop() {
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                pending.push(entry.path());
+            } else {
+                files.push((entry.path(), fs::read(entry.path())?));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn shared_cleanup_preserves_sibling(first_layout: FirstWorkspace) -> io::Result<()> {
     let temporary = tempfile::tempdir()?;
     let output = temporary.path().join("shared existing collection");
     fs::create_dir(&output)?;
-    fs::write(output.join("unrelated.control"), b"preserve user content")?;
     let mut runs = Vec::new();
     for (index, name) in ["first.bin", "second.bin"].into_iter().enumerate() {
         let source = ProviderLocator::InternetArchive {
@@ -60,8 +95,19 @@ fn selected_run_cleanup_leaves_neighboring_locked_run_and_all_outputs_intact() -
             source.clone(),
         )?];
         let run = RunView::new(BorrowedPlan::Batch(&plans))?;
-        let layout =
-            DesktopDestination::prepare_for_plan(&output, BorrowedPlan::Batch(&plans), None)?;
+        let layout = match (index, first_layout) {
+            (0, FirstWorkspace::DesktopLegacy) => DesktopDestination {
+                workspace: output.join(".retro-fetcher"),
+                output: Some(output.clone()),
+                approved_fingerprint: None,
+            },
+            (0, FirstWorkspace::DirectLegacy) => DesktopDestination {
+                workspace: output.clone(),
+                output: None,
+                approved_fingerprint: None,
+            },
+            _ => DesktopDestination::prepare_for_plan(&output, BorrowedPlan::Batch(&plans), None)?,
+        };
         let saved =
             approve_workspace_run(&layout.workspace, BorrowedPlan::Batch(&plans), None)?.unwrap();
         let workspace = Workspace::open(&layout.workspace, &saved.fingerprint)?;
@@ -72,7 +118,7 @@ fn selected_run_cleanup_leaves_neighboring_locked_run_and_all_outputs_intact() -
             &saved.fingerprint,
             DownloadPaths {
                 workspace: &layout.workspace,
-                output: Some(&output),
+                output: layout.output.as_deref(),
             },
             RunSelection::All,
             &[],
@@ -97,11 +143,21 @@ fn selected_run_cleanup_leaves_neighboring_locked_run_and_all_outputs_intact() -
         )?;
         runs.push((layout.workspace, saved, source));
     }
+    fs::write(output.join("unrelated.control"), b"preserve user content")?;
     let (first, _, first_source) = &runs[0];
     let (second, second_saved, second_source) = &runs[1];
-    let before = fs::read(&second_saved.path)?;
+    let before = fixture_file_bytes(second)?;
     let held = Workspace::open(second, &second_saved.fingerprint)?;
-    let inspection = inspect_workspace_storage(first, None, &AtomicBool::new(false), |_| {})?;
+    let selected = list_download_runs(&output)?
+        .into_iter()
+        .find(|run| run.workspace == *first)
+        .unwrap();
+    if first_layout != FirstWorkspace::Named {
+        assert!(inspect_workspace_storage(first, None, &AtomicBool::new(false), |_| {}).is_err());
+    }
+    let inspection =
+        inspect_download_run_storage(&output, &selected, None, &AtomicBool::new(false), |_| {})?;
+    assert_eq!(inspection.folder, output);
     assert_eq!(inspection.workspace, *first);
     assert!(!inspection.active);
     assert_eq!(
@@ -109,27 +165,111 @@ fn selected_run_cleanup_leaves_neighboring_locked_run_and_all_outputs_intact() -
             .usage
             .iter()
             .find(|usage| usage.category == StorageCategory::FinalOutput)
+            .map_or(0, |usage| usage.files),
+        usize::from(first_layout != FirstWorkspace::DirectLegacy),
+    );
+    assert_eq!(
+        inspection
+            .usage
+            .iter()
+            .find(|usage| usage.category == StorageCategory::CompletedTransfers)
             .unwrap()
             .files,
         1
     );
-    let review =
-        review_workspace_cache_cleanup(first, None, false, &AtomicBool::new(false), |_| {})?;
+    let review = review_download_run_cache_cleanup_with_readers(
+        &output,
+        &selected,
+        None,
+        None,
+        false,
+        &AtomicBool::new(false),
+        |_| {},
+    )?;
     assert_eq!(review.entries().len(), 1);
+    assert_eq!(review.folder(), output.as_path());
+    assert!(
+        output
+            .join(&review.entries()[0].relative_path)
+            .starts_with(first.join("downloads"))
+    );
     apply_workspace_cache_cleanup(review, &AtomicBool::new(false), |_| {})?;
     assert!(transfer::owned_cache_entries(first_source, &first.join("downloads"))?.is_empty());
     assert_eq!(
         transfer::owned_cache_entries(second_source, &second.join("downloads"))?.len(),
         1
     );
-    assert_eq!(fs::read(&second_saved.path)?, before);
-    assert_eq!(fs::read(output.join("first.bin"))?, b"abc");
+    assert_eq!(fixture_file_bytes(second)?, before);
+    if first_layout != FirstWorkspace::DirectLegacy {
+        assert_eq!(fs::read(output.join("first.bin"))?, b"abc");
+    } else {
+        assert!(!output.join("first.bin").exists());
+    }
     assert_eq!(fs::read(output.join("second.bin"))?, b"abc");
     assert_eq!(
         fs::read(output.join("unrelated.control"))?,
         b"preserve user content"
     );
     drop(held);
+    Ok(())
+}
+
+#[test]
+fn storage_selection_rejects_changed_snapshot_bytes_at_the_same_named_run() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let output = temporary.path().join("shared output");
+    let plans = [catalog(
+        temporary.path(),
+        0,
+        "sample.bin",
+        b"abc",
+        source(1)?,
+    )?];
+    let layout = DesktopDestination::prepare_for_plan(&output, BorrowedPlan::Batch(&plans), None)?;
+    let saved =
+        approve_workspace_run(&layout.workspace, BorrowedPlan::Batch(&plans), None)?.unwrap();
+    let selected = list_download_runs(&output)?.pop().unwrap();
+    let compact = serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&fs::read(
+        &saved.path,
+    )?)?)?;
+    let changed_hash = hex::encode(Sha256::digest(&compact));
+    assert_ne!(changed_hash, selected.plan_sha256);
+    fs::write(&saved.path, &compact)?;
+    let current = list_download_runs(&output)?.pop().unwrap();
+    assert_eq!(current.run_id, selected.run_id);
+    assert_eq!(current.plan_sha256, changed_hash);
+    assert!(
+        inspect_download_run_storage(&output, &selected, None, &AtomicBool::new(false), |_| {})
+            .is_err()
+    );
+    assert!(
+        review_download_run_cache_cleanup_with_readers(
+            &output,
+            &selected,
+            None,
+            None,
+            false,
+            &AtomicBool::new(false),
+            |_| {}
+        )
+        .is_err()
+    );
+    let mut forged_paths = current.clone();
+    forged_paths.workspace = temporary.path().join("unrelated path");
+    forged_paths.plan_path = forged_paths.workspace.join("unrelated.json");
+    assert_eq!(
+        inspect_download_run_storage(
+            &output,
+            &forged_paths,
+            None,
+            &AtomicBool::new(false),
+            |_| {}
+        )?
+        .workspace,
+        layout.workspace,
+    );
+    assert_eq!(fs::read(&saved.path)?, compact);
+    assert!(!layout.workspace.join("run.lock").exists());
     Ok(())
 }
 

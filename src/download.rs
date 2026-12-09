@@ -39,7 +39,8 @@ pub use rate::TransferRate;
 pub use storage::{
     CacheCleanupDisposition, CacheCleanupEntry, CacheCleanupItemResult, CacheCleanupResult,
     CacheCleanupReview, StorageCategory, StoragePhase, StorageProgress, StorageUsage,
-    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_workspace_storage,
+    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_download_run_storage,
+    inspect_workspace_storage, review_download_run_cache_cleanup_with_readers,
     review_workspace_cache_cleanup, review_workspace_cache_cleanup_with_readers,
 };
 pub(crate) use workspace_plan::{
@@ -91,6 +92,7 @@ pub(crate) fn run(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn workspace_status(
     plan: &Plan,
     fingerprint: &str,
@@ -100,13 +102,31 @@ pub(crate) fn workspace_status(
     workspace_status_view(&run, fingerprint, folder)
 }
 
+#[cfg(test)]
 pub(crate) fn workspace_status_view(
     run: &RunView<'_>,
     fingerprint: &str,
     folder: &Path,
 ) -> io::Result<WorkspaceStatus> {
+    let output = desktop_destination::output_for_workspace(folder)?;
+    workspace_status_view_at(
+        run,
+        fingerprint,
+        DownloadPaths {
+            workspace: folder,
+            output: output.as_deref(),
+        },
+    )
+}
+
+pub(crate) fn workspace_status_view_at(
+    run: &RunView<'_>,
+    fingerprint: &str,
+    paths: DownloadPaths<'_>,
+) -> io::Result<WorkspaceStatus> {
+    let folder = paths.workspace;
     let mut status = recovery::inspect_view(run, fingerprint, folder)?;
-    if desktop_destination::output_for_workspace(folder)?.is_none() {
+    if paths.output.is_none() {
         return Ok(status);
     }
     let stopped = AtomicBool::new(false);
@@ -298,6 +318,7 @@ pub(crate) fn review_partial_restart(
     })
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct DownloadPaths<'a> {
     pub(crate) workspace: &'a Path,
     pub(crate) output: Option<&'a Path>,
@@ -398,7 +419,10 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
         selected_rows = Some(unfinished_retry_rows(
             run,
             fingerprint,
-            folder,
+            DownloadPaths {
+                workspace: folder,
+                output: paths.output,
+            },
             selected_rows.as_deref().unwrap_or_default(),
         )?);
     }
@@ -981,10 +1005,10 @@ fn require_approved_batch(run: &RunView<'_>, fingerprint: &str, folder: &Path) -
 fn unfinished_retry_rows(
     run: &RunView<'_>,
     fingerprint: &str,
-    folder: &Path,
+    paths: DownloadPaths<'_>,
     selected: &[usize],
 ) -> io::Result<Vec<usize>> {
-    let status = workspace_status_view(run, fingerprint, folder)?;
+    let status = workspace_status_view_at(run, fingerprint, paths)?;
     let mut rows = Vec::with_capacity(selected.len());
     for &number in selected {
         let current = &status.rows[number - 1];

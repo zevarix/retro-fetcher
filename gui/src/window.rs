@@ -202,6 +202,22 @@ impl Work {
         }
     }
 
+    /// Apply a read-only result only after observing the latest Stop request
+    /// on the UI thread. Worker completion alone cannot close this boundary.
+    fn read_result<T>(self, result: io::Result<T>) -> io::Result<T> {
+        if self
+            .stop_flag()
+            .is_some_and(|stop| stop.load(Ordering::Relaxed))
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Operation stopped",
+            ))
+        } else {
+            result
+        }
+    }
+
     fn reports_activity(&self) -> bool {
         matches!(
             self,
@@ -791,8 +807,10 @@ impl FetcherWindow {
         self._task = Some(cx.spawn(async move |this, cx| {
             let (folder, preferences, result) = job.await;
             let _ = this.update(cx, |this, cx| {
-                let _ = this.finish(&output);
-                match result {
+                let Some(work) = this.finish(&output) else {
+                    return;
+                };
+                match work.read_result(result) {
                     Ok(opened) => {
                         let opened_batch = opened.batch.is_some();
                         this.catalog_document = opened.document;

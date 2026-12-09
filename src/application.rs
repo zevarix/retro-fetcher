@@ -5,8 +5,9 @@ pub use crate::torrent::TorrentCacheLease;
 pub use crate::download::{
     CacheCleanupDisposition, CacheCleanupEntry, CacheCleanupItemResult, CacheCleanupResult,
     CacheCleanupReview, DownloadRun, StorageCategory, StoragePhase, StorageProgress, StorageUsage,
-    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_workspace_storage, list_download_runs,
-    list_download_runs_with_stop, review_workspace_cache_cleanup,
+    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_download_run_storage,
+    inspect_workspace_storage, list_download_runs, list_download_runs_with_stop,
+    review_download_run_cache_cleanup_with_readers, review_workspace_cache_cleanup,
     review_workspace_cache_cleanup_with_readers,
 };
 
@@ -868,10 +869,17 @@ impl Session {
 
     /// Recover the most recent recorded outcome for each row of this reviewed plan.
     pub fn workspace_status(&self, workspace: &Path) -> io::Result<WorkspaceStatus> {
-        download::workspace_status(
+        let layout = self.bound_destination(workspace)?;
+        let view = crate::run_plan::RunView::new(crate::run_plan::BorrowedPlan::Single(
             self.effective_plan(),
+        ))?;
+        download::workspace_status_view_at(
+            &view,
             self.reviewed_fingerprint()?,
-            &self.bound_destination(workspace)?.workspace,
+            DownloadPaths {
+                workspace: &layout.workspace,
+                output: layout.output.as_deref(),
+            },
         )
     }
 
@@ -1529,16 +1537,25 @@ mod tests {
         second.plan.sets_mut()[0].name = "Another reviewed set".into();
         let (first_workspace, first_plan) =
             first.approve_download_destination(&destination, &preferences)?;
-        let (second_workspace, _) =
+        let (second_workspace, second_plan) =
             second.approve_download_destination(&destination, &preferences)?;
         let first_plan = first_plan.unwrap();
         let retained = std::fs::read(&first_plan)?;
-        let stopped = first.download(
-            &destination,
-            &preferences,
-            &AtomicBool::new(true),
-            &mut io::sink(),
-        );
+        let download_desktop = |session: &Session, stopped: bool| {
+            session.download_observed(
+                &destination,
+                &preferences,
+                DownloadSelection::All,
+                &AtomicBool::new(stopped),
+                DownloadReporter {
+                    storage_readers: None,
+                    output: &mut io::sink(),
+                    on_torrent_completed: None,
+                    on_progress: None,
+                },
+            )
+        };
+        let stopped = download_desktop(&first, true);
         assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
         // Another run's native lock does not reserve the entire output folder.
         let held = std::fs::OpenOptions::new()
@@ -1546,7 +1563,9 @@ mod tests {
             .write(true)
             .open(first_workspace.join("run.lock"))?;
         held.try_lock().map_err(io::Error::other)?;
-        second.download(
+        // The CLI's saved-run adapter must also resolve the visible folder for
+        // a single-plan run, rather than treating it as a private workspace.
+        SavedRun::open_for_workspace(second_plan.as_ref().unwrap(), &destination)?.download(
             &destination,
             &preferences,
             &AtomicBool::new(false),
@@ -1559,12 +1578,7 @@ mod tests {
         assert_eq!(second.verified_handoff(&destination)?.verified_rows, 1);
         assert_eq!(std::fs::read(&first_plan)?, retained);
         drop(held);
-        first.download(
-            &destination,
-            &preferences,
-            &AtomicBool::new(false),
-            &mut io::sink(),
-        )?;
+        download_desktop(&first, false)?;
         assert_eq!(
             first.workspace_status(&destination)?.rows[0].outcome,
             RowOutcome::AlreadyVerified

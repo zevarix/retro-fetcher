@@ -970,7 +970,15 @@ fn completion_retires_duplicate_and_rebuilds_handoff_from_the_original() -> io::
         Some(super::super::RecoveryFailure::Retryable)
     );
     assert_eq!(
-        download::unfinished_retry_rows(&run, &fixture.fingerprint, &fixture.workspace, &[1])?,
+        download::unfinished_retry_rows(
+            &run,
+            &fixture.fingerprint,
+            DownloadPaths {
+                workspace: &fixture.workspace,
+                output: Some(&fixture.folder)
+            },
+            &[1],
+        )?,
         vec![1]
     );
     let cache = DirectoryAnchor::open(&fixture.workspace.join("downloads"))?;

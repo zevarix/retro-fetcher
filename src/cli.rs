@@ -1325,6 +1325,116 @@ mod tests {
     }
 
     #[test]
+    fn direct_cli_workspaces_keep_their_scope_regardless_of_directory_name() -> io::Result<()> {
+        for batch in [false, true] {
+            for name in ["workspace", ".retro-fetcher"] {
+                let root = tempfile::tempdir()?;
+                let input = if batch {
+                    create_batch(root.path())?
+                } else {
+                    input_plan(root.path(), "first")?
+                };
+                let mut saved = SavedRun::open_plan(&input)?;
+                let preferences =
+                    SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems]);
+                let workspace = root.path().join(name);
+                saved.approve_batch_workspace(&workspace, &preferences)?;
+                assert_eq!(
+                    saved
+                        .download(
+                            &workspace,
+                            &preferences,
+                            &AtomicBool::new(true),
+                            &mut io::sink()
+                        )
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::Interrupted
+                );
+                let rows: Vec<_> = saved
+                    .view()?
+                    .rows()
+                    .map(|row| {
+                        (
+                            row.rom.name.clone(),
+                            crate::download::run_relative(&row).unwrap(),
+                            row.rom.source.clone().unwrap(),
+                        )
+                    })
+                    .collect();
+                let cache = crate::directory::DirectoryAnchor::open(&workspace.join("downloads"))?;
+                for (name, _, source) in &rows {
+                    fs::write(root.path().join(name), b"unrelated parent content")?;
+                    crate::transfer::cache_fixture(source, &cache, b"abc")?;
+                }
+                // A second approval must not reinterpret a private workspace
+                // as permission to publish into its parent directory.
+                saved.approve_batch_workspace(&workspace, &preferences)?;
+                saved.download(
+                    &workspace,
+                    &preferences,
+                    &AtomicBool::new(false),
+                    &mut io::sink(),
+                )?;
+                let reopened = SavedRun::open_for_workspace(&input, &workspace)?;
+                let binding = reopened.workspace(&workspace)?;
+                assert_eq!(binding.workspace, workspace);
+                assert!(binding.output.is_none());
+                assert!(
+                    reopened
+                        .workspace_status(&workspace)?
+                        .rows
+                        .iter()
+                        .all(|row| row.outcome == crate::application::RowOutcome::Verified)
+                );
+                reopened.retry_row(
+                    &workspace,
+                    &preferences,
+                    1,
+                    false,
+                    &AtomicBool::new(false),
+                    &mut io::sink(),
+                )?;
+                assert_eq!(
+                    reopened.workspace_status(&workspace)?.rows[0].outcome,
+                    crate::application::RowOutcome::AlreadyVerified
+                );
+                let csv = root.path().join("status.csv");
+                reopened.export_workspace_csv(&workspace, &csv)?;
+                let header = if batch {
+                    "\"run_row\",\"catalog_row\","
+                } else {
+                    "\"catalog_sha256\","
+                };
+                assert!(fs::read_to_string(csv)?.starts_with(header));
+                let mut handoff = Vec::new();
+                run(
+                    &[
+                        "handoff".into(),
+                        input.as_os_str().to_owned(),
+                        "--workspace".into(),
+                        workspace.as_os_str().to_owned(),
+                    ],
+                    &mut handoff,
+                )?;
+                assert!(
+                    String::from_utf8(handoff)
+                        .unwrap()
+                        .contains(&format!("{} verified, 0 remaining", rows.len()))
+                );
+                for (name, relative, _) in rows {
+                    assert_eq!(
+                        fs::read(root.path().join(name))?,
+                        b"unrelated parent content"
+                    );
+                    assert_eq!(fs::read(workspace.join("verified").join(relative))?, b"abc");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn diagnostic_text_cannot_send_terminal_controls() {
         assert_eq!(safe_diagnostic("a\n\u{1b}[2J"), r"a\n\u{1b}[2J");
     }
