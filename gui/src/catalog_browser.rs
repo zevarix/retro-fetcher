@@ -66,6 +66,9 @@ pub(crate) struct CatalogBrowser {
     inspected: Option<CatalogOffer>,
     inspector_scroll: ScrollHandle,
     tray_scroll: ScrollHandle,
+    tray_expanded: bool,
+    tray_disclosure_focus: FocusHandle,
+    tray_content_focus: FocusHandle,
     picks: Vec<PickedCatalog>,
     tokens: PickTokens,
     loaded: HashSet<String>,
@@ -134,6 +137,9 @@ impl CatalogBrowser {
             inspected: None,
             inspector_scroll: ScrollHandle::new(),
             tray_scroll: ScrollHandle::new(),
+            tray_expanded: true,
+            tray_disclosure_focus: cx.focus_handle(),
+            tray_content_focus: cx.focus_handle(),
             picks: Vec::new(),
             tokens: PickTokens::default(),
             loaded: HashSet::new(),
@@ -178,6 +184,19 @@ impl CatalogBrowser {
 
     pub(crate) fn is_importing(&self) -> bool {
         self.imports.is_running()
+    }
+
+    fn set_tray_expanded(&mut self, expanded: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tray_expanded == expanded {
+            return;
+        }
+        // Native Collapse may arrive while focus is in a pick. Move only that
+        // disappearing focus; search and import controls retain their context.
+        if !expanded && self.tray_content_focus.contains_focused(window, cx) {
+            self.tray_disclosure_focus.focus(window, cx);
+        }
+        self.tray_expanded = expanded;
+        cx.notify();
     }
 
     /// Called only after the parent has reserved the editable document. UI
@@ -635,6 +654,333 @@ impl Drop for CatalogBrowser {
         }
         if let Some(operation) = &self.import_operation {
             operation.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use gpui::{
+        AccessibleAction, App, AppContext as _, Element as _, Entity, Focusable as _,
+        InteractiveElement as _, Point, Role, TestAppContext, VisualTestContext, accesskit, div,
+        px, size,
+    };
+    use retro_fetcher::catalog_feed::{CatalogFeedError, CatalogIndexVersion, parse_index};
+
+    use super::{BrowserEvent, CatalogBrowser, FeedOperation, PickState};
+
+    const INDEX: &[u8] = br#"{"catalogs":[
+        {"provider":"Fixture Publisher","system":"Fixture A","version":"1",
+         "sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bytes":512},
+        {"provider":"Fixture Publisher","system":"Fixture B","version":"2",
+         "sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":2048}
+    ]}"#;
+
+    fn offline_browser(
+        cx: &mut TestAppContext,
+    ) -> (Entity<CatalogBrowser>, Entity<usize>, VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.open_window(size(px(1000.), px(680.)), |window, cx| {
+            let browser = cx.new(|cx| CatalogBrowser::initialize(window, cx));
+            gpui_base::Root::new(browser, window, cx)
+        });
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        let browser = window.root(cx).unwrap().read_with(cx, |root, _| {
+            root.view().clone().downcast::<CatalogBrowser>().unwrap()
+        });
+        let mut cx = VisualTestContext::from_window(*window, cx);
+        let add_requests = cx.update(|_, cx| {
+            cx.new(|cx| {
+                cx.subscribe(&browser, |count, _, event, _| {
+                    if matches!(event, BrowserEvent::AddRequested) {
+                        *count += 1;
+                    }
+                })
+                .detach();
+                0
+            })
+        });
+        browser.update(&mut cx, |browser, cx| {
+            assert!(!browser.has_initial_tasks());
+            browser.index = Some(Arc::new(
+                parse_index(INDEX, CatalogIndexVersion::V2).unwrap(),
+            ));
+            browser.providers.insert("Fixture Publisher".into(), 2);
+            browser.update_filter(cx);
+        });
+        draw(&mut cx);
+        (browser, add_requests, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx.debug_bounds(selector).unwrap_or_else(|| match selector {
+            "catalog-tray-disclosure" => panic!("The picks tray must expose a disclosure"),
+            _ => panic!("Expected a rendered {selector} control"),
+        });
+        cx.simulate_click(bounds.center(), Default::default());
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn browse_tray_preserves_picks_hidden_by_search(cx: &mut TestAppContext) {
+        let (browser, add_requests, mut cx) = offline_browser(cx);
+        let search = browser.update(&mut cx, |browser, cx| {
+            let offer = browser.table.read(cx).delegate().offer(1).unwrap().clone();
+            assert_eq!(offer.identity().system(), "Fixture B");
+            browser.pick_offer(offer, cx);
+            browser.search.clone()
+        });
+        browser.update(&mut cx, |browser, cx| {
+            browser
+                .table
+                .update(cx, |table, cx| table.set_selected_row(0, cx));
+        });
+        cx.update(|window, cx| search.read(cx).focus_handle(cx).focus(window, cx));
+        draw(&mut cx);
+        cx.simulate_input("no match");
+        browser.update(&mut cx, |browser, cx| {
+            browser.provider = Some("Fixture Publisher".into());
+            browser.update_filter(cx);
+        });
+        draw(&mut cx);
+
+        let snapshot = |browser: &CatalogBrowser, cx: &App| {
+            assert!(browser.table.read(cx).delegate().visible.is_empty());
+            let inspected = browser.inspected.as_ref().unwrap();
+            assert_eq!(inspected.identity().system(), "Fixture A");
+            assert_eq!(browser.picks.len(), 1);
+            let picked = &browser.picks[0];
+            assert_eq!(picked.offer.identity().system(), "Fixture B");
+            assert_ne!(inspected.sha256(), picked.offer.sha256());
+            assert_eq!(browser.query, "no match");
+            assert_eq!(browser.provider.as_deref(), Some("Fixture Publisher"));
+            (
+                inspected.clone(),
+                picked.token,
+                picked.offer.clone(),
+                browser.query.clone(),
+                browser.provider.clone(),
+            )
+        };
+        let before = browser.read_with(&cx, snapshot);
+        assert!(cx.debug_bounds("catalog-tray-inspect-0").is_some());
+
+        click("catalog-tray-disclosure", &mut cx);
+        assert!(cx.debug_bounds("catalog-tray-inspect-0").is_none());
+        assert_eq!(browser.read_with(&cx, snapshot), before);
+        let disclosure_focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        cx.simulate_keystrokes("space");
+        // Native buttons activate on release; simulate_keystrokes sends key down.
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        draw(&mut cx);
+        assert!(cx.debug_bounds("catalog-tray-inspect-0").is_some());
+        cx.update(|window, _| assert!(disclosure_focus.is_focused(window)));
+        assert_eq!(browser.read_with(&cx, snapshot), before);
+        assert_eq!(add_requests.read_with(&cx, |count, _| *count), 0);
+    }
+
+    #[gpui::test]
+    fn browse_tray_keeps_admission_action_reachable(cx: &mut TestAppContext) {
+        let (browser, add_requests, mut cx) = offline_browser(cx);
+        assert!(cx.debug_bounds("catalog-tray-empty").is_some());
+        click("catalog-tray-disclosure", &mut cx);
+        assert!(cx.debug_bounds("catalog-tray-empty").is_none());
+        click("catalog-add-picks", &mut cx);
+        assert_eq!(add_requests.read_with(&cx, |count, _| *count), 0);
+        click("catalog-tray-disclosure", &mut cx);
+        let existing = vec!["c".repeat(64)];
+        browser.update(&mut cx, |browser, cx| {
+            browser.set_loaded_catalogs(existing.clone(), cx);
+            for row in 0..2 {
+                let offer = browser
+                    .table
+                    .read(cx)
+                    .delegate()
+                    .offer(row)
+                    .unwrap()
+                    .clone();
+                browser.pick_offer(offer, cx);
+            }
+            browser.set_admission_blocker(Some("Finish the active plan operation".into()), cx);
+        });
+        draw(&mut cx);
+        click("catalog-add-picks", &mut cx);
+        assert_eq!(add_requests.read_with(&cx, |count, _| *count), 0);
+
+        click("catalog-tray-disclosure", &mut cx);
+        assert!(cx.debug_bounds("catalog-tray-inspect-0").is_none());
+        browser.update(&mut cx, |browser, cx| {
+            browser.set_admission_blocker(None, cx)
+        });
+        draw(&mut cx);
+        click("catalog-add-picks", &mut cx);
+        assert_eq!(add_requests.read_with(&cx, |count, _| *count), 1);
+        let (failed, active) = browser.update(&mut cx, |browser, cx| {
+            assert_eq!(browser.loaded, existing.into_iter().collect());
+            assert!(!browser.is_importing());
+            // Supply a running queue snapshot without starting a network task.
+            let failed = browser.picks[0].token;
+            let active = browser.picks[1].token;
+            browser.picks[0].state = PickState::Failed("Fixture read failed".into());
+            browser.picks[1].state = PickState::Downloading {
+                received: 1024,
+                expected: 2048,
+            };
+            assert!(browser.imports.start(vec![active]));
+            assert_eq!(browser.imports.next(), Some(active));
+            browser.import_operation = Some(FeedOperation::new());
+            cx.notify();
+            (failed, active)
+        });
+        draw(&mut cx);
+        assert!(cx.debug_bounds("catalog-import-progress").is_some());
+        assert!(cx.debug_bounds("catalog-add-picks").is_none());
+        click("catalog-cancel-import", &mut cx);
+        browser.update(&mut cx, |browser, cx| {
+            assert!(browser.imports.is_stopping());
+            assert!(
+                browser
+                    .import_operation
+                    .as_ref()
+                    .unwrap()
+                    .stopped
+                    .load(Ordering::Relaxed)
+            );
+            browser.download_finished(active, Err(CatalogFeedError::Cancelled), cx);
+            assert!(matches!(browser.picks[1].state, PickState::Cancelled));
+        });
+        draw(&mut cx);
+        assert!(cx.debug_bounds("catalog-add-picks").is_some());
+        assert!(cx.debug_bounds("catalog-tray-retry-0").is_none());
+        click("catalog-tray-disclosure", &mut cx);
+        assert!(cx.debug_bounds("catalog-tray-retry-1").is_some());
+        click("catalog-tray-retry-0", &mut cx);
+        assert_eq!(add_requests.read_with(&cx, |count, _| *count), 2);
+        browser.read_with(&cx, |browser, _| {
+            assert_eq!(browser.requested_pick, Some(failed));
+            assert_eq!(browser.loaded, HashSet::from(["c".repeat(64)]));
+        });
+    }
+
+    #[gpui::test]
+    fn browse_tray_native_requests_retain_scroll_and_focus(cx: &mut TestAppContext) {
+        let (browser, add_requests, mut cx) = offline_browser(cx);
+        let offers: Vec<_> = (0..8).map(|row| format!(
+            r#"{{"provider":"Fixture Publisher","system":"Scroll fixture {row}","version":"1","sha256":"{row:064x}","bytes":512}}"#,
+        )).collect();
+        let index = format!(r#"{{"catalogs":[{}]}}"#, offers.join(","));
+        browser.update(&mut cx, |browser, cx| {
+            browser.index = Some(Arc::new(
+                parse_index(index.as_bytes(), CatalogIndexVersion::V2).unwrap(),
+            ));
+            browser.update_filter(cx);
+            for row in 0..8 {
+                let offer = browser
+                    .table
+                    .read(cx)
+                    .delegate()
+                    .offer(row)
+                    .unwrap()
+                    .clone();
+                browser.pick_offer(offer, cx);
+            }
+        });
+        draw(&mut cx);
+        // Kit keeps pointer presses from taking keyboard focus. Enter the
+        // actual tray's focus subtree and traverse to its first pick control.
+        cx.update(|window, cx| {
+            let tray_focus = browser.read(cx).tray_content_focus.clone();
+            tray_focus.focus(window, cx);
+            window.focus_next(cx);
+        });
+        draw(&mut cx);
+        cx.update(|window, cx| {
+            assert!(
+                browser
+                    .read(cx)
+                    .tray_content_focus
+                    .contains_focused(window, cx)
+            );
+        });
+        let pick_focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        browser.update(&mut cx, |browser, cx| {
+            browser.tray_scroll.set_offset(Point::new(px(0.), px(-84.)));
+            cx.notify();
+        });
+        draw(&mut cx);
+        let offset = browser.read_with(&cx, |browser, _| browser.tray_scroll.offset());
+        assert!(
+            offset.y < px(0.),
+            "The real tray must overflow before checking retained scroll"
+        );
+        let request = |expanded, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                browser.update(cx, |browser, cx| {
+                    browser.set_tray_expanded(expanded, window, cx)
+                });
+            });
+            draw(cx);
+        };
+        request(true, &mut cx);
+        cx.update(|window, _| assert!(pick_focus.is_focused(window)));
+        request(false, &mut cx);
+        cx.update(|window, cx| {
+            assert!(browser.read(cx).tray_disclosure_focus.is_focused(window));
+        });
+        assert!(cx.debug_bounds("catalog-tray-inspect-3").is_none());
+        request(false, &mut cx);
+        request(true, &mut cx);
+        assert_eq!(
+            browser.read_with(&cx, |browser, _| browser.tray_scroll.offset()),
+            offset
+        );
+
+        cx.update(|window, cx| browser.read(cx).search.focus_handle(cx).focus(window, cx));
+        let search_focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        for expanded in [true, false, false, true] {
+            request(expanded, &mut cx);
+            cx.update(|window, _| assert!(search_focus.is_focused(window)));
+            assert_eq!(
+                browser.read_with(&cx, |browser, _| browser.tray_scroll.offset()),
+                offset
+            );
+        }
+        assert_eq!(add_requests.read_with(&cx, |count, _| *count), 0);
+    }
+
+    /// The headless platform cannot dispatch native accessibility requests.
+    /// Check the real Button's registered actions; the test above exercises
+    /// their shared state transition with actual mounted content and focus.
+    #[gpui::test]
+    fn browse_tray_disclosure_registers_native_actions(cx: &mut TestAppContext) {
+        let (browser, _, mut cx) = offline_browser(cx);
+        for expanded in [true, false] {
+            browser.update(&mut cx, |browser, cx| {
+                browser.tray_expanded = expanded;
+                let mut trigger = browser.render_tray_disclosure(cx);
+                let mut projection = div();
+                *projection.interactivity() = std::mem::take(trigger.interactivity());
+                let mut node = accesskit::Node::new(Role::Button);
+                projection.write_a11y_info(&mut node);
+                assert!(node.supports_action(AccessibleAction::Expand));
+                assert!(node.supports_action(AccessibleAction::Collapse));
+            });
         }
     }
 }
