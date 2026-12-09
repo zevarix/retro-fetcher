@@ -77,12 +77,12 @@ MiNERVA directory, **Edit** copies the scope into the field; choose **Set
 directory** after changing it. **Clear directory** removes that scope without
 turning off the route. Save your changes after adjusting scopes or their order.
 
-![Intel Mac Sources settings with GitHub Releases enabled for mattcurrie/dmg-acid2 at v1.0 above the reordered MiNERVA group, and Preferences saved in the footer.](screenshots/settings-sources.png)
+![Intel Mac Sources settings with GitHub Releases enabled for mattcurrie/dmg-acid2 at v1.0 above the reordered MiNERVA group, and Preferences saved in the footer.](screenshots/settings-sources.png?v=0626ce50751e)
 
 Intel macOS, light theme, development build `2b44a78`. This isolated example
 enables the public sample's GitHub release and places it first. The MiNERVA
 scopes are reordered but disabled. **Preferences saved** confirms the save.
-[View full-size screenshot](screenshots/settings-sources.png) ·
+[View full-size screenshot](screenshots/settings-sources.png?v=0626ce50751e) ·
 [Capture provenance](screenshots/README.md#sources-and-saved-preferences)
 
 Search order applies separately to each component, using provider order and
