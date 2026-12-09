@@ -48,7 +48,8 @@ linked above.
   walkthroughs on Windows and Intel macOS. The recovery/Storage/torrent
   continuation adds six qualified Windows originals for S07–S10. A brief can
   require several images; positive sharing-session controls and the remaining
-  explicit-restart/platform observations are not inferred from review images.
+  platform observations are not inferred from review images. The separate
+  Windows invalid-partial and CLI-restart result is recorded explicitly.
 - This work does not close the broader collection/provider campaign in
   [#167](https://github.com/zevarix/retro-fetcher/issues/167), qualify a public
   release, or complete the download/changelog work in
@@ -159,7 +160,7 @@ proposed unless explicitly marked as qualified or published. Use
 | S04 | Complete: saved Sources configuration | Windows/Intel Mac ordering, scopes, save/relaunch and sample discovery; known presentation findings remain explicit in the Sources record. |
 | S05 | Complete: two qualified Mac originals for catalogs and download review | Bounded Windows/Intel Mac native and separate Windows CLI checks passed. See S07 for the distinct recovery observations. |
 | S06 | Complete: one qualified Mac original for selected-run partial Handoff | Windows/Intel Mac current-file, Recheck, Copy/Open and no-folder checks passed. Stopped-check and receiving Retro Distro steps remain unperformed. |
-| S07 | Partial: reopened stopped run and new eligible retry review | Fresh Windows Cancel/retry and retained Mac retry passed. Explicit-restart qualification is separate; #240 tracks the missing batch desktop action. |
+| S07 | Recovery images qualified; platform observations remain | Fresh Windows Cancel/retry, actual invalid-partial classification, CLI restart and desktop refresh passed. Retained Mac retry passed; Mac recovery Cancel and explicit restart remain unperformed. #240 tracks the missing batch desktop action. |
 | S08 | Complete: selected-run inspection and incomplete-removal review | Fresh Windows completed/incomplete cleanup passed. Retained Mac completed cleanup passed; Mac incomplete discard remains unperformed. |
 | S09 | Complete: genuine-fixture target and companion review | Windows normal/compact navigation passed. The reopened estimate is unavailable; current Intel Mac fixture navigation remains unperformed. |
 | S10 | Partial: saved sharing limits and reviewed Download-only choice | Windows choice check passed. Eligible session controls and remaining Mac observations still need their own qualification. |
@@ -273,8 +274,9 @@ proposed unless explicitly marked as qualified or published. Use
   its actual composition, preview, approval, download/status and Handoff commands;
   it remains distinct from the native walkthrough.
 - Remaining coverage: the [recovery continuation](2026-12-09-recovery-storage-sharing.md)
-  adds Windows and qualified retained Mac eligible-retry evidence. Explicit
-  restart remains separate. See the
+  adds Windows and qualified retained Mac eligible-retry evidence, plus the
+  actual Windows CLI partial restart and desktop refresh. The equivalent Mac
+  restart remains unperformed. See the
   [batch record](2026-12-09-batch-handoff.md), including the CLI summary wording
   finding and the limits of per-component byte counters.
 
@@ -312,7 +314,8 @@ proposed unless explicitly marked as qualified or published. Use
 
 - Guide: [Troubleshooting — continue a selected transfer](../../troubleshooting.md#continue-a-selected-transfer).
   Published illustrations: `activity-reopened-run.png` and `recovery-review.png`.
-  S07 remains partial until its separate explicit-restart observation is recorded.
+  The separate Windows explicit-restart observation is recorded below;
+  the remaining Mac observations keep full platform acceptance open.
 - Required state: the controlled stopped/failed run, preserved verified work,
   exact eligible retry subset and selected run identity. A checkpoint requiring
   restart must show the separate progress-loss explanation before restart.
@@ -333,11 +336,19 @@ proposed unless explicitly marked as qualified or published. Use
   verified output. Normal Light and compact Dark frames were inspected; the
   original normal Light frame is published. Retained Mac proof shows 951
   eligible / 49 recorded verified and completed retry, but not recovery Cancel.
-- Remaining dependency: qualify the distinct partial-restart case and its
-  progress-loss explanation. The audit found no per-row restart action in batch
-  Activity; [#240](https://github.com/zevarix/retro-fetcher/issues/240) tracks it.
-  The guide describes the existing CLI fallback and separate single-plan
-  controls. No invented desktop restart review should be captured or documented.
+- Explicit restart: actual native retry classified a deliberately supplied
+  invalid cache checkpoint as **Partial needs restart** in a new 201-row run.
+  The documented CLI fallback used the exact saved snapshot, printed approval
+  digest, visible destination and run row 201. It downloaded/verified the
+  32 KiB public sample, removed only the two fault files and preserved 637 other
+  files. Reopening that same saved run refreshed Activity and current Handoff
+  to 201 verified / 0 remaining. This cache fault is not an interrupted-network
+  claim. Exact identities and comparison receipts are in the recovery record.
+- Remaining dependency: Mac recovery Cancel and explicit restart are
+  unperformed. The audit found and natively reproduced the missing per-row
+  batch restart action; [#240](https://github.com/zevarix/retro-fetcher/issues/240)
+  owns it. The guide describes the verified CLI fallback and separate
+  single-plan controls. No invented desktop restart review is documented.
 
 ### S08 — Storage inspection and removal review
 
@@ -505,8 +516,9 @@ The [batch/Handoff record](2026-12-09-batch-handoff.md) retains bounded
 Windows/Intel Mac review, skip, shared-run, continuation and Fetcher-side
 Handoff checks plus the separate Windows CLI workflow. The
 [recovery/Storage/torrent report](2026-12-09-recovery-storage-sharing.md)
-adds new Windows and qualified retained Mac observations. Explicit restart,
-positive sharing, missing platform checks, stopped Handoff and receiving
+adds new Windows and qualified retained Mac observations, including actual
+Windows CLI partial restart and refreshed desktop results. Positive sharing,
+missing platform checks, stopped Handoff and receiving
 Retro Distro observations remain separately identified; a completed source
 audit does not declare those unperformed actions passed.
 

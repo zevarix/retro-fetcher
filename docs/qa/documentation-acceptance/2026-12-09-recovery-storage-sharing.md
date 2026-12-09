@@ -96,7 +96,7 @@ The original recovery PNG is 465,185 bytes, SHA-256
 Its visible Cancel control was not exercised in that retained recovery run.
 No new compact/Light recovery observation or explicit restart is inferred.
 
-### Explicit restart boundary
+### Windows explicit restart and desktop refresh
 
 The current desktop batch path lacks a per-row partial-restart action; the
 independently source-confirmed finding is
@@ -104,11 +104,61 @@ independently source-confirmed finding is
 excludes those rows. The corrected guide identifies the existing CLI fallback
 and separate single-plan controls without claiming a batch desktop action.
 
-A separate owned invalid-resume cache fixture has been authorized under the
+The separate invalid-resume fixture was exercised under the
 [bounded fixture extension](https://github.com/zevarix/retro-fetcher/issues/211#issuecomment-7566432376).
-Its actual classification/restart result remains pending until recorded here.
-The genuine approval and failure receipt must come from the app; the cache
-fault is not evidence of a dropped network connection.
+A new, genuinely approved **Copper explicit restart sample** retained the
+200 owned rows and added the public 32 KiB sample as run row 201. Actual Stop
+left that final row pending. Only its owned transfer cache was then given a
+two-byte partial and an 80-byte resume marker lacking the required validators.
+No approval or result journal was edited. This is an injected cache fault,
+not evidence of a dropped network connection.
+
+Actual native Retry remaining completed the other rows and wrote **Partial
+needs restart** for row 201 while retaining both supplied fault files. The
+next review showed **0 eligible / 200 recorded verified / 1 blocked / 1 partial
+must start again**. Activity and Details offered no batch restart action,
+corroborating [#240's source finding](https://github.com/zevarix/retro-fetcher/issues/240#issuecomment-7567310657).
+The original evidence frame, `job44-restart-excluded-review.png`, is 63,900
+bytes, SHA-256
+`1bd55510a46874f807b94a88148812fc305c36c7e689d57a5764e74c9f6ad1c7`,
+captured at `2026-12-09T21:48:10.6924684Z`. It is evidence of the missing
+action, not a fabricated desktop restart review.
+
+The documented CLI sequence then passed against the exact retained snapshot.
+Preview and workspace-status exited zero before confirmation. The printed
+input Plan SHA-256 was
+`431e0b1fdb5f378d5003242d09c6a53ab1787b6d81b4a994459c966b7d7a2020`;
+the download command used that full approval digest, the **visible destination**
+as `--workspace`, the same isolated preferences and `--restart-row 201`.
+Between `2026-12-09T21:50:30.4606676Z` and `21:50:31.7039987Z`, it downloaded
+and verified 32,768 bytes, SHA-256
+`464e14b7d42e7feea0b7ede42be7071dc88913f75b9ffa444299424b63d1dff1`.
+The command and final workspace-status exited zero; row 201 was **Verified**.
+
+Only the two reviewed fault files were removed. Four expected files were
+added: the new result journal, CSV, private verified copy and visible output.
+All **637 other files** retained their bytes and modification times, including
+405 earlier private verified copies, sibling-run cache and output, and
+unrelated sentinels. The total inventory changed from 639 to 641 files.
+
+The desktop needed to reopen the selected saved run to reflect the external
+CLI update. **Plan → Download review → Open download folder**, followed by
+**Copper explicit restart sample**, 201 components and Review prefix
+**431e0b1fdb5f**, refreshed Activity to **201 verified / 0 failed**. Current
+Handoff reported **201 verified / 0 remaining** at
+`2026-12-09T21:55:01.1051532Z`. The executor personally inspected both frames;
+the maintainer independently inspected the Activity frame, including its
+current-Handoff footer. The guide now includes this refresh step.
+
+The private before/after inventory SHA-256 values are
+`8e3be1563b68892dfe3842a83ba9cb8b28cc6d2a0b5eb85a600b638317364024`
+and `06a928fb06384ddaac22f935c3eaf7afd9d2474ae89e730bb22f8d950356ded7`.
+The independent comparison receipt is
+`81cd272b38613929bae26a16accab861dedba2c99a2233abf2aa99ba034c204e`.
+The CLI review/result receipts are
+`adcd046b4bcd97a49127445fa360a170fa326901bf04215920da2b27826a3619`
+and `a99b29f77c607698b7f7953ecff164ce809bdaf1172d7fdc8eeec1f8fe7d31c6`.
+The equivalent Intel Mac explicit restart remains unperformed.
 
 ## S08 — Selected-run Storage
 
@@ -242,9 +292,22 @@ identity remain pending here.
 
 ## Preservation, cleanup and limits
 
-The Windows fixture session is still active during record preparation; final
-owned-process/helper teardown and preservation readback are pending. The Mac
-work in this slice is read-only. Its historical #222 ordinary-preview exit
+The unchanged Windows QA app closed at `2026-12-09T21:57:38.5165506Z` and
+foreground returned to the original ChatGPT window. The close helper's later
+receipt-writing step encountered a null window because the app had exited;
+the accepted close/action record and independent process readback establish
+the outcome, and the close was not repeated. At `22:02:01.7284861Z`, all
+53 recorded process identities were exited, no matching wrappers remained,
+and all 51 owned temporary tasks had been removed. Reopening, Handoff and
+closing left the resulting **641-file inventory unchanged** in paths, bytes,
+hashes and modification times. Both unchanged executable hashes still matched.
+The separate labelled torrent fixture has its own runtime and cleanup record.
+The private cleanup receipt SHA-256 is
+`43b73e600396bd383ab6133a3123126e59dc2aac1469249eb08ef0dcd6f28a6c`;
+the completed restart summary is
+`3281279b876f7137335f8fb24ef1ce33a22f0bce618e73b0238b986323fa878d`.
+
+The Mac desktop work in this slice is read-only. Its historical #222 ordinary-preview exit
 remains an unattributed process-continuity **FAIL**; the old QA close operation's
 nonzero return was reconciled with normal OS termination/process absence rather
 than retried. Those historical limits are not erased by reusing the bounded
@@ -254,3 +317,29 @@ No public package, public-peer torrent availability, whole collection success,
 receiving Retro Distro import, or unmeasured upload is established by this work.
 The inventory and final PR must keep the remaining platform/fixture observations
 explicit. #211 stays open until its complete acceptance is satisfied.
+
+## Website qualification before integration
+
+The six new original images and eight revised maintained guides were built at
+PR head `e91c61504c457d3ffcfb07b9b34c25bb0b57be8e`, tree
+`73c157573e14db7fec93f20812a61ebbd19c86ad`, using Node 24.22.3 and the locked
+dependencies. The build passed with **22 pages**, Pagefind search and
+**1,332 local link/asset/HTML-anchor checks**, including color-scheme declarations.
+
+Headless Chrome 153.0.8010.36 exercised all eight changed routes at
+**1363 × 936 desktop** and **390 × 844 mobile/touch emulation**, in both site
+themes: 32 route checks and 48 retained viewport captures. All six new assets
+loaded with matching original byte hashes and working full-size links.
+Actual sidebar/mobile navigation and current-query searches for **Review
+incomplete discard** and **Stop sharing** reached the intended guide sections
+in each width/theme combination. No document overflow or runtime JavaScript
+error was observed, and the owned browser closed. These are emulated phone
+checks, not physical-phone or mobile Safari observations.
+
+The maintainer personally inspected the desktop Light partial-restart text,
+Storage images and companion review, and phone Dark partial-restart text,
+Storage review, sharing choice and current-query search originals. Full-size
+access remains available for dense native details; the captions and procedures
+remain readable at phone width. Final exact-head review, any later asset
+supplement, deployment and live publication checks are recorded on
+[PR #241](https://github.com/zevarix/retro-fetcher/pull/241).

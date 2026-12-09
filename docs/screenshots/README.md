@@ -309,7 +309,7 @@ original title and build label.
 
 | Published image | Original native capture | Bytes | Original and published SHA-256 |
 | --- | --- | ---: | --- |
-| [Eligible retry review](recovery-review.png) | `retry-review-light.png` | 83,213 | `76e81865d9aec3c1b37e523bfca4dd79a34b870d4aec9f898e1d992880819e2c` |
+| [Eligible retry review](recovery-review.png) | `job10-retry-review-light.png` | 83,213 | `76e81865d9aec3c1b37e523bfca4dd79a34b870d4aec9f898e1d992880819e2c` |
 
 The stopped synthetic run has **80 verified / 119 pending / 1 stopped**.
 Its review contains **120 eligible / 80 recorded verified**, the selected
@@ -336,8 +336,12 @@ the maintainer personally inspected their original pixels and copied hashes.
 | [Selected-run inspection](storage-inspection.png) | Light / 1280 × 800 | 1296 × 839, native frame included | 71,159 | `3605148df05e27c958a2c556827315fc918def6cddc97a7245367dd712787723` |
 | [Incomplete removal review](storage-removal-review.png) | Dark / 1000 × 680 | 1016 × 719, native frame included | 66,048 | `4bf69bd141213fb2e0af34099b4a4f011b52d6c0587c052d32d5ee20c4003fc6` |
 
-The original local names are `storage-inspection-light.png` and
-`storage-incomplete-review-dark-compact.png`. Both show the owned Maple run,
+The original native captures are `job24-storage-inspection-light.png`, started
+at `2026-12-09T21:31:05.2295209Z`, and
+`job29-storage-incomplete-dark-compact-paths.png`, started at
+`2026-12-09T21:35:37.1581055Z`. Their retained local aliases are
+`storage-inspection-light.png` and `storage-incomplete-review-dark-compact.png`.
+Both show the owned Maple run,
 Review fingerprint
 `988f19ac133a56212f3c1b9662434d84082993c767612e9ebeea01eca7618369`.
 Inspection shows three output and three Handoff files, one completed cache,
@@ -366,9 +370,15 @@ personally inspected all three originals, and the copied hashes match.
 
 | Published image | Original capture | Theme / client size | Pixels | Bytes | Original and published SHA-256 |
 | --- | --- | --- | --- | ---: | --- |
-| [DAT targets](torrent-targets.png) | `torrent-targets-light.png` | Light / 1280 × 800 | 1296 × 839 | 66,550 | `16c9d8b285bb1a4745687b25efc71168eccceb7862c1440a9e12dece26c0578f` |
-| [Companions](torrent-companions.png) | `torrent-companions-dark-compact.png` | Dark / 1000 × 680 | 1016 × 719 | 64,641 | `b4cc0b563057084ce3ab2f04d912a03c0671711c2957c3559f2c48877263d09c` |
-| [Download-only choice](sharing-choice.png) | `torrent-download-only-reviewed.png` | Dark / 1000 × 680 | 1016 × 719 | 60,469 | `4d90c7fcf568d425cb6d803098c953b30ff9342f86f5f50af432cd15d75b9044` |
+| [DAT targets](torrent-targets.png) | `job35-torrent-targets-light.png` | Light / 1280 × 800 | 1296 × 839 | 66,550 | `16c9d8b285bb1a4745687b25efc71168eccceb7862c1440a9e12dece26c0578f` |
+| [Companions](torrent-companions.png) | `job36-torrent-companions-dark-compact.png` | Dark / 1000 × 680 | 1016 × 719 | 64,641 | `b4cc0b563057084ce3ab2f04d912a03c0671711c2957c3559f2c48877263d09c` |
+| [Download-only choice](sharing-choice.png) | `job40-torrent-approved-target-visible.png` | Dark / 1000 × 680 | 1016 × 719 | 60,469 | `4d90c7fcf568d425cb6d803098c953b30ff9342f86f5f50af432cd15d75b9044` |
+
+Capture start times (UTC), in the same order, are
+`2026-12-09T21:39:56.8854723Z`, `2026-12-09T21:40:43.3238299Z` and
+`2026-12-09T21:43:34.0054924Z`. The private native provenance receipt also
+retains capture completion times, exact bounds and DPI. Its SHA-256 is
+`82befe9cae9111b43ca014335009b031a049d28f526263f57a100a06b8b677bb`.
 
 The owned two-file v1 torrent has actual infohash
 `f5428521147b6523349196778d18093cc1831a4c`. Its 24 KiB DAT target crosses a
