@@ -188,7 +188,20 @@ impl<'de> Deserialize<'de> for CollectionOrigin {
     }
 }
 
-pub(crate) fn open(path: &Path) -> io::Result<Plan> {
+pub(crate) struct RequestBundle {
+    pub(crate) origin: CollectionOrigin,
+    pub(crate) filename: std::ffi::OsString,
+    pub(crate) fixdat_path: PathBuf,
+    pub(crate) fixdat: Vec<u8>,
+}
+
+impl RequestBundle {
+    pub(crate) fn request_bytes(&self) -> &[u8] {
+        self.origin.bytes.as_bytes()
+    }
+}
+
+pub(crate) fn read_bundle(path: &Path) -> io::Result<RequestBundle> {
     let absolute = std::path::absolute(path)?;
     let directory = absolute
         .parent()
@@ -218,7 +231,17 @@ pub(crate) fn open(path: &Path) -> io::Result<Plan> {
             reference.path
         )));
     }
-    let mut plan = Plan::from_dat(&bytes)?;
+    Ok(RequestBundle {
+        origin,
+        filename: manifest.to_owned(),
+        fixdat_path: relative,
+        fixdat: bytes,
+    })
+}
+
+pub(crate) fn open(path: &Path) -> io::Result<Plan> {
+    let bundle = read_bundle(path)?;
+    let mut plan = Plan::from_dat(&bundle.fixdat)?;
     let mut components = HashSet::new();
     for set in plan.sets() {
         for rom in &set.roms {
@@ -235,7 +258,7 @@ pub(crate) fn open(path: &Path) -> io::Result<Plan> {
             }
         }
     }
-    plan.set_collection_origin(origin);
+    plan.set_collection_origin(bundle.origin);
     Ok(plan)
 }
 

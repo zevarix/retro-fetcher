@@ -46,6 +46,8 @@ Usage:
   retro-fetcher download <plan.json> --workspace <folder> --approve <plan-sha256>
                          [--allow-peers] [--retry-row <row> | --restart-row <row>]
   retro-fetcher handoff <plan.json> --workspace <folder>
+  retro-fetcher handoff <plan.json> --workspace <folder> --request <collection-request.json>
+                         --save-return <output-parent>
   retro-fetcher --version";
 
 pub fn run_cli() -> ExitCode {
@@ -316,6 +318,58 @@ fn run(arguments: &[OsString], output: &mut impl Write) -> io::Result<()> {
             let run = SavedRun::open_for_workspace(path, Path::new(workspace))
                 .map_err(|error| path_error("read plan", path, error))?;
             report_run_handoff(&run, Path::new(workspace), output)
+        }
+        [
+            command,
+            input,
+            workspace_flag,
+            workspace,
+            request_flag,
+            request,
+            save_flag,
+            parent,
+        ] if command == "handoff"
+            && workspace_flag == "--workspace"
+            && request_flag == "--request"
+            && save_flag == "--save-return" =>
+        {
+            let input = Path::new(input);
+            let workspace = Path::new(workspace);
+            let run = SavedRun::open_for_workspace(input, workspace)
+                .map_err(|error| path_error("read plan", input, error))?;
+            let layout = run.workspace(workspace)?;
+            let stopped = stop_signal()?;
+            let mut last = None::<Instant>;
+            let saved = crate::download::save_collection_return(
+                &run.view()?,
+                run.reviewed_fingerprint()?,
+                &layout.workspace,
+                Path::new(request),
+                Path::new(parent),
+                &stopped,
+                |progress| {
+                    if last.is_none_or(|time| time.elapsed() >= Duration::from_secs(1)) {
+                        writeln!(
+                            output,
+                            "Checking the approved workspace ({} files checked)",
+                            progress.completed_files
+                        )?;
+                        output.flush()?;
+                        last = Some(Instant::now());
+                    }
+                    Ok(())
+                },
+            )?;
+            writeln!(
+                output,
+                "Saved {} verified components to {:?}",
+                saved.components, saved.manifest
+            )?;
+            writeln!(
+                output,
+                "Verified source folder {:?}",
+                saved.qualification.folder
+            )
         }
         [
             command,
