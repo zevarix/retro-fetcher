@@ -159,7 +159,7 @@ proposed unless explicitly marked as qualified or published. Use
 | S01–S03 | Complete: four sample images | Native Windows/Intel Mac and both shell-specific CLI paths passed; see the first-download record. |
 | S04 | Complete: saved Sources configuration | Windows/Intel Mac ordering, scopes, save/relaunch and sample discovery; known presentation findings remain explicit in the Sources record. |
 | S05 | Complete: two qualified Mac originals for catalogs and download review | Bounded Windows/Intel Mac native and separate Windows CLI checks passed. See S07 for the distinct recovery observations. |
-| S06 | Complete: one qualified Mac original for selected-run partial Handoff | Windows/Intel Mac current-file, Recheck, Copy/Open and no-folder checks passed. Stopped-check and receiving Retro Distro steps remain unperformed. |
+| S06 | Complete: one qualified Mac original for selected-run partial Handoff | Windows/Intel Mac current-file, Recheck, Copy/Open and no-folder checks passed. The continuation adds an actual Windows stopped check and successful Recheck with 641 files unchanged. Mac stopped-check and receiving Retro Distro observations remain separate. |
 | S07 | Recovery images qualified; platform observations remain | Fresh Windows Cancel/retry, actual invalid-partial classification, CLI restart and desktop refresh passed. Retained Mac retry passed; Mac recovery Cancel and explicit restart remain unperformed. #240 tracks the missing batch desktop action. |
 | S08 | Complete: selected-run inspection and incomplete-removal review | Fresh Windows completed/incomplete cleanup passed. Retained Mac completed cleanup passed; Mac incomplete discard remains unperformed. |
 | S09 | Complete: genuine-fixture target and companion review | Windows normal/compact navigation passed. The reopened estimate is unavailable; current Intel Mac fixture navigation remains unperformed. |
@@ -304,11 +304,15 @@ proposed unless explicitly marked as qualified or published. Use
   no-folder result at 0/3, followed by exact-byte restoration and Recheck at 2/1.
   The [batch record](2026-12-09-batch-handoff.md) retains the platform-specific
   clipboard, theme, Finder and cleanup limits.
-- Remaining coverage: a stopped current-file check remains unperformed; the
-  small reused files do not provide
-  a reliable Stop timing window. Receiving Retro Distro generation, scan/import
-  and completeness refresh are also unperformed. This image does not close
-  either gap or S07 recovery.
+- Stopped-check supplement: the unchanged Windows app completed one actual
+  Recheck → Stop attempt on the 201-row recovery run. The stopped view offered
+  no qualified-folder Copy/Open action. Recheck restored 201 verified /
+  0 remaining, and all 641 files stayed unchanged. The original stopped frame
+  remains evidence-only; see the
+  [continuation record](2026-12-09-recovery-storage-sharing.md#s06-supplement--stopped-handoff-on-windows).
+- Remaining coverage: Mac stopped-check and receiving Retro Distro generation,
+  scan/hash/import and completeness observations retain their own boundaries.
+  The partial-Handoff image does not establish those actions or S07 recovery.
 
 ### S07 — Recovery and explicit restart
 
@@ -518,7 +522,7 @@ Handoff checks plus the separate Windows CLI workflow. The
 [recovery/Storage/torrent report](2026-12-09-recovery-storage-sharing.md)
 adds new Windows and qualified retained Mac observations, including actual
 Windows CLI partial restart and refreshed desktop results. Positive sharing,
-missing platform checks, stopped Handoff and receiving
+missing platform checks, the Mac stopped check and receiving
 Retro Distro observations remain separately identified; a completed source
 audit does not declare those unperformed actions passed.
 
@@ -535,7 +539,7 @@ audit does not declare those unperformed actions passed.
 | [Torrent sharing](../../torrent-sharing.md) | Review targets/companions and transfer/output estimates; distinguish metadata/peer wait/verification; verify reviewed sharing choice, separate controls and saved limits. | S09/S10 and exact authorized fixture/session evidence. |
 | [Settings](../../settings.md) | Inspect Sources/Storage/Torrent Sharing navigation, saved preference behavior and selected-run Storage scope. Canceling the run picker retains the prior review. | S04/S08/S10 with platform-specific navigation and persistence results. |
 | [Verification](../../verification.md) | Preserve listing vs transport vs DAT vs current-Handoff distinctions; verify the examples against source and controlled successful/mismatched/current-file cases. | Current expected hashes, source references and observed result classification. |
-| [Handoff](../../retro-distro-handoff.md) | Open the intended saved run, qualify a useful partial subset, recheck current bytes and use its returned folder. Confirm new, legacy and direct CLI layout descriptions. Follow receiving-app instructions only on an authorized isolated Retro Distro fixture. | Partial disposition in the batch record: S06 image and exercised Windows/Intel Mac Fetcher-side checks qualified. Stopped-check and receiving Retro Distro steps remain unperformed; new legacy/single-plan or receiving-app behavior is not inferred. |
+| [Handoff](../../retro-distro-handoff.md) | Open the intended saved run, qualify a useful partial subset, recheck current bytes and use its returned folder. Confirm new, legacy and direct CLI layout descriptions. Follow receiving-app instructions only on an authorized isolated Retro Distro fixture. | S06 image and bounded Windows/Intel Mac Fetcher-side checks qualified; the continuation adds Windows Stop/Recheck and exact preservation. Mac stopped-check and receiving-app results need their own evidence. New legacy/single-plan behavior is not inferred. |
 | [Troubleshooting](../../troubleshooting.md) | Exercise intended stopped/failed, eligible retry, explicit restart where applicable, source replacement and selected-run Storage review paths. Confirm only reviewed cache is removed. | S07/S08 and preservation comparison; distinguish instructions verified by source from actions actually performed. |
 | [CLI](../../cli.md) | Check examples/flags against the identified CLI; run the bounded sample preview/approval/status/Handoff path and relevant recovery command. Preserve exact input digest and direct workspace semantics. | Command/version/output receipts; platform shell used; no broad adapter claim from the sample. |
 | [Privacy and responsible use](../../responsible-use.md) | Check data/peer/upload boundaries against source and the capture redaction review. Download only must not imply anonymous peer communication. | Source mapping and publication privacy checklist. |

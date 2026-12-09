@@ -69,7 +69,7 @@ reports remain authoritative for their exact fixtures, builds and platforms.
 | [Torrent sharing](../../torrent-sharing.md) | Targets/companions, approved sharing scope, actual controls/states, limits and persistence. | S09/S10 qualification is separate from this audit. A visible session does not establish uploaded bytes or enforcement of an example limit. |
 | [Settings](../../settings.md) | Draft retention, shared preference Save versus Storage apply, selected-run scope and exact controls. | S04's saved-source walkthrough is retained. The separate [Storage record](2026-12-09-recovery-storage-sharing.md) records actual Windows completed/incomplete removal and qualified retained Mac completed removal; Mac incomplete discard remains unperformed. |
 | [Verification](../../verification.md) | Listing, resource, DAT and current-Handoff distinctions; digest eligibility and all supplied checks. | The first-download report proves sample success; the batch report records missing/restored current files. No new checksum-mismatch walkthrough was performed here. |
-| [Handoff](../../retro-distro-handoff.md) | Current-file qualification and new, legacy and direct workspace layouts. | Retain the bounded Fetcher-side batch report. Stopped-check and receiving Retro Distro steps remain unperformed; no new legacy/single-plan native result is inferred. |
+| [Handoff](../../retro-distro-handoff.md) | Current-file qualification and new, legacy and direct workspace layouts; ordinary receiving controls and separate scan/hash and completeness/Archive evidence. | Retain the bounded Fetcher-side batch report. The continuation adds an actual Windows stopped check, unchanged 641-file inventory and successful Recheck. Receiving-app execution and the Mac stopped check require their separate records; no new legacy/single-plan result is inferred. |
 | [Troubleshooting](../../troubleshooting.md) | Reopen, eligible retry, exact explicit-restart fallback, selected-run Storage and failure boundaries. | The separate [recovery/Storage record](2026-12-09-recovery-storage-sharing.md) records Windows Cancel/retry, injected invalid-partial classification, successful CLI restart and desktop refresh, plus bounded removal/preservation. Mac restart and recovery Cancel remain unperformed. The missing desktop action remains #240. |
 | [CLI](../../cli.md) | Command names/flags, raw input approval digest, frozen row identities, source preferences and direct-workspace publication. | Retain first-download and batch command receipts. New Windows preview/status/explicit restart against an exact desktop snapshot passed, including fresh 32 KiB verification and 637-file preservation. Broader adapter qualification and a Mac restart are not inferred. |
 | [Privacy and responsible use](../../responsible-use.md) | Local configuration/plan/workspace boundaries and peer/upload behavior, including disabled BitTorrent policy. | Native not applicable to the explanatory page. Every new asset still needs publication privacy review. This is not a formal privacy audit. |
@@ -118,3 +118,36 @@ publication behavior, so it is not interchangeable with the visible folder.
 `git diff --check` and the packaging help check passed during the author and
 source-review stages. The final PR records the exact integration head, site
 build/link results, native observations, image review and remaining gaps.
+
+### Receiving-app correction and transport follow-up
+
+The receiving portion of the Handoff guide was additionally checked against
+Retro Distro main `598b01e40cf088e22145f8b590d9205a4e477e3b`. Its
+[discovery service](https://github.com/zevarix/retro-distro/blob/598b01e40cf088e22145f8b590d9205a4e477e3b/gui/src/discovery.rs)
+explicitly separates metadata discovery from hashing. The guide now includes
+**Queue hashing** and the ordinary Archive Draft, current review, Run and
+verification actions. Its original full DAT and region/release-type scope stay
+explicit through FixDAT export and the final completeness report.
+
+[Completeness matching](https://github.com/zevarix/retro-distro/blob/598b01e40cf088e22145f8b590d9205a4e477e3b/src/adapters/persistence/catalog/completeness.rs)
+uses [available indexed occurrences](https://github.com/zevarix/retro-distro/blob/598b01e40cf088e22145f8b590d9205a4e477e3b/src/adapters/persistence/catalog/overview.rs),
+including external directory sources. The guide now explains that matching
+those sources may improve completeness before copying; **Verify completed
+Archive** checks the managed output. These are corrected instructions within
+#211, not separate product defects. The bounded receiving walkthrough retains
+its own execution evidence and does not qualify the newer portable
+collection-request/return work.
+
+The same review corrected an overly broad folder-separation sentence. Distro's
+[ordinary CLI quickstart](https://github.com/zevarix/retro-distro/blob/598b01e40cf088e22145f8b590d9205a4e477e3b/docs/cli-quickstart.md)
+supports an intake source beneath its Archive root. The guide now refers to
+the actual managed output paths in the reviewed plan and permits a shared
+parent when input and output paths do not overlap. It does not restrict
+destinations to particular application or system examples.
+
+The sharing-fixture OS check also identified an unused tracker-client socket.
+[Issue #243](https://github.com/zevarix/retro-fetcher/issues/243) owns the
+production lifecycle follow-up. Its production path is source-confirmed,
+while the actual socket was observed in the unshipped helper using the same
+constructor. No public traffic or payload exposure is alleged. The fixture's
+corrected transport does not ship with these documentation changes.

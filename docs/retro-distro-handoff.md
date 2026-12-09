@@ -19,8 +19,12 @@ plan snapshot.
 
 ## Start with your collection gaps
 
-1. In Retro Distro, review completeness for the catalog and scope you want to
-   complete, then preview and save its FixDAT. Keep the original full DAT.
+1. In Retro Distro, open **Catalogs → Overview → Collection completeness**.
+   Choose the original active catalog version and select **Continue
+   completeness** when opening its first report. Set the region and release-type
+   filters to the scope you want to complete. Choose **Preview FixDAT**, inspect
+   its missing ROMs and any **Need review** entries, then choose **Save FixDAT…**.
+   Keep the original full DAT and a record of the selected version and filters.
 2. In Fetcher, open that FixDAT or its saved plan, find and review exact sources,
    and choose **Review selected download**. Check the selected files and remaining
    gaps, choose a download folder, and select **Check folder**. Resolve any
@@ -125,8 +129,10 @@ runs or unrelated content.
 | `<workspace>/verified/` | DAT-qualified output in a direct CLI or older unpacked workspace. |
 | Workspace `downloads/` | Transfer cache and partial data; not a qualified import source. |
 
-Keep the Fetcher workspace and its output separate from the Retro Distro archive
-target. Preserve the hidden `.retro-fetcher/` state with the complete desktop
+Keep the Fetcher workspace and qualified input files out of the managed output
+paths listed in the Archive review. They may share a parent folder with the
+Distro archive when the actual input and output paths do not overlap. Preserve
+the hidden `.retro-fetcher/` state with the complete desktop
 run. Do not place plans, FixDATs, logs, or unrelated files inside
 the qualified `verified/` tree; Handoff checks that tree against the saved plan.
 
@@ -139,20 +145,39 @@ its import.
 
 ## Continue in Retro Distro
 
-1. Add and bind the qualified folder as a directory source, then scan it.
-2. Match the source against the original full DAT, using the same system, catalog
-   provider, and content convention as the collection that produced the FixDAT.
-3. Create the collection import plan for that source and the intended archive
-   target. Review the exact files, target paths, and any required directory
-   creation, then apply the exact reviewed plan when satisfied.
-4. Refresh completeness for the original catalog and scope to see which gaps
-   closed. Retro Distro preserves the source files during ordinary collection
-   import.
+1. In **Setup → Sources**, use **Choose source folder** to select the qualified
+   folder, then choose **Add source**. If that folder is already registered,
+   select its existing source. In **Library → Folders → Sources**, select the
+   source, choose **Scan source**, then **Queue hashing**. Wait for hashing to
+   finish. Guided setup calls these actions **Scan games** and **Hash files**.
+   Scanning discovers file metadata; hashing is the separate step needed for
+   catalog matching.
+2. In **Catalogs → Import DAT**, import the original full DAT if needed, using
+   the same **System**, **Provider**, and **Content convention** as the collection
+   that produced the FixDAT. Choose **Import and activate**, then inspect the
+   matches. Resolve any required identity or selection review before copying.
+3. In **Plans → Create an Archive Draft**, select the intended **System**, exact
+   **Source**, and **Archive output**. Enable **Create required output folders
+   during Run** if those folders should be created. Choose **Create Archive
+   Draft**, then **Review current Archive**. Inspect the listed files,
+   destination paths and proposed folders before choosing **Run reviewed
+   Archive**.
+4. After the run completes, choose **Verify completed Archive** to check the
+   managed output. Inspect its result before treating the copy as verified.
+   Ordinary Archive copying preserves the source files.
+5. Return to **Catalogs → Overview → Collection completeness**, select the
+   original catalog version and region/release-type scope, and choose
+   **Refresh completeness**. This report includes available indexed source
+   matches, including external folders. Its count may already have improved
+   after hashing and matching in steps 1–2; it does not by itself prove that
+   an Archive copy was made or recheck every file's current bytes.
 
-Follow Retro Distro's public guides to [add and scan a source](https://retrodistro.com/docs/sources/),
-[identify its content](https://retrodistro.com/docs/identify/), and
-[review an archive import](https://retrodistro.com/docs/archive/).
-For terminal use, consult its [CLI walkthrough](https://retrodistro.com/docs/cli/)
+These steps use the ordinary FixDAT and qualified-folder workflow. Retro
+Distro's guides explain how to [add a source](https://retrodistro.com/docs/sources/),
+[scan and identify files](https://retrodistro.com/docs/identify/),
+[manage catalogs](https://retrodistro.com/docs/catalogs/) and
+[build a verified archive](https://retrodistro.com/docs/archive/).
+For terminal use, consult the [CLI walkthrough](https://retrodistro.com/docs/cli/)
 and [command reference](https://retrodistro.com/docs/cli-reference/).
 Those pages own the receiving application's setup and approval details.
 

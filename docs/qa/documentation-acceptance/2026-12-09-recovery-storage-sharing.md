@@ -1,4 +1,4 @@
-# Recovery, Storage and torrent documentation qualification
+# Recovery, Storage, torrent and Handoff documentation qualification
 
 Owner: [#211](https://github.com/zevarix/retro-fetcher/issues/211). This is the
 December 9, 2026 continuation from guide/source base
@@ -27,13 +27,17 @@ an idle desktop. The normal client is 1280 × 800 and the compact client
 1000 × 680; original framed PNGs are 1296 × 839 and 1016 × 719 respectively.
 The regular preview on the other Windows workstation was not used.
 
-The Intel Mac is macOS 15.8.3, build 24H241, x86_64. Another active Retro Distro
-workstream owns its desktop, so this slice requalifies retained #222 evidence
-without launching, focusing, closing or sending input to an app there. Its
+The Intel Mac is macOS 15.8.3, build 24H241, x86_64. The initial phase
+requalified retained #222 evidence while a Retro Distro workstream owned its
+desktop, without launching, focusing, closing or sending input there. Its
 original 2560 × 1656 Dark captures contain a 1280 × 800 point client and native
 titlebar at 2×. Their original bytes, source compatibility and current retained
 executable hash were checked. They expose a private home path and remain
-private evidence; no edited derivative is published.
+private evidence; no edited derivative is published. The later
+[Mac slot reconciliation](https://github.com/zevarix/retro-fetcher/issues/211#issuecomment-7567513867)
+and [coordination with the new request-admission work](https://github.com/zevarix/retro-fetcher/issues/233#issuecomment-7567722178)
+record the boundary for fresh isolated native checks after the earlier owner
+completed and cleaned up. Those results remain distinct from retained proof.
 
 All ordinary approvals and result journals are created by the real application.
 The synthetic reused `abc` files are three bytes, SHA-256
@@ -42,6 +46,38 @@ Reusing those bytes proves verification/recovery behavior, not fresh network
 transfer. Deliberately supplied cache fixtures are identified separately from
 actual interrupted transfers. No approval, result or sharing ledger is edited
 to manufacture an outcome.
+
+## S06 supplement — Stopped Handoff on Windows
+
+After the explicit-restart walkthrough below, the unchanged app reopened the
+201-row approved run with saved fingerprint
+`431e0b1fdb5f378d5003242d09c6a53ab1787b6d81b4a994459c966b7d7a2020`.
+One bounded native **Recheck verified folder → Stop** attempt was performed.
+The helper submitted Recheck at `2026-12-09T22:20:15.1880772Z`, observed an
+enabled Stop after 54 ms, and submitted Stop at `22:20:15.2577823Z`.
+
+The actual resulting view said **Verified-folder check stopped** and instructed
+the user to recheck current files. It offered neither Copy/Open folder actions
+nor a qualified output path. The executor and maintainer personally inspected
+the original `job04-after-bounded-stop-attempt.png`: 48,850 bytes, SHA-256
+`da674055694d1068ea2c0c8cb71aa875defb405f782f1184f0e6f39c4e350010`,
+captured at `2026-12-09T22:20:15.8562051Z`, normal Light, 1296 × 839 framed
+pixels at 96 DPI. It remains evidence-only; the existing partial-Handoff image
+continues to illustrate the guide.
+
+A subsequent successful Recheck reported **201 verified / 0 remaining** and
+restored **Copy folder path** and **Open folder**. Its original frame is
+69,024 bytes, SHA-256
+`07f28cbc4ce6a2c5f49bf6f9a825e66b93ca1e19be4c44f2a11cf4a1f586b47b`.
+Both post-Stop and post-Recheck comparisons preserved all **641 baseline files**
+in paths, bytes, SHA-256 and modification times. Their manifest hashes are
+`7f95f622bc5f75e13533fe7c006a17599d8d9d119c0afa3e3b1eae88174a3def`
+and `77b17b57474282582144d79988df786304106a121032d0ee55d5234f1c9906f6`.
+All eight owned process identities exited and all seven temporary tasks were
+removed. The normal foreground was restored. The summary receipt SHA-256 is
+`9d41cc92ecf270678cbeb45aab02e6b727bae26d1574b17af1d0cbae8778ec8c`.
+This closes the Windows stopped check observation; an equivalent Mac result
+requires its own evidence.
 
 ## S07 — Eligible recovery
 
@@ -286,9 +322,95 @@ maintainer and are published with their unchanged build labels.
 
 This passes the bounded Windows S09 review and S10 choice checks. It does not
 qualify fresh metadata discovery, a live sharing session, or the equivalent
-Intel Mac walkthrough. The separate disposable loopback variant is being built
-after source review; its actual transfer/session result and exact modified-build
-identity remain pending here.
+Intel Mac walkthrough. The separate disposable loopback variant below has its
+own source, artifact and runtime boundary.
+
+### Initial disposable fixture and corrected transport
+
+The labelled **QA loopback** variant is a separate build at source base
+`7200ef19cbd87b5a31e9fe7bd3e53da3e379a23b` with reviewed patch SHA-256
+`bc8b0de3aa7df246b3237f1ad904a34f84c3cc41dd56c1dcb149f83c0a0b415d`.
+It is excluded from the shipping documentation PR and is not a production
+candidate. Independent review found no blocker in the original patch; the
+final review rebound that result after four formatting-only helper changes.
+
+Its only application changes provide an initial loopback peer for the exact
+owned torrent, disable public discovery, bind sharing to loopback and require
+the explicit isolated sharing root. The title retains the fixture label.
+Approval, member/piece checks, DAT verification, publication, completion
+registration, persistence, limits and sharing controls use the ordinary code.
+The bounded seeder checks the exact metadata and payload bytes, creates a new
+private payload copy, uses no public discovery and has an explicit stop file
+and 1,200-second lifetime limit. A seeder upload count is not an application
+sharing-upload count. Session stop must also be checked at the OS level.
+
+The Windows build ran in a new worktree/target with Rust 1.100.1:
+
+```sh
+cargo +1.100.1 build --release --locked --offline --workspace --bins --example doc211_loopback_seed -j 2
+```
+
+It exited zero at `2026-12-09T21:59:37.7761324Z`; formatting passed and all
+232 compiled source files matched the manifest afterward. The pre/post
+readbacks preserved the earlier accepted checkout, its executable hashes and
+the ordinary preview process identity. This fixture compile does not add a
+production-code change or claim a new production test suite.
+
+| Fixture artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Desktop | 50,716,672 | `d4c03aaa8e00291aa83ce32338c8347310def61ab86fcfc296a670d6580507a1` |
+| CLI | 17,965,568 | `15b3af9fb124001ae0eda40c9dd791c2ef47fe49ee8043eb8dc1b7a06283ab47` |
+| Bounded seeder | 11,605,504 | `80ff9139994367e15cd9ce932376604aba76a164e5c938a8fa8073e42350c090` |
+
+The 30,428,966-byte transport bundle has SHA-256
+`7f8c70f5814b1fa464df38303e5640efd829fd47a003cd85a4ed07e2fe6abf45`.
+Private relay and target readbacks matched that bundle and all three executable
+hashes. The eight genuine fixture input files were checked again before
+handoff. No credentials, trust configuration or public binary publication was
+needed.
+
+The first peer process ended with its remote command session; its listener was
+gone and the GUI launcher correctly refused to start against that missing
+peer. A new bounded helper kept the second peer alive. Before any application
+approval, the independent OS check then found an unplanned wildcard UDP socket
+owned by the seeder, alongside its intended loopback TCP listener. The app had
+no observed socket and the proposed destination did not exist. The peer's
+normal stop-file shutdown reported zero upload bytes and unchanged copied
+payload; both TCP and UDP endpoints disappeared. The fixture GUI closed, all
+14 recorded process identities exited, and all 11 owned temporary tasks were
+removed. This attempt did **not** qualify an eligible sharing session.
+
+Source tracing identified the vendored constructor's unconditional UDP tracker
+client, separate from the correctly configured TCP-only peer listener. The
+[scope correction](https://github.com/zevarix/retro-fetcher/issues/211#issuecomment-7567621739)
+adds one transport-only fixture change in `third_party/librqbit/src/session.rs`:
+do not construct or start the tracker client when trackers are disabled. The
+complete corrected patch SHA-256 is
+`95208617feef57d309eb43b2a7295b629d1ef69e867c8d9ae7da76cb634746f7`.
+All four earlier fixture files remain byte-identical. Independent source review
+found no blocker; the actual replacement binary and socket checks remain
+separate gates.
+
+The corresponding production resource/lifecycle finding is tracked in
+[#243](https://github.com/zevarix/retro-fetcher/issues/243). The production
+implication is source-confirmed; the observed socket came from the helper using
+that shared constructor. No public packet, peer contact or payload exposure is
+inferred. The disposable correction is excluded from the documentation PR and
+does not resolve that production issue.
+
+The corrected Windows bundle is 30,440,263 bytes, SHA-256
+`94ec82231cfa0ef448ab3bb84a5737b1736938c6ab165fcc7c8837571091078d`.
+All 232 compiled source files matched the updated manifest, and accepted
+ordinary artifacts, checkout and preview process identity remained unchanged.
+
+| Corrected fixture artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Desktop | 50,731,008 | `c59361218c8fc5a74a3a47c0e88a906e9012fd1a3e209f9d7fb3e5917989d88c` |
+| CLI | 17,976,832 | `e6c5e8fe661b1d85ce50e9e98008890faa911b554b95c66c0fc451db1c7abf1e` |
+| Bounded seeder | 11,620,352 | `bc2d61407a9171a2f57e8891da452b009c5b8c38a37561ffd7260876549dc1c9` |
+
+The actual eligible-session result and final cleanup are recorded after target
+artifact and endpoint admission, not inferred from this compile or source review.
 
 ## Preservation, cleanup and limits
 
@@ -307,7 +429,7 @@ The private cleanup receipt SHA-256 is
 the completed restart summary is
 `3281279b876f7137335f8fb24ef1ce33a22f0bce618e73b0238b986323fa878d`.
 
-The Mac desktop work in this slice is read-only. Its historical #222 ordinary-preview exit
+The initial Mac retained-evidence phase was read-only. Its historical #222 ordinary-preview exit
 remains an unattributed process-continuity **FAIL**; the old QA close operation's
 nonzero return was reconciled with normal OS termination/process absence rather
 than retried. Those historical limits are not erased by reusing the bounded
