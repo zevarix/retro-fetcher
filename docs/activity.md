@@ -36,9 +36,12 @@ metadata lookup, checking, waiting for peers, receiving bytes, and verifying
 components are distinct. A rate can be unknown or stale rather than a measured
 zero. A byte total cannot establish a successful verification by itself.
 
-> **Screenshot placeholder — Activity Components:** Show a controlled partial
-> run with distinct transfer and catalog accounting and one component's
-> on-demand Details panel. Include a visible operation control.
+[![Native Activity Components view of a stopped two-catalog run with two selected files finished, one verified, one failed, one unresolved, the selected failed component's Details panel and retry controls.](screenshots/activity-components.png)](screenshots/activity-components.png)
+
+*Intel macOS, dark theme. In this controlled example both selected transfers
+have reached a recorded outcome, but only one component is verified. The
+unresolved component was outside transfer scope. Select a row and open
+**Details**; scroll the table or details panel for more information.*
 
 ## Diagnostics
 
@@ -48,9 +51,12 @@ include phase, elapsed or idle time, peers/seeders, network bytes and selected
 member evidence. A stored result without a transfer snapshot cannot reconstruct
 its old peer or traffic history.
 
-> **Screenshot placeholder — Activity Diagnostics:** Show a controlled
-> unavailable-peer or stopped-transfer fixture with its reason and the
-> appropriate next check; do not substitute a simulated mockup.
+[![Native Activity Diagnostics tab showing a stopped run and one Custom HTTPS transfer timeout, with a notice that the receipt contains no shared-transfer snapshot.](screenshots/activity-diagnostics.png)](screenshots/activity-diagnostics.png)
+
+*The same controlled run, cropped to its diagnostics and outcome summary so
+local paths are not shown. The receipt records a timeout, not a peer-history
+measurement. Return to **Components** for the recorded source and result,
+then review an eligible retry if appropriate.*
 
 Use [torrent waits](torrent-sharing.md#why-a-torrent-can-wait) to distinguish
 metadata and peer problems from verification failures.
