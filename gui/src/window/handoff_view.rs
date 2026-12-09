@@ -70,7 +70,13 @@ impl FetcherWindow {
                             .label("Recheck verified folder")
                             .disabled(self.busy())
                             .on_click(cx.listener(|this, _, _, cx| this.check_batch_handoff(cx))),
-                    ),
+                    )
+                    .when(review.and_then(BatchHandoffReview::ready_folder).is_some(), |controls| {
+                        controls.child(Button::new("batch-handoff-save-collection-return")
+                            .label("Save collection return…")
+                            .disabled(self.busy())
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_collection_return(cx))))
+                    }),
             )
             .when_some(context, |view, (run_folder, run_review)| {
                 let folder = display_text(&run_folder.display().to_string());
