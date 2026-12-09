@@ -1,13 +1,13 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use gpui_base::StyledExt;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 use retro_fetcher::application::RatioLimit;
 use retro_fetcher::sources::SharingSettings;
 
-use super::FetcherWindow;
+use super::{FetcherWindow, PreferenceField};
 
 const BYTES_PER_KIB: u32 = 1_024;
 const MAX_UPLOAD_KIB_PER_SECOND: u32 = u32::MAX / BYTES_PER_KIB;
@@ -15,7 +15,7 @@ const MAX_UPLOAD_KIB_PER_SECOND: u32 = u32::MAX / BYTES_PER_KIB;
 pub(in crate::window) struct SharingInputs {
     rate: Entity<InputState>,
     ratio: Entity<InputState>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 4],
 }
 
 impl SharingInputs {
@@ -25,6 +25,8 @@ impl SharingInputs {
         let subscriptions = [
             cx.observe(&rate, |_, _, cx| cx.notify()),
             cx.observe(&ratio, |_, _, cx| cx.notify()),
+            cx.subscribe(&rate, FetcherWindow::revalidate_sharing_on_change),
+            cx.subscribe(&ratio, FetcherWindow::revalidate_sharing_on_change),
         ];
         Self {
             rate,
@@ -49,15 +51,39 @@ impl SharingInputs {
     pub(super) fn settings(&self, cx: &App) -> Result<SharingSettings, String> {
         parse_settings(&self.rate.read(cx).value(), &self.ratio.read(cx).value())
     }
+
+    pub(super) fn rate_focus(&self, cx: &App) -> FocusHandle {
+        self.rate.read(cx).focus_handle(cx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn ratio_input(&self) -> Entity<InputState> {
+        self.ratio.clone()
+    }
 }
 
 impl FetcherWindow {
+    fn revalidate_sharing_on_change(
+        &mut self,
+        _: Entity<InputState>,
+        event: &InputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::Change)
+            && self.preference_validation_field == Some(PreferenceField::SharingLimits)
+            && self.sharing.settings(cx).is_ok()
+        {
+            self.clear_preference_validation(PreferenceField::SharingLimits);
+            cx.notify();
+        }
+    }
+
     pub(super) fn render_sharing_settings(&self, cx: &App) -> impl IntoElement {
         let busy = self.preferences_busy();
         v_flex()
             .gap_2()
             .pb_4()
-            .child(div().font_bold().child("Torrent sharing"))
+            .child(div().text_lg().font_semibold().child("Sharing limits"))
             .child(
                 h_flex()
                     .items_start()

@@ -26,6 +26,7 @@ fn main() {
             set_dock_icon();
             gpui_kit::init(cx);
             FetcherWindow::bind_activity_keys(cx);
+            FetcherWindow::bind_settings_keys(cx);
             let appearance = theme::Preference::load();
             theme::apply(appearance.mode(), cx);
             cx.on_window_closed(|cx, _| {
