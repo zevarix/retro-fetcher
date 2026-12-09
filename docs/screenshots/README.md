@@ -8,6 +8,10 @@ The Windows additions were inspected against guide/source base
 launch a new native session or complete the guide walkthroughs in
 [#211](https://github.com/zevarix/retro-fetcher/issues/211).
 
+The first-download section below records a later, fresh sample walkthrough on
+Windows and Intel macOS against guide base
+`455e1c1b574212e0b8e4acf9436b209a4c71ade6`.
+
 ## Intel macOS Browse and Activity
 
 The original integrated qualification is
@@ -128,13 +132,76 @@ not a fresh network-transfer or collection-coverage claim. The screenshot
 does not display the eligible-retry or explicit-restart review, so S07 remains
 partial. The visible `2b44a78` label and recorded stopped state are preserved.
 
+## Intel macOS first verified download
+
+The four sample images accompany
+[Your first verified download](../getting-started.md). They are fresh native
+captures from the [December 9 walkthrough](../qa/documentation-acceptance/2026-12-09-first-download.md),
+using the public `mattcurrie/dmg-acid2@v1.0` release. The same documented workflow
+was exercised separately on Windows; these images identify only the Mac run.
+
+Application source is `2b44a78efb5e1cb15e4b6493d2c3ec4abad2d6fc`, tree
+`bc14b6adeb80c9cc307124e45df2999a989f35a8`. Its application source and Cargo inputs
+match the guide base. The separately bundled QA app has unchanged clean source,
+and its signed executable SHA-256 is
+`b5fd525beb894771817c8f879437866f4d894c00dc2cfb40b8f85a14b99c79ca`.
+Strict signature verification passed; this locally ad-hoc-signed candidate is
+not a notarized or publicly released package.
+
+All four images are from Intel x86_64 macOS 15.8.3, build 24H241, in the native
+light theme. Each original PNG is **2560 × 1656 pixels**: a **1280 × 800 point
+client plus a 28-point title bar at 2× scale**. The OS captured the exact owned
+application window bounds. Publication changes only the filenames; there is no
+crop, redaction, resampling or generated imagery. Both the original and copied
+publication images were personally inspected.
+
+| Published image | Original capture | Bytes | Capture file timestamp (UTC) |
+| --- | --- | --- | --- |
+| [Sample ROM details](sample-review.png) | mac211-sample-review.png | 417019 | 2026-12-09T16:39:46.860844Z |
+| [Sample approval](sample-download-review.png) | mac211-sample-approval.png | 416123 | 2026-12-09T16:42:27.914762Z |
+| [Verified sample](sample-verified.png) | mac211-sample-verified.png | 349573 | 2026-12-09T16:42:53.293466Z |
+| [Current sample Handoff](sample-handoff.png) | mac211-sample-handoff.png | 388091 | 2026-12-09T16:43:11.841661Z |
+
+| Published image | Original and published SHA-256 |
+| --- | --- |
+| sample-review.png | `1ba44bef911cfb081404d0280ac7cae3c7af97805aa05428bc99a02b8cfb49a2` |
+| sample-download-review.png | `87c0cad5f30a7f3438232fda1a7afe08d24160a4525a27d0ae9b3fd657b9a2d6` |
+| sample-verified.png | `01f16fcf12913d1ec7c8788093af86577910b6ce64dbdd0b4c6b122c44f717fe` |
+| sample-handoff.png | `bb927e4c61876d8e186c26143da99d85b8dbe4222750c0cb4d69e54e32349629` |
+
+The retained capture manifest SHA-256 is
+`88149b9e46570362efd0153a7bb285074b3fd974ba475ecc462b902e37f325eb`;
+the independent verification receipt SHA-256 is
+`cdd52b4216bb5ae25480f6343e7189084bf3c3e3d79a772cf6530cd3df623ca3`.
+Detailed receipts remain in the owned evidence workspace because they also
+contain host-local process identities.
+
+The review image shows the one-component catalog and exact GitHub candidate,
+with listing evidence explicitly tentative until byte verification. The
+approval image shows the checked neutral destination, exact selected scope and
+ready **Start download**. The completed Activity image records one verified
+component and 32.0 KiB received; the separate Handoff image shows its current-file
+check at **1 verified, 0 remaining**. These are stages of the same native run,
+batch fingerprint
+`ae6e0be9893083ea26200db0437582bf765275fb03d82f0ba0bb30ca05b5389c`.
+The result ledger independently records 32,768 downloaded bytes, and the visible
+and Handoff output copies both match the documented sample SHA-256.
+
+The original build labels, application scroll indicators and long-path ellipsis
+are retained. The displayed paths are neutral owned sample locations, with no
+personal collection or home-directory information. This successful one-file
+Handoff does not satisfy S06's separate partial-result brief or qualify an import
+into Retro Distro.
+
 ## Publication review and refresh
 
 All three Windows originals were retrieved byte-exactly, checked against their
 retained hashes and visually inspected at original resolution. The captions
 match visible states and controls. The selected images contain synthetic
 catalog names and no personal filesystem paths. Inspected Handoff and Storage
-originals with personal paths were excluded and remain recapture work.
+originals with personal paths were excluded and remain recapture work. The new
+first-download images use neutral paths from the start; their successful sample
+does not replace the partial Handoff or Storage scenarios.
 
 Refresh these images when relevant behavior or layout changes. Keep original
 qualification artifacts in their existing evidence workspace. Do not publish

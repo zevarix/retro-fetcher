@@ -14,9 +14,9 @@ and a Handoff check reporting **1 verified, 0 remaining** for this sample DAT.
 - Choose a download folder for the sample. Internet access to GitHub and
   its release-asset host is required; this walkthrough does not use torrent peers.
 
-The desktop redesign is integrated. The remaining screenshot placeholders
-are capture briefs; they will be replaced with qualified native images of the
-sample states described below.
+The screenshots follow this public sample in the macOS app. File choosers and
+paths follow your operating system. [Capture details](screenshots/README.md)
+identify the native build and sample used.
 
 ## 1. Create the sample DAT
 
@@ -44,8 +44,8 @@ hashes intact.
 For a predictable sample run, use only the GitHub route. If you already use
 Fetcher, note your enabled sources so you can restore them after this exercise.
 
-1. In **Settings**, enable **GitHub Releases** and add
-   `mattcurrie/dmg-acid2@v1.0`.
+1. In **Settings → Sources**, enable **GitHub Releases**. Enter
+   `mattcurrie/dmg-acid2@v1.0` in its release field, then choose **Add release**.
 2. Temporarily disable the other discovery routes and **BitTorrent magnet
    links** for this sample. Fresh installs otherwise enable MiNERVA and BitTorrent.
 3. Choose **Save preferences**.
@@ -57,14 +57,17 @@ complete settings and local-file behavior.
 
 ## 3. Open the DAT and review the candidate
 
-Open `dmg-acid2.dat` in **Plan**, then choose **Find candidates**. Confirm the
-selected component is `dmg-acid2.gb` from `mattcurrie/dmg-acid2` release `v1.0`.
-If a row requires a choice or another check, inspect its explanation before
-continuing. A listed match is not yet a verified download.
+Open `dmg-acid2.dat` in **Plan**, then choose **Find candidates**. Select the
+`dmg-acid2.gb` row and choose **ROM details**. Confirm its source is
+`mattcurrie/dmg-acid2` release `v1.0`. If a row requires a choice or another
+check, inspect its explanation before continuing. A listed match is not yet a
+verified download.
 
-> **Screenshot placeholder — sample review:** Show the sample DAT, its single
-> expected component, and the exact GitHub release candidate in the accepted
-> redesigned Plan screen.
+![ROM details for dmg-acid2.gb, showing the expected 32768-byte file and the selected mattcurrie/dmg-acid2 v1.0 GitHub release.](screenshots/sample-review.png)
+
+Native macOS capture, light theme. The candidate matches the expected filename
+and size; its contents still await verification.
+[View full-size screenshot](screenshots/sample-review.png).
 
 If the sample has no candidate, check the configured release, saved preferences,
 and reported network or rate-limit error. Use the [source troubleshooting
@@ -74,26 +77,31 @@ table](sources.md#diagnose-source-configuration-problems) before changing the DA
 
 Choose **Review selected download**. Check that the selected scope is the one
 sample component. Choose a download folder, or enter a new folder under an
-existing parent, then start the download when the destination check succeeds.
-The folder may already contain unrelated files or earlier runs. Fetcher checks
-the proposed output paths and keeps existing files intact. Resolve any reported
-file conflict before starting.
+existing parent. Choose **Check folder**, then **Start download** when the
+destination check succeeds. The folder may already contain unrelated files or
+earlier runs. Fetcher checks the proposed output paths and keeps existing files
+intact. Resolve any reported file conflict before starting.
 
 **Export plan is optional.** Starting the desktop run retains its approved
 definition in the local workspace. Export a portable copy if you want to share
 or retain that review separately.
 
-> **Screenshot placeholder — download approval:** Show the selected sample,
-> reviewed destination, and ready-to-start state. Keep private user paths out
-> of the capture.
+![Download review with one selected sample file, a checked example folder, separate transfer and output estimates, and Start download ready.](screenshots/sample-download-review.png)
+
+Native macOS capture, light theme. One sample file is selected, the destination
+has passed **Check folder**, and **Start download** is ready.
+[View full-size screenshot](screenshots/sample-download-review.png).
 
 In **Activity**, wait for verification to finish. Bytes received and transfer
 completion are separate from a **Verified** outcome. If you stop the run, keep
 the complete download folder and use its recovery actions to continue.
 
-> **Screenshot placeholder — completed sample:** Show Activity with the one
-> verified component and its next action. The image must come from an identified
-> native build after the redesign.
+![Activity showing dmg-acid2.gb as Verified after receiving 32.0 KiB, with View Handoff available.](screenshots/sample-verified.png)
+
+Native macOS capture, light theme. Activity records the completed sample as
+**Verified** after a fresh download. **View Handoff** checks the files currently
+present.
+[View full-size screenshot](screenshots/sample-verified.png).
 
 ## 5. Check the result
 
@@ -105,6 +113,12 @@ Open **Retro Distro handoff** and wait for its current-file check. The expected
 sample result is **1 verified, 0 remaining**. Follow the folder returned by
 Handoff when preparing an import; that folder can differ from the visible
 download destination.
+
+![Retro Distro handoff showing the sample catalog with one verified component, zero remaining, and its qualified folder.](screenshots/sample-handoff.png)
+
+Native macOS capture, light theme. The current-file check reports **1 verified,
+0 remaining** for the sample. Use the qualified folder returned by this check.
+[View full-size screenshot](screenshots/sample-handoff.png).
 
 This completes the Fetcher walkthrough. You can inspect or use the test program
 without importing it into Retro Distro. If you do import it, follow the separate
