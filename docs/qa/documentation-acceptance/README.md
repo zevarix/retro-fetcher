@@ -5,8 +5,9 @@ Owner: [#211](https://github.com/zevarix/retro-fetcher/issues/211).
 This is the internal capture and walkthrough plan for the maintained guides and
 their website presentation. It is not a native acceptance report. Unchecked
 walkthroughs remain pending until an executor records the actual result and
-evidence. S01–S03 are complete for the bounded first-download sample; S04, S07
-and S10 have partial image coverage, and four other briefs remain pending.
+evidence. S01–S03 are complete for the bounded first-download sample, and S04
+is complete for the bounded Sources walkthrough. S07 and S10 have partial image
+coverage; four other briefs remain pending.
 Keep this file outside the published page map.
 
 ## Baseline and boundaries
@@ -27,8 +28,10 @@ historical Markdown record in the repository.
   published Browse, Components and Diagnostics. The retained-image slice below
   adds Sources controls, saved sharing limits and reopened Activity. The later
   [first-download walkthrough](2026-12-09-first-download.md) completes S01–S03
-  with four native sample images. Seven briefs remain in five guides, including
-  the partial coverage for S04, S07 and S10. A brief can require several images.
+  with four native sample images. The [Sources walkthrough](2026-12-09-sources.md)
+  completes S04 and replaces its earlier controls-only image. Six briefs remain
+  in four guides, including partial coverage for S07 and S10. A brief can require
+  several images.
 - This work does not close the broader collection/provider campaign in
   [#167](https://github.com/zevarix/retro-fetcher/issues/167), qualify a public
   release, or complete the download/changelog work in
@@ -120,7 +123,8 @@ changed destination, saved-run chooser and Storage/Handoff behavior against the
 ## Ten guide capture briefs
 
 S01–S03 have qualified images and a completed Windows/Intel Mac first-download
-walkthrough. S04, S07 and S10 remain partial; S05, S06, S08 and S09 are pending.
+walkthrough. S04 has a saved-state image and a bounded Sources walkthrough on
+both platforms. S07 and S10 remain partial; S05, S06, S08 and S09 are pending.
 The remaining guide walkthroughs are tracked separately below. Asset names are
 proposed unless explicitly marked as published. Use
 `docs/screenshots/` for approved images and register each actual file in
@@ -129,7 +133,7 @@ proposed unless explicitly marked as published. Use
 | Brief | Image coverage | Remaining observation |
 | --- | --- | --- |
 | S01–S03 | Complete: four sample images | Native Windows/Intel Mac and both shell-specific CLI paths passed; see the first-download record. |
-| S04 | Partial: Sources controls | Source-ordering/control walkthrough and final saved-state illustration. |
+| S04 | Complete: saved Sources configuration | Windows/Intel Mac ordering, scopes, save/relaunch and sample discovery; known presentation findings remain explicit in the Sources record. |
 | S05 | Pending | Selected batch scope and unresolved/skipped counts in review. |
 | S06 | Pending | Privacy-safe selected-run partial Handoff and current folder. |
 | S07 | Partial: reopened stopped run | Eligible retry review and separate explicit-restart explanation. |
@@ -197,27 +201,26 @@ proposed unless explicitly marked as published. Use
 ### S04 — Sources and saved preferences
 
 - Guide: [Configure sources — desktop setup](../../sources.md#set-up-the-desktop).
-  Published illustration: `settings-sources.png`; S04 remains partial.
+  Published image: `settings-sources.png`.
 - Required state: Settings → Sources with enabled routes, source ordering,
-  configured scopes and a saved-preferences confirmation. Use an additional
-  detail frame only if one readable frame cannot show the required fields.
-- Seed: isolated preferences with public F-SAMPLE scope and synthetic/local
-  fields as needed. Exercise save and reopen/persistence; retain a baseline of
-  any preference file being changed.
-- Provenance/privacy: inspect every scope, path and footer. The caption states
-  that the settings are an example, not provider-availability proof.
-- Platform/review: exercise save and source-order controls on both platforms;
-  check the representative saved state at normal and compact geometry.
-- Published state: the unchanged Windows #207 `sources-1000-light.png`
-  illustrates editable toggles, grouped MiNERVA scopes and ordering controls.
-  The shown routes are disabled; **No changes to save** is not evidence of a
-  successful save. The caption preserves this distinction.
-- Remaining dependency: complete the Sources guide's ordering/control checks
-  and qualify its final saved-state illustration. The first-download record
-  now covers enabling the public GitHub scope, saving and reopening preferences
-  on both platforms, with retained saved/persisted images. It does not establish
-  the complete source-ordering or other-provider walkthrough. The inspected #204
-  Sources candidate lacks a saved confirmation and was not published.
+  configured scopes and a saved-preferences confirmation.
+- Seed: isolated preferences with public F-SAMPLE GitHub scope and disabled
+  synthetic Archive/custom-directory examples. Save and close/relaunch retained
+  exact preferences; a single post-relaunch discovery selected the intended
+  public sample on both platforms.
+- Completed: Windows and Intel macOS exercised provider/group and MiNERVA child
+  moves, explicit scope actions, draft retention, save and persistence. Windows
+  also exercised a group pointer drag; Mac ordering used arrows. The report
+  distinguishes these observed paths from unperformed gestures and broader
+  provider qualification.
+- Published state: a fresh Intel Mac Light frame shows GitHub enabled and first,
+  the public release, reordered disabled MiNERVA scopes and the configured
+  custom-directory example, with **Preferences saved** in the footer. Its
+  original 2560 × 1656 bytes replace the earlier disabled-route Windows frame.
+- Platform/privacy: normal and compact native states were inspected on both
+  platforms, with Light/Dark coverage and public/synthetic fields. The complete
+  [Sources record](2026-12-09-sources.md) preserves the validation-message issue,
+  transient Mac native-title observation, identities and capture limits.
 
 ### S05 — Batch review
 
@@ -357,7 +360,7 @@ crop details and qualification of the ten maintained site images:
 | `browse-picks.png` | Intel macOS, light, 2560 × 1560 crop; retained catalog picks. It does not qualify the new saved-run chooser. |
 | `activity-components.png` | Intel macOS, dark, 2560 × 1658 native window; recorded component outcomes. It does not establish current Handoff qualification. |
 | `activity-diagnostics.png` | Intel macOS, dark, 2560 × 900 crop; diagnostic summary/reason. The crop excludes private paths and does not prove unshown details. |
-| `settings-sources.png` | Windows, light, 1500 × 1020 client capture; controls with shown routes disabled. It does not show the enabled/saved state required to complete S04. |
+| `settings-sources.png` | Intel macOS, light, 2560 × 1656 original window; GitHub enabled for the public sample, reordered MiNERVA scopes and **Preferences saved**. Disabled example scopes do not establish provider availability. |
 | `settings-sharing-limits.png` | Windows, dark, 1920 × 1200 client capture; saved example limits and confirmation. It does not establish an active sharing session. |
 | `activity-reopened-run.png` | Windows, light, 1920 × 1200 client capture; reopened stopped synthetic run and recovery actions. It does not display the retry or explicit-restart review. |
 | `sample-review.png` | Intel macOS, light, 2560 × 1656 original window; the exact public sample's ROM details and tentative GitHub listing match. |
@@ -367,13 +370,15 @@ crop details and qualification of the ten maintained site images:
 
 The three original Mac Browse/Activity images retain their actual `3f9a1af`
 qualification-fixture provenance.
-The Windows Settings images retain `424c287`; reopened Activity retains
+The Windows sharing-limits image retains `424c287`; reopened Activity retains
 `2b44a78`. Their original pixels and build labels are unchanged. The retained
 image review used guide/source base `75587df50519e68bddb7221cb9752638b4f7c5dd`.
 Source compatibility and publication inspection are recorded in the provenance
 file; that retained-image publication did not launch a native session or perform
 the 20-guide walkthrough. The later first-download images use the clean
 `2b44a78` candidate against guide base `455e1c1`, with fresh native runs on both
+platforms. The replacement Sources image uses the same clean candidate against
+guide base `4e8115f`, with fresh ordering/scope/persistence checks on both
 platforms. Refresh images if relevant displayed behavior/layout changes or a
 new caption would exceed their evidence.
 
@@ -396,11 +401,14 @@ closes. A source-only or historical guide can be accepted through its named
 source/command checks; mark unperformed runtime checks explicitly. Do not expand
 a documentation audit into an unrecorded broad provider campaign.
 
-**Recorded disposition:** [Getting started](2026-12-09-first-download.md) passed
+**Recorded dispositions:** [Getting started](2026-12-09-first-download.md) passed
 the bounded sample workflow on Windows and Intel macOS, including the separate
-PowerShell and POSIX CLI examples. The other 19 guides still require their final
-dispositions; supporting sample observations do not complete their additional
-batch, ordering, recovery, Storage, sharing or receiving-application scenarios.
+PowerShell and POSIX CLI examples. [Configure sources](2026-12-09-sources.md)
+passed its bounded native ordering/scope/save/relaunch/discovery walkthrough and
+the Intel Mac Custom HTTPS CLI supplement, with the recorded application
+presentation findings still open. The other 18 guides require their final
+dispositions; these observations do not complete their additional batch,
+recovery, Storage, sharing or receiving-application scenarios.
 
 | Guide | Required check and expected interpretation | Evidence to retain |
 | --- | --- | --- |
@@ -497,7 +505,9 @@ The [first-download record](2026-12-09-first-download.md#website-checks-and-limi
 also records the completed 390 × 844, light/dark phone-width checks for the
 homepage and the three guides published in #226. Their prior desktop checks
 remain valid. The publishing PR records the new Getting Started page's exact
-build, deployment and post-publication checks.
+build, deployment and post-publication checks. The later Sources publishing PR
+records the replacement image and revised guide's exact build, deployment and
+desktop/phone checks in both site themes.
 
 - [ ] Run `npm run build` from `website/` on the exact proposed tree; retain
   the result for the generated pages, search index and local link/asset/anchor

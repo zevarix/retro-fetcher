@@ -41,30 +41,62 @@ record](source-catalog.md) preserves the evidence and its limits.
 ## Set up the desktop
 
 1. Open **Settings**, then choose **Sources**.
-2. Enable the supported routes you intend to use. Add the required item,
-   release, or directory scopes. Configure Custom HTTPS manifests in the local
-   settings file using the example below.
-3. Put preferred sources earlier in the order using drag-and-drop or the move
-   buttons. MiNERVA's catalog scopes remain grouped together when the provider
-   moves; their internal order can also be changed.
-4. Choose **Save preferences** and wait for the saved confirmation.
-5. Return to the plan and find candidates. Review proposed files and any
-   remaining checks before approving a download.
+2. Enable the supported routes you intend to use. Enter the required scopes
+   using the actions below, and confirm that each entry appears in its list.
+   Adding a scope and enabling its route are separate actions.
+3. Put preferred providers earlier in the order by dragging their rows or
+   using the move arrows. Use the **MiNERVA** group header to move its catalogs
+   together. Use a catalog's own row or arrows to change its order within the
+   group.
+4. Choose **Save preferences** and wait for **Preferences saved** in the footer.
+   The save strip then reads **No changes to save.**
+5. Return to **Plan** and start a candidate search. For a new search, choose
+   **Find and check torrents** when a MiNERVA scope and BitTorrent are enabled,
+   or **Find candidates** otherwise. Review proposed files and any remaining
+   checks before approving a download.
 
-![Windows Sources settings with editable provider toggles off, grouped MiNERVA scopes, and move-up and move-down controls.](screenshots/settings-sources.png)
+| Route | Enter | Apply the scope |
+| --- | --- | --- |
+| Internet Archive user-supplied items | An item ID or a link such as `https://archive.org/details/ITEM` | Choose **Add item**. |
+| GitHub Releases | A public release in `owner/repo@tag` format | Choose **Add release**. |
+| MiNERVA custom directory | A scope such as `path:No-Intro/Nintendo - Game Boy` | Choose **Set directory**. |
+| Custom HTTPS manifests | The local manifest path, ID and approved hosts | Edit the local settings file using the example below, then reopen the app. |
 
-Windows, light theme, development build `424c287`. The editable routes shown
-are disabled in this isolated example. Enable the routes and scopes you intend
-to use, then save your preferences.
+Use a `path:<group>/<directory>` value for **Custom directory**. To search a
+whole MiNERVA catalog, enable its built-in catalog row instead of entering a
+bare catalog name in this field.
+
+Typing into a scope field does not add it to the configuration. Invalid scopes
+and duplicate Archive items or GitHub releases show an error and leave the
+configured entries intact. Correct the field and use its add or set action
+again.
+
+Archive items and GitHub releases have their own move arrows and **Remove**
+actions. Archive items can also be dragged within their list. For a configured
+MiNERVA directory, **Edit** copies the scope into the field; choose **Set
+directory** after changing it. **Clear directory** removes that scope without
+turning off the route. Save your changes after adjusting scopes or their order.
+
+![Intel Mac Sources settings with GitHub Releases enabled for mattcurrie/dmg-acid2 at v1.0 above the reordered MiNERVA group, and Preferences saved in the footer.](screenshots/settings-sources.png)
+
+Intel macOS, light theme, development build `2b44a78`. This isolated example
+enables the public sample's GitHub release and places it first. The MiNERVA
+scopes are reordered but disabled. **Preferences saved** confirms the save.
 [View full-size screenshot](screenshots/settings-sources.png) ·
-[Capture provenance](screenshots/README.md#windows-settings)
+[Capture provenance](screenshots/README.md#sources-and-saved-preferences)
 
-Search order applies separately to each component. The first applicable route
-with a candidate or a tie determines that component's result for the pass. A tie
-requires review; the app does not globally rank every provider against every
-other provider. Existing exact selections stay in place during a new search.
-Changing the source order affects discovery, not a frozen run's selected files.
-See [discovery coordination](../src/discover_command.rs).
+Search order applies separately to each component, using provider order and
+then the configured scope order within that provider. The first applicable
+scope with a candidate or a tie determines that component's result for the
+pass. A tie requires review; the app does not globally rank every provider
+against every other provider. Existing exact selections stay in place during
+a new search. Changing the source order affects discovery, not a frozen run's
+selected files.
+
+Ordering controls candidate choice. Discovery can load listings from other
+enabled scopes before matching, so moving a provider earlier does not prevent
+those lookups. Disable discovery routes you do not want queried. See
+[discovery coordination](../src/discover_command.rs).
 
 ## Use the same settings in the CLI
 
@@ -75,6 +107,9 @@ The default preferences path is:
 | Windows | `%LOCALAPPDATA%\Retro Fetcher\sources.json` |
 | macOS and Linux with `XDG_CONFIG_HOME` set | `$XDG_CONFIG_HOME/retro-fetcher/sources.json` |
 | macOS and Linux otherwise | `$HOME/.config/retro-fetcher/sources.json` |
+
+If you edit an existing settings file as JSON, keep a copy and close Retro
+Fetcher first. Reopen the app afterward so it reads your changes.
 
 Set `RETRO_FETCHER_SOURCE_PREFERENCES` to use a different file. Create that file
 first. The override applies to processes launched with the variable; a desktop
@@ -187,6 +222,32 @@ matching local manifest before downloading. A temporary URL can be refreshed
 locally while preserving the approved file identity. Changing the asset ID,
 name, size, or digest requires a new review; it cannot silently change the
 approved transfer.
+
+### Check the manifest configuration
+
+To try the manifest example, use `dmg-acid2.dat` from the
+[first verified download](getting-started.md#1-create-the-sample-dat). Enable
+Custom HTTPS and disable other discovery routes in the same `sources.json`
+so the sample is found through this manifest. Set
+`RETRO_FETCHER_SOURCE_PREFERENCES` as shown above, then run:
+
+```sh
+retro-fetcher discover --dat dmg-acid2.dat --sources sources.json --save manifest-review.json
+retro-fetcher preview manifest-review.json
+retro-fetcher compare manifest-review.json 1
+```
+
+Confirm that the reviewed source identifies manifest `public-homebrew`, asset
+`dmg-acid2`, the 32,768-byte file and its expected SHA-256. These commands review
+the candidate; downloading and DAT verification still follow the
+[CLI approval workflow](cli.md).
+
+Read any source diagnostics as well as the resulting candidate. A missing or
+invalid manifest is reported as unavailable. If no selected scope can be read,
+discovery fails without saving a new candidate plan. If another scope is
+readable, discovery can save a plan with unresolved rows while retaining that
+diagnostic. Correct the local configuration and review again before approving
+a download.
 
 ## Diagnose source configuration problems
 
