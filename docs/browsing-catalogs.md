@@ -33,7 +33,6 @@ A retained pick is not silently redirected to the new catalog version.
 Scroll the selected catalog details for the metadata SHA-256, then choose
 **Add 2 to plan**. The capture is cropped to the Browse controls.*
 
-
 ## Review the scope in Plan
 
 For each added catalog, confirm its identity and choose the intended region.

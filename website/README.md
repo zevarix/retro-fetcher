@@ -53,8 +53,8 @@ once. A focused remark transform preserves code examples while translating
 Markdown links to site routes, copied diagram assets, or repository source links.
 The per-page edit link points to the original Markdown file.
 
-Do not edit or commit `src/content/docs/`, `public/diagrams/`, or `public/icons/`:
-they are generated. The maintained diagram is
+Do not edit or commit `src/content/docs/`, `public/diagrams/`, `public/icons/`,
+or `public/screenshots/`: they are generated. The maintained diagram is
 [`docs/diagrams/contributor-workflow.d2`](../docs/diagrams/contributor-workflow.d2);
 its checked-in SVG supplies the site's diagram. The icon comes from the desktop
 app's existing asset.
@@ -67,9 +67,11 @@ the domain root. The product homepage is authored separately in
 [`src/pages/index.astro`](src/pages/index.astro) with the Starlight splash layout,
 shared search/theme controls and a homepage-only header. Nested routes are not
 part of the generated documentation mapping.
-Screenshot placeholders are literal text until the redesigned native application
-has been qualified. Design-study images should not be substituted for current
-application screenshots.
+Keep native screenshots in [`docs/screenshots/`](../docs/screenshots/README.md),
+with the source revision, capture provenance, dimensions, and privacy review.
+Register each image in `scripts/pages.mjs`. Use literal capture briefs for
+screens not yet qualified; do not substitute design-study mockups for current
+native application screenshots.
 
 ## Scope of validation
 
