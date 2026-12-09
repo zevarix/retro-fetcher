@@ -237,3 +237,11 @@ sessions, or captures that imply verification of an unqualified build. Retain
 useful text instructions and alt text, and link to the full-size PNG. Register
 each maintained image in the site's explicit
 [asset list](../../website/scripts/pages.mjs).
+
+When replacing an image at an existing filename, update a content version on
+both the embedded image and its full-size link, for example
+`settings-sources.png?v=0626ce50751e` for the saved Sources capture above. Use
+the new SHA-256 prefix, and check a previously opened page as well as a fresh
+browser session after publication. Otherwise a returning browser can retain
+the old image underneath the new caption. The query changes the public cache
+identity; it does not change the original PNG bytes or its repository path.
