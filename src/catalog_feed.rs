@@ -634,7 +634,9 @@ struct RawOffer {
     upstream: Option<String>,
 }
 
-fn parse_index(
+/// Parse and validate a local mirror index using the feed's size, field and identity limits.
+/// Offers describe advertised metadata. Downloaded DAT verification and admission are separate.
+pub fn parse_index(
     bytes: &[u8],
     version: CatalogIndexVersion,
 ) -> Result<CatalogIndex, CatalogFeedError> {

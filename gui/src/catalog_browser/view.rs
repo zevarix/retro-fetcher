@@ -435,11 +435,7 @@ impl CatalogBrowser {
             .iter()
             .try_fold(0_u64, |sum, pick| sum.checked_add(pick.offer.bytes()));
         let bytes = total_bytes.map_or_else(|| "Size unavailable".into(), bytes_label);
-        let summary = if self.picks.is_empty() {
-            "Nothing picked yet. Picks stay here while you browse.".into()
-        } else {
-            format!("{} picked · {bytes} of DAT metadata", self.picks.len())
-        };
+        let summary = format!("{} picked · {bytes} of DAT metadata", self.picks.len());
         let mut tray = v_flex()
             .flex_shrink_0()
             .gap_2()
@@ -448,84 +444,6 @@ impl CatalogBrowser {
             .border_color(cx.theme().input)
             .rounded(cx.theme().radius)
             .bg(cx.theme().popover);
-        if !self.picks.is_empty() {
-            let rows = self.picks.iter().enumerate().map(|(index, pick)| {
-                let token = pick.token;
-                let offer = pick.offer.clone();
-                let title = offer_title(&offer);
-                let details = format!(
-                    "{} · {} · {}",
-                    offer.identity().provider(),
-                    offer.version(),
-                    pick.state.detail()
-                );
-                let failed = matches!(pick.state, PickState::Failed(_) | PickState::Cancelled);
-                h_flex()
-                    .h(px(42.))
-                    .flex_shrink_0()
-                    .gap_2()
-                    .child(
-                        div().flex_1().min_w_0().overflow_hidden().child(
-                            Button::new(("catalog-tray-inspect", index))
-                                .ghost()
-                                .small()
-                                .w_full()
-                                .label(format!("{title} · {}", pick.state.label()))
-                                .tooltip(format!("{title}\n{details}"))
-                                .accessibility_label(format!(
-                                    "Inspect retained pick {title}. {details}"
-                                ))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.inspected = Some(offer.clone());
-                                    this.inspector_scroll.set_offset(Point::default());
-                                    this.sync_table_selection(cx);
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .when(failed, |row| {
-                        row.child(
-                            Button::new(("catalog-tray-retry", index))
-                                .small()
-                                .label("Retry")
-                                .disabled(importing || self.admission_blocker.is_some())
-                                .accessibility_label(format!(
-                                    "Retry {title} using its retained metadata digest"
-                                ))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.request_import(Some(token), cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new(("catalog-tray-remove", index))
-                            .small()
-                            .icon(IconName::Close)
-                            .accessibility_label(format!("Remove picked catalog {title}"))
-                            .tooltip("Remove pick")
-                            .disabled(matches!(pick.state, PickState::Admitting))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.remove_pick(token, cx)),
-                            ),
-                    )
-            });
-            tray = tray.child(
-                div()
-                    .relative()
-                    .h(px(if self.picks.len() == 1 { 42. } else { 84. }))
-                    .min_h_0()
-                    .child(
-                        v_flex()
-                            .id("catalog-tray-scroll")
-                            .size_full()
-                            .pr_3()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.tray_scroll)
-                            .children(rows),
-                    )
-                    .child(Scrollbar::vertical(&self.tray_scroll).mode(ScrollbarMode::Always)),
-            );
-        }
         let add_label = if self
             .picks
             .iter()
@@ -543,7 +461,15 @@ impl CatalogBrowser {
                         .flex_1()
                         .min_w_0()
                         .gap_1()
-                        .child(div().text_sm().font_semibold().truncate().child(summary))
+                        .child(
+                            div()
+                                .id("catalog-tray-summary")
+                                .text_sm()
+                                .font_semibold()
+                                .truncate()
+                                .tooltip(tooltip(summary.clone()))
+                                .child(summary),
+                        )
                         .when_some(
                             self.imports.current().and_then(|token| {
                                 self.picks.iter().find(|pick| pick.token == token)
@@ -557,6 +483,7 @@ impl CatalogBrowser {
                                 column.child(
                                     div()
                                         .id("catalog-import-progress")
+                                        .debug_selector(|| "catalog-import-progress".into())
                                         .text_xs()
                                         .truncate()
                                         .tooltip(tooltip(progress.clone()))
@@ -593,8 +520,10 @@ impl CatalogBrowser {
                             })
                         }),
                 )
+                .child(self.render_tray_disclosure(cx))
                 .child(if importing {
                     Button::new("catalog-cancel-import")
+                        .debug_selector(|| "catalog-cancel-import".into())
                         .label(if self.imports.is_stopping() {
                             "Stopping…"
                         } else {
@@ -604,15 +533,151 @@ impl CatalogBrowser {
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_import(cx)))
                 } else {
                     Button::new("catalog-add-picks")
+                        .debug_selector(|| "catalog-add-picks".into())
                         .primary()
                         .label(add_label)
                         .disabled(self.picks.is_empty() || self.admission_blocker.is_some())
                         .on_click(cx.listener(|this, _, _, cx| this.request_import(None, cx)))
                 }),
         );
+        if self.tray_expanded && self.picks.is_empty() {
+            tray = tray.child(
+                div()
+                    .id("catalog-tray-empty")
+                    .debug_selector(|| "catalog-tray-empty".into())
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Pick catalogs from the results. Picks stay here while you browse."),
+            );
+        }
+        if self.tray_expanded && !self.picks.is_empty() {
+            let rows = self.picks.iter().enumerate().map(|(index, pick)| {
+                let token = pick.token;
+                let offer = pick.offer.clone();
+                let title = offer_title(&offer);
+                let details = format!(
+                    "{} · {} · {}",
+                    offer.identity().provider(),
+                    offer.version(),
+                    pick.state.detail()
+                );
+                let failed = matches!(pick.state, PickState::Failed(_) | PickState::Cancelled);
+                h_flex()
+                    .h(px(42.))
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(
+                        div().flex_1().min_w_0().overflow_hidden().child(
+                            Button::new(("catalog-tray-inspect", index))
+                                .debug_selector(move || format!("catalog-tray-inspect-{index}"))
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .label(format!("{title} · {}", pick.state.label()))
+                                .tooltip(format!("{title}\n{details}"))
+                                .accessibility_label(format!(
+                                    "Inspect retained pick {title}. {details}"
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.inspected = Some(offer.clone());
+                                    this.inspector_scroll.set_offset(Point::default());
+                                    this.sync_table_selection(cx);
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .when(failed, |row| {
+                        row.child(
+                            Button::new(("catalog-tray-retry", index))
+                                .debug_selector(move || format!("catalog-tray-retry-{index}"))
+                                .small()
+                                .label("Retry")
+                                .disabled(importing || self.admission_blocker.is_some())
+                                .accessibility_label(format!(
+                                    "Retry {title} using its retained metadata digest"
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.request_import(Some(token), cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new(("catalog-tray-remove", index))
+                            .small()
+                            .icon(IconName::Close)
+                            .accessibility_label(format!("Remove picked catalog {title}"))
+                            .tooltip("Remove pick")
+                            .disabled(matches!(pick.state, PickState::Admitting))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.remove_pick(token, cx)),
+                            ),
+                    )
+            });
+            tray = tray.child(
+                div()
+                    .id("catalog-tray-content")
+                    .track_focus(&self.tray_content_focus)
+                    .relative()
+                    .h(px(if self.picks.len() == 1 { 42. } else { 84. }))
+                    .min_h_0()
+                    .child(
+                        v_flex()
+                            .id("catalog-tray-scroll")
+                            .size_full()
+                            .pr_3()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.tray_scroll)
+                            .children(rows),
+                    )
+                    .child(Scrollbar::vertical(&self.tray_scroll).mode(ScrollbarMode::Always)),
+            );
+        }
         tray
     }
+
+    pub(super) fn render_tray_disclosure(&self, cx: &mut Context<Self>) -> Button {
+        let button = Button::new("catalog-tray-disclosure")
+            .debug_selector(|| "catalog-tray-disclosure".into())
+            .label(if self.tray_expanded {
+                "Collapse picks"
+            } else {
+                "Show picks"
+            })
+            .icon(if self.tray_expanded {
+                IconName::ChevronUp
+            } else {
+                IconName::ChevronDown
+            })
+            .aria_expanded(self.tray_expanded)
+            .track_focus(&self.tray_disclosure_focus)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.tray_disclosure_focus.focus(window, cx);
+                this.set_tray_expanded(!this.tray_expanded, window, cx);
+            }));
+        let expand = cx.weak_entity();
+        let collapse = expand.clone();
+        TrayDisclosure(button)
+            .on_a11y_action(AccessibleAction::Expand, move |_, window, cx| {
+                let _ = expand.update(cx, |this, cx| this.set_tray_expanded(true, window, cx));
+            })
+            .on_a11y_action(AccessibleAction::Collapse, move |_, window, cx| {
+                let _ = collapse.update(cx, |this, cx| this.set_tray_expanded(false, window, cx));
+            })
+            .0
+    }
 }
+
+// Attach native state-setting actions to Kit's existing Button element, which
+// owns the stable focus and Press behavior but not the stateful builder API.
+struct TrayDisclosure(Button);
+
+impl InteractiveElement for TrayDisclosure {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.0.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for TrayDisclosure {}
 
 impl Render for CatalogBrowser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
