@@ -31,11 +31,11 @@ impl FetcherWindow {
             })
             .child(
                 Input::new(&self.document)
-                    .aria_label("DAT, FixDAT, or plan path")
+                    .aria_label("Catalog, collection request, or saved plan path")
                     .when(!self.recent_dats.is_empty(), |input| {
                         input.suffix(
                             Button::new("recent-dats")
-                                .label("Recent DATs")
+                                .label("Recent catalogs and requests")
                                 .small()
                                 .disabled(self.busy())
                                 .dropdown_menu(move |menu, _, cx| {

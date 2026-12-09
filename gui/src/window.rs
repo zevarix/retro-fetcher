@@ -426,8 +426,9 @@ impl FetcherWindow {
         };
         let build_label = format!("{} · {revision}{suffix}", env!("CARGO_PKG_VERSION"));
         window.set_window_title(&format!("Retro Fetcher {build_label}"));
-        let document =
-            cx.new(|cx| InputState::new(window, cx).placeholder("DAT, DAT ZIP, or plan path"));
+        let document = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Catalog, collection request, or saved plan")
+        });
         let document_subscription = cx.subscribe(&document, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.recent_dat_choice = None;

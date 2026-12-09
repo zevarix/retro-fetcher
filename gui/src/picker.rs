@@ -18,7 +18,7 @@ pub(crate) enum OpenKind {
 impl OpenKind {
     fn prompt(self) -> &'static str {
         match self {
-            Self::Document => "Open a catalog, collection request, or plan",
+            Self::Document => "Choose a file",
             Self::Workspace => "Choose a workspace folder",
         }
     }
