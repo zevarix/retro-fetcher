@@ -735,6 +735,41 @@ mod tests {
         draw(cx);
     }
 
+    fn press(key: &'static str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(key);
+        // Native buttons activate on release; simulate_keystrokes sends key down.
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+        draw(cx);
+    }
+
+    fn pick_eight_catalogs(browser: &Entity<CatalogBrowser>, cx: &mut VisualTestContext) {
+        let offers: Vec<_> = (0..8).map(|row| format!(
+            r#"{{"provider":"Fixture Publisher","system":"Scroll fixture {row}","version":"1","sha256":"{row:064x}","bytes":512}}"#,
+        )).collect();
+        let index = format!(r#"{{"catalogs":[{}]}}"#, offers.join(","));
+        browser.update(cx, |browser, cx| {
+            browser.index = Some(Arc::new(
+                parse_index(index.as_bytes(), CatalogIndexVersion::V2).unwrap(),
+            ));
+            browser.providers.insert("Fixture Publisher".into(), 8);
+            browser.update_filter(cx);
+            for row in 0..8 {
+                let offer = browser
+                    .table
+                    .read(cx)
+                    .delegate()
+                    .offer(row)
+                    .unwrap()
+                    .clone();
+                browser.pick_offer(offer, cx);
+            }
+            assert_eq!(browser.picks.len(), 8);
+        });
+        draw(cx);
+    }
+
     #[gpui::test]
     fn browse_tray_preserves_picks_hidden_by_search(cx: &mut TestAppContext) {
         let (browser, add_requests, mut cx) = offline_browser(cx);
@@ -783,12 +818,7 @@ mod tests {
         assert!(cx.debug_bounds("catalog-tray-inspect-0").is_none());
         assert_eq!(browser.read_with(&cx, snapshot), before);
         let disclosure_focus = cx.update(|window, cx| window.focused(cx).unwrap());
-        cx.simulate_keystrokes("space");
-        // Native buttons activate on release; simulate_keystrokes sends key down.
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("space").unwrap(),
-        });
-        draw(&mut cx);
+        press("space", &mut cx);
         assert!(cx.debug_bounds("catalog-tray-inspect-0").is_some());
         cx.update(|window, _| assert!(disclosure_focus.is_focused(window)));
         assert_eq!(browser.read_with(&cx, snapshot), before);
@@ -881,27 +911,7 @@ mod tests {
     #[gpui::test]
     fn browse_tray_native_requests_retain_scroll_and_focus(cx: &mut TestAppContext) {
         let (browser, add_requests, mut cx) = offline_browser(cx);
-        let offers: Vec<_> = (0..8).map(|row| format!(
-            r#"{{"provider":"Fixture Publisher","system":"Scroll fixture {row}","version":"1","sha256":"{row:064x}","bytes":512}}"#,
-        )).collect();
-        let index = format!(r#"{{"catalogs":[{}]}}"#, offers.join(","));
-        browser.update(&mut cx, |browser, cx| {
-            browser.index = Some(Arc::new(
-                parse_index(index.as_bytes(), CatalogIndexVersion::V2).unwrap(),
-            ));
-            browser.update_filter(cx);
-            for row in 0..8 {
-                let offer = browser
-                    .table
-                    .read(cx)
-                    .delegate()
-                    .offer(row)
-                    .unwrap()
-                    .clone();
-                browser.pick_offer(offer, cx);
-            }
-        });
-        draw(&mut cx);
+        pick_eight_catalogs(&browser, &mut cx);
         // Kit keeps pointer presses from taking keyboard focus. Enter the
         // actual tray's focus subtree and traverse to its first pick control.
         cx.update(|window, cx| {
@@ -917,6 +927,7 @@ mod tests {
                     .tray_content_focus
                     .contains_focused(window, cx)
             );
+            assert!(!browser.read(cx).tray_content_focus.is_focused(window));
         });
         let pick_focus = cx.update(|window, cx| window.focused(cx).unwrap());
         browser.update(&mut cx, |browser, cx| {
@@ -962,6 +973,86 @@ mod tests {
             );
         }
         assert_eq!(add_requests.read_with(&cx, |count, _| *count), 0);
+    }
+
+    #[gpui::test]
+    fn browse_tray_forward_navigation_reaches_actions_before_picks(cx: &mut TestAppContext) {
+        let (browser, add_requests, mut cx) = offline_browser(cx);
+        pick_eight_catalogs(&browser, &mut cx);
+        let enter_tray = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| browser.read(cx).search.focus_handle(cx).focus(window, cx));
+            draw(cx);
+            for _ in 0..64 {
+                press("tab", cx);
+                let reached = cx.update(|window, cx| {
+                    let browser = browser.read(cx);
+                    assert!(
+                        !browser.tray_content_focus.contains_focused(window, cx),
+                        "Forward navigation must reach the disclosure before any pick action",
+                    );
+                    browser.tray_disclosure_focus.is_focused(window)
+                });
+                if reached {
+                    return;
+                }
+            }
+            panic!("The tray disclosure must be reachable through forward navigation");
+        };
+
+        enter_tray(&mut cx);
+        press("space", &mut cx);
+        assert!(cx.debug_bounds("catalog-tray-inspect-0").is_none());
+        press("tab", &mut cx);
+        press("enter", &mut cx);
+        assert_eq!(add_requests.read_with(&cx, |count, _| *count), 1);
+
+        cx.update(|window, cx| {
+            browser.update(cx, |browser, cx| {
+                browser.set_tray_expanded(true, window, cx)
+            });
+        });
+        draw(&mut cx);
+        press("tab", &mut cx);
+        cx.update(|window, cx| {
+            let browser = browser.read(cx);
+            assert!(browser.tray_content_focus.contains_focused(window, cx));
+            assert!(!browser.tray_content_focus.is_focused(window));
+        });
+        press("enter", &mut cx);
+        browser.read_with(&cx, |browser, _| {
+            assert_eq!(
+                browser.inspected.as_ref().unwrap().identity().system(),
+                "Scroll fixture 0"
+            );
+        });
+
+        browser.update(&mut cx, |browser, cx| {
+            let active = browser.picks[0].token;
+            browser.picks[0].state = PickState::Downloading {
+                received: 128,
+                expected: 512,
+            };
+            assert!(browser.imports.start(vec![active]));
+            assert_eq!(browser.imports.next(), Some(active));
+            browser.import_operation = Some(FeedOperation::new());
+            cx.notify();
+        });
+        draw(&mut cx);
+        enter_tray(&mut cx);
+        press("tab", &mut cx);
+        press("enter", &mut cx);
+        browser.read_with(&cx, |browser, _| {
+            assert!(browser.imports.is_stopping());
+            assert!(
+                browser
+                    .import_operation
+                    .as_ref()
+                    .unwrap()
+                    .stopped
+                    .load(Ordering::Relaxed)
+            );
+        });
+        assert_eq!(add_requests.read_with(&cx, |count, _| *count), 1);
     }
 
     /// The headless platform cannot dispatch native accessibility requests.
