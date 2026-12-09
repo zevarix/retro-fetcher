@@ -15,9 +15,9 @@ That state is needed to identify the approved run and recover its work.
 | A DAT will not open | Confirm it is supported DAT/XML metadata. A DAT ZIP must contain exactly one regular, unencrypted DAT/XML catalog. A directory of many DATs or a game archive is not that input. Check the parser's reported error. |
 | A catalog has no selected sources | Check enabled providers and their scopes, then search. **Unchecked**, **Search deferred**, **No match**, and **Needs review** describe different results; see [catalog readiness](catalog-batches.md#discover-sources-in-the-desktop). |
 | Discovery found a file but download says the source is disabled | Confirm download reads the intended local settings. `discover --sources` only supplies that search's settings. MiNERVA results also need the BitTorrent transfer route. See [source configuration](sources.md). |
-| Start is unavailable | Read the download review and destination check. Resolve selected-source checks, choose an eligible selection, and use an empty/new destination for a new approval. The desktop can approve a useful subset; it does not require every catalog component to be ready. |
+| Start is unavailable | Read the download review and destination check. Resolve selected-source checks, choose an eligible selection, and resolve any reported output-path conflicts. A populated folder or one used by earlier runs is allowed when the proposed outputs are compatible. The desktop can approve a useful subset; it does not require every catalog component to be ready. |
 | The approval digest does not match | Preview the exact saved file you will run, review it again, and use its printed SHA-256. Editing or replacing that file changes its identity. |
-| The workspace belongs to another plan | Reopen its original approved run to continue it. Use a new workspace for changed selections or replacement sources. Do not rewrite approval markers to reuse it. |
+| The workspace belongs to another plan | Reopen the intended saved run to continue it. For a new desktop review, choose the visible download folder instead of another run's internal workspace. Direct CLI workspaces retain one approved definition; use a new direct workspace for a changed plan. Do not rewrite approval markers to reuse a run. |
 | A transfer stopped or failed | Inspect Activity or `workspace-status`. Retry eligible selected transfers in the same saved run. Preserve completed files and partial state. |
 | Bulk retry excludes a row | A partial may need an explicit per-row restart, or the row may require review rather than a retry. Read the row's failure classification. |
 | A file fails size or digest verification | Inspect the exact source, member path, expected metadata, and reported mismatch. Review a replacement source if needed. Keep the expected DAT evidence intact. |
@@ -34,8 +34,9 @@ These checks follow the [DAT parser](../src/plan.rs),
 
 ### Continue a selected transfer
 
-Reopen the approved download folder in the desktop and inspect Activity. Use
-the offered Resume/Retry review for eligible selected components. In the CLI:
+Reopen the approved download folder in the desktop. If several saved runs share
+it, choose the intended run, then inspect Activity. Use the offered Resume/Retry
+review for eligible selected components. In the CLI:
 
 ```sh
 retro-fetcher workspace-status reviewed.json --workspace collection-download
@@ -60,15 +61,20 @@ discard a checkpoint that requires an explicit restart.
 
 Use **Prepare remaining sources…** from the saved run. This creates a new draft
 for components that had no selected source in the original approval. Search and
-review that draft, then choose a new destination. Failed transfers that already
-had sources belong to the original run's retry flow.
+review that draft, then choose a download folder and resolve any output-path
+conflicts. It may share the earlier destination while retaining its own approval
+and recovery state. Failed transfers that already had sources belong to the
+original run's retry flow.
 
 ### Replace an unavailable or incorrect selection
 
-Review a replacement in a new plan and use a new workspace. For a single plan,
-`select ... --keep ROW` can limit the replacement to the intended component;
-check the resulting plan before approval. Preserve the original run and use
-its already verified output separately. See [batch recovery](catalog-batches.md#stop-inspect-and-retry).
+Review a replacement in a new plan. In the desktop, choose a download folder
+and resolve any output-path conflicts; the new run may share the earlier
+destination while keeping its own recovery state. For a direct CLI workspace,
+use a new workspace for the changed plan. `select ... --keep ROW` can limit a
+single-plan replacement to the intended component; check the resulting plan
+before approval. Preserve the original run and qualify its verified output with
+its own Handoff check. See [batch recovery](catalog-batches.md#stop-inspect-and-retry).
 
 ## Understand torrent waits and sharing
 
@@ -87,12 +93,15 @@ owns this separate lifecycle.
 
 ## Inspect storage before removing cache
 
-Use the desktop's **Storage** controls to inspect a download folder. Inspection
-reads the current files and reports logical sizes; compressed or shared storage
-can occupy a different amount on disk.
+Open **Settings → Storage** and choose a download folder. If several saved
+runs share it, select the intended run. Inspection and removal review apply to
+that run's workspace; neighboring runs and unrelated files are outside its
+cleanup scope. Canceling the run chooser retains the previous Storage review.
+Inspection reads the current files and reports logical sizes; compressed or
+shared storage can occupy a different amount on disk.
 
 1. Finish or stop active work and wait for it to settle.
-2. Inspect the folder, then choose **Review completed cache…** for completed
+2. Inspect the selected run, then choose **Review completed cache…** for completed
    cache candidates or **Review incomplete discard…** to also include eligible
    partial downloads and their resume data. The latter review includes completed
    cache candidates as well.
@@ -110,7 +119,8 @@ but does not restore files already removed. See the
 
 > **Screenshot placeholder — storage review:** Show inspection followed by an
 > explicit cache-removal review, with retained output and the incomplete-discard
-> consequence visible. Use an isolated sample workspace after the redesign.
+> consequence visible. Include the selected saved-run identity and use an isolated
+> sample workspace.
 
 ## Startup and file dialogs
 

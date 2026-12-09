@@ -20,9 +20,9 @@ This guide covers DAT/FixDAT batches. A direct Internet Archive URL review has a
 
 **Export plan** is optional. Use it when you want a portable copy of the review; you can start a desktop download without exporting one first. Starting the run saves its approved definition in the workspace.
 
-> **Screenshot placeholder — batch review:** After the desktop redesign is accepted, show several catalog identities, the selected scope, and unresolved/skipped counts before approval. Use controlled sample data rather than a personal collection.
+> **Screenshot placeholder — batch review:** Show several catalog identities, the selected scope, and unresolved/skipped counts before approval. Use controlled sample data rather than a personal collection.
 
-The desktop is being reorganized. These action names describe the current source; their placement may change. The [approved layout design](design/2026-12-08-layout-alternatives/DESIGN.md) is implementation guidance, not a screenshot of the running app.
+The [approved layout design](design/2026-12-08-layout-alternatives/DESIGN.md) records the integrated redesign. Screenshot placeholders describe the native captures still needed for this guide.
 
 ## Discover sources in the desktop
 

@@ -44,9 +44,11 @@ the settings relate to upload behavior and the separate sharing controls.
 ## Storage
 
 Storage is an inspection and reviewed-removal workflow, not a source preference
-or a global delete command. Choose a download folder and inspect its current
-files. It distinguishes completed-cache candidates, incomplete discard
-candidates and protected or retained files.
+or a global delete command. Choose a download folder and select the intended
+saved run if several share it. Inspection and removal review apply to that
+run's workspace, preserving neighboring runs and unrelated files. Canceling the
+run chooser retains the previous review. Storage distinguishes completed-cache
+candidates, incomplete discard candidates and protected or retained files.
 
 - Choose **Review completed cache…** to inspect eligible completed
   transfer-cache files.

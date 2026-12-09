@@ -42,8 +42,9 @@ untagged sets do not automatically belong to a USA selection. See
 ## Can I stop and continue later?
 
 Keep the saved approved definition and complete workspace. Reopen the
-original destination and review eligible resume or retry actions. Creating
-a changed source selection is separate work. See
+original destination, choose the intended saved run if several share it, and
+review eligible resume or retry actions. Creating a changed source selection
+is separate work. See
 [Stop, inspect and retry](catalog-batches.md#stop-inspect-and-retry).
 
 ## Does the app upload torrent data?

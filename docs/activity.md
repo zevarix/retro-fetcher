@@ -69,7 +69,9 @@ metadata and peer problems from verification failures.
   checkpoint; do not use it merely because a transfer is slow.
 - Components that never had a selected source need a new draft through
   Prepare remaining sources, not a retry of a nonexistent transfer.
-- Changing a selected source requires a new review and a new destination.
+- Changing a selected source requires a new review. The new run can use the
+  same destination when its output paths are compatible; its approval and
+  recovery state remain separate.
 - Keep already verified files and use Handoff to qualify the current subset.
 
 Follow [Troubleshooting and recovery](troubleshooting.md) for the exact saved-run
