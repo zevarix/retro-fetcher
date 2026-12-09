@@ -11,20 +11,22 @@ This record covers the bounded Fetcher-side paths in
 compatible shared destination, saved-run choice, partial current-file Handoff,
 Copy/Open, an empty-current-output check and a remaining-source draft.
 
-The Intel Mac native walkthrough and the separate Windows CLI supplement
-passed their bounded checks. The native Windows walkthrough is in progress on
-another Windows workstation. Publication checks follow the final guide/image
-commit; no result below is inferred from source review alone.
+The Windows and Intel Mac native walkthroughs passed their bounded checks,
+along with the separate Windows CLI supplement. Native Windows execution used
+another workstation at the owner's direction. Publication qualification is
+recorded against the final guide/image commit in
+[PR #239](https://github.com/zevarix/retro-fetcher/pull/239); no native result
+below is inferred from source review alone.
 
 The guide dispositions retain their limits:
 
 - Catalog batches: bounded review/skip/shared-run/continuation paths passed;
   S07 recovery remains pending.
-- Handoff: exercised Fetcher-side paths passed on Intel macOS; the stopped-check
-  and receiving Retro Distro scan/import remain unperformed.
+- Handoff: exercised Fetcher-side paths passed on both platforms; the
+  stopped-check and receiving Retro Distro scan/import remain unperformed.
 
-Completing the images would complete S05/S06 capture coverage. It would not by
-itself increase the count of fully completed guide dispositions.
+The three images complete S05/S06 capture coverage. They do not increase the
+count of fully completed guide dispositions.
 
 ## Source and common inputs
 
@@ -44,13 +46,19 @@ the CLI has
 `83771588c1ffb6a2b91969a97517c9d8c192074e009de1678ede981f4dbbf126`.
 Normal and compact client sizes were 1280 × 800 and 1000 × 680 logical points,
 each with a 28-point titlebar. Original Retina captures are 2560 × 1656 and
-2000 × 1416 pixels respectively. The native Windows identity follows its
-completed execution receipt.
+2000 × 1416 pixels respectively.
+
+Native Windows uses Windows 11 Pro, version 10.0.26300, build 26300, 64-bit,
+at 96 DPI. Its unchanged desktop executable has 50,563,584 bytes and SHA-256
+`a29dcebfb2856c2a7e85be242a486348a2083dd71435f93cd55c8b8e270a9a97`.
+Normal and compact clients were 1280 × 800 and 1000 × 680; original captures
+include the native frame at 1296 × 839 and 1016 × 719 pixels. Normal Light and
+compact Dark review/Handoff states were inspected.
 
 Initial guide Git blobs are
 `14ad86cef3774fd994f36a44d5b951b2374b50f1` (Catalog batches) and
-`965e59643b5102b524723bba33f1aa70c03b7f86` (Handoff). The publishing change
-must identify its final guide/image commit.
+`965e59643b5102b524723bba33f1aa70c03b7f86` (Handoff). The publishing PR identifies
+the final guide/image commit and its exact site checks.
 
 The common public asset is `mattcurrie/dmg-acid2@v1.0` / `dmg-acid2.gb`,
 32,768 bytes, SHA-256
@@ -115,20 +123,20 @@ do not describe this new public-source recipe.
 
 | Check | Windows | Intel macOS |
 | --- | --- | --- |
-| Executable identity, isolation and preservation baseline | Pending | Passed; retained signed candidate, isolated preferences and data |
+| Executable identity, isolation and preservation baseline | Passed; retained candidate, isolated preferences and data | Passed; retained signed candidate, isolated preferences and data |
 | Ordinary discovery, plan-batch and preview | Passed in CLI supplement | Passed; ten commands exited zero |
-| Main review and explicit skip/restore distinction | Pending | Passed; 2/1/0 → 2/0/1 → original included scope |
-| Neighbor then main approval in the compatible destination | Pending | Passed; native Check folder and Start download |
-| Actual verified reuse and zero received bytes | Pending | Passed; main two already_verified and one unresolved |
-| Saved-run choice and Cancel preservation | Pending | Passed; prior review/destination retained, then explicit neighbor/main choices |
-| Main Handoff 2/1, per-catalog identities and qualified folder | Pending | Passed; A 1/0, B 1/1 |
-| Recheck, Copy folder path and Open folder | Pending | Passed; exact current qualified path, with Finder observation limits below |
-| Neighbor Handoff remains separate at 1/0 | Pending | Passed |
-| Controlled no-folder result 0/3 with Copy/Open absent | Pending | Passed |
-| Exact-byte restoration and fresh main qualification at 2/1 | Pending | Passed |
-| Prepare remaining sources preserves the original run | Pending | Passed; separate draft, 0 of 1 included ready and 2 skipped |
-| Normal/compact native themes and publication pixels | Pending | Passed; three normal Light originals selected for publication |
-| Final preservation and owned-process cleanup | Pending | Passed; baseline signatures retained and owned QA app closed |
+| Main review and explicit skip/restore distinction | Passed; 2/1/0 → 2/0/1 → original included scope | Passed; 2/1/0 → 2/0/1 → original included scope |
+| Neighbor then main approval in the compatible destination | Passed; native Check folder and Start download | Passed; native Check folder and Start download |
+| Actual verified reuse and zero received bytes | Passed; main two already_verified and one unresolved | Passed; main two already_verified and one unresolved |
+| Saved-run choice and Cancel preservation | Passed; prior review retained, then explicit neighbor/main choices | Passed; prior review/destination retained, then explicit neighbor/main choices |
+| Main Handoff 2/1, per-catalog identities and qualified folder | Passed; A 1/0, B 1/1 | Passed; A 1/0, B 1/1 |
+| Recheck, Copy folder path and Open folder | Passed; exact qualified path; prior clipboard was not restored | Passed; exact current qualified path, with Finder observation limits below |
+| Neighbor Handoff remains separate at 1/0 | Passed | Passed |
+| Controlled no-folder result 0/3 with Copy/Open absent | Passed | Passed |
+| Exact-byte restoration and fresh main qualification at 2/1 | Passed | Passed |
+| Prepare remaining sources preserves the original run | Passed; separate draft, 0 of 1 included ready and 2 skipped | Passed; separate draft, 0 of 1 included ready and 2 skipped |
+| Normal/compact native themes and publication pixels | Passed; inspection evidence, no Windows publication image | Passed; three normal Light originals selected for publication |
+| Final preservation and owned-process cleanup | Passed; approved-run files retained; owned apps/tasks closed or removed | Passed; baseline signatures retained and owned QA app closed |
 | Separate direct CLI batch download/status/Handoff | Passed; supplement below | Unperformed |
 
 The no-folder step temporarily moves only the main run's two generated
@@ -208,6 +216,75 @@ corrected without changing any original capture or behavioral record.
 | Corrected verification receipt | `0cad66b784a8b21151b0c95016ceb1583976601f9875d145027770c5c35b4c97` |
 | Original-image manifest | `8bd2639fab036cf63d8dad83030b517379ec8bba783968bd172dc60fbe9a4f7d` |
 | Corrected receipt archive | `da54c0720166ed3860da5bc9cb1698adaf844c974b8662e93fc98f611542db25` |
+
+## Windows native execution
+
+The ordinary portable plans from the separately recorded Windows CLI discovery
+were transferred and matched byte for byte before native use. The unchanged
+desktop reviewed the main batch and the explicit Skip/Restore distinction, then
+approved the neighbor and main runs through native Check folder and Start.
+An owned QA app instance was closed normally and relaunched between those two
+setup stages; this is not stopped-transfer recovery or S07 acceptance.
+
+Main Activity recorded two `already_verified` components, one `unresolved`
+component and **0 B received**. Current Handoff returned **2 verified / 1
+remaining**, with A 1/0 and B 1/1. The neighbor remained separately qualified
+at **1 / 0**. The actual main/neighbor JSONL and CSV bytes match the four native
+result identities in the Intel Mac table above.
+
+The saved-run chooser displayed both named definitions and their distinct
+Review identifiers. Cancel preserved the current review. Explicit neighbor and
+main selections returned their own Handoff results. A fresh Recheck remained
+2/1. Copy rechecked and placed the exact main run's qualified path on the
+clipboard. **The prior clipboard contents were not retained or restored; the
+copied neutral test path remains.** No clipboard-preservation claim is made.
+
+Open created one new Explorer window at that same exact qualified path. The
+executor checked its window and process identities and closed only the new
+window; the existing Explorer process was retained. There were no preexisting
+Explorer windows, and the window list returned to empty. Input and foreground
+guards remained stable through this operation.
+
+Withholding only the two owned internal verified copies produced **0 verified
+/ 3 remaining**, with Copy/Open absent. Exact restoration and Recheck returned
+2/1. Prepare remaining sources created the expected separate two-catalog draft:
+**0 of 1 included component ready and 2 skipped**. Approvals, journals, CSVs,
+neighbor output, visible sample files and the unrelated sentinel remained
+intact.
+
+The original task-owned theme seed contained `light` without a terminal newline.
+Native Light/Dark switching saved final Light as `light` plus a newline; this
+authorized preference change is recorded rather than hidden by rewriting the
+seed. Source preferences and ordinary preference absence matched their
+baselines. All thirteen approved-run files retained their hashes and sizes.
+The maintainer independently rehashed all 31 fixture/binary/output and
+approved-run entries against the final receipt, with no mismatch.
+
+The QA app closed normally, the prior foreground application returned, and all
+36 remaining owned scheduled tasks were removed. The final receipt checked 102
+tracked process identities absent. Separate readback confirmed the final
+cleanup helper exited. The maintainer independently found both QA process IDs,
+that helper and the owned task set absent. The reversible holding area was
+empty; workstation admission policy and probe files were unchanged.
+
+| Retained evidence | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Final native verification | 76,928 | `d7634d5a0a158349fc5287eac4082cd79d40148dbaf6305cc271ab4e85b66186` |
+| Native receipt archive; 60 inventoried originals | 79,924 | `8f89f7afb73a4cbe54dedf540e1e1f610bf85dc2ba6dbe545abf4b7b395ee055` |
+
+The maintainer matched every original archive member against its manifest and
+personally inspected review, skip, compact, chooser, partial, no-folder,
+restored and remaining-source frames. Windows originals are inspection evidence;
+the publication uses the three Intel Mac images identified below.
+
+Harness corrections remain separate from application outcomes. A helper console
+briefly displaced file-picker focus, so the launcher was changed to a windowless
+owned wrapper. The picker confirmation lacked an Invoke pattern; a guarded real
+click used freshly inspected pixels and the exact dialog identity. One SetValue
+call activated the owned app and changed the input tick; readback found the
+exact requested value, unchanged owned foreground and a stable subsequent tick.
+Execution continued from that verified state without replaying the action.
+These observations do not establish a product defect or a human takeover.
 
 ## Windows direct CLI supplement
 
@@ -326,6 +403,8 @@ The [provenance record](../../screenshots/README.md#batch-review) retains the
 original filenames, exact executable, fixture and capture boundaries. No
 Windows image is substituted for a native Windows walkthrough.
 
-Site build/link checks and actual desktop/phone inspection in both themes are
-**pending**, including full-size links, current-query search and navigation.
-Record the exact publication and owned-browser/helper cleanup after deployment.
+Retain the exact site build, deployment and actual desktop/phone checks in both
+themes in [PR #239](https://github.com/zevarix/retro-fetcher/pull/239) and #211.
+That qualification includes full-size links, current-query search, navigation
+and owned-browser/helper cleanup. Native capture acceptance alone does not
+establish a website pass.

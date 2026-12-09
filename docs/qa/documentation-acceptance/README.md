@@ -7,8 +7,8 @@ their website presentation. It is not a native acceptance report. Unchecked
 walkthroughs remain pending until an executor records the actual result and
 evidence. S01–S03 are complete for the bounded first-download sample, and S04
 is complete for the bounded Sources walkthrough. S05/S06 now have three
-qualified Intel Mac originals; their bounded Mac native walkthrough is complete,
-and Windows native execution is in progress. S07 and S10 have partial image
+qualified Intel Mac originals, and their bounded Windows and Intel Mac native
+walkthroughs passed. S07 and S10 have partial image
 coverage; S08 and S09 remain pending. Image coverage does not complete the
 additional guide scenarios recorded below.
 Keep this file outside the published page map.
@@ -34,8 +34,9 @@ historical Markdown record in the repository.
   with four native sample images. The [Sources walkthrough](2026-12-09-sources.md)
   completes S04 and replaces its earlier controls-only image. The new
   [batch and partial-Handoff walkthrough](2026-12-09-batch-handoff.md) supplies
-  three qualified Mac originals for S05/S06, with Windows native execution still
-  in progress. Four capture briefs remain in Troubleshooting and Torrent sharing:
+  three qualified Mac originals for S05/S06 and completed bounded native
+  walkthroughs on Windows and Intel macOS. Four capture briefs remain in
+  Troubleshooting and Torrent sharing:
   S07/S10 are partial and S08/S09 are pending. A brief can require several images.
 - This work does not close the broader collection/provider campaign in
   [#167](https://github.com/zevarix/retro-fetcher/issues/167), qualify a public
@@ -94,8 +95,8 @@ recipe. Do not edit approval markers or result journals to manufacture success.
 | Fixture | Seed and expected scope | Use and dependency |
 | --- | --- | --- |
 | F-SAMPLE | The exact `dmg-acid2.dat` and GitHub release from [Getting started](../../getting-started.md): `dmg-acid2.gb`, 32,768 bytes, SHA-256 `464e14b7d42e7feea0b7ede42be7071dc88913f75b9ffa444299424b63d1dff1`. Expected completed Handoff: 1 verified, 0 remaining. | S01–S03 and the first-download walkthrough. Confirm the public release asset and source configuration when executing. A preseeded-byte run does not establish fresh network transfer. |
-| F-BATCH | Two synthetic catalog identities expect the same F-SAMPLE payload; Catalog B also contains one source-less synthetic component. Ordinary GitHub discovery and plan composition produce 2 selected / 1 unresolved / 0 skipped, with one deduplicated source locator. The separate unapproved skip draft has 2 selected / 0 unresolved / 1 skipped. | S05/S06 use the exact DAT, source, plan and expected-outcome hashes in the new batch record. Main Handoff is 2 verified / 1 remaining, with Catalog A 1/0 and Catalog B 1/1. Mac native checks passed; Windows native execution is in progress. |
-| F-SHARED | The new recipe approves the neighbor run first and the main batch second in one destination. Visible outputs are `neighbor/dmg-acid2.gb` and `dmg-acid2.gb`, plus an unrelated sentinel. Each approval creates its own namespaced run state. | The new Mac readback covers saved-run choice, Cancel preservation, verified reuse with zero received bytes, main Handoff 2/1 and neighbor Handoff 1/0. Windows native execution is in progress. Recovery, output conflicts and Storage remain separate checks; retained #222 evidence may apply only after its own qualification. |
+| F-BATCH | Two synthetic catalog identities expect the same F-SAMPLE payload; Catalog B also contains one source-less synthetic component. Ordinary GitHub discovery and plan composition produce 2 selected / 1 unresolved / 0 skipped, with one deduplicated source locator. The separate unapproved skip draft has 2 selected / 0 unresolved / 1 skipped. | S05/S06 use the exact DAT, source, plan and expected-outcome hashes in the new batch record. Main Handoff is 2 verified / 1 remaining, with Catalog A 1/0 and Catalog B 1/1. The bounded native checks passed on Windows and Intel macOS. |
+| F-SHARED | The new recipe approves the neighbor run first and the main batch second in one destination. Visible outputs are `neighbor/dmg-acid2.gb` and `dmg-acid2.gb`, plus an unrelated sentinel. Each approval creates its own namespaced run state. | Windows and Intel Mac readback covers saved-run choice, Cancel preservation, verified reuse with zero received bytes, main Handoff 2/1 and neighbor Handoff 1/0. Recovery, output conflicts and Storage remain separate checks; retained #222 evidence may apply only after its own qualification. |
 | F-RECOVERY | A controlled interrupted/failed selected transfer with a preserved verified component and an exact eligible-retry subset. Use a separate controlled checkpoint requiring explicit restart if the ordinary stopped run does not exercise that state. | S07. Stop/reopen/retry evidence from #222 may cover ordinary recovery after qualification. Explicit restart needs its own matching observation; it is not implied by an eligible-retry screenshot. |
 | F-STORAGE | A selected saved run with completed cache, a separately reviewed incomplete-discard case, protected output/verified files and a neighboring run's cache. Record every fixture file's relative path, size and hash before any removal. | S08. Reuse the accepted #222 named-run/legacy evidence where applicable. An actual removal must use an owned disposable fixture and retain its before/after comparison. |
 | F-TORRENT | An owned or redistributable v1 multi-file torrent whose selected DAT target crosses a piece boundary, requiring an unselected companion. Record metadata identity, selected members, companion requirement and transfer/output estimates. | S09 and the reviewed-choice part of S10. Metadata-only review does not prove available peers or successful sharing. Use the qualified #205/PR #210 recipe if its exact evidence is recoverable and applicable. |
@@ -133,8 +134,8 @@ changed destination, saved-run chooser and Storage/Handoff behavior against the
 S01–S03 have qualified images and a completed Windows/Intel Mac first-download
 walkthrough. S04 has a saved-state image and a bounded Sources walkthrough on
 both platforms. S05/S06 image coverage is complete with three qualified Mac
-originals; bounded Mac native checks passed, and Windows native execution is
-in progress. S07 and S10 remain partial; S08 and S09 are pending.
+originals; bounded native checks passed on Windows and Intel macOS.
+S07 and S10 remain partial; S08 and S09 are pending.
 The remaining guide walkthroughs are tracked separately below. Asset names are
 proposed unless explicitly marked as qualified or published. Use
 `docs/screenshots/` for approved images and register each actual file in
@@ -144,8 +145,8 @@ proposed unless explicitly marked as qualified or published. Use
 | --- | --- | --- |
 | S01–S03 | Complete: four sample images | Native Windows/Intel Mac and both shell-specific CLI paths passed; see the first-download record. |
 | S04 | Complete: saved Sources configuration | Windows/Intel Mac ordering, scopes, save/relaunch and sample discovery; known presentation findings remain explicit in the Sources record. |
-| S05 | Complete: two qualified Mac originals for catalogs and download review | Bounded Mac native and separate Windows CLI checks passed; Windows native execution is in progress. S07 recovery remains separate. |
-| S06 | Complete: one qualified Mac original for selected-run partial Handoff | Mac current-file, Recheck, Copy/Open and no-folder checks passed; Windows native execution is in progress. Stopped-check and receiving Retro Distro steps remain unperformed. |
+| S05 | Complete: two qualified Mac originals for catalogs and download review | Bounded Windows/Intel Mac native and separate Windows CLI checks passed. S07 recovery remains pending. |
+| S06 | Complete: one qualified Mac original for selected-run partial Handoff | Windows/Intel Mac current-file, Recheck, Copy/Open and no-folder checks passed. Stopped-check and receiving Retro Distro steps remain unperformed. |
 | S07 | Partial: reopened stopped run | Eligible retry review and separate explicit-restart explanation. |
 | S08 | Pending | Privacy-safe selected-run Storage inspection and removal review. |
 | S09 | Pending | Torrent targets, companions and separate estimates. |
@@ -235,7 +236,7 @@ proposed unless explicitly marked as qualified or published. Use
 ### S05 — Batch review
 
 - Guide: [Catalog batches — desktop run](../../catalog-batches.md#run-a-batch-in-the-desktop).
-  Qualified assets for this publication: `batch-catalogs.png` and
+  Published assets: `batch-catalogs.png` and
   `batch-download-review.png`.
 - Required state: several catalog identities, exact selected scope and distinct
   unresolved/skipped counts before approval. Do not present selected-transfer
@@ -254,17 +255,20 @@ proposed unless explicitly marked as qualified or published. Use
   exercised explicit skip/restore, compatible shared-destination approval and
   a separate remaining-source draft; normal/compact Light/Dark states were
   inspected. These new images replace the former dependency on #204 captures.
-- Remaining coverage: Windows native execution is in progress. The separate
-  Windows CLI supplement passed its actual composition, preview, approval,
-  download/status and Handoff commands; it does not qualify native controls.
-  S07 recovery remains pending. See the
+- Completed Windows native coverage: the same bounded review, skip/restore,
+  shared-destination and remaining-source checks passed, with normal Light and
+  compact Dark states inspected. The separate Windows CLI supplement passed
+  its actual composition, preview, approval, download/status and Handoff commands;
+  it remains distinct from the native walkthrough.
+- Remaining coverage: S07 recovery is unperformed in this slice and remains
+  pending. See the
   [batch record](2026-12-09-batch-handoff.md), including the CLI summary wording
   finding and the limits of per-component byte counters.
 
 ### S06 — Partial Handoff
 
 - Guide: [Handoff — check current files](../../retro-distro-handoff.md#check-the-current-files).
-  Qualified asset for this publication: `handoff-partial.png`.
+  Published asset: `handoff-partial.png`.
 - Required state: selected saved run and catalog identities, a completed useful
   partial check, verified/remaining counts, qualified folder and recheck action.
   The folder must belong to the shown run, including the new namespaced layout.
@@ -280,13 +284,13 @@ proposed unless explicitly marked as qualified or published. Use
 - Qualified state: an unmodified 2560 × 1656 Intel Mac Light original from
   ordinary build `2b44a78` shows the selected main run at 2 verified / 1 remaining,
   its catalog identities, current qualified folder and Recheck. This new capture
-  replaces the former #204/#222 image dependency. The Mac walkthrough also
+  replaces the former #204/#222 image dependency. Both native walkthroughs
   exercised explicit neighbor/main choice, Cancel, Copy/Open and a controlled
   no-folder result at 0/3, followed by exact-byte restoration and Recheck at 2/1.
-  The [batch record](2026-12-09-batch-handoff.md) retains the Finder observation
-  and cleanup limits.
-- Remaining coverage: Windows native execution is in progress. A stopped
-  current-file check remains unperformed; the small reused files do not provide
+  The [batch record](2026-12-09-batch-handoff.md) retains the platform-specific
+  clipboard, theme, Finder and cleanup limits.
+- Remaining coverage: a stopped current-file check remains unperformed; the
+  small reused files do not provide
   a reliable Stop timing window. Receiving Retro Distro generation, scan/import
   and completeness refresh are also unperformed. This image does not close
   either gap or S07 recovery.
@@ -383,9 +387,11 @@ proposed unless explicitly marked as qualified or published. Use
 ## Qualified assets and retained evidence
 
 [The screenshot provenance record](../../screenshots/README.md) owns the hashes,
-crop details and qualification of the 13 maintained images: ten were previously
-published, and three qualified Mac originals are added for this publication.
-The new batch/Handoff deployment and website checks remain pending.
+crop details and qualification of the 13 published images, including the three
+new Mac batch/Handoff originals. The exact build, deployment and live website
+evidence for this publication must be recorded in
+[PR #239](https://github.com/zevarix/retro-fetcher/pull/239) and #211; native
+qualification alone does not establish website delivery or acceptance.
 
 | Asset | Existing claim and reuse boundary |
 | --- | --- |
@@ -417,8 +423,8 @@ guide base `4e8115f`, with fresh ordering/scope/persistence checks on both
 platforms. The three new batch/Handoff originals use the same ordinary
 `2b44a78` candidate against guide/source base `bae0d5e`, with exact image and
 executable hashes in the [batch record](2026-12-09-batch-handoff.md). Their
-bounded Mac native walkthrough is complete; Windows native execution remains
-in progress. Refresh images if relevant displayed behavior/layout changes or a
+bounded native walkthroughs passed on Windows and Intel macOS. Refresh images
+if relevant displayed behavior/layout changes or a
 new caption would exceed their evidence.
 
 The [#211 audit comment](https://github.com/zevarix/retro-fetcher/issues/211#issuecomment-7543722852)
@@ -452,11 +458,11 @@ presentation findings still open. These remain the two prior bounded passed
 guide dispositions.
 
 The [batch/Handoff record](2026-12-09-batch-handoff.md) adds two partial guide
-dispositions: Catalog batches has passed bounded Mac review/skip/shared-run/
-continuation checks and the separate Windows CLI workflow, with Windows native
-execution in progress and S07 recovery pending. Handoff has passed the exercised
-Fetcher-side Mac checks, with Windows native execution in progress and the
-stopped-check and receiving Retro Distro steps unperformed. The three new images
+dispositions: Catalog batches has passed bounded Windows/Intel Mac review,
+skip, shared-run and continuation checks plus the separate Windows CLI workflow;
+S07 recovery remains pending. Handoff has passed the exercised Fetcher-side
+checks on both native platforms, with the stopped-check and receiving Retro
+Distro steps unperformed. The three new images
 do not increase the fully completed guide count. The other 16 guides still
 require their recorded dispositions; additional recovery, Storage, sharing and
 receiving-application scenarios are not inferred from these bounded results.
@@ -469,12 +475,12 @@ receiving-application scenarios are not inferred from these bounded results.
 | [Understanding DATs](../../understanding-dats.md) | Full DAT vs FixDAT, catalog identity, component counts and region semantics match the reviewed examples. Check World/untagged behavior against the guide's stated scope. | Source references and controlled plan/review observations; no whole-collection claim. |
 | [Browsing catalogs](../../browsing-catalogs.md) | Browse metadata, inspect catalog details, retain picks across navigation, inspect effective region scope and add the chosen catalogs to Plan. | Existing Browse image compatibility check and actual workflow record. |
 | [Configure sources](../../sources.md) | Save enabled providers, ordering and explicit scopes; reopen settings and discover the sample using the intended saved file. Distinguish discovery routes from transfer enablement and unsupported entries. | S04, preferences identity, controlled discovery observation. |
-| [Catalog batches](../../catalog-batches.md) | Review multiple catalogs and useful subsets; preserve selected/unresolved/skipped distinctions; continue a selected run vs prepare a new source draft; admit compatible shared destinations and explain actual conflicts. | Partial disposition in the batch record: S05 images and bounded Mac native/Windows CLI results qualified; Windows native execution in progress, S07 recovery pending. Preserve F-BATCH/F-SHARED identities and preservation limits. |
+| [Catalog batches](../../catalog-batches.md) | Review multiple catalogs and useful subsets; preserve selected/unresolved/skipped distinctions; continue a selected run vs prepare a new source draft; admit compatible shared destinations and explain actual conflicts. | Partial disposition in the batch record: S05 images, bounded Windows/Intel Mac native results and the separate Windows CLI workflow qualified; S07 recovery remains pending. Preserve F-BATCH/F-SHARED identities and preservation limits. |
 | [Activity](../../activity.md) | Navigate Components/Diagnostics/Sharing; compare selected-transfer progress with catalog outcome counts; inspect a stopped/failed result and its recovery action. | Existing image compatibility, native observations and S07 as applicable. |
 | [Torrent sharing](../../torrent-sharing.md) | Review targets/companions and transfer/output estimates; distinguish metadata/peer wait/verification; verify reviewed sharing choice, separate controls and saved limits. | S09/S10 and exact authorized fixture/session evidence. |
 | [Settings](../../settings.md) | Inspect Sources/Storage/Torrent Sharing navigation, saved preference behavior and selected-run Storage scope. Canceling the run picker retains the prior review. | S04/S08/S10 with platform-specific navigation and persistence results. |
 | [Verification](../../verification.md) | Preserve listing vs transport vs DAT vs current-Handoff distinctions; verify the examples against source and controlled successful/mismatched/current-file cases. | Current expected hashes, source references and observed result classification. |
-| [Handoff](../../retro-distro-handoff.md) | Open the intended saved run, qualify a useful partial subset, recheck current bytes and use its returned folder. Confirm new, legacy and direct CLI layout descriptions. Follow receiving-app instructions only on an authorized isolated Retro Distro fixture. | Partial disposition in the batch record: S06 image and exercised Mac Fetcher-side checks qualified; Windows native execution in progress. Stopped-check and receiving Retro Distro steps remain unperformed; new legacy/single-plan or receiving-app behavior is not inferred. |
+| [Handoff](../../retro-distro-handoff.md) | Open the intended saved run, qualify a useful partial subset, recheck current bytes and use its returned folder. Confirm new, legacy and direct CLI layout descriptions. Follow receiving-app instructions only on an authorized isolated Retro Distro fixture. | Partial disposition in the batch record: S06 image and exercised Windows/Intel Mac Fetcher-side checks qualified. Stopped-check and receiving Retro Distro steps remain unperformed; new legacy/single-plan or receiving-app behavior is not inferred. |
 | [Troubleshooting](../../troubleshooting.md) | Exercise intended stopped/failed, eligible retry, explicit restart where applicable, source replacement and selected-run Storage review paths. Confirm only reviewed cache is removed. | S07/S08 and preservation comparison; distinguish instructions verified by source from actions actually performed. |
 | [CLI](../../cli.md) | Check examples/flags against the identified CLI; run the bounded sample preview/approval/status/Handoff path and relevant recovery command. Preserve exact input digest and direct workspace semantics. | Command/version/output receipts; platform shell used; no broad adapter claim from the sample. |
 | [Privacy and responsible use](../../responsible-use.md) | Check data/peer/upload boundaries against source and the capture redaction review. Download only must not imply anonymous peer communication. | Source mapping and publication privacy checklist. |
@@ -560,10 +566,13 @@ build, deployment and post-publication checks. The later Sources publishing PR
 records the replacement image and revised guide's exact build, deployment and
 desktop/phone checks in both site themes.
 
-The new Catalog batches and Handoff pages, their three images and full-size
-links still require the exact publishing build/deployment and actual desktop/
-phone inspection in both site themes. The native capture qualification above
-does not mark those website checks passed.
+For the Catalog batches and Handoff publication, record the exact build and
+successful deployment revision plus actual desktop/phone inspection in both
+site themes in [PR #239](https://github.com/zevarix/retro-fetcher/pull/239) and
+[#211](https://github.com/zevarix/retro-fetcher/issues/211). Include the three
+images, their full-size links, current-query search and navigation. The native
+capture qualification above does not mark those website checks passed; close
+them only against that exact publication and live evidence.
 
 - [ ] Run `npm run build` from `website/` on the exact proposed tree; retain
   the result for the generated pages, search index and local link/asset/anchor
