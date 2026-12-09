@@ -16,8 +16,10 @@ questions.
 | Current-file Handoff check | Whether DAT-qualified output is currently present and eligible for a separate import. |
 
 A digest is calculated from the bytes. Changing a file can change its digest
-even if the filename and size stay the same. Retro Fetcher checks the DAT size
-and its supplied CRC32, MD5, SHA-1 and SHA-256 values as applicable. A source
+even if the filename and size stay the same. For DAT verification, a component
+needs an expected size and at least one MD5, SHA-1, or SHA-256 digest. CRC-only
+and hashless components require review. For an eligible component, Retro Fetcher
+checks the size and every supplied digest, including CRC32 when present. A source
 listing or matching filename does not replace those checks. An integrity hash
 is also not proof that a file is safe to execute, legally distributable, or
 cryptographically signed by a trusted publisher.
@@ -69,6 +71,7 @@ the mismatch disappear.
 Try the [verified download sample](getting-started.md), then read
 [Handoff](retro-distro-handoff.md) and
 [recovery](troubleshooting.md#continue-the-correct-work).
-Implementation references: [byte verification](../src/verification.rs),
+Implementation references: [component eligibility](../src/plan.rs),
+[byte verification](../src/verification.rs),
 [download runner](../src/download.rs), and
 [current-file Handoff](../src/download/handoff.rs).

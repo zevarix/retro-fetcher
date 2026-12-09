@@ -65,8 +65,10 @@ metadata and peer problems from verification failures.
 
 - Stop interrupts the active operation. Keep the existing destination and
   hidden workspace so eligible transfers can be resumed or retried.
-- Review the offered retry scope. An explicit restart may discard a partial
-  checkpoint; do not use it merely because a transfer is slow.
+- Review the offered retry scope before applying it. Bulk retry excludes a
+  partial checkpoint that needs an explicit restart; follow the
+  [restart procedure](troubleshooting.md#when-a-partial-transfer-must-start-again)
+  for that case.
 - Components that never had a selected source need a new draft through
   Prepare remaining sources, not a retry of a nonexistent transfer.
 - Changing a selected source requires a new review. The new run can use the

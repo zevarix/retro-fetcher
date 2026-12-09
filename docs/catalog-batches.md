@@ -12,8 +12,9 @@ This guide covers DAT/FixDAT batches. A direct Internet Archive URL review has a
 
 ## Run a batch in the desktop
 
-1. In **Plan**, choose **Open local DAT…** for the first local DAT or FixDAT,
-   then **Add DAT…** for another catalog. Use **Open saved plan…** to start
+1. In **Plan**, choose **Open catalog or request…** for the first local DAT or
+   FixDAT, then **Add catalog or request…** for another catalog. Use
+   **Open saved plan…** to start
    from a saved review, or choose catalogs in **Browse catalogs** and add them
    to the plan. Confirm each catalog's identity and intended region scope.
 2. Open **Catalogs in plan** to inspect the whole batch. Use **Find remaining
@@ -24,6 +25,9 @@ This guide covers DAT/FixDAT batches. A direct Internet Archive URL review has a
    without a selected usable source and components skipped or outside the
    selected regions. You can approve a useful subset without completing every
    catalog.
+   If **Download review needs attention** appears, correct the reported problem
+   and use the offered **Review sources** or **Review again** action. Confirm
+   that the resulting summary describes the catalogs you intend to download.
 4. Choose the download folder, then **Check folder**. Resolve any reported
    output-path conflicts and wait for **Folder checked for this reviewed batch.**
    Review torrent sharing when it applies, or choose **Download only**. Start
@@ -174,8 +178,8 @@ Choose recovery for the saved run whose transfers you want to continue. A new or
 | What remains | Action |
 | --- | --- |
 | Selected transfers were stopped or have not run yet | Reopen the download folder, choose the saved run if needed, and review **Resume** or **Retry remaining**. |
-| A selected transfer failed | Inspect its reason, resolve the relevant source or local prerequisite, then review **Retry failed** or the individual row. |
-| A partial transfer requires a restart | Use the explicit per-row restart review. Bulk retry excludes rows that require this decision. |
+| A selected transfer failed | Inspect the component's details, resolve the relevant source or local prerequisite, then review **Retry failed**. |
+| A partial transfer requires a restart | Bulk retry excludes rows that require this decision. Use the retained plan and the CLI's explicit `--restart-row` operation; see the [restart procedure](troubleshooting.md#when-a-partial-transfer-must-start-again). |
 | A component never had a selected source | Use **Prepare remaining sources…** to make a new review. The same destination can be used when output paths do not conflict. |
 | A selected file needs a different source | Create a replacement review. It gets separate recovery state and can share a compatible destination. Keep the original run intact. |
 | Output may have changed outside Fetcher | Recheck Handoff against the actual files before using its folder. |

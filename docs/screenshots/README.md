@@ -12,6 +12,14 @@ The first-download section below records a later, fresh sample walkthrough on
 Windows and Intel macOS against guide base
 `455e1c1b574212e0b8e4acf9436b209a4c71ade6`.
 
+The sample and partial-Handoff originals predate **Save collection return…**
+and the shared file-checking refactor introduced by PR #246 at `eec533e`.
+Their ordinary qualified-folder controls and counts remain relevant to the
+guide, with their actual build labels preserved. The
+[current-source reconciliation](../qa/documentation-acceptance/2026-12-09-guide-audit.md#integration-base-reconciliation)
+distinguishes source consistency from native acceptance of the newer action
+and implementation.
+
 ## Intel macOS Browse and Activity
 
 The original integrated qualification is
@@ -156,8 +164,10 @@ The image shows the reopened **Copper recovery sample** with 72 verified,
 **View Handoff**. The fixture contains 1,000 owned synthetic rows and reuses
 existing bytes; its accepted recovery reported zero received bytes. This is
 not a fresh network-transfer or collection-coverage claim. The screenshot
-does not display the eligible-retry or explicit-restart review, so S07 remains
-partial. The visible `2b44a78` label and recorded stopped state are preserved.
+does not display the eligible-retry or explicit-restart review. Those later
+observations are recorded in the
+[recovery continuation](../qa/documentation-acceptance/2026-12-09-recovery-storage-sharing.md).
+The visible `2b44a78` label and recorded stopped state are preserved.
 
 ## Intel macOS first verified download
 
@@ -286,6 +296,149 @@ neutral controlled fixtures. The receiving Retro Distro scan/import is
 unperformed; this image demonstrates Fetcher's current-file qualification.
 The acceptance report separately records run selection, external-file-change
 checks, platform coverage, presentation findings and remaining observations.
+
+## Windows recovery review
+
+The new recovery image accompanies
+[Continue a selected transfer](../troubleshooting.md#continue-a-selected-transfer).
+It is a fresh Windows 11 Pro, build 26300, x86_64 native capture from December 9,
+2026, at 96 DPI in the Light theme. The original **1296 × 839 pixel** frame
+contains the **1280 × 800 pixel client** and native window border/title bar.
+Only its filename changed for publication; no crop, redaction, resampling or
+generated image was used. The maintainer personally inspected the original
+and confirmed the publication copy is byte-identical.
+
+The unchanged application source is
+`2b44a78efb5e1cb15e4b6493d2c3ec4abad2d6fc`, with source compatibility through
+guide base `7200ef19cbd87b5a31e9fe7bd3e53da3e379a23b` recorded in the
+[guide audit](../qa/documentation-acceptance/2026-12-09-guide-audit.md).
+Its freshly checked GUI executable SHA-256 is
+`a29dcebfb2856c2a7e85be242a486348a2083dd71435f93cd55c8b8e270a9a97`.
+The capture time is `2026-12-09T21:21:41.1869573Z`. This capture retains that
+original title and build label.
+
+| Published image | Original native capture | Bytes | Original and published SHA-256 |
+| --- | --- | ---: | --- |
+| [Eligible retry review](recovery-review.png) | `job10-retry-review-light.png` | 83,213 | `76e81865d9aec3c1b37e523bfca4dd79a34b870d4aec9f898e1d992880819e2c` |
+
+The stopped synthetic run has **80 verified / 119 pending / 1 stopped**.
+Its review contains **120 eligible / 80 recorded verified**, the selected
+neutral destination, and **Cancel** / **Retry remaining**. The frame explains
+the review boundary; the walkthrough separately records actual cancellation,
+confirmation and preservation in the
+[recovery record](../qa/documentation-acceptance/2026-12-09-recovery-storage-sharing.md).
+The existing synthetic bytes were reused, with
+no received-payload claim. This image does not illustrate explicit partial
+restart or repair the missing batch restart action tracked in
+[#240](https://github.com/zevarix/retro-fetcher/issues/240).
+
+## Windows selected-run Storage
+
+These fresh originals accompany
+[Inspect storage before removing cache](../troubleshooting.md#inspect-storage-before-removing-cache).
+They share the Windows platform and unchanged executable identity in
+[Windows recovery review](#windows-recovery-review). Both were captured on
+December 9, 2026, at 96 DPI. Publication changes only their filenames, and
+the maintainer personally inspected their original pixels and copied hashes.
+
+| Published image | Theme / client size | Original pixels | Bytes | Original and published SHA-256 |
+| --- | --- | --- | ---: | --- |
+| [Selected-run inspection](storage-inspection.png) | Light / 1280 × 800 | 1296 × 839, native frame included | 71,159 | `3605148df05e27c958a2c556827315fc918def6cddc97a7245367dd712787723` |
+| [Incomplete removal review](storage-removal-review.png) | Dark / 1000 × 680 | 1016 × 719, native frame included | 66,048 | `4bf69bd141213fb2e0af34099b4a4f011b52d6c0587c052d32d5ee20c4003fc6` |
+
+The original native captures are `job24-storage-inspection-light.png`, started
+at `2026-12-09T21:31:05.2295209Z`, and
+`job29-storage-incomplete-dark-compact-paths.png`, started at
+`2026-12-09T21:35:37.1581055Z`. Their retained local aliases are
+`storage-inspection-light.png` and `storage-incomplete-review-dark-compact.png`.
+Both show the owned Maple run,
+Review fingerprint
+`988f19ac133a56212f3c1b9662434d84082993c767612e9ebeea01eca7618369`.
+Inspection shows three output and three Handoff files, one completed cache,
+two incomplete files and a retained unknown file. The second frame is the
+same run's incomplete-discard review after the completed cache was removed.
+It is naturally scrolled, without cropping, so both exact candidate paths,
+the progress-loss warning and review actions are visible; the selected-folder
+summary is above the viewport.
+
+The [Storage walkthrough](../qa/documentation-acceptance/2026-12-09-recovery-storage-sharing.md#s08--selected-run-storage)
+separately records chooser Cancel, actual completed-cache removal and actual
+incomplete discard, with independently compared preservation of sibling-run
+cache, verified output and unrelated files. These five synthetic cache inputs
+were added to genuinely approved/completed owned runs. They are not evidence
+of an interrupted network transfer. The visible paths are neutral test paths;
+no private home directory, collection content or ordinary sharing job appears.
+
+## Windows torrent review and sharing choice
+
+These fresh originals accompany [Torrents, peers, and sharing](../torrent-sharing.md).
+They use the unchanged Windows `2b44a78` application, OS, executable identity
+and 96 DPI scale recorded in [Windows recovery review](#windows-recovery-review).
+They were captured on December 9, 2026. Original native frames and build labels
+are unchanged; publication changes only filenames. The executor and maintainer
+personally inspected all three originals, and the copied hashes match.
+
+| Published image | Original capture | Theme / client size | Pixels | Bytes | Original and published SHA-256 |
+| --- | --- | --- | --- | ---: | --- |
+| [DAT targets](torrent-targets.png) | `job35-torrent-targets-light.png` | Light / 1280 × 800 | 1296 × 839 | 66,550 | `16c9d8b285bb1a4745687b25efc71168eccceb7862c1440a9e12dece26c0578f` |
+| [Companions](torrent-companions.png) | `job36-torrent-companions-dark-compact.png` | Dark / 1000 × 680 | 1016 × 719 | 64,641 | `b4cc0b563057084ce3ab2f04d912a03c0671711c2957c3559f2c48877263d09c` |
+| [Download-only choice](sharing-choice.png) | `job40-torrent-approved-target-visible.png` | Dark / 1000 × 680 | 1016 × 719 | 60,469 | `4d90c7fcf568d425cb6d803098c953b30ff9342f86f5f50af432cd15d75b9044` |
+
+Capture start times (UTC), in the same order, are
+`2026-12-09T21:39:56.8854723Z`, `2026-12-09T21:40:43.3238299Z` and
+`2026-12-09T21:43:34.0054924Z`. The private native provenance receipt also
+retains capture completion times, exact bounds and DPI. Its SHA-256 is
+`82befe9cae9111b43ca014335009b031a049d28f526263f57a100a06b8b677bb`.
+
+The owned two-file v1 torrent has actual infohash
+`f5428521147b6523349196778d18093cc1831a4c`. Its 24 KiB DAT target crosses a
+16 KiB piece boundary and needs an 8 KiB companion. Metadata and payload hashes
+were independently checked. The native app opened an unapproved portable plan
+derived from that metadata; this operation does not parse the `.torrent` or
+establish public-peer availability. The
+[qualification record](../qa/documentation-acceptance/2026-12-09-recovery-storage-sharing.md)
+preserves those input and transport boundaries.
+
+The target and companion views retain separate roles and show **Transfer
+estimate unavailable / Verified output · 24.0 KiB**. No 32 KiB estimate is
+attributed to the UI. The sharing-choice image is naturally scrolled to the
+expanded scope and controls. **Download only** is checked, **Sharing Off** is
+visible, and **Start download** is offered. Only the target appears in the
+reviewed sharing scope; companion transfer membership is not sharing approval.
+No transfer was started in this review walkthrough, and its proposed destination
+remained absent. All displayed names, metadata and paths belong to the synthetic
+fixture; no personal collection or ordinary sharing session is shown.
+
+## Windows active sharing session
+
+`sharing-session.png` is the byte-exact original
+`job05-sharing-active-dark-compact.png`, captured at
+`2026-12-09T22:38:47.9577062Z` on Windows 11 Pro build 26300, x86_64, 96 DPI.
+The Dark client is 1000 × 680 logical pixels; its original native frame is
+1016 × 719 pixels. The 56,060-byte PNG has SHA-256
+`1a4a32dd4e6919ccbd57d5d7b49513f795d46593da0151eba942ecdd7109aec1`.
+The executor and maintainer personally inspected its original pixels; its
+Gateway byte-exact read and local copy matched that length and hash. There is
+no crop, redaction, resampling or generated content.
+
+The visible **QA loopback · 7200ef1** label identifies a disposable transport
+fixture based on `7200ef19cbd87b5a31e9fe7bd3e53da3e379a23b`, with patch SHA-256
+`95208617feef57d309eb43b2a7295b629d1ef69e867c8d9ae7da76cb634746f7`.
+The exact Windows GUI is 50,731,008 bytes, SHA-256
+`c59361218c8fc5a74a3a47c0e88a906e9012fd1a3e209f9d7fb3e5917989d88c`.
+The isolated peer, disabled discovery and tracker-client correction are
+described in the [qualification record](../qa/documentation-acceptance/2026-12-09-recovery-storage-sharing.md).
+Those source changes are not part of the shipping documentation PR.
+
+The actual transfer obtained the controlled torrent's selected 24 KiB target,
+recorded one verified component and returned current Handoff at **1 verified /
+0 remaining**. The native Sharing tab shows the approved target's active job,
+**Pause**, **Stop sharing**, and **0 bytes shared**. The image does not establish
+an upload to another peer, a public-network route, or a sharing approval for
+the 8 KiB companion. It contains only synthetic names, with no personal path
+or ordinary sharing session. Pause/Resume/Stop, persistence, file effects and
+runtime cleanup are separately recorded observations; pixels alone do not
+prove them.
 
 ## Publication review and refresh
 

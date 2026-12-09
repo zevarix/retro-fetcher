@@ -125,6 +125,34 @@ export const assets = [
     output: 'screenshots/activity-reopened-run.png',
   },
   {
+    source: 'docs/screenshots/recovery-review.png',
+    output: 'screenshots/recovery-review.png',
+  },
+  {
+    source: 'docs/screenshots/storage-inspection.png',
+    output: 'screenshots/storage-inspection.png',
+  },
+  {
+    source: 'docs/screenshots/storage-removal-review.png',
+    output: 'screenshots/storage-removal-review.png',
+  },
+  {
+    source: 'docs/screenshots/torrent-targets.png',
+    output: 'screenshots/torrent-targets.png',
+  },
+  {
+    source: 'docs/screenshots/torrent-companions.png',
+    output: 'screenshots/torrent-companions.png',
+  },
+  {
+    source: 'docs/screenshots/sharing-choice.png',
+    output: 'screenshots/sharing-choice.png',
+  },
+  {
+    source: 'docs/screenshots/sharing-session.png',
+    output: 'screenshots/sharing-session.png',
+  },
+  {
     source: 'docs/screenshots/sample-review.png',
     output: 'screenshots/sample-review.png',
   },

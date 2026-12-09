@@ -30,9 +30,29 @@ groups. Compare **Transfer estimate** and **Verified output** before approval.
 Companions supply boundary bytes; only verified DAT targets are published as
 qualified components.
 
-> **Screenshot placeholder — torrent review:** Show a synthetic reviewed
-> multi-file torrent with selected targets, companion requirements, and
-> separate transfer/output estimates in the accepted native view.
+Reopening a saved plan retains its reviewed members but may show
+**Transfer estimate unavailable**. That means the estimate is not available,
+not that the transfer requires zero bytes. **Verified output** is the expected
+DAT-target size; it does not include companion bytes or claim that verification
+has already completed.
+
+![Windows Plan Torrent files view showing one selected DAT target of 24 KiB, one companion, an unavailable transfer estimate and expected verified output of 24 KiB.](screenshots/torrent-targets.png)
+
+Windows, light theme, development build `2b44a78`: **DAT targets** shows the
+selected file from a controlled two-file torrent. This reopened plan retains
+its reviewed members and expected output size; its transfer estimate is
+unavailable. No download or verification is implied by this review.
+[View full-size screenshot](screenshots/torrent-targets.png) ·
+[Capture provenance](screenshots/README.md#windows-torrent-review-and-sharing-choice)
+
+![Compact Windows Torrent files view with Companions selected, showing one 8 KiB companion and the explanation that only verified DAT targets are published.](screenshots/torrent-companions.png)
+
+Windows, dark theme, development build `2b44a78`: **Companions** shows the
+8 KiB file needed for the target's boundary piece. It supplies transfer bytes
+without becoming another DAT-qualified output file. The expected output
+therefore remains **24.0 KiB**.
+[View full-size screenshot](screenshots/torrent-companions.png) ·
+[Capture provenance](screenshots/README.md#windows-torrent-review-and-sharing-choice)
 
 ## Why a torrent can wait
 
@@ -52,20 +72,66 @@ an approved run's member selection to get around a missing piece.
 
 ## Understand desktop sharing before approving
 
-The desktop's download review offers sharing of eligible verified torrent
-files after verification. Sharing is the default reviewed option; choose
-**Download only** to exclude the new run. Review the exact scope and make
-that choice before starting. A piece can be shared when its required bytes
-are covered by approved verified files.
+Before starting a torrent download, review the exact files and decide whether
+to share their verified data. Sharing is the desktop's default reviewed option.
 
-Sharing consumes upload bandwidth and can continue after the selected
-download finishes. Activity's Sharing tab has separate Pause, Resume, and
-Stop sharing controls. Stopping a download does not stop every sharing job.
-Persisted sharing state and confirmed upload totals can be retained when the
+1. In the download review, find **BitTorrent sharing** and choose
+   **Review approved files** to inspect the eligible file paths and sizes.
+2. Choose **Download only** if you want to exclude this run's files from new
+   sharing approval. Otherwise, review the listed scope before starting.
+3. Start the reviewed download. A file becomes eligible for sharing only after
+   verification; peers can receive whole pieces whose bytes are covered by
+   approved, verified files.
+
+Sharing consumes upload bandwidth and can continue after the download finishes.
+The choice for a new run does not stop previously established sharing jobs.
+Persisted session state and confirmed upload totals can be retained when the
 app reopens.
 
 The CLI downloads with payload upload disabled. Peer communication is still
 necessary for BitTorrent transfers; Download only is not an anonymity feature.
+
+![Compact Windows download review with Download only checked, Sharing Off, one reviewed target in the expanded file list, and Start download available.](screenshots/sharing-choice.png)
+
+Windows, dark theme, development build `2b44a78`: **Download only** is selected,
+so the review says **Sharing Off** and offers **Start download**. The expanded
+list shows the reviewed target; it does not grant a new sharing approval while
+Download only is selected. The companion is outside that sharing scope. This
+is a review state before any transfer starts.
+[View full-size screenshot](screenshots/sharing-choice.png) ·
+[Capture provenance](screenshots/README.md#windows-torrent-review-and-sharing-choice)
+
+## Control an existing sharing session
+
+Open **Activity → Sharing** and identify the job by its displayed files or
+torrent identifier. After reopening, a stopped job can show the identifier
+instead of its earlier file names.
+This tab covers the session's approved sharing jobs, independently of the
+selected catalog or most recent download. Read its current state and confirmed
+upload total before choosing an action.
+
+| Control | Use it for | Expected result |
+| --- | --- | --- |
+| **Pause** | Temporarily suspend an actively sharing torrent. | The job reports **Paused** after the change is applied. |
+| **Resume** | Continue a job when that action is available. | The service rechecks eligibility; inspect the resulting state or review reason. |
+| **Stop sharing** | Stop that torrent's sharing job. | The job reports **Stopped** after the change is applied; this does not remove its downloaded files. |
+
+Wait for **Applying sharing change…** to clear before judging the result.
+**Sharing needs review**, **Sharing unavailable**, or **Stopped at ratio limit**
+requires reading the reported reason or configured limit; a visible job is not
+proof that bytes are currently being uploaded. Stopping the download uses a
+different control and does not stop every sharing job.
+
+![Compact Windows Activity Sharing tab after one verified target, showing an active sharing job with Pause and Stop sharing, zero confirmed bytes shared, and Handoff at one verified and zero remaining.](screenshots/sharing-session.png)
+
+Windows, dark theme, **QA loopback** build `7200ef1`: a controlled local
+transfer has verified the selected target and created its approved sharing
+job. **Pause** and **Stop sharing** are available. The displayed total is
+**0 bytes shared**; an active job does not mean another peer has requested
+its eligible data. This capture uses an isolated transport fixture, identified
+in the window title.
+[View full-size screenshot](screenshots/sharing-session.png) ·
+[Capture provenance](screenshots/README.md#windows-active-sharing-session)
 
 ## Choose sharing limits
 
@@ -76,8 +142,11 @@ Open **Settings → Torrent Sharing** for the local sharing limits:
 | Maximum upload rate (KiB/s) | Off | A positive whole number caps the configured upload rate. |
 | Automatically stop at ratio | Off | A positive ratio with up to three decimal places stops sharing at the configured upload-to-verified-size target. |
 
-Leave either field blank to disable that limit. A ratio of 1.000 represents
-an upload target equal to the verified download size; 0.500 represents half.
+Leave either field blank to disable that limit, then choose **Save preferences**.
+Wait for **Preferences saved**; fix an indicated value or use the offered retry
+if saving fails. A saved ratio is displayed with three decimal places. A ratio
+of 1.000 represents an upload target equal to the verified download size; 0.500
+represents half.
 Treat ratios and rates as sharing controls, not a guarantee about every network
 packet or the amount already uploaded. Inspect the reported confirmed upload
 totals and status.
