@@ -40,7 +40,7 @@ record](source-catalog.md) preserves the evidence and its limits.
 
 ## Set up the desktop
 
-1. Open **Settings** and review the source controls.
+1. Open **Settings**, then choose **Sources**.
 2. Enable the supported routes you intend to use. Add the required item,
    release, or directory scopes. Configure Custom HTTPS manifests in the local
    settings file using the example below.
@@ -51,8 +51,8 @@ record](source-catalog.md) preserves the evidence and its limits.
 5. Return to the plan and find candidates. Review proposed files and any
    remaining checks before approving a download.
 
-> **Screenshot placeholder:** After the desktop redesign is accepted, show
-> Settings with enabled sources, their search order, configured scopes, and the
+> **Screenshot placeholder — Sources:** Show the native Settings **Sources**
+> tab with enabled sources, their search order, configured scopes, and the
 > saved-preferences confirmation.
 
 Search order applies separately to each component. The first applicable route

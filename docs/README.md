@@ -51,13 +51,18 @@ fit together and links them to their implementation.
 
 ## Documentation during the redesign
 
-These guides describe the implemented workflow. The desktop is being reorganized
-under [the approved layout design](design/2026-12-08-layout-alternatives/DESIGN.md).
-Action names are useful landmarks, but their placement may change. Text
-screenshot placeholders identify the views to capture after the redesigned
-native app has been accepted; they are not app screenshots or mockups.
+The [approved desktop layout redesign](design/2026-12-08-layout-alternatives/DESIGN.md)
+is integrated. [Scoped native acceptance #204](https://github.com/zevarix/retro-fetcher/issues/204)
+passed on Windows and Intel macOS. Plan has **ROM review** and **Torrent files**
+tabs; Activity has **Components**, **Diagnostics** and **Sharing**; Settings
+has **Sources**, **Storage** and **Torrent Sharing**; Browse retains its
+picked catalogs in a collapsible tray.
+
 [Documentation and screenshot audit #211](https://github.com/zevarix/retro-fetcher/issues/211)
-tracks that follow-up after the integrated redesign is accepted.
+tracks the remaining walkthrough and image checks. A text screenshot placeholder
+is a capture brief, not an application screenshot or a completed documentation
+check. The redesign's scoped qualification is not a public release or completion
+of the broader collection/provider acceptance.
 
 The [first-candidate notes](first-release-notes.md) identify their source scope.
 The [source research and qualification record](source-catalog.md) contains dated

@@ -31,10 +31,11 @@ files for a separate, reviewed import into Retro Distro.
 | Use command-line provider and recovery operations | [CLI workflows](docs/cli.md) |
 | Understand the code before contributing | [Contributor workflow](docs/contributor-workflow.md) |
 
-The desktop is undergoing an approved layout redesign. The guides explain
-implemented behavior and use text screenshot placeholders until the redesigned
-native screens are accepted. The [design reference](docs/design/2026-12-08-layout-alternatives/DESIGN.md)
-is separate from the user documentation.
+The approved desktop redesign is integrated and has passed scoped Windows and
+Intel Mac native acceptance. The [documentation audit](https://github.com/zevarix/retro-fetcher/issues/211)
+tracks the remaining walkthrough checks and native screenshots. Broader
+collection and provider acceptance remains separate; see the
+[development-candidate notes](docs/first-release-notes.md).
 
 ## Try a verified download
 

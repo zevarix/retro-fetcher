@@ -6,25 +6,31 @@ You can also open a local DAT or FixDAT without using the mirror.
 
 ## Find the right catalog
 
-1. Open Browse catalogs. Inspect the catalog mirror status and refresh if you
-   need its current index.
-2. Search by system, series, publisher, or version. Use the publisher filter to
-   narrow the list. Clear filters if the intended system is not visible.
-3. Select a catalog to inspect its version, size, and metadata SHA-256.
-4. Pick the intended catalog. Picks remain in the tray while you browse
-   different results. Inspect a retained pick to confirm its exact version.
-5. Add the selected picks to the plan. The app fetches and checks their
-   metadata. Review import results before proceeding.
+1. Open **Browse catalogs**. Inspect the catalog mirror status and choose
+   **Refresh** if you need its current index.
+2. Search by system, series, publisher, or version. Use **All publishers** or
+   the current publisher filter to narrow the list. Use **Clear filters** if
+   the intended system is not visible.
+3. Select a catalog to inspect its version, DAT metadata size, and SHA-256 in
+   **Catalog details**.
+4. Choose **Pick catalog**. Picks remain in the expanded tray while you browse
+   different results. Choose **Collapse picks** to make more room, then
+   **Show picks** to restore the tray. Collapsing the tray does not remove a
+   pick or add anything to the plan.
+5. Inspect the retained picks and choose **Add N to plan**, where N is the
+   number of picks. The app fetches and checks their metadata. The add action,
+   summary, and applicable import controls remain available with the tray
+   collapsed. Review the import result, then choose **View plan**.
 
 Selecting a result only opens its details; picking retains a catalog for
 import. A pick refers to a particular metadata identity. If a mirror refresh
 lists a newer version, inspect it and explicitly replace the pick if desired.
 A retained pick is not silently redirected to the new catalog version.
 
-> **Screenshot placeholder — Browse:** After the integrated redesign is
-> accepted, show the search and publisher filter, a selected catalog with
-> metadata identity, the expanded picks tray, and the add-to-plan action.
-> Use a small, redistributable catalog.
+> **Screenshot placeholder — Browse:** Show the search and publisher filter,
+> a selected catalog with metadata identity, the expanded picks tray, and the
+> add-to-plan action in the accepted native build. Use a small, redistributable
+> or synthetic catalog.
 
 ## Review the scope in Plan
 
@@ -52,6 +58,6 @@ from every provider.
 
 Implementation references: [Browse presentation](../gui/src/catalog_browser/view.rs),
 [pick model](../gui/src/catalog_browser/model.rs), and
-[region selection](../src/application/regions.rs). The integrated layout and
-native screenshots are tracked in
+[region selection](../src/application/regions.rs). The remaining walkthrough
+and native screenshot checks are tracked in
 [documentation audit #211](https://github.com/zevarix/retro-fetcher/issues/211).
