@@ -149,6 +149,10 @@ export const assets = [
     output: 'screenshots/sharing-choice.png',
   },
   {
+    source: 'docs/screenshots/sharing-session.png',
+    output: 'screenshots/sharing-session.png',
+  },
+  {
     source: 'docs/screenshots/sample-review.png',
     output: 'screenshots/sample-review.png',
   },

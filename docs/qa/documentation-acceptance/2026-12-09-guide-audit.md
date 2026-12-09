@@ -17,6 +17,25 @@ The `src` tree is `7c73c76785843c20b49a64afc672591f28a71553`, and the `gui`
 tree is `816437d25e86696fb64e7c64bc0ab020327f1f65` at both revisions. Retained
 screenshots keep their actual older build labels.
 
+### Integration-base reconciliation
+
+While this documentation slice was being qualified, [PR #242](https://github.com/zevarix/retro-fetcher/pull/242)
+landed as `e52e8843a58ed8b2ef2e816649853d87c9a52619`, tree
+`e5d6cd2f8b285e90889ea803fe7f2c94b9d9bade`. The maintainer read its complete
+13-file application delta. Its new collection-request admission changes the
+current Plan controls to **Open catalog or request…** and **Add catalog or
+request…**; the batch guide now uses those labels. Historical walkthroughs and
+image pixels retain the controls actually exercised on their identified build.
+
+Ordinary DAT/ZIP inputs still use the existing parser. Plans without a
+collection origin retain their DAT hash as catalog identity; the new optional
+field is omitted when absent. The existing output-path validation still passes
+the same 240-byte component limit. Recovery, Storage, Handoff, torrent and
+sharing implementation files are unchanged. These source facts support reuse
+of the identified ordinary-DAT observations; they do not reclassify the older
+executables as the new build. The new portable request, packaged mixed-run
+recovery and return workflow keep their separate acceptance under #233–#235.
+
 ## Instruction and review method
 
 The current **Technical Instructor** skill and its documentation reference were
@@ -151,3 +170,15 @@ production lifecycle follow-up. Its production path is source-confirmed,
 while the actual socket was observed in the unshipped helper using the same
 constructor. No public traffic or payload exposure is alleged. The fixture's
 corrected transport does not ship with these documentation changes.
+
+### Stale Download review finding
+
+The fresh Mac walkthrough also found a misleading prior-run summary after
+preparing a different draft failed because a source was disabled.
+[#244](https://github.com/zevarix/retro-fetcher/issues/244) records the original
+pixels, old/new identities and source trace. Start correctly remained blocked;
+the finding concerns the prior **Reviewed batch** and folder-check presentation,
+not an observed wrong-run transfer. Enabling the intended isolated source,
+saving preferences and choosing **Review again** produced the correct new
+review. A focused product correction must preserve valid same-run review
+retention and the original saved run's recovery state.

@@ -103,7 +103,9 @@ is a review state before any transfer starts.
 
 ## Control an existing sharing session
 
-Open **Activity → Sharing** and identify the torrent by its displayed files.
+Open **Activity → Sharing** and identify the job by its displayed files or
+torrent identifier. After reopening, a stopped job can show the identifier
+instead of its earlier file names.
 This tab covers the session's approved sharing jobs, independently of the
 selected catalog or most recent download. Read its current state and confirmed
 upload total before choosing an action.
@@ -119,6 +121,17 @@ Wait for **Applying sharing change…** to clear before judging the result.
 requires reading the reported reason or configured limit; a visible job is not
 proof that bytes are currently being uploaded. Stopping the download uses a
 different control and does not stop every sharing job.
+
+![Compact Windows Activity Sharing tab after one verified target, showing an active sharing job with Pause and Stop sharing, zero confirmed bytes shared, and Handoff at one verified and zero remaining.](screenshots/sharing-session.png)
+
+Windows, dark theme, **QA loopback** build `7200ef1`: a controlled local
+transfer has verified the selected target and created its approved sharing
+job. **Pause** and **Stop sharing** are available. The displayed total is
+**0 bytes shared**; an active job does not mean another peer has requested
+its eligible data. This capture uses an isolated transport fixture, identified
+in the window title.
+[View full-size screenshot](screenshots/sharing-session.png) ·
+[Capture provenance](screenshots/README.md#windows-active-sharing-session)
 
 ## Choose sharing limits
 

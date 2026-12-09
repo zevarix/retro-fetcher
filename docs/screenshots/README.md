@@ -399,6 +399,37 @@ No transfer was started in this review walkthrough, and its proposed destination
 remained absent. All displayed names, metadata and paths belong to the synthetic
 fixture; no personal collection or ordinary sharing session is shown.
 
+## Windows active sharing session
+
+`sharing-session.png` is the byte-exact original
+`job05-sharing-active-dark-compact.png`, captured at
+`2026-12-09T22:38:47.9577062Z` on Windows 11 Pro build 26300, x86_64, 96 DPI.
+The Dark client is 1000 × 680 logical pixels; its original native frame is
+1016 × 719 pixels. The 56,060-byte PNG has SHA-256
+`1a4a32dd4e6919ccbd57d5d7b49513f795d46593da0151eba942ecdd7109aec1`.
+The executor and maintainer personally inspected its original pixels; its
+Gateway byte-exact read and local copy matched that length and hash. There is
+no crop, redaction, resampling or generated content.
+
+The visible **QA loopback · 7200ef1** label identifies a disposable transport
+fixture based on `7200ef19cbd87b5a31e9fe7bd3e53da3e379a23b`, with patch SHA-256
+`95208617feef57d309eb43b2a7295b629d1ef69e867c8d9ae7da76cb634746f7`.
+The exact Windows GUI is 50,731,008 bytes, SHA-256
+`c59361218c8fc5a74a3a47c0e88a906e9012fd1a3e209f9d7fb3e5917989d88c`.
+The isolated peer, disabled discovery and tracker-client correction are
+described in the [qualification record](../qa/documentation-acceptance/2026-12-09-recovery-storage-sharing.md).
+Those source changes are not part of the shipping documentation PR.
+
+The actual transfer obtained the controlled torrent's selected 24 KiB target,
+recorded one verified component and returned current Handoff at **1 verified /
+0 remaining**. The native Sharing tab shows the approved target's active job,
+**Pause**, **Stop sharing**, and **0 bytes shared**. The image does not establish
+an upload to another peer, a public-network route, or a sharing approval for
+the 8 KiB companion. It contains only synthetic names, with no personal path
+or ordinary sharing session. Pause/Resume/Stop, persistence, file effects and
+runtime cleanup are separately recorded observations; pixels alone do not
+prove them.
+
 ## Publication review and refresh
 
 All three Windows originals were retrieved byte-exactly, checked against their

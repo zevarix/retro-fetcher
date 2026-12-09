@@ -12,8 +12,9 @@ This guide covers DAT/FixDAT batches. A direct Internet Archive URL review has a
 
 ## Run a batch in the desktop
 
-1. In **Plan**, choose **Open local DAT…** for the first local DAT or FixDAT,
-   then **Add DAT…** for another catalog. Use **Open saved plan…** to start
+1. In **Plan**, choose **Open catalog or request…** for the first local DAT or
+   FixDAT, then **Add catalog or request…** for another catalog. Use
+   **Open saved plan…** to start
    from a saved review, or choose catalogs in **Browse catalogs** and add them
    to the plan. Confirm each catalog's identity and intended region scope.
 2. Open **Catalogs in plan** to inspect the whole batch. Use **Find remaining
