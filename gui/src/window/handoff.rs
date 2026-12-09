@@ -107,6 +107,118 @@ impl FetcherWindow {
         self.qualify_batch_handoff(None, cx);
     }
 
+    pub(super) fn choose_collection_return(&mut self, cx: &mut Context<Self>) {
+        if self.busy()
+            || self
+                .current_batch_handoff()
+                .and_then(BatchHandoffReview::ready_folder)
+                .is_none()
+        {
+            return;
+        }
+        self.picker_open = true;
+        let choice = crate::picker::open(cx, crate::picker::OpenKind::Document, None);
+        self._picker_task = Some(cx.spawn(async move |this, cx| {
+            let request = choice.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picker_open = false;
+                match request {
+                    Ok(Some(request)) => this.choose_return_destination(request, cx),
+                    Ok(None) => {}
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                this.sync_catalog_browser(cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn choose_return_destination(&mut self, request: PathBuf, cx: &mut Context<Self>) {
+        self.picker_open = true;
+        let choice = crate::picker::open(cx, crate::picker::OpenKind::Workspace, request.parent());
+        self._picker_task = Some(cx.spawn(async move |this, cx| {
+            let destination = choice.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picker_open = false;
+                match destination {
+                    Ok(Some(destination)) => this.save_collection_return(request, destination, cx),
+                    Ok(None) => {}
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                this.sync_catalog_browser(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn save_collection_return(
+        &mut self,
+        request: PathBuf,
+        destination: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy() {
+            return;
+        }
+        let Some(current) = &self.batch_flow.last_run else {
+            return;
+        };
+        let key = HandoffKey {
+            workspace: current.folder.clone(),
+            fingerprint: current.fingerprint.clone(),
+        };
+        let review = BatchHandoffReview::checking(key.clone());
+        let check = Arc::clone(&review.check);
+        self.batch_handoff = Some(review);
+        let output = self.begin(Work::VerifyBatchHandoff(Arc::clone(&check)), cx);
+        self.error = None;
+        let worker_check = Arc::clone(&check);
+        let job = cx.background_spawn(async move {
+            let run = super::batch_recovery::open_activity_run(&key.workspace, &key.fingerprint)?;
+            run.save_collection_return(
+                &key.workspace,
+                &request,
+                &destination,
+                &worker_check.stopped,
+                |progress| worker_check.observe(progress),
+            )
+        });
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if !matches!(this.finish(&output), Some(Work::VerifyBatchHandoff(_))) {
+                    return;
+                }
+                let Some(review) = &mut this.batch_handoff else {
+                    return;
+                };
+                match result {
+                    Ok(saved) => {
+                        review.state = BatchHandoffStatus::Checked(saved.qualification);
+                        this.status = format!(
+                            "Saved {} verified components to {}",
+                            saved.components,
+                            saved.manifest.display()
+                        );
+                    }
+                    Err(error) => {
+                        let stopped = error.kind() == std::io::ErrorKind::Interrupted;
+                        review.finish(&check, Err(error));
+                        this.status = if stopped {
+                            "Collection return stopped. Save again to recheck the files."
+                        } else {
+                            "Could not save the collection return. View Handoff for details."
+                        }
+                        .into();
+                    }
+                }
+                this.sync_catalog_browser(cx);
+                cx.notify();
+            });
+        }));
+    }
+
     pub(super) fn use_batch_handoff(&mut self, action: HandoffAction, cx: &mut Context<Self>) {
         if self
             .current_batch_handoff()

@@ -1,5 +1,6 @@
 //! Runs a reviewed plan in a dedicated workspace and publishes verified files.
 
+mod collection_return;
 mod desktop_destination;
 mod handoff;
 mod publication;
@@ -24,6 +25,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio_util::bytes::Bytes;
 
+pub use collection_return::CollectionReturnOutput;
+pub(crate) use collection_return::save as save_collection_return;
 pub(crate) use desktop_destination::{DesktopDestination, check_download_destination_with_stop};
 pub use desktop_destination::{DownloadRun, list_download_runs, list_download_runs_with_stop};
 pub use handoff::{BatchVerifiedHandoff, HandoffPhase, HandoffProgress, VerifiedHandoff};

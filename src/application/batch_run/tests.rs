@@ -251,6 +251,127 @@ fn preferences() -> SourcePreferences {
     SourcePreferences::with_enabled_sources(&[SourceId::InternetArchiveItems])
 }
 
+#[test]
+fn collection_return_uses_current_approved_files_from_one_exact_request() -> io::Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let root = tempfile::tempdir()?;
+    let dat = b"<datafile><header><name>Shared display name</name><version>one</version></header><game name='Title (USA)'><rom name='owned.bin' size='3' md5='900150983cd24fb0d6963f7d28e17f72'/></game></datafile>";
+    fs::write(root.path().join("missing.dat"), dat)?;
+    let digest = hex::encode(Sha256::digest(dat));
+    let request = |name: &str, id: &str| -> io::Result<(PathBuf, Session)> {
+        let path = root.path().join(name);
+        let document = serde_json::json!({
+            "schema_version": 1, "kind": "retro-distro.collection-request", "request_id": id,
+            "archive_id": "owned-archive",
+            "catalog": {"dataset_id": "owned-catalog", "provider": "owned", "system": "owned.system", "version": "one", "sha256": "2".repeat(64)},
+            "scope": {"region": {"mode": "named", "value": "USA"}, "variant": null},
+            "fixdat": {"path": "missing.dat", "size": dat.len(), "sha256": digest}
+        });
+        fs::write(&path, serde_json::to_vec_pretty(&document)?)?;
+        let mut plan = Plan::open_catalog(&path)?;
+        plan.sets_mut()[0].roms[0].source = Some(ProviderLocator::InternetArchive {
+            item_id: "owned-fixture".into(),
+            file_path: "source.bin".into(),
+            file_size: Some(3),
+            file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+        });
+        plan.upgrade();
+        Ok((path, Session::new(plan, None)))
+    };
+    let (first, one) = request("request-a.json", "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa")?;
+    let (second, two) = request("request-b.json", "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb")?;
+    let mut batch = BatchSession::new();
+    batch.add_sessions(vec![one, two, catalog("plain")?])?;
+    let mut run = batch.prepare_run(&preferences())?;
+    let (workspace, approved) =
+        run.approve_download_destination(&root.path().join("downloads"), &preferences())?;
+    let fingerprint = run.reviewed_fingerprint()?.to_owned();
+    fs::write(workspace.join("reviewed-plan.sha256"), &fingerprint)?;
+    let verified = workspace.join("verified");
+    fs::create_dir(&verified)?;
+    let paths = run
+        .view()?
+        .rows()
+        .map(|row| verified.join(download::run_relative(&row).unwrap()))
+        .collect::<Vec<_>>();
+    for path in [&paths[0], &paths[2]] {
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, b"abc")?;
+    }
+    let output = root.path().join("exports");
+    fs::create_dir(&output)?;
+    let run = super::SavedRun::open_for_workspace(&approved, &workspace)?;
+    let view = run.view()?;
+    let stop = AtomicBool::new(false);
+    let save = |request, observe: fn(&download::HandoffProgress) -> io::Result<()>| {
+        download::save_collection_return(
+            &view,
+            &fingerprint,
+            &workspace,
+            request,
+            &output,
+            &stop,
+            observe,
+        )
+    };
+    assert!(
+        save(&second, |_| Ok(()))
+            .unwrap_err()
+            .to_string()
+            .contains("no currently verified files")
+    );
+    let saved = save(&first, |_| Ok(()))?;
+    assert_eq!(saved.components, 1);
+    assert_eq!(saved.qualification.verified_rows, 2);
+    let result: serde_json::Value = serde_json::from_slice(&fs::read(&saved.manifest)?)?;
+    assert_eq!(result["run_sha256"], fingerprint);
+    assert_eq!(result["request_id"], "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa");
+    assert_eq!(result["components"][0]["member"], "owned.bin");
+    assert_eq!(
+        result["components"][0]["file"]["sha256"],
+        hex::encode(Sha256::digest(b"abc"))
+    );
+    let parent = saved.manifest.parent().unwrap();
+    assert_eq!(
+        fs::read(parent.join("request/request-a.json"))?,
+        fs::read(&first)?
+    );
+    assert_eq!(fs::read(parent.join("request/missing.dat"))?, dat);
+
+    let interrupted = download::save_collection_return(
+        &view,
+        &fingerprint,
+        &workspace,
+        &first,
+        &output,
+        &stop,
+        |progress| {
+            if progress.bytes_read > 0 {
+                stop.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(interrupted.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(fs::read_dir(&output)?.count(), 1);
+    stop.store(false, Ordering::Relaxed);
+    fs::create_dir_all(paths[1].parent().unwrap())?;
+    fs::write(&paths[1], b"abc")?;
+    assert_eq!(save(&second, |_| Ok(()))?.components, 1);
+    fs::write(&paths[0], b"bad")?;
+    assert!(
+        save(&first, |_| Ok(()))
+            .unwrap_err()
+            .to_string()
+            .contains("failed import qualification")
+    );
+    assert_eq!(fs::read(&paths[0])?, b"bad");
+    assert_eq!(fs::read_dir(&output)?.count(), 2);
+    Ok(())
+}
+
 fn catalog(version: &str) -> io::Result<Session> {
     let dat = format!(
         r#"<datafile><header><name>Shared display name</name><version>{version}</version></header>

@@ -7,11 +7,13 @@ use std::path::{self, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use sha2::{Digest, Sha256};
+
 use super::recovery::verify_plan;
 use super::{MAX_FILE_BYTES, PROGRESS_INTERVAL, Workspace, run_relative};
 use crate::directory::{DirectoryAnchor, is_link};
 use crate::plan::{Plan, PlanKind, Rom};
-use crate::run_plan::{BatchRowId, BorrowedPlan, RunRow, RunView};
+use crate::run_plan::{BatchRowId, BorrowedPlan, CatalogId, RunRow, RunView};
 use crate::verification;
 
 const MAX_HANDOFF_ENTRIES: usize = 1_000_000;
@@ -44,6 +46,7 @@ struct Progress<'a, F> {
     reported_at: Instant,
     reported_bytes: bool,
     write_error: Option<io::Error>,
+    file_digest: Option<Sha256>,
 }
 
 impl<'a, F: FnMut(&HandoffProgress) -> io::Result<()>> Progress<'a, F> {
@@ -62,6 +65,7 @@ impl<'a, F: FnMut(&HandoffProgress) -> io::Result<()>> Progress<'a, F> {
             reported_at: Instant::now(),
             reported_bytes: false,
             write_error: None,
+            file_digest: None,
         };
         progress.report(true)?;
         Ok(progress)
@@ -119,6 +123,9 @@ impl<F: FnMut(&HandoffProgress) -> io::Result<()>> Write for Progress<'_, F> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let result = (|| {
             verification::check_stopped(self.stopped)?;
+            if let Some(digest) = &mut self.file_digest {
+                digest.update(bytes);
+            }
             self.current.bytes_read = self
                 .current
                 .bytes_read
@@ -168,6 +175,15 @@ pub struct BatchVerifiedHandoff {
     pub verified_rows: usize,
     pub remaining_rows: usize,
     pub verified_origins: Vec<BatchRowId>,
+}
+
+pub(super) struct FileEvidence<'a> {
+    pub(super) ordinal: usize,
+    pub(super) set: &'a str,
+    pub(super) member: &'a str,
+    pub(super) path: PathBuf,
+    pub(super) size: u64,
+    pub(super) sha256: String,
 }
 
 pub(crate) fn inspect(
@@ -230,6 +246,17 @@ pub(crate) fn inspect_run_with_progress(
     stopped: &AtomicBool,
     observer: impl FnMut(&HandoffProgress) -> io::Result<()>,
 ) -> io::Result<BatchVerifiedHandoff> {
+    Ok(inspect_current(run, fingerprint, folder, stopped, observer, None)?.0)
+}
+
+pub(super) fn inspect_current<'a>(
+    run: &RunView<'a>,
+    fingerprint: &str,
+    folder: &Path,
+    stopped: &AtomicBool,
+    observer: impl FnMut(&HandoffProgress) -> io::Result<()>,
+    capture_catalog: Option<CatalogId>,
+) -> io::Result<(BatchVerifiedHandoff, Vec<FileEvidence<'a>>)> {
     let mut progress = Progress::new(stopped, observer)?;
     if run.kind() != PlanKind::Dat {
         return Err(io::Error::other(
@@ -298,23 +325,37 @@ pub(crate) fn inspect_run_with_progress(
 
     progress.checking(expected.values().map(|row| row.rom))?;
     let mut verified_components = Vec::new();
-    check_files(&verified, &mut progress, |_, path| {
-        if let Some(row) = expected.remove(&path.canonicalize()?) {
+    let mut evidence = Vec::new();
+    check_files(
+        &verified,
+        &mut progress,
+        capture_catalog,
+        |path| Ok(expected.remove(&path.canonicalize()?)),
+        |row, relative, digest| {
             verified_components.push((row.ordinal, row.origin));
-            Ok(Some(row.rom))
-        } else {
-            Ok(None)
-        }
-    })?;
+            if let Some(sha256) = digest {
+                evidence.push(FileEvidence {
+                    ordinal: row.ordinal,
+                    set: &row.set.name,
+                    member: &row.rom.name,
+                    path: relative.to_owned(),
+                    size: row
+                        .rom
+                        .size
+                        .expect("current file qualified against DAT size"),
+                    sha256,
+                });
+            }
+        },
+    )?;
     progress.finalizing()?;
     verify_plan(&root, fingerprint)?;
     verified.verify_current()?;
     verification::check_stopped(stopped)?;
-    Ok(summarize(
-        run,
-        fingerprint,
-        verified.path(),
-        verified_components,
+    evidence.sort_unstable_by_key(|file| file.ordinal);
+    Ok((
+        summarize(run, fingerprint, verified.path(), verified_components),
+        evidence,
     ))
 }
 
@@ -332,9 +373,13 @@ pub(super) fn inspect_download(
     let mut progress = Progress::new(stopped, observer)?;
     verify_download_binding(run, fingerprint, workspace)?;
     progress.checking(qualified.values().map(|row| row.rom))?;
-    let encountered = check_files(&workspace.verified, &mut progress, |_, path| {
-        Ok(qualified.get(&path.canonicalize()?).map(|row| row.rom))
-    })?;
+    let encountered = check_files(
+        &workspace.verified,
+        &mut progress,
+        None,
+        |path| Ok(qualified.get(&path.canonicalize()?).copied()),
+        |_, _, _| {},
+    )?;
     if encountered != qualified.len() {
         return Err(io::Error::other(
             "A verified file is missing. Check the workspace before import.",
@@ -416,7 +461,9 @@ fn summarize(
 fn check_files<'a>(
     verified: &DirectoryAnchor,
     progress: &mut Progress<'_, impl FnMut(&HandoffProgress) -> io::Result<()>>,
-    mut expectation: impl FnMut(&Path, &Path) -> io::Result<Option<&'a Rom>>,
+    capture_catalog: Option<CatalogId>,
+    mut expectation: impl FnMut(&Path) -> io::Result<Option<RunRow<'a>>>,
+    mut checked: impl FnMut(RunRow<'a>, &Path, Option<String>),
 ) -> io::Result<usize> {
     let stopped = progress.stopped;
     verification::check_stopped(stopped)?;
@@ -452,11 +499,20 @@ fn check_files<'a>(
             if metadata.is_dir() && relative.components().count() <= 17 {
                 directories.push(relative);
             } else if metadata.is_file()
-                && let Some(rom) = expectation(&relative, &path)?
+                && let Some(row) = expectation(&path)?
             {
                 progress.begin_file(&relative)?;
-                current.verify_current()?;
-                let verification = verification::write_verified(&path, rom, progress, stopped);
+                progress.file_digest =
+                    (capture_catalog == Some(row.origin.catalog)).then(Sha256::new);
+                let held = current.open_child_file(&entry.file_name())?;
+                let identity = same_file::Handle::from_file(held.try_clone()?)?;
+                let verification = verification::PreparedDownload::from_file(held, None, stopped)?
+                    .write_verified(
+                        row.rom,
+                        progress,
+                        stopped,
+                        &mut verification::SevenZipBudget::default(),
+                    );
                 if let Some(error) = progress.write_error.take() {
                     return Err(error);
                 }
@@ -468,6 +524,21 @@ fn check_files<'a>(
                         ),
                     )
                 })?;
+                if same_file::Handle::from_file(current.open_child_file(&entry.file_name())?)?
+                    != identity
+                {
+                    return Err(io::Error::other(format!(
+                        "The current file at {relative:?} changed during qualification."
+                    )));
+                }
+                checked(
+                    row,
+                    &relative,
+                    progress
+                        .file_digest
+                        .take()
+                        .map(|digest| hex::encode(digest.finalize())),
+                );
                 encountered += 1;
                 progress.completed_file()?;
             } else {

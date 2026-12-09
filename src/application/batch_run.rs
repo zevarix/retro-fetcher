@@ -703,6 +703,27 @@ impl BatchRun {
         )
     }
 
+    /// Save a portable return for the exact original request and approved workspace.
+    pub fn save_collection_return(
+        &self,
+        destination: &Path,
+        original_request: &Path,
+        output_parent: &Path,
+        stopped: &AtomicBool,
+        progress: impl FnMut(&download::HandoffProgress) -> io::Result<()>,
+    ) -> io::Result<download::CollectionReturnOutput> {
+        crate::verification::check_stopped(stopped)?;
+        download::save_collection_return(
+            &self.view()?,
+            self.reviewed_fingerprint()?,
+            &self.bound_workspace(destination)?.workspace,
+            original_request,
+            output_parent,
+            stopped,
+            progress,
+        )
+    }
+
     pub(crate) fn view(&self) -> io::Result<RunView<'_>> {
         RunView::new(self.definition.as_borrowed())
     }
