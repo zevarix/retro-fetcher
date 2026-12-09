@@ -957,6 +957,9 @@ pub(super) mod tests {
                 fs::rename(entry.path(), legacy.join(entry.file_name())).unwrap();
             }
             fs::remove_dir(&runs[0].workspace).unwrap();
+            // A started legacy workspace binds its retained snapshot with this
+            // marker. It can then coexist with unrelated visible output files.
+            fs::write(legacy.join("reviewed-plan.sha256"), &runs[0].plan_sha256).unwrap();
             let neighboring_review = fs::read(&runs[1].plan_path).unwrap();
             let listed = list_download_runs(&destination).unwrap();
             assert_eq!(listed.len(), 2);

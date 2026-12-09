@@ -226,7 +226,7 @@ impl FetcherWindow {
                             )
                             .child(
                                 Button::new(("saved-run-select", index))
-                                    .debug_selector(move || format!("saved-run-select-{index}").into())
+                                    .debug_selector(move || format!("saved-run-select-{index}"))
                                     .label(action)
                                     .accessibility_label(format!("{action}: {title}, {detail}"))
                                     .on_click(cx.listener(move |this, _, _, cx| {

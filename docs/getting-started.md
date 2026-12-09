@@ -11,7 +11,7 @@ and a Handoff check reporting **1 verified, 0 remaining** for this sample DAT.
 - [Install Retro Fetcher](install.md), or [build a candidate](candidate-build.md).
 - Choose a local folder for the sample DAT and settings. Keep those inputs
   outside the output folder.
-- Use a new, empty download folder for the sample. Internet access to GitHub and
+- Choose a download folder for the sample. Internet access to GitHub and
   its release-asset host is required; this walkthrough does not use torrent peers.
 
 Screenshots are placeholders while the desktop redesign is underway. The steps

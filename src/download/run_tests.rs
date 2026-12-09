@@ -199,7 +199,6 @@ fn shared_cleanup_preserves_sibling(first_layout: FirstWorkspace) -> io::Result<
         transfer::owned_cache_entries(second_source, &second.join("downloads"))?.len(),
         1
     );
-    assert_eq!(fixture_file_bytes(second)?, before);
     if first_layout != FirstWorkspace::DirectLegacy {
         assert_eq!(fs::read(output.join("first.bin"))?, b"abc");
     } else {
@@ -210,7 +209,20 @@ fn shared_cleanup_preserves_sibling(first_layout: FirstWorkspace) -> io::Result<
         fs::read(output.join("unrelated.control"))?,
         b"preserve user content"
     );
+    let lock_probe = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(second.join("run.lock"))?;
+    assert!(matches!(
+        lock_probe.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(lock_probe);
+    // Windows byte-range locks also prevent an independent reader from
+    // reading run.lock. Keep the sibling locked through the entire operation,
+    // then release our test lease before comparing every retained file.
     drop(held);
+    assert_eq!(fixture_file_bytes(second)?, before);
     Ok(())
 }
 
