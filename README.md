@@ -94,6 +94,11 @@ Historical [source qualification](docs/source-catalog.md), design studies, and
 native QA receipts remain in the repository with their evidence boundaries.
 They do not establish live provider availability.
 
+## Sponsorship
+
+You can support ongoing development, maintenance, testing, and documentation
+through [GitHub Sponsors](https://github.com/sponsors/zevarix).
+
 ## Project references
 
 - [First candidate notes](docs/first-release-notes.md)
