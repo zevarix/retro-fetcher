@@ -12,17 +12,44 @@ This guide covers DAT/FixDAT batches. A direct Internet Archive URL review has a
 
 ## Run a batch in the desktop
 
-1. Add local DATs/FixDATs to **Plan**, or choose catalogs in **Browse catalogs** and add them to the plan. Confirm each catalog's identity and intended region scope.
-2. Open **Catalogs in plan** to inspect the whole batch. Use **Find remaining sources**, or check an individual catalog, then review the resulting candidates and any required checks.
-3. Choose **Review selected download**. Confirm the exact selected catalogs and files, transfer and output estimates, and entries left unresolved or skipped. You can approve a useful subset without completing every catalog.
-4. Choose the download folder and resolve any reported output-path conflicts. Review torrent sharing when it applies, or choose **Download only**, then start the download.
-5. Use **Activity** to inspect progress and outcomes. After the run, check **Retro Distro handoff** for the currently verified subset and use the recovery guidance below for remaining work.
+1. In **Plan**, choose **Open local DAT…** for the first local DAT or FixDAT,
+   then **Add DAT…** for another catalog. Use **Open saved plan…** to start
+   from a saved review, or choose catalogs in **Browse catalogs** and add them
+   to the plan. Confirm each catalog's identity and intended region scope.
+2. Open **Catalogs in plan** to inspect the whole batch. Use **Find remaining
+   sources**, or check an individual catalog, then review the resulting
+   candidates and any required checks.
+3. Choose **Review selected download**. Confirm the catalog identities, selected
+   files, transfer and output estimates, and separate counts for components
+   without a selected usable source and components skipped or outside the
+   selected regions. You can approve a useful subset without completing every
+   catalog.
+4. Choose the download folder, then **Check folder**. Resolve any reported
+   output-path conflicts and wait for **Folder checked for this reviewed batch.**
+   Review torrent sharing when it applies, or choose **Download only**. Start
+   with **Start download**, or **Download and share** when the reviewed sharing
+   choice is enabled.
+5. Use **Activity** to inspect progress and outcomes. After the run, check
+   **Retro Distro handoff** for the currently verified subset and use the
+   recovery guidance below for remaining work.
 
 **Export plan** is optional. Use it when you want a portable copy of the review; you can start a desktop download without exporting one first. Starting the run saves its approved definition in the workspace.
 
-> **Screenshot placeholder — batch review:** Show several catalog identities, the selected scope, and unresolved/skipped counts before approval. Use controlled sample data rather than a personal collection.
+![Two controlled catalogs in Plan, with two ready components and one component still without a source.](screenshots/batch-catalogs.png)
 
-The [approved layout design](design/2026-12-08-layout-alternatives/DESIGN.md) records the integrated redesign. Screenshot placeholders describe the native captures still needed for this guide.
+Intel macOS, light theme, development build `2b44a78`. The two catalogs retain
+their separate identities. Two components are ready; the third still needs a
+source. [View full-size screenshot](screenshots/batch-catalogs.png)
+· [Capture provenance](screenshots/README.md#batch-review)
+
+![Download review for two catalogs: two selected components, one without a usable source, zero skipped, and one unique source transfer.](screenshots/batch-download-review.png)
+
+Intel macOS, light theme, development build `2b44a78`. The destination has passed
+**Check folder**. Review the two selected components and the one component still
+without a usable source before **Start download**. Both selections use the same
+source asset, so the transfer estimate is 32.0 KiB while component output totals
+64.0 KiB. [View full-size screenshot](screenshots/batch-download-review.png)
+· [Capture provenance](screenshots/README.md#batch-review)
 
 ## Discover sources in the desktop
 
@@ -72,6 +99,15 @@ Replace `PLAN_SHA256` with the exact hash printed by `preview`. Source settings 
 
 If discovery used `--sources sources.json`, the later download does not inherit that option. It reads the installation's local source preferences. Use the same configured preferences for both operations; see the [contributor workflow's source-setting explanation](contributor-workflow.md#2-find-possible-sources).
 
+The current development build's final CLI summary groups unresolved and
+needs-review rows under **skipped**. The result journal and `workspace-status`
+retain their separate outcomes. Check those rows and the current Handoff
+result before treating the catalog as complete. This summary wording is tracked
+in [#238](https://github.com/zevarix/retro-fetcher/issues/238).
+
+Per-component `bytes_downloaded` values can repeat the size of a shared prepared
+source. Do not sum those fields to measure unique network traffic.
+
 The output must be a new file. An exact duplicate DAT is rejected explicitly; identical display names are permitted when the original DAT content identities differ. Catalog order fixes the run's row numbers. Existing single-catalog plan, FixDAT, ZIP, and Archive-files commands retain their existing behavior. `plan-batch` accepts DAT/FixDAT plans; it does not turn Archive-files reviews into DAT catalogs.
 
 The batch is bounded as a whole: at most 256 catalogs, 64 MiB of portable metadata, 500,000 set/component records, and the existing shared torrent-review member limit. A large incoming catalog cannot bypass these limits by being individually valid.
@@ -87,7 +123,16 @@ The portable format remains `retro-fetcher-batch`, schema version 1. Its catalog
 | Run row | One-based ordinal in the frozen ordered batch; used by retry commands |
 | Run SHA-256 | Identity of the exact reviewed definition retained by the workspace |
 
-Selected, skipped, unresolved, verified, and remaining counts refer to catalog components. Transfer estimates count identical complete source locators once across the batch. Output-byte estimates count each requested component, even when catalogs share content. Unknown transfer sizes and torrent boundary overhead remain explicit.
+Selected, skipped, unresolved, verified, and remaining counts refer to catalog
+components. Transfer estimates count identical complete source locators once
+across the batch. Output-byte estimates count each requested component, even
+when catalogs share content. The same downloaded file can therefore satisfy
+components in more than one catalog. Unknown transfer sizes and torrent boundary
+overhead remain explicit.
+
+Skipping a component removes it from the selected download; it does not verify
+that component. Handoff's remaining count still includes skipped components
+that have not been verified.
 
 Every component is checked against its own DAT evidence. Sharing a physical transfer does not make another catalog's component verified. Conflicting output paths, file/directory prefix collisions, contradictory expected digests, and inconsistent torrent file identities fail before approval creates a destination. Compatible shared outputs still pass the existing current-file and no-clobber checks during execution.
 
@@ -99,7 +144,18 @@ The CLI checks `--approve` against the exact input file bytes before it creates 
 
 Region-bearing definitions must already contain their effective scope. Import checks that excluded components and torrent piece companions agree with that scope. It rejects an inconsistent definition instead of silently projecting a different selection under its old fingerprint.
 
-Keep the complete download folder when reopening a desktop run. Its hidden `.retro-fetcher/` directory contains each run's reviewed plan, transfer cache, and results; the visible completed files alone do not restore a run. **Open download folder** offers a saved-run choice when several reviews share the folder. Existing single-run workspaces remain readable in place. Direct CLI workspaces keep their original layout. A CLI single-plan download in a direct workspace does not automatically save `reviewed-plan.json`, so retain its original plan file as well. See the [workspace layout reference](contributor-workflow.md#know-which-files-belong-to-which-surface).
+Keep the complete download folder when reopening a desktop run. Its hidden
+`.retro-fetcher/` directory contains each run's reviewed plan, transfer cache,
+and results; the visible completed files alone do not restore a run.
+**Open download folder** offers **Choose a saved run** when several reviews
+share the folder. Match the catalog names, component count and **Review**
+identifier, then choose **Open run**. **Cancel** or Escape leaves the current
+draft or run unchanged.
+
+Existing single-run workspaces remain readable in place. Direct CLI workspaces
+keep their original layout. A CLI single-plan download in a direct workspace
+does not automatically save `reviewed-plan.json`, so retain its original plan
+file as well. See the [workspace layout reference](contributor-workflow.md#know-which-files-belong-to-which-surface).
 
 ## Share a download folder
 

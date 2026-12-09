@@ -23,8 +23,9 @@ plan snapshot.
    complete, then preview and save its FixDAT. Keep the original full DAT.
 2. In Fetcher, open that FixDAT or its saved plan, find and review exact sources,
    and choose **Review selected download**. Check the selected files and remaining
-   gaps, choose a download folder and resolve any output conflicts, then start. **Export plan** is optional in
-   the desktop.
+   gaps, choose a download folder, and select **Check folder**. Resolve any
+   output conflicts, then start the reviewed download. **Export plan** is
+   optional in the desktop.
 3. Keep the complete download folder. The desktop saves the approved batch when
    you start and checks the current output for Handoff after the run. If the run
    or its final check stops, reopen the folder and recheck what is available.
@@ -46,10 +47,13 @@ retro-fetcher download "reviewed.json" --workspace "fetch-workspace" --approve P
 
 In the desktop, choose **View Handoff** in Activity or open **Retro Distro
 handoff**. Reopen an approved desktop run with **Open download folder** when
-needed, choosing the intended saved run if several share the folder. Activity
-keeps that run's recorded results; Handoff checks the files currently present
-for that run. Selecting another catalog or editing a draft does not change
-the saved batch being checked.
+needed. If **Choose a saved run** appears, match the catalog names, component
+count and **Review** identifier, then choose **Open run**. **Cancel** or Escape
+keeps the previous draft or run.
+
+Activity keeps that run's recorded results; Handoff checks the files currently
+present for that run. Selecting another catalog or editing a draft does not
+change the saved batch being checked.
 
 During a batch check, progress identifies preparation, file checking, and
 finalization. File and byte totals appear when known. The byte count measures
@@ -65,18 +69,29 @@ hashes match. Wait for the final result before using a folder.
 | Failed check | Read the reported path or reason. Resolve the mismatch or workspace problem, then recheck. Earlier Activity success does not override this result. |
 | Stopped check | The check did not finish qualifying a folder. Recheck when ready; stopping the check does not remove verified output. |
 
-The combined and per-catalog counts describe the reviewed definition, including
-its remaining components. Finishing the selected transfers does not establish
-that every catalog entry is present.
+The combined and per-catalog counts describe catalog components in the reviewed
+definition. The same downloaded file can satisfy components in more than one
+catalog. Unverified entries, including skipped entries, remain in the remaining
+count. Finishing the selected transfers does not establish that every catalog
+entry is present.
 
-> **Screenshot placeholder — Handoff result:** Show a controlled partial batch with its catalog identities, verified/remaining counts, qualified folder, and recheck action. Capture the implemented native screen rather than the design mockup.
+![The selected two-catalog run has two currently verified components and one remaining component, with its qualified folder and Recheck action.](screenshots/handoff-partial.png)
+
+Intel macOS, light theme, development build `2b44a78`. The current-file check
+qualifies two catalog components while one remains unresolved. Catalog A is
+complete for this review; Catalog B still has one remaining component. Use
+**Copy folder path** or **Open folder** to work with this run's qualified folder.
+[View full-size screenshot](screenshots/handoff-partial.png)
+· [Capture provenance](screenshots/README.md#partial-handoff)
 
 ### Batch and single-plan actions
 
 **Batch Handoff:** **Copy folder path** and **Open folder** check the current
-files again before using the qualified path. The displayed result is the latest
-completed check; simply navigating away and back does not repeat it. Use
-**Recheck verified folder** after external changes or a stopped check.
+files again before using the qualified path. Wait for that check to finish.
+If it finds no verified files, fails or stops, the action does not copy or open
+a folder. The displayed result is the latest completed check; simply navigating
+away and back does not repeat it. Use **Recheck verified folder** after external
+changes or a stopped check.
 
 **Legacy or single-plan Handoff:** enter the workspace path, use **Open
 workspace** if a saved plan is available, or open the original saved plan, then

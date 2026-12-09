@@ -220,6 +220,73 @@ personal collection or home-directory information. This successful one-file
 Handoff does not satisfy S06's separate partial-result brief or qualify an import
 into Retro Distro.
 
+## Batch review
+
+The two batch images accompany [Catalog batches](../catalog-batches.md). They
+are fresh Intel Mac native captures from the
+[batch and partial-Handoff walkthrough](../qa/documentation-acceptance/2026-12-09-batch-handoff.md).
+Two synthetic catalogs retain distinct DAT identities and select the same
+public `mattcurrie/dmg-acid2@v1.0` asset. Catalog B also contains one component
+without a selected source. The separate skip observation is recorded in the
+walkthrough; these publication images show zero explicitly skipped components.
+
+The application source is `2b44a78efb5e1cb15e4b6493d2c3ec4abad2d6fc`, tree
+`bc14b6adeb80c9cc307124e45df2999a989f35a8`. Its application, test, tool and Cargo
+inputs match guide baseline `bae0d5ecb10724d3a1d3397e3de64df5f29b6f8b`.
+The unchanged, separately bundled QA executable has SHA-256
+`b5fd525beb894771817c8f879437866f4d894c00dc2cfb40b8f85a14b99c79ca`;
+its local strict signature check passed. This is not a public package or
+notarization qualification.
+
+All three images in this section and Partial Handoff below were captured on
+December 9, 2026, using Intel x86_64 macOS 15.8.3, build 24H241, in the native
+Light theme. Each original PNG is **2560 × 1656 pixels**, containing a
+**1280 × 800 point client plus a 28-point title bar at 2× scale**. Publication
+changes only the filenames. The original bytes and full native frames are
+preserved, without cropping, redaction, resampling or generated imagery.
+The maintainer personally inspected all three original frames and checked
+their copied publication hashes.
+
+| Published image | Original native capture | Bytes | Original and published SHA-256 |
+| --- | --- | ---: | --- |
+| [Catalogs in plan](batch-catalogs.png) | `mac211-s05-catalogs-normal-light.png` | 392,365 | `35160024f8f4f8c768adeaea180d96514b27298ff106bcc5d574e1c8a7e4b276` |
+| [Selected download review](batch-download-review.png) | `mac211-s05-review-normal-light.png` | 419,181 | `8063343e3f4eba45b0307e11f8a2203949369349d6fabab33b930832d01a0fa9` |
+
+The Plan image shows both catalog identities and **2 of 3 included components
+ready · 0 skipped**. The source-less row is **Unchecked** after reopening the
+portable plan; its prior discovery notes are not part of that portable file.
+The Download image shows the checked neutral destination, **2 selected files**,
+**1 without a selected usable source**, **0 skipped or outside selected
+regions**, and the enabled **Start download** action. One shared 32.0 KiB
+source contributes to 64.0 KiB of catalog-component output estimates. These
+estimates are not a claim of two distinct network transfers.
+
+## Partial Handoff
+
+[Partial Handoff](handoff-partial.png) accompanies
+[Check the current files](../retro-distro-handoff.md#check-the-current-files).
+Its platform, source, native theme and unchanged-pixel treatment are the same
+as the batch images above.
+
+| Published image | Original native capture | Bytes | Original and published SHA-256 |
+| --- | --- | ---: | --- |
+| [Partial Handoff](handoff-partial.png) | `mac211-s06-partial-normal-light.png` | 445,599 | `83b776913b634f86f6097d08929e7e42ce6f4701ed1110a2a9abc5cefea82c4e` |
+
+The selected approved run is
+`54abea36357c8fc7067b695bc9aa64652557cb5828223fa1b6e9bff591ea49a2`.
+The actual native current-file check returned **2 verified / 1 remaining**:
+Catalog A is 1/0 and Catalog B is 1/1. Both DAT identities, the run-specific
+`.retro-fetcher/runs/` folder, **Recheck verified folder**, **Copy folder path**
+and **Open folder** are visible. The app's long-path ellipsis is retained.
+
+This run reused known public bytes already present in the owned visible
+destination, verified both catalog-component copies and recorded zero received
+bytes. It is not a fresh network-transfer example. Paths and catalog names are
+neutral controlled fixtures. The receiving Retro Distro scan/import is
+unperformed; this image demonstrates Fetcher's current-file qualification.
+The acceptance report separately records run selection, external-file-change
+checks, platform coverage, presentation findings and remaining observations.
+
 ## Publication review and refresh
 
 All three Windows originals were retrieved byte-exactly, checked against their

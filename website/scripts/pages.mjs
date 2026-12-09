@@ -140,6 +140,18 @@ export const assets = [
     source: 'docs/screenshots/sample-handoff.png',
     output: 'screenshots/sample-handoff.png',
   },
+  {
+    source: 'docs/screenshots/batch-catalogs.png',
+    output: 'screenshots/batch-catalogs.png',
+  },
+  {
+    source: 'docs/screenshots/batch-download-review.png',
+    output: 'screenshots/batch-download-review.png',
+  },
+  {
+    source: 'docs/screenshots/handoff-partial.png',
+    output: 'screenshots/handoff-partial.png',
+  },
 ];
 
 export function pageFile(page) {
@@ -158,3 +170,4 @@ for (const { route } of pages) {
   if (routes.has(route)) throw new Error(`Duplicate documentation route: ${route}`);
   routes.add(route);
 }
+
