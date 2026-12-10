@@ -177,6 +177,13 @@ captures from the [December 9 walkthrough](../qa/documentation-acceptance/2026-1
 using the public `mattcurrie/dmg-acid2@v1.0` release. The same documented workflow
 was exercised separately on Windows; these images identify only the Mac run.
 
+These originals use the earlier sample DAT without a header version. The current
+example adds `<version>1</version>` for Retro Distro's existing import contract;
+the sample name, ROM name, size and expected payload hash are unchanged. The
+original pixels, input identities and approvals are retained. The
+[final walkthrough record](../qa/documentation-acceptance/2026-12-09-final-walkthroughs.md)
+records the revised metadata's separate admission and receiving evidence.
+
 Application source is `2b44a78efb5e1cb15e4b6493d2c3ec4abad2d6fc`, tree
 `bc14b6adeb80c9cc307124e45df2999a989f35a8`. Its application source and Cargo inputs
 match the guide base. The separately bundled QA app has unchanged clean source,

@@ -10,6 +10,11 @@ and instruction consistency. Native walkthroughs, command execution, published
 images and rendered-site checks retain their own evidence and limits; a source
 read does not turn an unperformed action into a passed walkthrough.
 
+The [final continuation](2026-12-09-final-walkthroughs.md) adds the released Mac
+sharing runtime, ordinary receiving-app walkthrough and two guide corrections
+against publication base `1275bc6`. The historical source and native identities
+below retain their original meanings.
+
 The qualified native candidate `2b44a78efb5e1cb15e4b6493d2c3ec4abad2d6fc`
 has the same application source and dependency/build inputs as this audit base.
 The comparison changes documentation, website, funding and ignore files only.
@@ -55,6 +60,20 @@ requirement from its ordinary DAT/FixDAT folder procedure. New packaged
 collection-return qualification remains with #234/#235; source consistency
 does not complete it.
 
+During final integration, [PR #247](https://github.com/zevarix/retro-fetcher/pull/247)
+landed as `750fb8dcdd2ef677f0b5d883124db400190ee0fd`. Its seven-file application
+delta adds a per-profile incoming-request inbox and local desktop launch
+delivery. A saved collection return can offer **Open in Retro Distro** and
+**Choose Retro Distro app…**, with a manual return-review fallback. These actions
+require the saved portable return; they do not replace the ordinary qualified
+folder procedure described in this audit.
+
+No maintained guide, screenshot or website implementation changed in #247.
+The ordinary file-open path, source matching, Copy/Open-folder and review
+instructions remain source-consistent. Its new launch/inbox behavior and
+current-build native qualification belong to #235 and the paired Distro work;
+this report's older runtime and preservation receipts retain their exact builds.
+
 ## Instruction and review method
 
 The current **Technical Instructor** skill and its documentation reference were
@@ -98,16 +117,16 @@ reports remain authoritative for their exact fixtures, builds and platforms.
 | --- | --- | --- |
 | [Overview](../../README.md) | Page map, task routes, terms and integrated-redesign boundaries. | Native not applicable to the index. Generated navigation and links are part of the site gate. |
 | [Install](../../install.md) | Package identity, local state, path separation and shared destinations. | Retain identified Windows/Intel Mac launch evidence from the first-download report. Fresh extraction/update, Linux and Apple Silicon package exercises were not performed in this audit. |
-| [Getting started](../../getting-started.md) | Exact public sample, source enablement, approval and output/Handoff route. | Retain the bounded Windows/Intel Mac native and PowerShell/POSIX CLI passes in the [first-download report](2026-12-09-first-download.md). |
+| [Getting started](../../getting-started.md) | Exact public sample, source enablement, approval and output/Handoff route. The final synthetic DAT declares header version 1 for receiving-app admission. | Retain the bounded Windows/Intel Mac native and PowerShell/POSIX CLI passes in the [first-download report](2026-12-09-first-download.md). The revised DAT separately passed CLI admission, exact GitHub discovery and plan preview; it was not downloaded again or retroactively assigned to the older screenshots. |
 | [Understanding DATs](../../understanding-dats.md) | Catalog bytes, sets/components, FixDAT scope, ZIP admission and region projection. | The controlled batch supports the documented counts. No new native World/untagged walkthrough was performed; region behavior is source-checked. |
 | [Browse catalogs](../../browsing-catalogs.md) | Current labels, independent inspection/picks, identity retention, collapse and import. | Retain #204/#208's bounded qualification and the published image's recorded fixture boundary. No new catalog-mirror workflow was executed here. |
 | [Sources](../../sources.md) | Defaults, save/order/scopes, discovery versus transfer, CLI preferences and sharing enablement. | Retain the bounded native passes and Intel Mac HTTPS supplement in the [Sources report](2026-12-09-sources.md). #230 and #231 remain open findings. |
 | [Catalog batches](../../catalog-batches.md) | Editable versus frozen definitions, row identity, shared destination, approval/recovery and Handoff. | Retain the [batch report](2026-12-09-batch-handoff.md). New S07 observations must be read separately; the explicit desktop-restart gap is #240. |
 | [Activity](../../activity.md) | Selected-transfer versus catalog counts, diagnostics, recovery and independent sharing ownership. | Retained Components/Diagnostics images keep their scope. The [recovery record](2026-12-09-recovery-storage-sharing.md) adds native retry, failed-partial classification and desktop refresh after successful CLI restart. Eligible sharing-session checks retain their own boundary. |
-| [Torrent sharing](../../torrent-sharing.md) | Targets/companions, approved sharing scope, actual controls/states, limits and persistence. | S09/S10 qualification is separate from this audit. A visible session does not establish uploaded bytes or enforcement of an example limit. |
+| [Torrent sharing](../../torrent-sharing.md) | Targets/companions, approved sharing scope, actual controls/states, limits and persistence. | The recovery and final records establish bounded Windows/Intel Mac target/companion review, choice, local transfer, Pause/Resume/Stop and relaunch persistence. Confirmed application upload stayed zero; public-peer availability and enforcement of an example limit were not established. |
 | [Settings](../../settings.md) | Draft retention, shared preference Save versus Storage apply, selected-run scope and exact controls. | S04's saved-source walkthrough is retained. The separate [Storage record](2026-12-09-recovery-storage-sharing.md) records fresh Windows and Intel Mac completed/incomplete removal, selected-run chooser Cancel and exact preservation. Retained legacy observations keep their limits. |
 | [Verification](../../verification.md) | Listing, resource, DAT and current-Handoff distinctions; digest eligibility and all supplied checks. | The first-download report proves sample success; the batch report records missing/restored current files. No new checksum-mismatch walkthrough was performed here. |
-| [Handoff](../../retro-distro-handoff.md) | Current-file qualification and new, legacy and direct workspace layouts; ordinary receiving controls and separate scan/hash and completeness/Archive evidence. | Retain the bounded Fetcher-side batch report. The continuation adds actual Windows and Intel Mac Stop/Recheck observations, preserving 641 and seven files respectively. The Mac fixture reused a generated 64 MiB file. Receiving-app execution remains pending; no new legacy/single-plan result or native current-main acceptance is inferred. |
+| [Handoff](../../retro-distro-handoff.md) | Current-file qualification and new, legacy and direct workspace layouts; ordinary receiving controls and separate scan, hash, matching and completeness/Archive evidence. | Retain the bounded Fetcher-side batch report and Windows/Intel Mac Stop/Recheck supplements, preserving 641 and seven files respectively. The final retained Mac receiver completed FixDAT generation, source scan/hash, explicit rematching, reviewed Archive copy/verification and completeness at 1 Verified / 0 Missing. No new legacy/single-plan, portable-return or native current-main result is inferred. |
 | [Troubleshooting](../../troubleshooting.md) | Reopen, eligible retry, exact explicit-restart fallback, selected-run Storage and failure boundaries. | The separate [recovery/Storage record](2026-12-09-recovery-storage-sharing.md) records Windows and Intel Mac Cancel/retry, injected invalid-partial classification, successful CLI restart and desktop refresh, plus bounded removal/preservation. Both platforms reproduced the missing batch desktop action tracked in #240. |
 | [CLI](../../cli.md) | Command names/flags, raw input approval digest, frozen row identities, source preferences and direct-workspace publication. | Retain first-download and batch command receipts. Windows and Intel Mac explicit restarts against their exact desktop snapshots each freshly verified the 32 KiB sample and preserved 637 and 1,225 other files respectively. Broader adapter or new collection-return command qualification is not inferred. |
 | [Privacy and responsible use](../../responsible-use.md) | Local configuration/plan/workspace boundaries and peer/upload behavior, including disabled BitTorrent policy. | Native not applicable to the explanatory page. Every new asset still needs publication privacy review. This is not a formal privacy audit. |
@@ -213,3 +232,23 @@ fallback. The stopped intent, no-network state, accounting and approvals were
 preserved. This is a bounded usability follow-up, and the guide now accurately
 describes the identifier fallback. Any product correction must preserve those
 stopped-state semantics and handle unavailable metadata honestly.
+
+The final Mac sharing session reproduced the same identifier fallback and
+correct Stop persistence. Its separate startup catalog HTTPS connections were
+observed; absence of an active sharing listener is not a claim that the whole
+application has no network connection.
+
+### Receiver matching recovery finding
+
+The final receiver walkthrough exposed a missing instruction: newly hashed
+files still require catalog matching, including when the original catalog is
+already active. The guide now explicitly rematches the original full DAT and,
+for normalized conventions, selects the newly scanned source. Its actual raw
+sample then completed reviewed Archive copying and verification.
+
+The held Archive request's **Review catalog evidence** action opened an empty
+Conflicts view without exposing the missing matching step.
+[Retro Distro #1170](https://github.com/zevarix/retro-distro/issues/1170) owns that
+bounded usability follow-up. The guide correction, exact retained native result,
+current-source comparison and classification limits are recorded in the
+[final continuation](2026-12-09-final-walkthroughs.md).

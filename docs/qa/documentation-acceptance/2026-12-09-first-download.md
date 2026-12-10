@@ -28,7 +28,10 @@ installation, notarization, release or Apple Silicon qualification.
 ## Public sample and isolation
 
 The input uses the DAT metadata and source configuration in
-[Your first verified download](../../getting-started.md).
+[Your first verified download](../../getting-started.md) at the guide baseline
+above. A [later continuation](2026-12-09-final-walkthroughs.md) adds a header
+version to the authored sample for Retro Distro import; this report and its
+images retain the original input and approval identities below.
 The [upstream v1.0 release](https://github.com/mattcurrie/dmg-acid2/releases/tag/v1.0)
 contains `dmg-acid2.gb`, 32,768 bytes, under the upstream
 [MIT license](https://github.com/mattcurrie/dmg-acid2/blob/v1.0/LICENSE).
