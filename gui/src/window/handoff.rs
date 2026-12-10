@@ -98,19 +98,24 @@ impl FetcherWindow {
             .then_some(review)
     }
 
-    pub(super) fn has_saved_collection_return(&self) -> bool {
-        self.saved_collection_return.as_ref().is_some_and(|saved| {
+    fn current_saved_return(&self) -> Option<&SavedCollectionReturn> {
+        self.saved_collection_return.as_ref().filter(|saved| {
             self.current_batch_handoff().is_some_and(|review| {
                 review.key == saved.key && review.ready_folder() == Some(saved.verified.as_path())
             })
         })
     }
 
+    pub(super) fn saved_return_path(&self) -> Option<&Path> {
+        self.current_saved_return()
+            .map(|saved| saved.manifest.as_path())
+    }
+
     pub(super) fn open_saved_return_in_distro(&mut self, choose: bool, cx: &mut Context<Self>) {
-        if self.busy() || !self.has_saved_collection_return() {
+        if self.busy() {
             return;
         }
-        let Some(saved) = self.saved_collection_return.clone() else {
+        let Some(saved) = self.current_saved_return().cloned() else {
             return;
         };
         let preference = self
@@ -301,8 +306,12 @@ impl FetcherWindow {
                         });
                         review.state = BatchHandoffStatus::Checked(saved.qualification);
                         this.status = format!(
-                            "Saved {} verified components to {}",
-                            saved.components,
+                            "Saved {} to {}",
+                            super::batch::count_label(
+                                saved.components,
+                                "verified component",
+                                "verified components",
+                            ),
                             saved.manifest.display()
                         );
                     }
