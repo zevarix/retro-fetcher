@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -17,6 +17,14 @@ use super::handoff_state::{BatchHandoffReview, BatchHandoffStatus, HandoffKey};
 use super::{FetcherWindow, Section, Work, input_path};
 
 const HANDOFF_PAGE_SIZE: usize = 40;
+const RECEIVER_PREFERENCE: &str = "retro-distro-desktop-path";
+
+#[derive(Clone)]
+pub(super) struct SavedCollectionReturn {
+    key: HandoffKey,
+    manifest: PathBuf,
+    verified: PathBuf,
+}
 
 pub(super) struct HandoffReview {
     workspace: PathBuf,
@@ -88,6 +96,102 @@ impl FetcherWindow {
         review
             .matches(&current.folder, &current.fingerprint)
             .then_some(review)
+    }
+
+    fn current_saved_return(&self) -> Option<&SavedCollectionReturn> {
+        self.saved_collection_return.as_ref().filter(|saved| {
+            self.current_batch_handoff().is_some_and(|review| {
+                review.key == saved.key && review.ready_folder() == Some(saved.verified.as_path())
+            })
+        })
+    }
+
+    pub(super) fn saved_return_path(&self) -> Option<&Path> {
+        self.current_saved_return()
+            .map(|saved| saved.manifest.as_path())
+    }
+
+    pub(super) fn open_saved_return_in_distro(&mut self, choose: bool, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let Some(saved) = self.current_saved_return().cloned() else {
+            return;
+        };
+        let preference = self
+            .preferences_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|folder| folder.join(RECEIVER_PREFERENCE));
+        if !choose
+            && let Some(program) = preference
+                .as_deref()
+                .and_then(|file| std::fs::read_to_string(file).ok())
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        {
+            self.launch_distro(program, saved, None, cx);
+            return;
+        }
+        self.picker_open = true;
+        let selection = crate::picker::open(cx, crate::picker::OpenKind::Document, None);
+        self._picker_task = Some(cx.spawn(async move |this, cx| {
+            let selected = selection.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picker_open = false;
+                match selected {
+                    Ok(Some(program)) => this.launch_distro(program, saved, preference, cx),
+                    Ok(None) => {}
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                this.sync_catalog_browser(cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn launch_distro(
+        &mut self,
+        program: PathBuf,
+        saved: SavedCollectionReturn,
+        preference: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let activity = self.begin(Work::OpenDistro, cx);
+        let launch = cx.background_spawn(async move {
+            retro_fetcher::application::desktop_handoff::open_distro(
+                &program,
+                &saved.manifest,
+                &saved.verified,
+            )?;
+            let remembered =
+                preference.is_none_or(|path| remember_receiver(&path, &program).is_ok());
+            Ok::<_, std::io::Error>(remembered)
+        });
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let result = launch.await;
+            let _ = this.update(cx, |this, cx| {
+                let _ = this.finish(&activity);
+                match result {
+                    Ok(true) => {
+                        this.status = "Sent the saved return to Retro Distro for review.".into();
+                        this.error = None;
+                    }
+                    Ok(false) => {
+                        this.status = "Sent the saved return to Retro Distro. Choose the app again next time.".into();
+                        this.error = None;
+                    }
+                    Err(error) => {
+                        this.error = Some(format!(
+                            "{error} The saved return is available for manual review."
+                        ));
+                    }
+                }
+                this.sync_catalog_browser(cx);
+                cx.notify();
+            });
+        }));
     }
 
     /// Navigation does not repeat a completed scan or replace Activity history.
@@ -195,10 +299,19 @@ impl FetcherWindow {
                 };
                 match result {
                     Ok(saved) => {
+                        this.saved_collection_return = Some(SavedCollectionReturn {
+                            key: review.key.clone(),
+                            manifest: saved.manifest.clone(),
+                            verified: saved.qualification.folder.clone(),
+                        });
                         review.state = BatchHandoffStatus::Checked(saved.qualification);
                         this.status = format!(
-                            "Saved {} verified components to {}",
-                            saved.components,
+                            "Saved {} to {}",
+                            super::batch::count_label(
+                                saved.components,
+                                "verified component",
+                                "verified components",
+                            ),
                             saved.manifest.display()
                         );
                     }
@@ -580,6 +693,23 @@ impl FetcherWindow {
                     .id(("handoff-result-rows", review.page)),
             )
     }
+}
+
+fn remember_receiver(preference: &Path, program: &Path) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let folder = preference
+        .parent()
+        .ok_or_else(|| std::io::Error::other("No local preferences folder"))?;
+    let value = program
+        .to_str()
+        .ok_or_else(|| std::io::Error::other("The local app path is not readable text"))?;
+    std::fs::create_dir_all(folder)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
+    temporary.write_all(value.as_bytes())?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(preference).map_err(|error| error.error)?;
+    Ok(())
 }
 
 fn supports_handoff(session: &Session) -> bool {

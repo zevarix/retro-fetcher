@@ -50,6 +50,7 @@ mod download_activity;
 mod handoff;
 mod handoff_state;
 mod handoff_view;
+mod incoming;
 mod plan_flow;
 mod plan_overview;
 mod recovery;
@@ -92,6 +93,7 @@ enum DiscoveryScope {
 
 enum Work {
     Open,
+    OpenDistro,
     AddCatalog,
     ReadSavedRuns(Arc<AtomicBool>),
     OpenWorkspace(Arc<AtomicBool>),
@@ -134,6 +136,7 @@ impl Work {
     fn label(&self, archive_review: bool) -> &'static str {
         match self {
             Self::Open => "Opening file",
+            Self::OpenDistro => "Opening Retro Distro",
             Self::AddCatalog => "Adding catalog",
             Self::OpenArchiveUrl => "Reading Internet Archive listing",
             Self::Suggest => "Checking Internet Archive items",
@@ -252,6 +255,7 @@ struct OpenedDownload {
 
 pub(crate) struct FetcherWindow {
     section: Section,
+    incoming: incoming::CollectionRequests,
     appearance: theme::Preference,
     window: AnyWindowHandle,
     document: Entity<InputState>,
@@ -350,6 +354,7 @@ pub(crate) struct FetcherWindow {
     restart_review: Option<retro_fetcher::application::PartialRestartReview>,
     handoff: Option<HandoffReview>,
     batch_handoff: Option<BatchHandoffReview>,
+    saved_collection_return: Option<handoff::SavedCollectionReturn>,
     show_batch_handoff: bool,
     activity: Vec<String>,
     activity_revision: u64,
@@ -563,6 +568,7 @@ impl FetcherWindow {
         let plan_scroll = ScrollHandle::new();
         let mut view = Self {
             section: Section::Plan,
+            incoming: incoming::CollectionRequests::default(),
             appearance,
             window: window.window_handle(),
             document,
@@ -655,6 +661,7 @@ impl FetcherWindow {
             restart_review: None,
             handoff: None,
             batch_handoff: None,
+            saved_collection_return: None,
             show_batch_handoff: false,
             activity: Vec::new(),
             activity_revision: 0,
@@ -936,6 +943,15 @@ impl FetcherWindow {
     }
 
     fn add_local_dat(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.add_catalog_file(path, None, cx);
+    }
+
+    fn add_catalog_file(
+        &mut self,
+        path: PathBuf,
+        incoming: Option<retro_fetcher::application::desktop_handoff::Incoming>,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy() {
             return;
         }
@@ -956,9 +972,19 @@ impl FetcherWindow {
         let first = session.is_none();
         let output = self.begin(Work::AddCatalog, cx);
         let preferences = self.preferences.clone();
+        let portable_only = incoming.is_some();
         let job = cx.background_spawn(async move {
-            let result = Session::open_dat(&path)
-                .and_then(|added| document.admit_session(added, &mut session));
+            let result = if portable_only {
+                Session::open_collection_request(&path)
+            } else {
+                Session::open_dat(&path)
+            }
+            .and_then(|added| {
+                if portable_only && document.batch().catalog(added.catalog_id()?).is_some() {
+                    return Ok(false);
+                }
+                document.admit_session(added, &mut session).map(|_| true)
+            });
             let context = catalog_picker::CatalogContext::from_document(&document, &preferences);
             (document, context, session, path, result)
         });
@@ -971,8 +997,9 @@ impl FetcherWindow {
                     this.catalog_context = context;
                     this.session = session;
                 }
+                let completed = result.is_ok();
                 match result {
-                    Ok(_) => {
+                    Ok(true) => {
                         this.legacy_workspace = false;
                         this.invalidate_batch_review(
                             "The catalogs changed. Review the updated download batch.".into(),
@@ -996,7 +1023,14 @@ impl FetcherWindow {
                             count_label(this.catalog_context.catalogs.len(), "catalog", "catalogs")
                         );
                     }
+                    Ok(false) => {
+                        this.section = Section::Plan;
+                        this.status = "This collection request is already in the plan.".into();
+                    }
                     Err(error) => this.error = Some(error.to_string()),
+                }
+                if let Some(request) = incoming {
+                    this.finish_incoming(request, completed);
                 }
                 this.sync_catalog_browser(cx);
                 cx.notify();
@@ -2863,6 +2897,9 @@ impl Render for FetcherWindow {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
+                    .when(self.run_picker.is_none(), |view| {
+                        view.children(self.incoming_request_view(cx))
+                    })
                     .when(
                         self.run_picker.is_none()
                             && (self.section == Section::Catalog

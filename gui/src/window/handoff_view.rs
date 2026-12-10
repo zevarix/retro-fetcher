@@ -25,6 +25,7 @@ const CATALOG_PAGE_SIZE: usize = 40;
 impl FetcherWindow {
     pub(super) fn render_batch_handoff(&self, cx: &mut Context<Self>) -> AnyElement {
         let review = self.current_batch_handoff();
+        let saved_return = self.saved_return_path();
         let context = if self.batch_flow.is_downloading() {
             self.batch_flow
                 .activity_folder
@@ -98,6 +99,31 @@ impl FetcherWindow {
                 )
             })
             .child(self.render_batch_handoff_status(review, cx))
+            .when_some(saved_return, |view, manifest| {
+                let path = display_text(&manifest.display().to_string());
+                view.child(
+                    v_flex().gap_2().flex_shrink_0().min_w_0()
+                        .child(h_flex().gap_2().flex_wrap()
+                            .child(Button::new("open-saved-return-in-distro")
+                                .label("Open in Retro Distro")
+                                .primary()
+                                .disabled(self.busy())
+                                .on_click(cx.listener(|this, _, _, cx| this.open_saved_return_in_distro(false, cx))))
+                            .child(Button::new("choose-distro-for-saved-return")
+                                .label("Choose Retro Distro app…")
+                                .disabled(self.busy())
+                                .on_click(cx.listener(|this, _, _, cx| this.open_saved_return_in_distro(true, cx)))))
+                        .child(div().text_xs().child("To open manually, use Catalogs → Open collection return in the original Archive. Select the saved manifest and the verified folder above."))
+                        .child(div()
+                            .id("saved-collection-return-manifest")
+                            .min_w_0().truncate().text_xs()
+                            .tooltip({
+                                let path = path.clone();
+                                move |window, cx| Tooltip::new(path.clone()).build(window, cx)
+                            })
+                            .child(path)),
+                )
+            })
             .when(self.can_prepare_remaining_sources(), |view| view.child(
                 h_flex().flex_shrink_0().gap_2().flex_wrap()
                     .child(div().flex_1().min_w_0().text_xs().child("Components without selected sources need a new source review. The current download remains intact."))
@@ -108,7 +134,7 @@ impl FetcherWindow {
                 if let Some(review) = review
                     && let BatchHandoffStatus::Checked(result) = &review.state
                 {
-                    view.when(result.verified_rows > 0, |view| {
+                    view.when(result.verified_rows > 0 && saved_return.is_none(), |view| {
                         view.child(handoff_import_guidance(cx))
                     })
                     .child(self.render_batch_handoff_catalogs(review, result, cx))

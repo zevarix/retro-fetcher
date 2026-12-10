@@ -14,6 +14,7 @@ pub use crate::download::{
 mod batch_review;
 mod batch_run;
 mod catalog_batch;
+pub mod desktop_handoff;
 mod discovery_continuation;
 mod minerva_batch;
 mod minerva_review;
@@ -129,6 +130,15 @@ impl Session {
 
     pub fn open_dat(path: &Path) -> io::Result<Self> {
         Ok(Self::new(Plan::open_catalog(path)?, None))
+    }
+
+    /// An app-to-app open always admits a portable request, even after renaming.
+    pub fn open_collection_request(path: &Path) -> io::Result<Self> {
+        Ok(Self::new(crate::collection_request::open(path)?, None))
+    }
+
+    pub fn catalog_id(&self) -> io::Result<CatalogId> {
+        self.plan.catalog_id()
     }
 
     pub fn open_plan(path: &Path) -> io::Result<Self> {
