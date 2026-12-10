@@ -458,7 +458,7 @@ unless explicitly marked as qualified or published. Use
   endpoint. All 10 run files and 641 earlier files stayed unchanged. The seeder
   supplied 32 KiB; application confirmed shared bytes remained zero.
 - Fresh Intel Mac choice and session: after the user released the input hold,
-  a newly logged Off/On/Off choice check passed without starting that download.
+  a newly logged Sharing Off/On/Off check passed without starting that download.
   The separately approved labelled v2 fixture then verified the 24 KiB target,
   restored Paused after relaunch, resumed, and restored Stopped after a second
   relaunch without an active sharing listener. All ten run files retained their

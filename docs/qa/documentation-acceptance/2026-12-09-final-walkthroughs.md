@@ -314,7 +314,7 @@ QA, seeder and picker process identities were absent. Both ordinary Fetcher and
 Retro Distro processes retained their original start identities and executable
 hashes.
 
-The final ordinary configuration inventory still contains exactly 3,839 files.
+The final ordinary Fetcher configuration inventory still contains exactly 3,839 files.
 Of those, 3,838 are byte-identical. The one already active ordinary sharing
 ledger advanced only its confirmed-byte and contributed-member counters,
 including 524,288 additional confirmed payload bytes relative to the original
