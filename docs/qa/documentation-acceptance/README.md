@@ -14,6 +14,9 @@ review, the Download-only choice and an actual isolated sharing session.
 All ten capture briefs now have qualified images; the 20-image inventory and
 platform-specific walkthrough boundaries are recorded below. The
 [20-guide source audit](2026-12-09-guide-audit.md) records all maintained guides.
+The [final walkthrough record](2026-12-09-final-walkthroughs.md) completes the
+bounded Intel Mac sharing and ordinary Retro Distro receiver observations and
+records the sample-version and catalog-rematching guide corrections.
 Image coverage and source review do not complete unperformed native scenarios.
 Keep this file outside the published page map.
 
@@ -151,22 +154,22 @@ walkthrough. S04 has a saved-state image and a bounded Sources walkthrough on
 both platforms. S05/S06 image coverage is complete with three qualified Mac
 originals; bounded native checks passed on Windows and Intel macOS.
 S07–S10 have qualified Windows images; platform-specific native results and
-remaining checks are explicit below.
-The remaining guide walkthroughs are tracked separately below. Asset names are
-proposed unless explicitly marked as qualified or published. Use
+their limits are explicit below. The final receiver and Mac sharing results are
+recorded separately from the older published images. Asset names are proposed
+unless explicitly marked as qualified or published. Use
 `docs/screenshots/` for approved images and register each actual file in
 [the asset map](../../../website/scripts/pages.mjs). Preserve the textual steps.
 
-| Brief | Image coverage | Remaining observation |
+| Brief | Image coverage | Observations and limits |
 | --- | --- | --- |
 | S01–S03 | Complete: four sample images | Native Windows/Intel Mac and both shell-specific CLI paths passed; see the first-download record. |
 | S04 | Complete: saved Sources configuration | Windows/Intel Mac ordering, scopes, save/relaunch and sample discovery; known presentation findings remain explicit in the Sources record. |
 | S05 | Complete: two qualified Mac originals for catalogs and download review | Bounded Windows/Intel Mac native and separate Windows CLI checks passed. See S07 for the distinct recovery observations. |
-| S06 | Complete: one qualified Mac original for selected-run partial Handoff | Windows/Intel Mac current-file, Recheck, Copy/Open and no-folder checks passed. Actual Stop/Recheck supplements preserved 641 Windows files and seven Mac files. Receiving Retro Distro execution remains pending. |
+| S06 | Complete: one qualified Mac original for selected-run partial Handoff | Windows/Intel Mac current-file, Recheck, Copy/Open and no-folder checks passed. Actual Stop/Recheck supplements preserved 641 Windows files and seven Mac files. The retained Intel Mac receiver completed FixDAT generation, source scan/hash, catalog rematching, reviewed Archive copy/verification and completeness at 1 Verified / 0 Missing. This does not qualify the newer portable-return workflow. |
 | S07 | Complete: stopped run and eligible-retry review | Fresh Windows and Intel Mac Cancel/retry, invalid-partial classification, CLI restart and desktop refresh passed. Each restart freshly verified 32 KiB and preserved all other files. #240 tracks the missing batch desktop action reproduced on both platforms. |
 | S08 | Complete: selected-run inspection and incomplete-removal review | Fresh Windows and Intel Mac completed/incomplete cleanup and chooser Cancel passed, preserving sibling-run cache and every other file. Retained Mac legacy observations keep their stated limits. |
 | S09 | Complete: genuine-fixture target and companion review | Windows and Intel Mac target/companion navigation passed, including normal Light and compact Dark. Both correctly displayed the unavailable transfer estimate and 24 KiB verified-output estimate. |
-| S10 | Complete: saved limits, Download-only choice and an actual sharing session | Windows choice, actual local transfer, Pause/Resume/Stop and relaunch persistence passed. The active original retains its QA loopback label. Mac reviewed the expanded target-only scope with Download only checked; its off/on toggle and live runtime remain pending after an input hold. |
+| S10 | Complete: saved limits, Download-only choice and an actual sharing session | Windows and Intel Mac choice, actual local transfer, Pause/Resume/Stop and relaunch persistence passed. The session fixtures retain their QA loopback identities. Confirmed application upload remained zero; no public-peer or limit-enforcement result is inferred. |
 
 ### S01 — Sample review
 
@@ -317,10 +320,14 @@ proposed unless explicitly marked as qualified or published. Use
   controls. A subsequent Recheck reported 1 verified / 0 remaining; all seven
   files retained their bytes and metadata at both stages. The earlier small
   fixture completed too quickly and is not counted as Stop evidence.
-- Remaining coverage: receiving Retro Distro generation, scan/hash/import and
-  completeness execution remains pending. The partial-Handoff image does not
-  establish those actions or S07 recovery. Older identified builds do not
-  establish native acceptance of the later collection-return Handoff refactor.
+- Receiver supplement: the retained Intel Mac Retro Distro `88ebc6c` completed
+  FixDAT generation, source scan/hash, explicit catalog rematching, reviewed
+  Archive copy/verification and completeness at 1 Verified / 0 Missing. The
+  [final record](2026-12-09-final-walkthroughs.md) retains the initial missing
+  DAT-version failure and the correctly held pre-match Archive request. The
+  guide now explains both prerequisites. The partial-Handoff image itself does
+  not establish receiver execution or S07 recovery, and this older build does
+  not establish native acceptance of the later collection-return workflow.
 
 ### S07 — Recovery and explicit restart
 
@@ -450,20 +457,24 @@ proposed unless explicitly marked as qualified or published. Use
   Resume restored Sharing, and Stop survived a second relaunch with no app
   endpoint. All 10 run files and 641 earlier files stayed unchanged. The seeder
   supplied 32 KiB; application confirmed shared bytes remained zero.
-- Fresh Intel Mac choice: the expanded review displayed the target-only scope,
-  full torrent hash and whole-piece note with Download only checked and Sharing
-  Off. The proposed off/on toggle was interrupted; it is not counted as passed.
-  The corrected fixture build is admitted, but native runtime and cleanup are
-  held pending the user's reply. An empty HTTPS-only Sharing tab or visible
-  controls alone do not establish an actual session result.
+- Fresh Intel Mac choice and session: after the user released the input hold,
+  a newly logged Off/On/Off choice check passed without starting that download.
+  The separately approved labelled v2 fixture then verified the 24 KiB target,
+  restored Paused after relaunch, resumed, and restored Stopped after a second
+  relaunch without an active sharing listener. All ten run files retained their
+  bytes and metadata. Confirmed application upload remained zero. The
+  [final record](2026-12-09-final-walkthroughs.md) preserves the canceled action,
+  actual runtime results, capture review and process cleanup separately.
 
 ## Qualified assets and retained evidence
 
 [The screenshot provenance record](../../screenshots/README.md) owns the hashes,
 crop details and qualification of the 20 maintained images, including seven
 new Windows recovery/Storage/torrent originals. The exact build, deployment and
-live website evidence for this continuation must be recorded in
-[PR #241](https://github.com/zevarix/retro-fetcher/pull/241) and #211; native
+live website evidence for that publication is recorded in
+[PR #241](https://github.com/zevarix/retro-fetcher/pull/241#issuecomment-7569740376)
+and the [final record](2026-12-09-final-walkthroughs.md). The subsequent
+two-guide correction retains its own candidate and publication checks; native
 qualification alone does not establish website delivery or acceptance.
 
 | Asset | Existing claim and reuse boundary |
@@ -546,9 +557,10 @@ Handoff checks plus the separate Windows CLI workflow. The
 [recovery/Storage/torrent report](2026-12-09-recovery-storage-sharing.md)
 adds fresh Windows and Intel Mac recovery, CLI partial restart, Storage,
 stopped-Handoff/Recheck and torrent-review observations. It separately records
-the actual Windows sharing session. The remaining Mac sharing runtime,
-receiving Retro Distro execution and final cleanup stay explicit; a completed
-source audit does not declare those unperformed actions passed.
+the actual Windows sharing session. The
+[final record](2026-12-09-final-walkthroughs.md) completes the bounded Mac sharing
+runtime and retained receiving-app workflow. Source comparisons with newer
+implementations and unperformed broader scenarios retain explicit limits.
 
 | Guide | Required check and expected interpretation | Evidence to retain |
 | --- | --- | --- |
@@ -563,7 +575,7 @@ source audit does not declare those unperformed actions passed.
 | [Torrent sharing](../../torrent-sharing.md) | Review targets/companions and transfer/output estimates; distinguish metadata/peer wait/verification; verify reviewed sharing choice, separate controls and saved limits. | S09/S10 and exact authorized fixture/session evidence. |
 | [Settings](../../settings.md) | Inspect Sources/Storage/Torrent Sharing navigation, saved preference behavior and selected-run Storage scope. Canceling the run picker retains the prior review. | S04/S08/S10 with platform-specific navigation and persistence results. |
 | [Verification](../../verification.md) | Preserve listing vs transport vs DAT vs current-Handoff distinctions; verify the examples against source and controlled successful/mismatched/current-file cases. | Current expected hashes, source references and observed result classification. |
-| [Handoff](../../retro-distro-handoff.md) | Open the intended saved run, qualify a useful partial subset, recheck current bytes and use its returned folder. Confirm new, legacy and direct CLI layout descriptions. Follow receiving-app instructions only on an authorized isolated Retro Distro fixture. | S06 image and bounded Windows/Intel Mac Fetcher-side checks qualified; the continuation adds actual Stop/Recheck and exact preservation on both platforms. Receiving-app execution remains pending. New legacy/single-plan behavior or native acceptance of later source changes is not inferred. |
+| [Handoff](../../retro-distro-handoff.md) | Open the intended saved run, qualify a useful partial subset, recheck current bytes and use its returned folder. Confirm new, legacy and direct CLI layout descriptions. Follow receiving-app instructions only on an authorized isolated Retro Distro fixture. | S06 image and bounded Windows/Intel Mac Fetcher-side checks qualified; actual Stop/Recheck preserved the recorded files on both platforms. The final Intel Mac receiver supplement passed ordinary FixDAT generation through reviewed copy/verification and refreshed completeness. New legacy/single-plan behavior, portable return or native acceptance of later source changes is not inferred. |
 | [Troubleshooting](../../troubleshooting.md) | Exercise intended stopped/failed, eligible retry, explicit restart where applicable, source replacement and selected-run Storage review paths. Confirm only reviewed cache is removed. | S07/S08 and preservation comparison; distinguish instructions verified by source from actions actually performed. |
 | [CLI](../../cli.md) | Check examples/flags against the identified CLI; run the bounded sample preview/approval/status/Handoff path and relevant recovery command. Preserve exact input digest and direct workspace semantics. | Command/version/output receipts; platform shell used; no broad adapter claim from the sample. |
 | [Privacy and responsible use](../../responsible-use.md) | Check data/peer/upload boundaries against source and the capture redaction review. Download only must not imply anonymous peer communication. | Source mapping and publication privacy checklist. |
@@ -574,6 +586,10 @@ source audit does not declare those unperformed actions passed.
 | [First-candidate notes](../../first-release-notes.md) | Historical `aed227f` scope remains explicit and current guides are linked. Do not present its planned redesign or old destination rule as present-day behavior. | Pinned historical source and link review. |
 
 ### Cross-guide native checks
+
+The checklists below are reusable criteria for subsequent guide/capture changes.
+The linked reports above and the exact integration PR record this audit's
+executed dispositions and limits; template checkboxes are not a separate result.
 
 - [ ] Action names, tabs, dialogs and next steps match the identified build.
 - [ ] Each guide is usable from its stated prerequisites without relying on an

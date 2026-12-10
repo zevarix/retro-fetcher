@@ -9,8 +9,7 @@ and a Handoff check reporting **1 verified, 0 remaining** for this sample DAT.
 ## Before you start
 
 - [Install Retro Fetcher](install.md), or [build a candidate](candidate-build.md).
-- Choose a local folder for the sample DAT and settings. Keep those inputs
-  outside the output folder.
+- Choose a local folder for the sample DAT and settings.
 - Choose a download folder for the sample. Internet access to GitHub and
   its release-asset host is required; this walkthrough does not use torrent peers.
 
@@ -26,7 +25,7 @@ extension, make sure the final name is not `dmg-acid2.dat.txt`.
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <datafile>
-  <header><name>dmg-acid2 test fixture</name></header>
+  <header><name>dmg-acid2 test fixture</name><version>1</version></header>
   <game name="DMG Acid2 (World)">
     <rom name="dmg-acid2.gb" size="32768"
          sha256="464e14b7d42e7feea0b7ede42be7071dc88913f75b9ffa444299424b63d1dff1"/>
@@ -34,10 +33,11 @@ extension, make sure the final name is not `dmg-acid2.dat.txt`.
 </datafile>
 ```
 
-The DAT supplies the expected name, size, and SHA-256. It does not contain the
-program or select a download source. For other catalogs, use metadata from the
-catalog owner or a FixDAT from your collection workflow; keep its expected
-hashes intact.
+The DAT supplies the expected name, size, and SHA-256. Its header version
+identifies this sample catalog and also allows it to be imported into Retro
+Distro. It does not contain the program or select a download source. For other
+catalogs, use metadata from the catalog owner or a FixDAT from your collection
+workflow; preserve its version and expected hashes.
 
 ## 2. Enable the sample source
 

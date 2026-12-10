@@ -7,6 +7,13 @@ December 9, 2026 continuation from guide/source base
 checks separately from the observations below. Final exact-head and website
 publication checks belong to the integration PR.
 
+This report retains the state observed before the final Mac continuation. The
+user subsequently released the input hold. The
+[final walkthrough record](2026-12-09-final-walkthroughs.md) records the new
+choice check, completed sharing runtime, ordinary Retro Distro receiver and
+subsequent preservation/cleanup. Pending statements below describe their
+historical boundary, not a continuing request for permission.
+
 ## Application and fixture identities
 
 The unchanged Windows candidate is

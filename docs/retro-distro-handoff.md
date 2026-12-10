@@ -155,18 +155,25 @@ its import.
    select its existing source. In **Library → Folders → Sources**, select the
    source, choose **Scan source**, then **Queue hashing**. Wait for hashing to
    finish. Guided setup calls these actions **Scan games** and **Hash files**.
-   Scanning discovers file metadata; hashing is the separate step needed for
-   catalog matching.
-2. In **Catalogs → Import DAT**, import the original full DAT if needed, using
-   the same **System**, **Provider**, and **Content convention** as the collection
-   that produced the FixDAT. Choose **Import and activate**, then inspect the
-   matches. Resolve any required identity or selection review before copying.
+   Scanning discovers file metadata; hashing calculates the content hashes used
+   for matching. Hashing new files does not refresh an existing catalog's matches.
+2. Match the newly hashed files against the original full DAT. In **Catalogs →
+   Import DAT**, choose that DAT with the same **System**, **Provider**, and
+   **Content convention** as the collection that produced the FixDAT. For a
+   normalized content convention, select the newly scanned source under
+   **Source for normalized hashes**. Choose **Import and activate** even if the
+   same catalog is already active. Importing it again refreshes the matches.
+   Inspect the results and confirm
+   that the intended files are **Matched** in Library. Resolve any required
+   identity or selection review before copying.
 3. In **Plans → Create an Archive Draft**, select the intended **System**, exact
    **Source**, and **Archive output**. Enable **Create required output folders
    during Run** if those folders should be created. Choose **Create Archive
    Draft**, then **Review current Archive**. Inspect the listed files,
    destination paths and proposed folders before choosing **Run reviewed
-   Archive**.
+   Archive**. If an earlier attempt was held because no games were ready,
+   return to that request and choose **Check again** after completing matching
+   and any required review.
 4. After the run completes, choose **Verify completed Archive** to check the
    managed output. Inspect its result before treating the copy as verified.
    Ordinary Archive copying preserves the source files.
