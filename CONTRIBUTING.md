@@ -45,6 +45,32 @@ checked. Follow the owning issue's acceptance scope; the
 [approved layout design](docs/design/2026-12-08-layout-alternatives/DESIGN.md)
 records the current redesign direction.
 
+## Optional verification proofs
+
+With [Kani](https://model-checking.github.io/kani/install-guide.html) installed,
+run this from the repository root. The command was tested with Kani 0.68.0
+on x86-64 Linux.
+
+```sh
+kani proofs/verification.rs --output-format terse
+```
+
+Expect four successful [proofs](proofs/verification.rs). They import the
+[production calculations](src/verification/bounds.rs) directly.
+
+- `verification_read_limit` checks that reads fit the 64 KiB buffer and can
+  probe for an extra byte even when the expected size has been reached.
+- `verification_chunk_end` checks the next byte count before a chunk is
+  hashed or written. The count must fit the read request and the expected size.
+- `verification_zip_directory` checks the 32 MiB central directory limit and
+  rejects positions before the directory start.
+- `verification_seven_zip_visits` checks the number of metadata visits charged
+  for a 7z block, including repeated file indexes.
+
+These proofs cover arithmetic. Run `cargo test --locked` for reader behavior,
+archive decoding, digest checks and publication. Ordinary builds and tests
+do not require Kani.
+
 ## Review documentation and the final diff
 
 For documentation changes, check link targets and verify command arguments and
