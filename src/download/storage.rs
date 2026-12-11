@@ -147,6 +147,7 @@ struct Candidate {
 struct FileReview {
     candidate: Candidate,
     identity: Identity,
+    version: FileVersion,
     digest: [u8; 32],
     parents: Vec<(PathBuf, DirectoryIdentity)>,
 }
@@ -182,6 +183,9 @@ struct RetainedFile {
 struct FileVersion {
     bytes: u64,
     modified: std::time::SystemTime,
+    // Birth time distinguishes inode reuse where supported. On Unix, ctime
+    // provides an additional change signal even when birth time is absent.
+    created: Option<std::time::SystemTime>,
     #[cfg(unix)]
     changed: (i64, i64),
 }
@@ -468,7 +472,8 @@ fn review_target(
         };
         let mut file = open_owned(&candidate.path)?;
         let identity = identity(&file)?;
-        let bytes = file.metadata()?.len();
+        let version = FileVersion::read(&file)?;
+        let bytes = version.bytes;
         let cache = cache
             .as_ref()
             .ok_or_else(|| io::Error::other("The transfer cache is missing"))?;
@@ -480,7 +485,9 @@ fn review_target(
         verify_retained(&qualification.retained)?;
         workspace.verify_current()?;
         cache.verify_current()?;
-        if identity != identity_for(&candidate.path)? {
+        if identity != identity_for(&candidate.path)?
+            || FileVersion::read(&open_owned(&candidate.path)?)? != version
+        {
             return Err(io::Error::other(
                 "A cleanup candidate changed during review",
             ));
@@ -497,6 +504,7 @@ fn review_target(
         files.push(FileReview {
             candidate,
             identity,
+            version,
             digest,
             parents,
         });
@@ -600,6 +608,7 @@ pub fn apply_workspace_cache_cleanup(
             remove_owned(
                 &file.candidate.path,
                 file.identity,
+                &file.version,
                 file.digest,
                 &guard.qualification.retained,
                 &mut progress,
@@ -733,6 +742,7 @@ pub(super) fn retire_completed_cache(
             remove_owned(
                 &candidate.path,
                 expected,
+                &FileVersion::read(&open_owned(&candidate.path)?)?,
                 expected_digest,
                 &qualification.retained,
                 &mut progress,
@@ -806,7 +816,7 @@ fn revalidate<F: FnMut(StorageProgress)>(
         }
     }
     let mut current = open_owned(&file.candidate.path)?;
-    if identity(&current)? != file.identity {
+    if identity(&current)? != file.identity || FileVersion::read(&current)? != file.version {
         return Err(io::Error::other(
             "A cleanup candidate changed. Review cleanup again",
         ));
@@ -818,7 +828,11 @@ fn revalidate<F: FnMut(StorageProgress)>(
         None if verify_raw => digest(&mut current, progress)?,
         None => file.digest,
     };
-    if actual != file.digest || identity_for(&file.candidate.path)? != file.identity {
+    if actual != file.digest
+        || identity_for(&file.candidate.path)? != file.identity
+        || FileVersion::read(&current)? != file.version
+        || FileVersion::read(&open_owned(&file.candidate.path)?)? != file.version
+    {
         return Err(io::Error::other(
             "A cleanup candidate changed. Review cleanup again",
         ));
@@ -1489,6 +1503,7 @@ impl FileVersion {
         Ok(Self {
             bytes: metadata.len(),
             modified: metadata.modified()?,
+            created: metadata.created().ok(),
             #[cfg(unix)]
             changed: {
                 use std::os::unix::fs::MetadataExt;
@@ -1597,18 +1612,26 @@ fn digest<F: FnMut(StorageProgress)>(
 fn remove_owned<F: FnMut(StorageProgress)>(
     path: &Path,
     expected: Identity,
+    expected_version: &FileVersion,
     expected_digest: [u8; 32],
     retained: &[RetainedFile],
     progress: &mut Progress<'_, F>,
 ) -> io::Result<()> {
-    remove_owned_at_boundary(path, expected, expected_digest, retained, progress, || {
-        Ok(())
-    })
+    remove_owned_at_boundary(
+        path,
+        expected,
+        expected_version,
+        expected_digest,
+        retained,
+        progress,
+        || Ok(()),
+    )
 }
 
 fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
     path: &Path,
     expected: Identity,
+    expected_version: &FileVersion,
     expected_digest: [u8; 32],
     retained: &[RetainedFile],
     progress: &mut Progress<'_, F>,
@@ -1636,7 +1659,10 @@ fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
-        if identity(&file)? != expected || identity_for(path)? != expected {
+        if identity(&file)? != expected
+            || identity_for(path)? != expected
+            || FileVersion::read(&file)? != *expected_version
+        {
             return Err(io::Error::other(
                 "Cache file identity changed before removal",
             ));
@@ -1675,7 +1701,10 @@ fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
         // cache entry in a private random directory, then qualify the moved
         // object. A same-name replacement is restored or retained, never erased.
         let directory = same_file::Handle::from_path(parent)?;
-        if identity_for(path)? != expected {
+        // Keep this handle alive through the rename. A replacement cannot reuse
+        // its inode while it is open, even on filesystems with immediate reuse.
+        let pinned = open_owned(path)?;
+        if identity(&pinned)? != expected || FileVersion::read(&pinned)? != *expected_version {
             return Err(io::Error::other(
                 "Cache file identity changed before removal",
             ));
@@ -1705,9 +1734,20 @@ fn remove_owned_at_boundary<F: FnMut(StorageProgress)>(
                 OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
                 Mode::empty(),
             )?);
-            if identity(&file)? != expected {
+            if identity(&file)? != expected || identity(&file)? != identity(&pinned)? {
                 return Err(io::Error::other(
                     "Cache file identity changed before removal",
+                ));
+            }
+            // Renaming changes Unix ctime. The stable size, modified time and
+            // birth time must still match the reviewed file before unlink.
+            let staged = FileVersion::read(&file)?;
+            if staged.bytes != expected_version.bytes
+                || staged.modified != expected_version.modified
+                || staged.created != expected_version.created
+            {
+                return Err(io::Error::other(
+                    "Cache file version changed before removal",
                 ));
             }
             if digest(&mut file, progress)? != expected_digest {
