@@ -16,13 +16,13 @@ use zip::unstable::read::ZipIterable;
 use crate::package::ArchiveFormat;
 use crate::plan::{Hashes, ProviderLocator, Rom};
 
+mod bounds;
 mod seven_zip;
+use bounds::{CHUNK_BYTES, MAX_ZIP_DIRECTORY_BYTES};
 pub(crate) use seven_zip::SevenZipBudget;
 use seven_zip::SevenZipMembers;
 
 const MAX_ZIP_ENTRIES: usize = 50_000;
-const MAX_ZIP_DIRECTORY_BYTES: u64 = 32 * 1024 * 1024;
-const CHUNK_BYTES: usize = 64 * 1024;
 
 /// Write a verified standalone file to a disposable output.
 pub(crate) fn write_verified(
@@ -208,10 +208,7 @@ impl ZipMembers {
             };
             let entry = record.map_err(zip_failure)?;
             let record_end = records.reader_mut().stream_position()?;
-            if record_end
-                .checked_sub(directory_start)
-                .is_none_or(|bytes| bytes > MAX_ZIP_DIRECTORY_BYTES)
-            {
+            if !bounds::zip_directory_fits(directory_start, record_end) {
                 return Err(invalid_data(format!(
                     "The ZIP central directory exceeds {} MiB",
                     MAX_ZIP_DIRECTORY_BYTES / (1024 * 1024)
@@ -321,8 +318,7 @@ fn verify_bytes(
     let mut buffer = [0; CHUNK_BYTES];
     loop {
         check_stopped(stopped)?;
-        let remaining = expected_size - bytes_written;
-        let to_read = remaining.saturating_add(1).min(CHUNK_BYTES as u64) as usize;
+        let to_read = bounds::read_limit(expected_size - bytes_written);
         let read = match source.read(&mut buffer[..to_read]) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             result => result?,
@@ -330,11 +326,16 @@ fn verify_bytes(
         if read == 0 {
             break;
         }
-        if read as u64 > remaining {
+        let Some(end) = bounds::chunk_end(bytes_written, read, expected_size) else {
+            if read > to_read {
+                return Err(invalid_data(
+                    "The reader reported more bytes than requested",
+                ));
+            }
             return Err(invalid_data(format!(
                 "The file is larger than the expected {expected_size} bytes"
             )));
-        }
+        };
         let chunk = &buffer[..read];
         if let Some(hasher) = &mut crc32 {
             hasher.update(chunk);
@@ -349,7 +350,7 @@ fn verify_bytes(
             hasher.update(chunk);
         }
         output.write_all(chunk)?;
-        bytes_written += read as u64;
+        bytes_written = end;
     }
     check_stopped(stopped)?;
     check_size(expected_size, bytes_written)?;
@@ -754,6 +755,103 @@ mod tests {
         assert!(error.to_string().contains("exceeds the entry limit"));
         assert!(output.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn chunk_bounds_at_the_largest_file_size() {
+        assert_eq!(bounds::read_limit(u64::MAX), CHUNK_BYTES);
+        assert_eq!(bounds::read_limit(0), 1);
+        assert_eq!(bounds::chunk_end(u64::MAX - 1, 1, u64::MAX), Some(u64::MAX));
+        assert_eq!(bounds::chunk_end(u64::MAX, 1, u64::MAX), None);
+    }
+
+    #[test]
+    fn zip_directory_accepts_the_limit_and_rejects_reversed_positions() {
+        let limit = 32 * 1024 * 1024;
+        assert!(bounds::zip_directory_fits(u64::MAX - limit, u64::MAX));
+        assert!(!bounds::zip_directory_fits(1, limit + 2));
+        assert!(!bounds::zip_directory_fits(10, 9));
+    }
+
+    #[test]
+    fn seven_zip_visits_include_repeated_starts_without_wrapping() {
+        assert_eq!(bounds::block_entry_visits(2, 5, 2), Some(5));
+        assert_eq!(bounds::block_entry_visits(5, 2, 3), None);
+        assert_eq!(bounds::block_entry_visits(0, usize::MAX, 1), None);
+    }
+
+    #[test]
+    fn checks_eof_even_after_a_full_chunk_or_an_empty_file() -> io::Result<()> {
+        let stopped = AtomicBool::new(false);
+        for size in [0, CHUNK_BYTES - 1, CHUNK_BYTES, CHUNK_BYTES + 1] {
+            let bytes = vec![0x5a; size];
+            let mut output = Vec::new();
+            verify_bytes(
+                &mut bytes.as_slice(),
+                size as u64,
+                &Hashes::default(),
+                None,
+                &mut output,
+                &stopped,
+            )?;
+            assert_eq!(output, bytes);
+
+            let mut extra = bytes.as_slice().chain(&b"!"[..]);
+            output.clear();
+            let error = verify_bytes(
+                &mut extra,
+                size as u64,
+                &Hashes::default(),
+                None,
+                &mut output,
+                &stopped,
+            )
+            .expect_err("the final read must catch an extra byte");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(output, bytes, "only earlier, in-range reads may be staged");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn early_eof_is_a_size_mismatch() {
+        let mut output = Vec::new();
+        let error = verify_bytes(
+            &mut &b"ab"[..],
+            3,
+            &Hashes::default(),
+            None,
+            &mut output,
+            &AtomicBool::new(false),
+        )
+        .expect_err("a short file must not pass verification");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("Size mismatch"));
+        assert_eq!(output, b"ab");
+    }
+
+    #[test]
+    fn rejects_a_reported_read_larger_than_the_buffer() {
+        struct InvalidReader;
+
+        impl Read for InvalidReader {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                Ok(buffer.len() + 1)
+            }
+        }
+
+        let mut output = Vec::new();
+        let error = verify_bytes(
+            &mut InvalidReader,
+            u64::MAX,
+            &Hashes::default(),
+            None,
+            &mut output,
+            &AtomicBool::new(false),
+        )
+        .expect_err("the reader reported more bytes than it received space for");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(output.is_empty());
     }
 
     #[test]

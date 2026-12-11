@@ -138,8 +138,9 @@ impl SevenZipMembers {
             .first()
             .copied()
             .unwrap_or(self.archive.files.len());
-        let entry_visits = next_file.checked_sub(first).ok_or_else(bad_mapping)?
-            + following_blocks.partition_point(|&index| index == next_file);
+        let matching_starts = following_blocks.partition_point(|&index| index == next_file);
+        let entry_visits = super::bounds::block_entry_visits(first, next_file, matching_starts)
+            .ok_or_else(bad_mapping)?;
         budget.entries_left = budget.entries_left.checked_sub(entry_visits).ok_or_else(|| {
             invalid_data("Repeated 7z block processing exceeds the entry limit. Choose a non-solid package or split the plan.")
         })?;
