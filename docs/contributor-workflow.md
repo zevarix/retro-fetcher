@@ -181,7 +181,7 @@ run in a shared desktop destination retains its own saved snapshot. The distinct
 | Situation | Correct continuation |
 | --- | --- |
 | Transfer stopped or a selected source failed | Reopen the approved run and review Resume/Retry in the same workspace. Existing output is checked before reuse. |
-| A partial checkpoint requires a restart | Ordinary retry excludes it. Batch recovery currently requires the CLI's explicit `--restart-row` operation; single-plan recovery has a separate Plan Details review. See the [restart procedure](troubleshooting.md#when-a-partial-transfer-must-start-again). |
+| A partial checkpoint requires a restart | Ordinary retry excludes it. Batch Activity and single-plan Details both offer **Review partial restart…** for the selected component. The CLI uses `--restart-row`. See the [restart procedure](troubleshooting.md#when-a-partial-transfer-must-start-again). |
 | Components never had selected sources | Use **Prepare remaining sources** to create a new draft, find and review those sources, then approve its outputs. It can share the original visible destination if compatible. |
 | A selected file needs a different provider or locator | Review a replacement plan with separate recovery state. Its outputs can share a compatible destination; retain the original run and completed output. |
 | Files changed outside the app | Recheck Handoff against the actual files. A stored result is a record of an earlier check. |

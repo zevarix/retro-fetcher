@@ -26,7 +26,7 @@ use crate::review::display_text;
 use crate::table_controls::{AccessibleMenu, TableSort};
 
 use super::batch::count_label;
-use super::batch_recovery::{BatchRecoveryKind, BatchRecoveryReview};
+use super::batch_recovery::{BatchRecoveryKind, BatchRecoveryReview, PartialRestart};
 use super::document::full_text_tooltip;
 use super::download_activity::{self, clock, format_bytes};
 use super::plan_overview::{plan_action, plan_background, plan_card};
@@ -332,7 +332,9 @@ impl FetcherWindow {
                     &review.runnable,
                     self.activity_page,
                     match review.kind {
-                        BatchRecoveryKind::Failed => QueueFilter::Failed,
+                        BatchRecoveryKind::Failed | BatchRecoveryKind::Restart(_) => {
+                            QueueFilter::Failed
+                        }
                         BatchRecoveryKind::Remaining => QueueFilter::Remaining,
                     },
                 )
@@ -447,6 +449,13 @@ impl FetcherWindow {
         let queue = &self.batch_flow.queue;
         let counts = queue.counts();
         let running = self.batch_flow.is_downloading();
+        if let Some(review) = &self.batch_flow.recovery
+            && let Some(restart) = &review.restart
+        {
+            return self
+                .render_partial_restart(review, restart, cx)
+                .into_any_element();
+        }
         let status = run_label(
             counts,
             self.batch_flow.activity.as_ref().map(|run| run.phase),
@@ -519,6 +528,55 @@ impl FetcherWindow {
             })
             .child(self.render_activity_actions(counts, running, cx))
             .into_any_element()
+    }
+
+    fn render_partial_restart(
+        &self,
+        review: &BatchRecoveryReview,
+        restart: &PartialRestart,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let number = restart.approval.row();
+        let row = self.batch_flow.queue.row(number);
+        let bytes = restart.approval.bytes();
+        let unit = if bytes == 1 { "byte" } else { "bytes" };
+        let content = v_flex().min_w_0().gap_3().p_3()
+            .child(div().font_semibold().text_lg().child("Review partial restart"))
+            .child(div().text_sm().whitespace_normal().child(format!(
+                "Discard {bytes} saved {unit} and the resume record, then retry component {number}. Verified files will be kept."
+            )))
+            .when_some(row, |view, row| {
+                view.child(detail("Component", format!("#{number} · {} · {}", row.catalog, row.name).into(), cx))
+                    .when_some(row.provider.zip(row.source), |view, (provider, source)| {
+                        view.child(detail("Approved source", format!("{provider} · {source}").into(), cx))
+                    })
+            })
+            .when(!restart.other_rows.is_empty(), |view| {
+                view.child(detail("Other components sharing this transfer", format!(
+                    "{}. These components use the same saved bytes. Only component {number} will restart.",
+                    restart.other_rows
+                ).into(), cx))
+            })
+            .child(detail("Download folder", display_text(&review.folder.to_string_lossy()), cx))
+            .child(detail("Saved review · Plan SHA-256", wrapped_digest(&review.fingerprint).into(), cx))
+            .when_some(self.batch_flow.recovery_error.as_ref(), |view, message| {
+                view.child(div().text_sm().whitespace_normal().child(display_text(message)))
+            });
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .p_4()
+            .gap_2()
+            .bg(plan_background(cx))
+            .child(activity_scroll(
+                "activity-partial-review",
+                "Partial restart review",
+                &self.activity_details_scroll,
+                content,
+                cx,
+            ))
+            .child(self.render_activity_actions(self.batch_flow.queue.counts(), false, cx))
     }
 
     fn render_activity_summary(
@@ -817,11 +875,15 @@ impl FetcherWindow {
     }
 
     fn render_activity_empty(&self, cx: &mut Context<Self>) -> Div {
-        if self.batch_flow.recovery.is_some() {
+        if let Some(review) = &self.batch_flow.recovery {
             return v_flex().size_full().items_center().justify_center().gap_2().p_3()
                 .child(div().font_semibold().text_sm().child("No eligible components in this retry"))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child("Read the excluded counts in the review, then cancel to return to all results."));
+                    .child(if review.first_restart.is_some() {
+                        "Review the partial restart above, or cancel to select another component."
+                    } else {
+                        "Read the excluded counts in the review, then cancel to return to all results."
+                    }));
         }
         let has_run = !self.batch_flow.queue.is_empty();
         v_flex()
@@ -909,6 +971,21 @@ impl FetcherWindow {
                         .on_click(cx.listener(|this, _, _, cx| this.page_activity(1, cx))),
                 )
             })
+            .when_some(
+                self.activity_component(cx).filter(|row| {
+                    self.batch_flow.recovery.is_none()
+                        && !self.batch_flow.is_downloading()
+                        && row.phase == QueuePhase::Failed
+                        && row.failure_kind == Some(RecoveryFailure::RestartPartial)
+                }),
+                |bar, row| {
+                    bar.child(self.partial_restart_button(
+                        row.row,
+                        "Review partial restart…".into(),
+                        cx,
+                    ))
+                },
+            )
             .child(
                 Button::new("activity-details")
                     .debug_selector(|| "activity-details".into())
@@ -1243,6 +1320,22 @@ impl FetcherWindow {
             ))
     }
 
+    fn partial_restart_button(
+        &self,
+        number: usize,
+        label: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        Button::new("activity-review-partial")
+            .debug_selector(|| "activity-review-partial".into())
+            .small()
+            .label(label)
+            .disabled(self.busy() || !self.preferences_ready())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.begin_batch_recovery(BatchRecoveryKind::Restart(number), cx);
+            }))
+    }
+
     fn render_activity_recovery(
         &self,
         review: &BatchRecoveryReview,
@@ -1304,12 +1397,15 @@ impl FetcherWindow {
                         .when(review.restart_partial > 0, |line| {
                             line.child(div().child(format!(
                                 "{} must start again.",
-                                count_label(
-                                    review.restart_partial,
-                                    "partial transfer",
-                                    "partial transfers"
-                                )
+                                count_label(review.restart_partial, "component", "components")
                             )))
+                        })
+                        .when_some(review.first_restart, |line, number| {
+                            line.child(self.partial_restart_button(
+                                number,
+                                format!("Review restart for component {number}…").into(),
+                                cx,
+                            ))
                         }),
                 )
             })
@@ -1358,6 +1454,7 @@ impl FetcherWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.batch_flow.recovery = None;
                                 this.batch_flow.recovery_error = None;
+                                this.status = "Recovery canceled. Saved progress kept.".into();
                                 this.activity_page = 0;
                                 this.refresh_activity_page(cx);
                                 cx.notify();
@@ -1524,7 +1621,7 @@ fn torrent_failure_details(diagnostic: &TorrentFailureDiagnostics, cx: &App) -> 
 fn recovery_reason(failure: RecoveryFailure) -> &'static str {
     match failure {
         RecoveryFailure::RestartPartial => {
-            "The saved partial transfer cannot resume. Review the fresh attempt before applying it."
+            "Select this component and choose Review partial restart… beside Details."
         }
         _ => failure.label(),
     }
@@ -2307,6 +2404,68 @@ mod tests {
                 assert_eq!(table.global_row(0), Some(1));
             });
         }
+        // The saved third component is still row 3 after search and filtering.
+        // Build a malformed but correctly owned HTTP resume record for its locator.
+        const KEY: &str = "02c79bce13ae57191bbd1318f6c6dbc2f52b948e8c43e15ecbf3ca4e513016de";
+        let cache = plan.with_file_name("downloads");
+        fs::create_dir_all(&cache).unwrap();
+        let part = cache.join(format!("{KEY}.part"));
+        let resume = cache.join(format!("{KEY}.resume.json"));
+        let owner = format!(r#"{{"key":"{KEY}"}}"#);
+        fs::write(&part, b"ab").unwrap();
+        fs::write(&resume, &owner).unwrap();
+        assert!(cx.debug_bounds("activity-review-partial").is_none());
+        click("activity-retry-failed", cx);
+        cx.run_until_parked();
+        frame(cx);
+        click("activity-review-partial", cx);
+        cx.run_until_parked();
+        frame(cx);
+        view.read_with(cx, |view, _| {
+            let review = view.batch_flow.recovery.as_ref().unwrap();
+            assert_eq!(review.kind, BatchRecoveryKind::Restart(3));
+            assert_eq!(review.runnable, [3]);
+            let restart = review.restart.as_ref().unwrap();
+            assert_eq!(restart.approval.bytes(), 2);
+            assert!(restart.other_rows.is_empty());
+        });
+        click("activity-cancel-recovery", cx);
+        assert_eq!(fs::read(&part).unwrap(), b"ab");
+        assert_eq!(fs::read_to_string(&resume).unwrap(), owner);
+        assert_eq!(run.workspace_status(&folder).unwrap(), status);
+        view.update(cx, |view, cx| {
+            view.batch_flow.queue.set_query("0003.bin");
+            view.set_activity_queue_filter(QueueFilter::Failed, cx);
+            view.select_activity_row(Some(3));
+            view.refresh_activity_page(cx);
+            cx.notify();
+        });
+        frame(cx);
+        click("activity-review-partial", cx);
+        cx.run_until_parked();
+        frame(cx);
+        // Replacing the marker after review must not authorize a fresh checkpoint.
+        let changed = format!(r#"{{"key":"{KEY}", "changed":true}}"#);
+        fs::write(&resume, &changed).unwrap();
+        click("activity-apply-recovery", cx);
+        cx.run_until_parked();
+        frame(cx);
+        assert_eq!(fs::read(&part).unwrap(), b"ab");
+        assert_eq!(fs::read_to_string(&resume).unwrap(), changed);
+        view.read_with(cx, |view, _| {
+            assert!(view.batch_flow.recovery.is_none());
+            assert!(view.work.is_none());
+        });
+        let latest = run.workspace_status(&folder).unwrap();
+        assert_eq!(latest.rows[0].outcome, RowOutcome::Verified);
+        assert_eq!(latest.rows[2].outcome, RowOutcome::Failed);
+        assert!(
+            latest.rows[2]
+                .detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("changed")
+        );
         assert_eq!(
             fs::read(plan.with_file_name("results-owned-test.jsonl")).unwrap(),
             original_receipt

@@ -1087,6 +1087,96 @@ fn torrent_publication_uses_the_raw_member_path() -> io::Result<()> {
 }
 
 #[test]
+fn restarting_one_shared_component_allows_ordinary_retry_of_its_peer() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let source = ProviderLocator::InternetArchive {
+        item_id: "owned-shared-fixture".into(),
+        file_path: "shared.bin".into(),
+        file_size: Some(3),
+        file_md5: Some("900150983cd24fb0d6963f7d28e17f72".into()),
+    };
+    let plans = [
+        catalog(temporary.path(), 1, "first.bin", b"abc", source.clone())?,
+        catalog(temporary.path(), 2, "second.bin", b"abc", source.clone())?,
+    ];
+    let run = RunView::new(BorrowedPlan::Batch(&plans))?;
+    let folder = temporary.path().join("workspace");
+    let saved = approve_workspace_run(&folder, BorrowedPlan::Batch(&plans), None)?.unwrap();
+    let fingerprint = &saved.fingerprint;
+    let paths = DownloadPaths {
+        workspace: &folder,
+        output: None,
+    };
+    let attempt = |run: &RunView<'_>, selection| {
+        run_selection_view_at(
+            run,
+            fingerprint,
+            paths,
+            selection,
+            &[],
+            &AtomicBool::new(false),
+            DownloadReporter {
+                storage_readers: None,
+                output: &mut io::sink(),
+                on_torrent_completed: None,
+                on_progress: None,
+            },
+        )
+    };
+
+    // Oversized partial fails every alias before any network request.
+    let workspace = Workspace::open(&folder, fingerprint)?;
+    transfer::checkpoint_fixture(&source, &workspace.cache, b"abcd")?;
+    drop(workspace);
+    assert!(attempt(&run, RunSelection::All).is_err());
+    let status = workspace_status_view_at(&run, fingerprint, paths)?;
+    assert!(
+        status
+            .rows
+            .iter()
+            .all(|row| row.failure_kind == Some(RecoveryFailure::RestartPartial))
+    );
+    let review = review_partial_restart(&folder, fingerprint, 1, &source)?;
+    // Supply the valid transfer offline without changing the reviewed partial.
+    let workspace = Workspace::open(&folder, fingerprint)?;
+    transfer::cache_fixture(&source, &workspace.cache, b"abc")?;
+    drop(workspace);
+    attempt(
+        &run,
+        RunSelection::Row {
+            number: 1,
+            restart: Some(Box::new(review)),
+        },
+    )?;
+
+    let reopened = open_workspace_run(&folder)?;
+    let run = RunView::new(reopened.plan.as_borrowed())?;
+    let status = workspace_status_view_at(&run, fingerprint, paths)?;
+    assert_eq!(status.rows[0].outcome, RowOutcome::Verified);
+    assert_eq!(status.rows[1].outcome, RowOutcome::Failed);
+    assert_eq!(
+        status.rows[1].failure_kind,
+        Some(RecoveryFailure::Retryable)
+    );
+
+    // A new checkpoint between review and apply must still block bulk retry.
+    let workspace = Workspace::open(&folder, fingerprint)?;
+    transfer::checkpoint_fixture(&source, &workspace.cache, b"a")?;
+    let changed = review_partial_restart(&folder, fingerprint, 2, &source)?;
+    drop(workspace);
+    let error = attempt(&run, RunSelection::Rows(vec![2])).unwrap_err();
+    assert!(error.to_string().contains("explicit partial restart"));
+    let workspace = Workspace::open(&folder, fingerprint)?;
+    transfer::restart_partial(&source, &workspace.cache, changed.checkpoint)?;
+    drop(workspace);
+    attempt(&run, RunSelection::Rows(vec![2]))?;
+    let after = workspace_status_view_at(&run, fingerprint, paths)?;
+    assert_eq!(after.rows[0], status.rows[0]);
+    assert_eq!(after.rows[1].outcome, RowOutcome::Verified);
+    Ok(())
+}
+
+#[test]
 fn bulk_retry_rejects_unrunnable_and_restart_only_rows_before_writing() -> io::Result<()> {
     let temporary = tempfile::tempdir()?;
     let mut plans = [
