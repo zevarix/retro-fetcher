@@ -53,6 +53,12 @@ impl ReviewedRunRow<'_> {
             .and_then(|source| local_locator_review(source, preferences))
     }
 
+    /// Component names can differ when multiple members use one downloaded
+    /// archive. Compare the full frozen locator, never just its display path.
+    pub fn shares_transfer_with(&self, other: &Self) -> bool {
+        self.source.is_some() && self.source == other.source
+    }
+
     pub fn expected_digest(&self) -> Option<(&'static str, &str)> {
         self.sha256
             .map(|digest| ("SHA-256", digest))
