@@ -539,10 +539,11 @@ impl FetcherWindow {
         let number = restart.approval.row();
         let row = self.batch_flow.queue.row(number);
         let bytes = restart.approval.bytes();
+        let unit = if bytes == 1 { "byte" } else { "bytes" };
         let content = v_flex().min_w_0().gap_3().p_3()
             .child(div().font_semibold().text_lg().child("Review partial restart"))
             .child(div().text_sm().whitespace_normal().child(format!(
-                "Discard {bytes} saved bytes and the resume record, then download component {number} again. Verified files will be kept."
+                "Discard {bytes} saved {unit} and the resume record, then retry component {number}. Verified files will be kept."
             )))
             .when_some(row, |view, row| {
                 view.child(detail("Component", format!("#{number} · {} · {}", row.catalog, row.name).into(), cx))
@@ -552,8 +553,8 @@ impl FetcherWindow {
             })
             .when(!restart.other_rows.is_empty(), |view| {
                 view.child(detail("Other components sharing this transfer", format!(
-                    "{}. Their partial progress will also be lost. Only component {number} will restart.",
-                    component_numbers(&restart.other_rows)
+                    "{}. These components use the same saved bytes. Only component {number} will restart.",
+                    restart.other_rows
                 ).into(), cx))
             })
             .child(detail("Download folder", display_text(&review.folder.to_string_lossy()), cx))
@@ -874,11 +875,15 @@ impl FetcherWindow {
     }
 
     fn render_activity_empty(&self, cx: &mut Context<Self>) -> Div {
-        if self.batch_flow.recovery.is_some() {
+        if let Some(review) = &self.batch_flow.recovery {
             return v_flex().size_full().items_center().justify_center().gap_2().p_3()
                 .child(div().font_semibold().text_sm().child("No eligible components in this retry"))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child("Read the excluded counts in the review, then cancel to return to all results."));
+                    .child(if review.first_restart.is_some() {
+                        "Review the partial restart above, or cancel to select another component."
+                    } else {
+                        "Read the excluded counts in the review, then cancel to return to all results."
+                    }));
         }
         let has_run = !self.batch_flow.queue.is_empty();
         v_flex()
@@ -1611,27 +1616,6 @@ fn torrent_failure_details(diagnostic: &TorrentFailureDiagnostics, cx: &App) -> 
         .child(detail("Torrent identity", wrapped_digest(&diagnostic.info_hash).into(), cx))
         .child(div().text_color(cx.theme().muted_foreground).whitespace_normal()
             .child("Verified files are kept. Retry failed reviews only eligible failed components; source changes require a new Plan review."))
-}
-
-/// Describe the exact frozen ordinals, compacting contiguous runs in large archives.
-fn component_numbers(rows: &[usize]) -> String {
-    let mut groups = Vec::new();
-    let mut rows = rows.iter().copied().peekable();
-    while let Some(start) = rows.next() {
-        let mut end = start;
-        while rows
-            .next_if(|next| end.checked_add(1) == Some(*next))
-            .is_some()
-        {
-            end += 1;
-        }
-        groups.push(if end == start {
-            start.to_string()
-        } else {
-            format!("{start}–{end}")
-        });
-    }
-    groups.join(", ")
 }
 
 fn recovery_reason(failure: RecoveryFailure) -> &'static str {

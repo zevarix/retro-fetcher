@@ -129,6 +129,9 @@ pub(crate) fn workspace_status_view_at(
 ) -> io::Result<WorkspaceStatus> {
     let folder = paths.workspace;
     let mut status = recovery::inspect_view(run, fingerprint, folder)?;
+    if run.is_batch() {
+        reconcile_shared_restarts(run, folder, &mut status);
+    }
     if paths.output.is_none() {
         return Ok(status);
     }
@@ -164,6 +167,56 @@ pub(crate) fn workspace_status_view_at(
         }
     }
     Ok(status)
+}
+
+// A single-component restart consumes a shared checkpoint but writes a
+// result only for that component. Keep the other failures until retried.
+// A verified peer and the absence of any checkpoint allow ordinary retry.
+fn reconcile_shared_restarts(run: &RunView<'_>, folder: &Path, status: &mut WorkspaceStatus) {
+    let mut blocked: HashMap<&ProviderLocator, Vec<usize>> = HashMap::new();
+    for row in run.rows() {
+        let current = &status.rows[row.ordinal - 1];
+        if current.outcome == Outcome::Failed
+            && current.failure_kind == Some(RecoveryFailure::RestartPartial)
+            && let Some(source) = row.rom.source.as_ref()
+        {
+            blocked.entry(source).or_default().push(row.ordinal);
+        }
+    }
+    if blocked.is_empty() {
+        return;
+    }
+    let Ok(cache) = DirectoryAnchor::open(&folder.join("downloads")) else {
+        return;
+    };
+    for row in run.rows() {
+        if !matches!(
+            status.rows[row.ordinal - 1].outcome,
+            Outcome::Verified | Outcome::AlreadyVerified
+        ) {
+            continue;
+        }
+        let Some(source) = row.rom.source.as_ref() else {
+            continue;
+        };
+        let Some(peers) = blocked.remove(source) else {
+            continue;
+        };
+        // Missing ownership, a marker alone, or an unreadable cache must
+        // never turn a partial restart into a bulk retry.
+        if transfer::owned_cache_entries(source, cache.path())
+            .is_ok_and(|entries| entries.iter().all(|(_, partial)| !partial))
+            && cache.verify_current().is_ok()
+        {
+            for number in peers {
+                let peer = &mut status.rows[number - 1];
+                peer.failure_kind = Some(RecoveryFailure::Retryable);
+                peer.detail = Some(
+                    "Another component using this source is verified. No shared partial remains. Retry this component.".into(),
+                );
+            }
+        }
+    }
 }
 
 pub(crate) struct TorrentReceipt {

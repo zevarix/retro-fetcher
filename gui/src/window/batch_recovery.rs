@@ -52,9 +52,30 @@ impl BatchRecoveryKind {
     }
 }
 
+/// Describe the exact frozen ordinals, compacting contiguous runs in large archives.
+fn component_numbers(rows: impl Iterator<Item = usize>) -> String {
+    let mut groups = Vec::new();
+    let mut rows = rows.peekable();
+    while let Some(start) = rows.next() {
+        let mut end = start;
+        while rows
+            .next_if(|next| end.checked_add(1) == Some(*next))
+            .is_some()
+        {
+            end += 1;
+        }
+        groups.push(if end == start {
+            start.to_string()
+        } else {
+            format!("{start}–{end}")
+        });
+    }
+    groups.join(", ")
+}
+
 pub(super) struct PartialRestart {
     pub(super) approval: Box<PartialRestartReview>,
-    pub(super) other_rows: Vec<usize>,
+    pub(super) other_rows: String,
 }
 
 pub(super) struct BatchRecoveryReview {
@@ -159,11 +180,11 @@ fn review_recovery(
                 return Err(io::Error::other(reason.reason()));
             }
             let approval = run.review_partial_restart(folder, selected)?;
-            let other_rows = rows
-                .iter()
-                .filter(|other| other.row != selected && row.shares_transfer_with(other))
-                .map(|other| other.row)
-                .collect();
+            let other_rows = component_numbers(
+                rows.iter()
+                    .filter(|other| other.row != selected && row.shares_transfer_with(other))
+                    .map(|other| other.row),
+            );
             review.restart = Some(PartialRestart {
                 approval: Box::new(approval),
                 other_rows,
@@ -749,7 +770,7 @@ mod tests {
         let restart = review.restart.unwrap();
         assert_eq!(restart.approval.row(), 5);
         assert_eq!(restart.approval.bytes(), 1);
-        assert_eq!(restart.other_rows, [1, 2, 3, 6, 7]);
+        assert_eq!(restart.other_rows, "1–3, 6–7");
         let mut disabled = preferences.clone();
         disabled.set_enabled(SourceId::InternetArchiveItems, false);
         assert!(check(&status, &disabled).is_err());
