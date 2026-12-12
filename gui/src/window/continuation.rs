@@ -9,7 +9,9 @@ use gpui_base::StyledExt;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
-use retro_fetcher::application::{BatchSelection, CatalogId, DiscoveryControl, Session};
+use retro_fetcher::application::{
+    BatchSelection, CatalogId, DiscoveryCache, DiscoveryControl, Session,
+};
 
 use crate::activity::ActivityWriter;
 use crate::catalog_document::CatalogDocument;
@@ -78,6 +80,7 @@ impl FetcherWindow {
         let check_torrents = self.find_checks_torrents();
         let mut writer = output.clone();
         let job = cx.background_spawn(async move {
+            let mut cache = DiscoveryCache::default();
             let result = discover_remaining(
                 &mut document,
                 &mut active,
@@ -91,7 +94,7 @@ impl FetcherWindow {
                         on_progress: &mut |event| progress.report_discovery(event),
                     };
                     if check_torrents {
-                        session.find_and_check_remaining_minerva(&preferences, writer, control)
+                        session.find_remaining_with_cache(&preferences, writer, control, &mut cache)
                     } else {
                         session.search_remaining_observed(&preferences, writer, control)
                     }

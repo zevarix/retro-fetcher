@@ -82,7 +82,7 @@ pub(crate) fn inspect(
     stopped: &AtomicBool,
 ) -> io::Result<TorrentFile> {
     let (hash, index) = reviewed_selection(magnet, index)?;
-    inspect_listing(&hash, stopped, |listing| selected_file(listing, index))
+    inspect_listing(&hash, stopped, |listing| selected_file(&listing, index))
 }
 
 pub(crate) fn inspect_path(
@@ -95,22 +95,20 @@ pub(crate) fn inspect_path(
         return Err(invalid("Choose an exact portable torrent member path"));
     }
     inspect_listing(&hash, stopped, |listing| {
-        selected_file_by_path(listing, path)
+        selected_file_by_path(&listing, path)
     })
 }
 
-fn inspect_listing(
+fn inspect_listing<T>(
     hash: &str,
     stopped: &AtomicBool,
-    select: impl FnOnce(&ListOnlyResponse) -> io::Result<TorrentFile>,
-) -> io::Result<TorrentFile> {
+    select: impl FnOnce(ListOnlyResponse) -> io::Result<T>,
+) -> io::Result<T> {
     check_stopped(stopped)?;
     let directory = tempfile::tempdir()?;
     runtime()?.block_on(async {
         let session = start_session(directory.path(), Some(ephemeral_dht_config())).await?;
-        let result = resolve(&session, hash, &[], stopped)
-            .await
-            .and_then(|listing| select(&listing));
+        let result = resolve(&session, hash, &[], stopped).await.and_then(select);
         session.stop().await;
         result
     })

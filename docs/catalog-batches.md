@@ -63,7 +63,7 @@ Adding a catalog supplies the expected files and their verification metadata. So
 | --- | --- |
 | Selected sources | Files with an eligible source for Download review. The actual bytes still need verification. |
 | Unchecked | Search has not established a result in the current review. Check sources again. An imported plan may have no saved discovery history. |
-| Search deferred | A bounded provider search reached its limit. Use **Continue search** to check more entries while retaining earlier choices. |
+| Search deferred | A search or metadata check did not reach this entry. Internal work batches advance automatically; use **Continue search** after stopping or when work remains unfinished. |
 | No match | The checked source listings had no compatible match. Review another source or scope. |
 | Needs review | A candidate needs a choice or another check, or the DAT itself requires review. Open the file details for the reason. |
 | Source review | A selected source needs attention under the current source settings. Resolve that source issue before starting its transfer. |

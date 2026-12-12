@@ -1,5 +1,6 @@
 //! Shared plan and source operations for the desktop presentation.
 
+pub use crate::minerva::DiscoveryCache;
 pub use crate::torrent::TorrentCacheLease;
 
 pub use crate::download::{
@@ -546,7 +547,7 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
     ) -> io::Result<()> {
-        self.search_using(preferences, output, None)
+        self.search_using(preferences, output, None, None)
     }
 
     /// Find candidates with typed progress and a stop request between provider calls.
@@ -556,7 +557,7 @@ impl Session {
         output: &mut impl Write,
         control: DiscoveryControl<'_>,
     ) -> io::Result<()> {
-        self.search_using(preferences, output, Some(control))
+        self.search_using(preferences, output, Some(control), None)
     }
 
     fn search_using(
@@ -564,6 +565,7 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: Option<DiscoveryControl<'_>>,
+        cache: Option<&mut DiscoveryCache>,
     ) -> io::Result<()> {
         let archive = InternetArchive::new();
         let github = GithubReleases::new();
@@ -571,6 +573,7 @@ impl Session {
             preferences,
             output,
             control,
+            cache,
             DiscoveryProviders {
                 list_item: |id: &str| archive.list_item(id),
                 list_release: |scope: &GithubReleaseScope| github.list_release(scope),
@@ -589,6 +592,7 @@ impl Session {
             preferences,
             output,
             None,
+            None,
             DiscoveryProviders {
                 list_item,
                 list_release: |_: &GithubReleaseScope| Err(io::ErrorKind::NotFound.into()),
@@ -601,6 +605,7 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: Option<DiscoveryControl<'_>>,
+        cache: Option<&mut DiscoveryCache>,
         providers: DiscoveryProviders<
             impl FnMut(&str) -> io::Result<ItemListing>,
             impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
@@ -635,6 +640,7 @@ impl Session {
             preferences,
             true,
             DiscoveryReporting {
+                cache,
                 record: &mut |row, note| {
                     if let SearchNote::SavedSourceCheck(outcome) = note {
                         checked.record_search_check(row, outcome);
@@ -690,7 +696,7 @@ impl Session {
             return Err(io::Error::other(SourceReview::Disabled.reason()));
         }
         let scoped = preferences.for_internet_archive_search(items.to_vec())?;
-        self.search_using(&scoped, output, control)
+        self.search_using(&scoped, output, control, None)
     }
 
     pub fn suggest_items(

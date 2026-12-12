@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use html5ever::tokenizer::states::RawKind;
@@ -15,16 +16,72 @@ use crate::discovery_diagnostics::{certificate_error, is_certificate_error};
 use crate::download::portable_relative_path;
 use crate::torrent::magnet_selection;
 
+// Allow a large, progressing stream, with a separate per-read stall timeout.
+pub(super) const DIRECTORY_TIMEOUT: Duration = Duration::from_secs(300);
 const DIRECTORY_URL: &str = "https://minerva-archive.org/browse/";
-const MAX_DIRECTORY_BYTES: usize = 4 * 1024 * 1024;
-const MAX_DIRECTORY_ROWS: usize = 8_192;
+// A directory is metadata. Apply the same decoded-byte and listing work
+// budgets as the other catalog readers, independent of DAT size.
+const MAX_DIRECTORY_BYTES: usize = crate::plan::MAX_METADATA_BYTES;
+pub(super) const MAX_DIRECTORY_ROWS: usize = crate::discover_command::MAX_LISTED_FILES;
 
 pub(super) struct DirectoryIndex {
     by_stem: BTreeMap<String, Vec<Candidate>>,
+    pub(super) systems: BTreeMap<String, Option<String>>,
+    pub(super) decoded_bytes: usize,
     complete: bool,
 }
 
 impl DirectoryIndex {
+    pub(super) fn from_torrent(
+        listing: &librqbit::ListOnlyResponse,
+        scope: &str,
+        stopped: &AtomicBool,
+    ) -> io::Result<Self> {
+        let mut by_stem = BTreeMap::<String, Vec<Candidate>>::new();
+        let hash = listing.info_hash.as_string();
+        let prefix = format!("{scope}/");
+        for (index, file) in listing.info.iter_file_details().enumerate() {
+            if stopped.load(Ordering::Relaxed) {
+                return Err(ErrorKind::Interrupted.into());
+            }
+            let Some(path) =
+                crate::torrent::catalog_batch::raw_path(file.filename.iter_components_bytes())
+            else {
+                continue;
+            };
+            let Some(name) = path.strip_prefix(&prefix) else {
+                continue;
+            };
+            if name.contains('/') || portable_relative_path(&path).is_none() {
+                continue;
+            }
+            let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+            by_stem
+                .entry(stem.to_ascii_lowercase())
+                .or_default()
+                .push(Candidate {
+                    path: format!("./{path}"),
+                    info_hash: hash.clone(),
+                    file_index: Some(index),
+                    // This identity is scoped to the hash, never used as a provider ROM ID.
+                    id: u64::try_from(index)
+                        .map_err(|_| invalid("Invalid torrent member index"))?,
+                    origin: CandidateOrigin::Torrent,
+                });
+        }
+        if by_stem.is_empty() {
+            return Err(invalid(
+                "No exact member paths in this MiNERVA system torrent",
+            ));
+        }
+        Ok(Self {
+            by_stem,
+            complete: true,
+            systems: BTreeMap::new(),
+            decoded_bytes: 0,
+        })
+    }
+
     pub(super) fn search(
         &self,
         names: &SearchNames<'_>,
@@ -66,12 +123,22 @@ pub(super) fn fetch(
     scope: &str,
     timeout: Duration,
 ) -> io::Result<DirectoryIndex> {
+    fetch_observed(agent, scope, timeout, &AtomicBool::new(false))
+}
+
+pub(super) fn fetch_observed(
+    agent: &ureq::Agent,
+    scope: &str,
+    timeout: Duration,
+    stopped: &AtomicBool,
+) -> io::Result<DirectoryIndex> {
     let url = directory_url(scope);
     let mut response = agent
         .get(url.as_str())
         .header("Accept", "text/html")
         .config()
         .timeout_global(Some(timeout))
+        .timeout_per_read(Some(super::REQUEST_TIMEOUT))
         .build()
         .call()
         .map_err(|error| {
@@ -104,7 +171,7 @@ pub(super) fn fetch(
             format!("MiNERVA directory returned HTTP {status}"),
         ));
     }
-    read_directory(response.body_mut().as_reader(), scope)
+    parse_directory(response.body_mut().as_reader(), scope, stopped)
 }
 
 fn directory_url(scope: &str) -> Url {
@@ -117,17 +184,16 @@ fn directory_url(scope: &str) -> Url {
     url
 }
 
+#[cfg(test)]
 pub(super) fn read_directory(body: impl Read, scope: &str) -> io::Result<DirectoryIndex> {
-    let mut bytes = Vec::new();
-    body.take(MAX_DIRECTORY_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| {
-            io::Error::new(error.kind(), "Could not read MiNERVA directory results")
-        })?;
-    if bytes.len() > MAX_DIRECTORY_BYTES {
-        return Err(invalid("MiNERVA directory exceeds the 4 MiB limit"));
-    }
-    let body = String::from_utf8(bytes).map_err(|_| invalid("MiNERVA directory must be UTF-8"))?;
+    parse_directory(body, scope, &AtomicBool::new(false))
+}
+
+fn parse_directory(
+    mut body: impl Read,
+    scope: &str,
+    stopped: &AtomicBool,
+) -> io::Result<DirectoryIndex> {
     let sink = DirectoryRows {
         scope,
         depth: 0,
@@ -138,13 +204,59 @@ pub(super) fn read_directory(body: impl Read, scope: &str) -> io::Result<Directo
         count: 0,
         row: None,
         candidates: BTreeMap::new(),
+        systems: BTreeMap::new(),
     };
     let mut tokenizer = Tokenizer::new(sink, Default::default());
     let mut input = BufferQueue::default();
-    input.push_back(body.as_str().into());
-    let _ = tokenizer.feed(&mut input);
+    // Feed complete UTF-8 prefixes and carry at most one split codepoint.
+    // Do not retain the response or trust a partial directory after an I/O error.
+    let mut buffer = [0u8; 32 * 1024];
+    let mut carry = 0;
+    let mut total = 0;
+    loop {
+        if stopped.load(Ordering::Relaxed) {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        let count = body.read(&mut buffer[carry..]).map_err(|error| {
+            io::Error::new(error.kind(), "Could not read MiNERVA directory results")
+        })?;
+        if count == 0 {
+            if carry != 0 {
+                return Err(invalid("Incomplete UTF-8 in MiNERVA directory"));
+            }
+            break;
+        }
+        total += count;
+        if total > MAX_DIRECTORY_BYTES {
+            return Err(invalid(
+                "MiNERVA directory exceeds the decoded metadata limit",
+            ));
+        }
+        let chunk = &buffer[..carry + count];
+        let prefix = match std::str::from_utf8(chunk) {
+            Ok(text) => text,
+            Err(error) if error.error_len().is_none() => {
+                std::str::from_utf8(&chunk[..error.valid_up_to()])
+                    .map_err(|_| invalid("MiNERVA directory must be UTF-8"))?
+            }
+            Err(_) => return Err(invalid("MiNERVA directory must be UTF-8")),
+        };
+        let valid = prefix.len();
+        let end = chunk.len();
+        if !prefix.is_empty() {
+            input.push_back(prefix.into());
+            let _ = tokenizer.feed(&mut input);
+        }
+        if tokenizer.sink.overflow {
+            return Err(invalid(
+                "MiNERVA directory exceeds the supported listing limit",
+            ));
+        }
+        buffer.copy_within(valid..end, 0);
+        carry = end - valid;
+    }
     tokenizer.end();
-    tokenizer.sink.into_index()
+    tokenizer.sink.into_index(total)
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -161,6 +273,7 @@ struct DirectoryRows<'a> {
     count: usize,
     row: Option<DirectoryRow>,
     candidates: BTreeMap<u64, Option<Candidate>>,
+    systems: BTreeMap<String, Option<String>>,
 }
 
 impl DirectoryRows<'_> {
@@ -191,20 +304,52 @@ impl DirectoryRows<'_> {
     fn close_div(&mut self) {
         if self.row.as_ref().is_some_and(|row| row.depth == self.depth) {
             let Some(row) = self.row.take() else { return };
-            let candidate = row.candidate(self.scope);
-            if candidate.is_none() {
-                self.incomplete = true;
-            }
-            if let Some(id) = row.id {
-                self.candidates
-                    .entry(id)
-                    .and_modify(|prior| {
-                        if *prior != candidate {
-                            *prior = None;
-                            self.incomplete = true;
+            if let Some(href) = &row.folder {
+                if let Some(name) = row.name.strip_suffix('/') {
+                    let path = format!("{}/{name}", self.scope);
+                    // Only trust an exact, immediate child. Never follow a provider-supplied URL.
+                    let magnet = row
+                        .magnet
+                        .as_deref()
+                        .and_then(|value| magnet_selection(value).ok());
+                    let hash = match magnet {
+                        Some((hash, None))
+                            if !row.invalid
+                                && !name.contains('/')
+                                && name.to_lowercase() == row.listed_name
+                                && portable_relative_path(&path).is_some()
+                                && *href == directory_url(&path).path() =>
+                        {
+                            Some(hash)
                         }
-                    })
-                    .or_insert(candidate);
+                        _ => None,
+                    };
+                    self.systems
+                        .entry(name.to_owned())
+                        .and_modify(|prior| {
+                            if *prior != hash {
+                                *prior = None;
+                            }
+                        })
+                        .or_insert(hash);
+                }
+                self.incomplete = true;
+            } else {
+                let candidate = row.candidate(self.scope);
+                if candidate.is_none() {
+                    self.incomplete = true;
+                }
+                if let Some(id) = row.id {
+                    self.candidates
+                        .entry(id)
+                        .and_modify(|prior| {
+                            if *prior != candidate {
+                                *prior = None;
+                                self.incomplete = true;
+                            }
+                        })
+                        .or_insert(candidate);
+                }
             }
         }
         if self.container == Some(self.depth) {
@@ -214,7 +359,7 @@ impl DirectoryRows<'_> {
         self.depth = self.depth.saturating_sub(1);
     }
 
-    fn into_index(self) -> io::Result<DirectoryIndex> {
+    fn into_index(self, decoded_bytes: usize) -> io::Result<DirectoryIndex> {
         if self.overflow {
             return Err(invalid("MiNERVA directory exceeds the supported row limit"));
         }
@@ -230,11 +375,13 @@ impl DirectoryRows<'_> {
                 .or_default()
                 .push(candidate);
         }
-        if by_stem.is_empty() {
+        if by_stem.is_empty() && self.systems.is_empty() {
             return Err(invalid("MiNERVA directory has no usable member listings"));
         }
         Ok(DirectoryIndex {
             by_stem,
+            systems: self.systems,
+            decoded_bytes,
             complete: !self.incomplete,
         })
     }
@@ -300,6 +447,7 @@ struct DirectoryRow {
     name: String,
     id: Option<u64>,
     magnet: Option<String>,
+    folder: Option<String>,
     read_name: bool,
     invalid: bool,
 }
@@ -307,17 +455,23 @@ struct DirectoryRow {
 impl DirectoryRow {
     fn open_link(&mut self, tag: &Tag) {
         let href = attribute(tag, "href").unwrap_or_default();
-        if let Some(id) = href.strip_prefix("/rom?id=") {
+        if href.starts_with("/browse/") {
+            self.invalid |= self.folder.is_some() || self.id.is_some();
+            self.folder = Some(href.to_owned());
+            self.read_name = true;
+        } else if let Some(id) = href.strip_prefix("/rom?id=") {
             let id = id.parse::<u64>().ok().filter(|id| *id != 0);
             self.invalid |= self.id.is_some() || id.is_none();
             self.id = id;
             self.read_name = true;
         } else {
-            let magnet = href.starts_with("magnet:?").then_some(href).or_else(|| {
-                attribute(tag, "onclick")?
-                    .strip_prefix("downloadMagnet('")?
-                    .strip_suffix("')")
-            });
+            let magnet = attribute(tag, "data-magnet")
+                .or_else(|| href.starts_with("magnet:?").then_some(href))
+                .or_else(|| {
+                    attribute(tag, "onclick")?
+                        .strip_prefix("downloadMagnet('")?
+                        .strip_suffix("')")
+                });
             if let Some(magnet) = magnet {
                 self.invalid |= self.magnet.is_some();
                 self.magnet = Some(magnet.to_owned());
@@ -479,4 +633,24 @@ mod tests {
             "https://minerva-archive.org/browse/No-Intro/Example%20-%20%23tags%20and%20100%25%20complete/"
         );
     }
+}
+
+/// Replay an operator-supplied, unmodified public directory capture offline.
+/// Keep provider metadata out of the repository. The expected system and
+/// info hash come from an independent inspection of the same snapshot.
+#[cfg(test)]
+#[test]
+#[ignore = "requires a real MiNERVA parent listing, scope, system, and expected info hash"]
+fn captured_system_directory() -> Result<(), Box<dyn std::error::Error>> {
+    let capture = std::env::var("MINERVA_DIRECTORY_HTML")?;
+    let scope = std::env::var("MINERVA_GROUP")?;
+    let name = std::env::var("MINERVA_SYSTEM")?;
+    let expected = std::env::var("MINERVA_INFO_HASH")?;
+    let index = read_directory(std::fs::File::open(capture)?, &scope)?;
+    assert_eq!(index.systems.get(&name), Some(&Some(expected)));
+    assert_eq!(
+        index.decoded_bytes as u64,
+        std::fs::metadata(std::env::var("MINERVA_DIRECTORY_HTML")?)?.len()
+    );
+    Ok(())
 }

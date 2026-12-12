@@ -260,6 +260,7 @@ pub(crate) fn search_with_providers(
         preferences,
         save_candidates,
         DiscoveryReporting {
+            cache: None,
             record: &mut |_, note| record(note),
             output,
             diagnostics,
@@ -277,6 +278,7 @@ pub(crate) struct DiscoverySelection<'a> {
 }
 
 pub(crate) struct DiscoveryReporting<'a, 'control, Record, Output> {
+    pub(crate) cache: Option<&'a mut minerva::DiscoveryCache>,
     pub(crate) record: &'a mut Record,
     pub(crate) output: &'a mut Output,
     pub(crate) diagnostics: &'a mut Vec<DiscoveryDiagnostic>,
@@ -295,6 +297,7 @@ pub(crate) fn search_with_providers_observed(
     >,
 ) -> io::Result<()> {
     let DiscoveryReporting {
+        mut cache,
         record,
         output,
         diagnostics,
@@ -336,8 +339,24 @@ pub(crate) fn search_with_providers_observed(
     }
     let mut catalog = BatchSearch::new(plan.catalog().header.name.as_deref());
     let mut edge_emu = edgeemu::BatchSearch::new();
+    let stopped = control.as_ref().map(|control| control.stopped);
+    let start = Instant::now();
+    let mut requests = 0usize;
     let mut pass = CatalogPass::new(
-        |rom, set, scope, before_request| catalog.search_observed(rom, set, scope, before_request),
+        |rom, set, scope, before_request| {
+            let mut report = |phase| {
+                before_request(phase)?;
+                if phase != DiscoverySourcePhase::TorrentMetadata {
+                    requests += 1;
+                }
+                Ok(())
+            };
+            if let (Some(cache), Some(stopped)) = (cache.as_deref_mut(), stopped) {
+                catalog.search_checked(cache, stopped, rom, set, scope, &mut report)
+            } else {
+                catalog.search_observed(rom, set, scope, &mut report)
+            }
+        },
         |set, rom, before_request| edge_emu.search(set, rom, before_request),
     );
     pass.control = control;
@@ -353,7 +372,21 @@ pub(crate) fn search_with_providers_observed(
         output,
         &mut pass,
     );
+    let counts = pass.rows;
     diagnostics.extend(pass.diagnostics);
+    if let Some(cache) = cache {
+        for observation in cache.observations.drain(..) {
+            writeln!(output, "{observation}")?;
+        }
+        writeln!(
+            output,
+            "MiNERVA HTTP requests: {requests}. Catalog matching: {} ms, {} rows processed, {} with candidates or retained sources, {} unchecked.",
+            start.elapsed().as_millis(),
+            counts.completed,
+            counts.candidates,
+            counts.unchecked
+        )?;
+    }
     result
 }
 
@@ -1366,6 +1399,7 @@ mod tests {
             &preferences,
             true,
             DiscoveryReporting {
+                cache: None,
                 record: &mut |_, note| notes.push(note),
                 output: &mut output,
                 diagnostics: &mut diagnostics,
@@ -1434,6 +1468,7 @@ mod tests {
             &preferences,
             false,
             DiscoveryReporting {
+                cache: None,
                 record: &mut |_, note| notes.push(note),
                 output: &mut io::sink(),
                 diagnostics: &mut Vec::new(),
@@ -1480,6 +1515,7 @@ mod tests {
             &preferences,
             true,
             DiscoveryReporting {
+                cache: None,
                 record: &mut |_, note| {
                     notes.push(note);
                     stopped.store(true, Ordering::Relaxed);
@@ -1544,6 +1580,7 @@ mod tests {
             &preferences,
             false,
             DiscoveryReporting {
+                cache: None,
                 record: &mut |_, _| panic!("Cancelling source setup must prevent row evaluation"),
                 output: &mut io::sink(),
                 diagnostics: &mut Vec::new(),
