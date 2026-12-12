@@ -96,12 +96,28 @@ impl Session {
         self.search_remaining_using(preferences, output, control, None)
     }
 
+    /// Keep provider requests and rate limits shared across a listing-only search.
+    pub fn search_remaining_with_cache(
+        &mut self,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+        control: DiscoveryControl<'_>,
+        cache: &mut super::DiscoveryCache,
+    ) -> io::Result<()> {
+        self.search_remaining_using(
+            preferences,
+            output,
+            control,
+            Some(crate::minerva::DiscoveryMode::Listings(cache)),
+        )
+    }
+
     pub(super) fn search_remaining_using(
         &mut self,
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: DiscoveryControl<'_>,
-        cache: Option<&mut super::DiscoveryCache>,
+        cache: Option<crate::minerva::DiscoveryMode<'_>>,
     ) -> io::Result<()> {
         let archive = InternetArchive::new();
         let github = GithubReleases::new();
@@ -156,7 +172,7 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: DiscoveryControl<'_>,
-        cache: Option<&mut super::DiscoveryCache>,
+        cache: Option<crate::minerva::DiscoveryMode<'_>>,
         providers: DiscoveryProviders<
             impl FnMut(&str) -> io::Result<ItemListing>,
             impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,

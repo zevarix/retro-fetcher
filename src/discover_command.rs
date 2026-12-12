@@ -278,7 +278,7 @@ pub(crate) struct DiscoverySelection<'a> {
 }
 
 pub(crate) struct DiscoveryReporting<'a, 'control, Record, Output> {
-    pub(crate) cache: Option<&'a mut minerva::DiscoveryCache>,
+    pub(crate) cache: Option<minerva::DiscoveryMode<'a>>,
     pub(crate) record: &'a mut Record,
     pub(crate) output: &'a mut Output,
     pub(crate) diagnostics: &'a mut Vec<DiscoveryDiagnostic>,
@@ -297,7 +297,7 @@ pub(crate) fn search_with_providers_observed(
     >,
 ) -> io::Result<()> {
     let DiscoveryReporting {
-        mut cache,
+        cache,
         record,
         output,
         diagnostics,
@@ -339,25 +339,43 @@ pub(crate) fn search_with_providers_observed(
     }
     let mut catalog = BatchSearch::new(plan.catalog().header.name.as_deref());
     let mut edge_emu = edgeemu::BatchSearch::new();
-    let stopped = control.as_ref().map(|control| control.stopped);
+    let running = AtomicBool::new(false);
+    let stopped = control.as_ref().map_or(&running, |control| control.stopped);
+    let mut local = minerva::DiscoveryCache::default();
+    let cache = match cache {
+        Some(minerva::DiscoveryMode::PeerChecks(cache)) => {
+            catalog.check_torrents = true;
+            cache
+        }
+        Some(minerva::DiscoveryMode::Listings(cache)) => cache,
+        None => &mut local,
+    };
     let start = Instant::now();
-    let mut requests = 0usize;
+    cache.observations.clear();
+    let mut directories = 0usize;
+    let mut lookups = 0usize;
+    let mut resolutions = 0usize;
+    let mut edge_lookups = 0usize;
     let mut pass = CatalogPass::new(
         |rom, set, scope, before_request| {
             let mut report = |phase| {
                 before_request(phase)?;
-                if phase != DiscoverySourcePhase::TorrentMetadata {
-                    requests += 1;
+                match phase {
+                    DiscoverySourcePhase::Listing => directories += 1,
+                    DiscoverySourcePhase::Lookup => lookups += 1,
+                    DiscoverySourcePhase::TorrentMetadata => resolutions += 1,
                 }
                 Ok(())
             };
-            if let (Some(cache), Some(stopped)) = (cache.as_deref_mut(), stopped) {
-                catalog.search_checked(cache, stopped, rom, set, scope, &mut report)
-            } else {
-                catalog.search_observed(rom, set, scope, &mut report)
-            }
+            catalog.search_catalog(cache, stopped, rom, set, scope, &mut report)
         },
-        |set, rom, before_request| edge_emu.search(set, rom, before_request),
+        |set, rom, before_request| {
+            edge_emu.search(set, rom, &mut |phase| {
+                before_request(phase)?;
+                edge_lookups += 1;
+                Ok(())
+            })
+        },
     );
     pass.control = control;
     pass.rows = rows;
@@ -374,18 +392,20 @@ pub(crate) fn search_with_providers_observed(
     );
     let counts = pass.rows;
     diagnostics.extend(pass.diagnostics);
-    if let Some(cache) = cache {
-        for observation in cache.observations.drain(..) {
-            writeln!(output, "{observation}")?;
-        }
-        writeln!(
-            output,
-            "MiNERVA HTTP requests: {requests}. Catalog matching: {} ms, {} rows processed, {} with candidates or retained sources, {} unchecked.",
+    if directories + lookups + resolutions + edge_lookups != 0 || !cache.observations.is_empty() {
+        cache.observations.push(format!(
+            "MiNERVA: {directories} directory requests, {lookups} title lookups, {resolutions} peer metadata resolutions. EdgeEmu: {edge_lookups} title lookups."
+        ));
+        cache.observations.push(format!(
+            "Matching: {} ms, {} rows processed, {} with candidates or retained sources, {} unchecked.",
             start.elapsed().as_millis(),
             counts.completed,
             counts.candidates,
             counts.unchecked
-        )?;
+        ));
+        for observation in &cache.observations {
+            writeln!(output, "{observation}")?;
+        }
     }
     result
 }

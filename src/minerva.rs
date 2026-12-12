@@ -22,6 +22,11 @@ mod directory;
 mod systems;
 pub use systems::DiscoveryCache;
 
+pub(crate) enum DiscoveryMode<'a> {
+    Listings(&'a mut DiscoveryCache),
+    PeerChecks(&'a mut DiscoveryCache),
+}
+
 use directory::DirectoryIndex;
 
 const SEARCH_URL: &str = "https://minerva-archive.org/v1/api/rom/search";
@@ -100,6 +105,7 @@ pub(crate) fn search(rom_name: &str, set_name: &str, scope: &str) -> io::Result<
 /// Reuse bounded catalog pages and directory indexes throughout a catalog search.
 pub(crate) struct BatchSearch {
     agent: ureq::Agent,
+    pub(crate) check_torrents: bool,
     // Retain bounded recent lookup pages, including failures. Each page is separately
     // limited to 100 rows from at most 2 MiB of JSON.
     pages: BTreeMap<(&'static str, String), io::Result<CatalogPage>>,
@@ -111,6 +117,7 @@ impl BatchSearch {
     pub(crate) fn new(catalog_name: Option<&str>) -> Self {
         Self {
             agent: search_agent(),
+            check_torrents: false,
             pages: BTreeMap::new(),
             directories: BTreeMap::new(),
             // No-Intro's canonical platform titles match the system directory
@@ -132,11 +139,18 @@ impl BatchSearch {
         set_name: &str,
         scope: &str,
     ) -> io::Result<Option<SearchResults>> {
-        self.search_observed(rom_name, set_name, scope, &mut |_| Ok(()))
+        self.search_catalog(
+            &mut DiscoveryCache::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            rom_name,
+            set_name,
+            scope,
+            &mut |_| Ok(()),
+        )
     }
 
     /// Observe actual requests while retaining the bounded response cache.
-    pub(crate) fn search_observed(
+    fn search_fallback(
         &mut self,
         rom_name: &str,
         set_name: &str,

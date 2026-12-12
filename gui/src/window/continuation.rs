@@ -80,6 +80,8 @@ impl FetcherWindow {
         let check_torrents = self.find_checks_torrents();
         let mut writer = output.clone();
         let job = cx.background_spawn(async move {
+            let start = std::time::Instant::now();
+            let mut summary = Vec::new();
             let mut cache = DiscoveryCache::default();
             let result = discover_remaining(
                 &mut document,
@@ -93,11 +95,23 @@ impl FetcherWindow {
                         stopped: &stop,
                         on_progress: &mut |event| progress.report_discovery(event),
                     };
-                    if check_torrents {
+                    let result = if check_torrents {
                         session.find_remaining_with_cache(&preferences, writer, control, &mut cache)
                     } else {
-                        session.search_remaining_observed(&preferences, writer, control)
+                        session.search_remaining_with_cache(
+                            &preferences,
+                            writer,
+                            control,
+                            &mut cache,
+                        )
+                    };
+                    let observations = cache.take_observations();
+                    if !observations.is_empty() {
+                        let name = session.catalog_header().0.unwrap_or("Untitled catalog");
+                        summary.push(format!("Catalog: {}", display_text(name)));
+                        summary.extend(observations);
                     }
+                    result
                 },
             );
             let context = CatalogContext::from_document(&document, &preferences);
@@ -105,14 +119,22 @@ impl FetcherWindow {
                 let check = approval.run().check_draft(document.batch(), &preferences);
                 (approval, check)
             });
-            (document, active, context, approval, result)
+            if !summary.is_empty() {
+                summary.insert(
+                    0,
+                    format!("Discovery elapsed: {} ms", start.elapsed().as_millis()),
+                );
+            }
+            (document, active, context, approval, result, summary)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (document, active, context, approval, result) = job.await;
+            let (document, active, context, approval, result, summary) = job.await;
             let _ = this.update(cx, |this, cx| {
                 if this.finish(&output).is_none() {
                     return;
                 }
+                // Keep totals visible at the top of Catalog activity even for large DATs.
+                this.activity.splice(0..0, summary);
                 this.catalog_document = document;
                 this.session = active;
                 this.catalog_context = context;

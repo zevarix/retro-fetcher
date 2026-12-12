@@ -40,7 +40,7 @@ impl Session {
                 stopped,
                 on_progress: &mut *on_progress,
             }),
-            Some(&mut cache),
+            Some(crate::minerva::DiscoveryMode::PeerChecks(&mut cache)),
         )?;
         self.check_minerva_batch(
             output,
@@ -97,7 +97,7 @@ impl Session {
                 stopped,
                 on_progress: &mut *on_progress,
             },
-            Some(cache),
+            Some(crate::minerva::DiscoveryMode::PeerChecks(cache)),
         )?;
         self.check_minerva_batch(
             output,

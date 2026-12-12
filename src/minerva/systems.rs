@@ -21,6 +21,12 @@ pub struct DiscoveryCache {
 }
 
 impl DiscoveryCache {
+    /// Move the last catalog's request counts and timings into the operation
+    /// summary before per-file diagnostics displace them from the activity log.
+    pub fn take_observations(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.observations)
+    }
+
     fn parent(
         &mut self,
         group: &'static str,
@@ -33,8 +39,13 @@ impl DiscoveryCache {
             Entry::Vacant(entry) => {
                 before(DiscoverySourcePhase::Listing)?;
                 let start = Instant::now();
-                let result =
-                    directory::fetch_observed(agent, group, directory::DIRECTORY_TIMEOUT, stopped);
+                let result = directory::fetch_observed(
+                    agent,
+                    group,
+                    directory::DIRECTORY_TIMEOUT,
+                    stopped,
+                    None,
+                );
                 let details = match &result {
                     Ok(index) => format!(
                         "{} decoded bytes, {} systems",
@@ -55,7 +66,7 @@ impl DiscoveryCache {
 }
 
 impl BatchSearch {
-    pub(crate) fn search_checked(
+    pub(crate) fn search_catalog(
         &mut self,
         cache: &mut DiscoveryCache,
         stopped: &AtomicBool,
@@ -88,7 +99,7 @@ impl BatchSearch {
     ) -> io::Result<Option<SearchResults>> {
         let scope = Scope::parse(input)?;
         let Some(system) = scope.directory.or(self.no_intro_directory.as_deref()) else {
-            return self.search_observed(rom, set, input, before);
+            return self.search_fallback(rom, set, input, before);
         };
         let root = system.split('/').next().ok_or_else(super::invalid_scope)?;
         let group = scope.group;
@@ -96,6 +107,25 @@ impl BatchSearch {
         if !self.directories.contains_key(&path) {
             let parent = cache.parent(group, &self.agent, stopped, before)?;
             match parent.get(root).cloned() {
+                Some(Some(hash)) if !self.check_torrents => {
+                    before(DiscoverySourcePhase::Listing)?;
+                    let start = Instant::now();
+                    let index = directory::fetch_observed(
+                        &self.agent,
+                        &path,
+                        directory::DIRECTORY_TIMEOUT,
+                        stopped,
+                        Some(&hash),
+                    );
+                    if let Ok(index) = &index {
+                        cache.observations.push(format!(
+                            "MiNERVA {group} files: {} decoded bytes in {} ms.",
+                            index.decoded_bytes,
+                            start.elapsed().as_millis(),
+                        ));
+                    }
+                    self.directories.insert(path.clone(), index);
+                }
                 Some(Some(hash)) => {
                     let start = Instant::now();
                     let (listing, fetched) = cache.metadata.resolve(&hash, stopped, before)?;
@@ -129,7 +159,7 @@ impl BatchSearch {
                         truncated: false,
                     }));
                 }
-                None => return self.search_observed(rom, set, input, before),
+                None => return self.search_fallback(rom, set, input, before),
             }
         }
         let index = self.directories[&path]
@@ -137,6 +167,13 @@ impl BatchSearch {
             .map_err(copy_catalog_error)?;
         let names = SearchNames::new(rom, set)?;
         let mut budget = directory::MAX_DIRECTORY_ROWS;
-        Ok(index.search(&names, &mut budget))
+        // Unknown completeness is a provider result, never a reason to
+        // issue one global search per missing file or defer the entire DAT.
+        Ok(Some(index.search(&names, &mut budget).unwrap_or_else(
+            || SearchResults {
+                candidates: Vec::new(),
+                truncated: true,
+            },
+        )))
     }
 }

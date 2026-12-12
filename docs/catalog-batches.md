@@ -71,7 +71,7 @@ Adding a catalog supplies the expected files and their verification metadata. So
 
 Use **Find remaining sources** to check unfinished catalogs in one operation. The progress identifies the catalog being checked. Stop retains completed search work; start the remaining search again to continue. Individual catalog cards also offer **Find sources** or **Continue search**. Source failures remain visible, with **Retry remaining checks** for a recoverable check.
 
-Each search keeps the existing provider request, time and candidate limits. A completed search pass can leave deferred entries or source problems. Its completion message reports the catalog's actual readiness. It does not mean every file is ready to download.
+Requests have individual timeouts and bounded response sizes. A full search can continue through multiple internal batches. The desktop reuses MiNERVA system listings across catalogs during the same search. With torrent checks enabled, it checks exact paths and boundary pieces against the system metadata. With checks disabled, it reads directory listings without contacting peers. Open **Activity → Catalog activity → Show diagnostics** after discovery to see request counts and timings. The Plan counts show which files are ready for review. Verification happens during download.
 
 **Review selected download** supports a partial batch. The review shows which catalogs and files are selected and which entries still need discovery or review. Selected transfer progress covers that approved subset; the full catalog coverage can remain incomplete.
 
@@ -114,7 +114,7 @@ source. Do not sum those fields to measure unique network traffic.
 
 The output must be a new file. An exact duplicate DAT is rejected explicitly; identical display names are permitted when the original DAT content identities differ. Catalog order fixes the run's row numbers. Existing single-catalog plan, FixDAT, ZIP, and Archive-files commands retain their existing behavior. `plan-batch` accepts DAT/FixDAT plans; it does not turn Archive-files reviews into DAT catalogs.
 
-The batch is bounded as a whole: at most 256 catalogs, 64 MiB of portable metadata, 500,000 set/component records, and the existing shared torrent-review member limit. A large incoming catalog cannot bypass these limits by being individually valid.
+A batch can contain up to 256 catalogs, 64 MiB of portable metadata, 500,000 set and component records and 500,000 reviewed member records. Each individual plan can review up to 8,192 torrent members, including boundary companions. The transfer also checks that limit across selections from the same torrent.
 
 ## Identity and counting
 

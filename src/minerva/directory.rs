@@ -123,7 +123,7 @@ pub(super) fn fetch(
     scope: &str,
     timeout: Duration,
 ) -> io::Result<DirectoryIndex> {
-    fetch_observed(agent, scope, timeout, &AtomicBool::new(false))
+    fetch_observed(agent, scope, timeout, &AtomicBool::new(false), None)
 }
 
 pub(super) fn fetch_observed(
@@ -131,6 +131,7 @@ pub(super) fn fetch_observed(
     scope: &str,
     timeout: Duration,
     stopped: &AtomicBool,
+    system_hash: Option<&str>,
 ) -> io::Result<DirectoryIndex> {
     let url = directory_url(scope);
     let mut response = agent
@@ -171,7 +172,7 @@ pub(super) fn fetch_observed(
             format!("MiNERVA directory returned HTTP {status}"),
         ));
     }
-    parse_directory(response.body_mut().as_reader(), scope, stopped)
+    parse_directory(response.body_mut().as_reader(), scope, stopped, system_hash)
 }
 
 fn directory_url(scope: &str) -> Url {
@@ -186,15 +187,17 @@ fn directory_url(scope: &str) -> Url {
 
 #[cfg(test)]
 pub(super) fn read_directory(body: impl Read, scope: &str) -> io::Result<DirectoryIndex> {
-    parse_directory(body, scope, &AtomicBool::new(false))
+    parse_directory(body, scope, &AtomicBool::new(false), None)
 }
 
 fn parse_directory(
     mut body: impl Read,
     scope: &str,
     stopped: &AtomicBool,
+    system_hash: Option<&str>,
 ) -> io::Result<DirectoryIndex> {
     let sink = DirectoryRows {
+        system_hash,
         scope,
         depth: 0,
         container: None,
@@ -264,6 +267,7 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 struct DirectoryRows<'a> {
+    system_hash: Option<&'a str>,
     scope: &'a str,
     depth: usize,
     container: Option<usize>,
@@ -335,7 +339,7 @@ impl DirectoryRows<'_> {
                 }
                 self.incomplete = true;
             } else {
-                let candidate = row.candidate(self.scope);
+                let candidate = row.candidate(self.scope, self.system_hash);
                 if candidate.is_none() {
                     self.incomplete = true;
                 }
@@ -446,6 +450,7 @@ struct DirectoryRow {
     listed_name: String,
     name: String,
     id: Option<u64>,
+    download_id: Option<u64>,
     magnet: Option<String>,
     folder: Option<String>,
     read_name: bool,
@@ -461,9 +466,20 @@ impl DirectoryRow {
             self.read_name = true;
         } else if let Some(id) = href.strip_prefix("/rom?id=") {
             let id = id.parse::<u64>().ok().filter(|id| *id != 0);
-            self.invalid |= self.id.is_some() || id.is_none();
-            self.id = id;
-            self.read_name = true;
+            self.invalid |= id.is_none() || self.folder.is_some();
+            if has_class(tag, "magnet-link-btn") {
+                // The button links to a details page. Its id must match the
+                // title, and the icon text is never part of the member name.
+                let advertised =
+                    attribute(tag, "data-rom-id").and_then(|value| value.parse::<u64>().ok());
+                self.invalid |= self.download_id.is_some() || id != advertised;
+                self.download_id = id;
+                self.read_name = false;
+            } else {
+                self.invalid |= self.id.is_some();
+                self.id = id;
+                self.read_name = true;
+            }
         } else {
             let magnet = attribute(tag, "data-magnet")
                 .or_else(|| href.starts_with("magnet:?").then_some(href))
@@ -479,14 +495,24 @@ impl DirectoryRow {
         }
     }
 
-    fn candidate(&self, scope: &str) -> Option<Candidate> {
+    fn candidate(&self, scope: &str, system_hash: Option<&str>) -> Option<Candidate> {
         if self.invalid || self.name.contains('/') || self.name.to_lowercase() != self.listed_name {
             return None;
         }
         let path = format!("{scope}/{}", self.name);
         portable_relative_path(&path)?;
         // The directory's data-m identifies a UI entry, not a torrent member.
-        let (info_hash, file_index) = magnet_selection(self.magnet.as_deref()?).ok()?;
+        let (info_hash, file_index) = match (&self.magnet, self.download_id) {
+            (Some(value), None) => {
+                let selection = magnet_selection(value).ok()?;
+                if system_hash.is_some_and(|hash| hash != selection.0) {
+                    return None;
+                }
+                selection
+            }
+            (None, Some(id)) if id == self.id? => (system_hash?.to_owned(), None),
+            _ => return None,
+        };
         Some(Candidate {
             path: format!("./{path}"),
             info_hash,
@@ -647,10 +673,31 @@ fn captured_system_directory() -> Result<(), Box<dyn std::error::Error>> {
     let name = std::env::var("MINERVA_SYSTEM")?;
     let expected = std::env::var("MINERVA_INFO_HASH")?;
     let index = read_directory(std::fs::File::open(capture)?, &scope)?;
-    assert_eq!(index.systems.get(&name), Some(&Some(expected)));
+    assert_eq!(index.systems.get(&name), Some(&Some(expected.clone())));
     assert_eq!(
         index.decoded_bytes as u64,
         std::fs::metadata(std::env::var("MINERVA_DIRECTORY_HTML")?)?.len()
     );
+    if let Ok(file) = std::env::var("MINERVA_MEMBER_HTML") {
+        let scope = format!("{scope}/{name}");
+        let members = parse_directory(
+            std::fs::File::open(&file)?,
+            &scope,
+            &AtomicBool::new(false),
+            Some(&expected),
+        )?;
+        let expected_count = std::env::var("MINERVA_MEMBER_COUNT")?.parse::<usize>()?;
+        assert_eq!(members.decoded_bytes as u64, std::fs::metadata(file)?.len());
+        assert!(members.complete);
+        assert_eq!(
+            members.by_stem.values().map(Vec::len).sum::<usize>(),
+            expected_count
+        );
+        for candidate in members.by_stem.values().flatten() {
+            assert_eq!(candidate.info_hash, expected);
+            assert!(candidate.file_index.is_none());
+            assert!(candidate.path.starts_with(&format!("./{scope}/")));
+        }
+    }
     Ok(())
 }
