@@ -156,6 +156,8 @@ EdgeEmu labels some No-Intro aftermarket entries as **Homebrew** where the DAT u
 
 ## Review a BitTorrent file
 
+For a torrent ZIP, Fetcher first looks for the requested DAT member. If the ZIP has just one safe, regular, unencrypted file, its extension can differ when the rest of its path matches exactly and the DAT supplies both size and SHA-256. Fetcher verifies the size and every supplied digest before publishing the unmodified bytes under the DAT name. A mismatch remains a verification failure.
+
 Use a BitTorrent v1 magnet for a DAT row. A file-scoped magnet such as a MiNERVA detail link can carry one file index. For a collection link, pass a zero-based `--file-index` explicitly. Planning contacts peers to resolve metadata and records the selected index, path, and size in a version 4 DAT plan. You can use `--plan existing.json` in place of `--dat` to add a selection to an existing review.
 
 ```sh

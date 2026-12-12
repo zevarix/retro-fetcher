@@ -112,7 +112,7 @@ impl PreparedDownload {
                     None
                 };
                 let requested = alternate.as_deref().unwrap_or(&rom.name);
-                let index = members.names.lookup(ArchiveFormat::Zip, requested)?;
+                let index = members.verification_index(rom, requested, expected_size)?;
                 let entry = &members.entries[index];
                 if !entry.is_file() || entry.encrypted() {
                     return Err(invalid_data(
@@ -167,6 +167,7 @@ impl PreparedDownload {
 
 #[derive(Default)]
 pub(crate) struct ZipMembers {
+    single_record: bool,
     entries: Vec<OwnedZipFileEntry>,
     names: MemberNames,
 }
@@ -198,9 +199,13 @@ impl ZipMembers {
                 "The ZIP package exceeds {MAX_ZIP_ENTRIES} entries"
             )));
         }
+        let single_record = archive.len() == 1;
         let records = archive.files().map_err(zip_failure)?;
         let directory_start = records.reader_mut().stream_position()?;
-        let mut members = Self::default();
+        let mut members = Self {
+            single_record,
+            ..Self::default()
+        };
         loop {
             check_stopped(stopped)?;
             let Some(record) = records.next() else {
@@ -217,6 +222,7 @@ impl ZipMembers {
 
             let name = entry.name().map_err(zip_failure)?.into_owned();
             if !is_safe_member_name(&name) {
+                members.single_record = false;
                 continue;
             }
             let index = members.entries.len();
@@ -224,6 +230,39 @@ impl ZipMembers {
             members.entries.push(entry.into());
         }
         Ok(members)
+    }
+
+    // A reviewed torrent ZIP can use a different extension for the same
+    // payload. Never broaden an ambiguous match or scan for a substitute.
+    // This chooses a reader only. Publication still requires verify_bytes.
+    fn verification_index(&self, rom: &Rom, requested: &str, size: u64) -> io::Result<usize> {
+        let exact = || self.names.lookup(ArchiveFormat::Zip, requested);
+        if !self.single_record
+            || !matches!(rom.source, Some(ProviderLocator::BitTorrent(_)))
+            || rom.hashes.sha256.is_none()
+            || !is_safe_member_name(requested)
+            || self.names.find(requested).is_some()
+        {
+            return exact();
+        }
+
+        let [entry] = self.entries.as_slice() else {
+            return exact();
+        };
+        let regular = entry
+            .unix_mode()
+            .is_none_or(|mode| matches!(mode & 0o170000, 0 | 0o100000));
+        let name = entry.name().map_err(zip_failure)?;
+        if regular
+            && entry.is_file()
+            && !entry.encrypted()
+            && entry.size() == size
+            && let Some(stem) = member_stem(requested)
+            && member_stem(&name) == Some(stem)
+        {
+            return Ok(0);
+        }
+        exact()
     }
 
     pub(crate) fn listing(&self, requested: &str) -> io::Result<ZipMemberListing<'_>> {
@@ -290,6 +329,13 @@ fn record_match(matches: &mut HashMap<String, MemberMatch>, name: String, index:
         .entry(name)
         .and_modify(|candidate| *candidate = MemberMatch::Ambiguous)
         .or_insert(MemberMatch::Unique(index));
+}
+
+// Retain the entire path and case. Only the final extension may vary.
+fn member_stem(path: &str) -> Option<&str> {
+    let (stem, extension) = path.rsplit_once('.')?;
+    (!stem.is_empty() && !stem.ends_with('/') && !extension.is_empty() && !extension.contains('/'))
+        .then_some(stem)
 }
 
 fn is_safe_member_name(name: &str) -> bool {
@@ -889,4 +935,49 @@ mod tests {
         assert!(output.is_empty());
         Ok(())
     }
+}
+
+/// Run only against a locally reviewed plan and its original, independently
+/// verified ZIP. Never store provider archives or catalog data in this crate.
+#[cfg(test)]
+#[test]
+#[ignore = "needs FETCHER_REVIEWED_RUN and a real FETCHER_REVIEWED_ROW with a changed extension"]
+fn replay_reviewed_zip_extension() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::run_plan::{ReviewedPlan, RunView};
+    let root = std::path::PathBuf::from(std::env::var("FETCHER_REVIEWED_RUN")?);
+    let ordinal = std::env::var("FETCHER_REVIEWED_ROW")?.parse::<usize>()?;
+    let (plan, fingerprint) =
+        ReviewedPlan::open_with_fingerprint(&root.join("reviewed-plan.json"))?;
+    assert_eq!(
+        root.file_name().and_then(|name| name.to_str()),
+        Some(fingerprint.as_str())
+    );
+    let run = RunView::new(plan.as_borrowed())?;
+    let row = run
+        .rows()
+        .find(|row| row.ordinal == ordinal)
+        .ok_or("no reviewed row")?;
+    let Some(ProviderLocator::BitTorrent(file)) = &row.rom.source else {
+        return Err("expected a reviewed torrent member".into());
+    };
+    let zip = root
+        .join("downloads")
+        .join(format!("torrent-{}-{}", file.info_hash, file.index))
+        .join("member.partial");
+    let stopped = AtomicBool::new(false);
+    let mut prepared = PreparedDownload::open(&zip, Some(ArchiveFormat::Zip), &stopped)?;
+    let Some(ArchiveMembers::Zip(members)) = &prepared.members else {
+        return Err("expected a ZIP".into());
+    };
+    assert!(matches!(
+        members.listing(&row.rom.name)?,
+        ZipMemberListing::Missing
+    ));
+    prepared.write_verified(
+        row.rom,
+        &mut io::sink(),
+        &stopped,
+        &mut SevenZipBudget::default(),
+    )?;
+    Ok(())
 }
