@@ -159,16 +159,9 @@ pub(super) fn fetch_observed(
         })?;
     let status = response.status().as_u16();
     if status != 200 {
-        let kind = match status {
-            401 | 403 => ErrorKind::PermissionDenied,
-            404 => ErrorKind::NotFound,
-            408 => ErrorKind::TimedOut,
-            429 => ErrorKind::WouldBlock,
-            500..=599 => ErrorKind::ConnectionAborted,
-            _ => ErrorKind::InvalidData,
-        };
-        return Err(io::Error::new(
-            kind,
+        return Err(crate::transfer::response_status_error(
+            status,
+            response.headers(),
             format!("MiNERVA directory returned HTTP {status}"),
         ));
     }

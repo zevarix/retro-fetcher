@@ -40,7 +40,9 @@ impl Session {
                 stopped,
                 on_progress: &mut *on_progress,
             }),
-            Some(crate::minerva::DiscoveryMode::PeerChecks(&mut cache)),
+            Some(crate::discover_command::DiscoveryMode::PeerChecks(
+                &mut cache,
+            )),
         )?;
         self.check_minerva_batch(
             output,
@@ -49,7 +51,7 @@ impl Session {
                 on_progress,
             },
             |groups, output, completed| {
-                catalog_batch::inspect(&cache.metadata, groups, stopped, output, completed)
+                catalog_batch::inspect(&cache.minerva.metadata, groups, stopped, output, completed)
             },
         )
     }
@@ -97,7 +99,7 @@ impl Session {
                 stopped,
                 on_progress: &mut *on_progress,
             },
-            Some(crate::minerva::DiscoveryMode::PeerChecks(cache)),
+            Some(crate::discover_command::DiscoveryMode::PeerChecks(cache)),
         )?;
         self.check_minerva_batch(
             output,
@@ -106,7 +108,7 @@ impl Session {
                 on_progress,
             },
             |groups, output, completed| {
-                catalog_batch::inspect(&cache.metadata, groups, stopped, output, completed)
+                catalog_batch::inspect(&cache.minerva.metadata, groups, stopped, output, completed)
             },
         )
     }
@@ -505,4 +507,54 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::Interrupted);
         Ok(())
     }
+}
+
+/// Exercise the production discovery and portable review path with an actual
+/// full DAT. This contacts public catalogs and peers for metadata only.
+#[cfg(test)]
+#[test]
+#[ignore = "requires a pinned full DAT with more than one batch of eligible torrent members and live peer metadata"]
+fn live_multi_batch_review() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::atomic::AtomicBool;
+
+    let path = std::path::PathBuf::from(std::env::var("FETCHER_LARGE_DAT")?);
+    let expected = std::env::var("FETCHER_LARGE_DAT_SHA256")?;
+    let mut session = Session::open_dat(&path)?;
+    assert_eq!(session.plan.catalog().sha256, expected);
+    let preferences = SourcePreferences::default();
+    let mut cache = super::DiscoveryCache::default();
+    session.find_remaining_with_cache(
+        &preferences,
+        &mut io::sink(),
+        DiscoveryControl {
+            stopped: &AtomicBool::new(false),
+            on_progress: &mut |_| {},
+        },
+        &mut cache,
+    )?;
+    for observation in cache.take_observations() {
+        eprintln!("{observation}");
+    }
+    let status = session.source_readiness(&preferences);
+    eprintln!("{status:?}");
+    assert_eq!(status.remaining_discovery(), 0);
+    let review = session
+        .torrent_batch_review()
+        .ok_or("No reviewed targets")?;
+    eprintln!(
+        "{} targets, {} boundary members",
+        review.targets.len(),
+        review.companions.len()
+    );
+    assert!(review.targets.len() > MAX_BATCH_MEMBERS);
+    let folder = tempfile::tempdir()?;
+    let saved = folder.path().join("checked.json");
+    session.export_plan(&saved)?;
+    let reopened = Session::open_plan(&saved)?;
+    let loaded = reopened
+        .torrent_batch_review()
+        .ok_or("Missing saved review")?;
+    assert_eq!(loaded.targets, review.targets);
+    assert_eq!(loaded.companions, review.companions);
+    Ok(())
 }

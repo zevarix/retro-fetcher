@@ -13,20 +13,14 @@ use crate::torrent::catalog_batch::MetadataCache;
 /// One Find operation can cover several DATs. Do not persist provider failures
 /// or peer metadata in a saved plan, a session, or an unrelated search.
 #[derive(Default)]
-pub struct DiscoveryCache {
+pub(crate) struct CatalogCache {
     parents: BTreeMap<&'static str, io::Result<BTreeMap<String, Option<String>>>>,
     pub(crate) metadata: MetadataCache,
     limited: bool,
     pub(crate) observations: Vec<String>,
 }
 
-impl DiscoveryCache {
-    /// Move the last catalog's request counts and timings into the operation
-    /// summary before per-file diagnostics displace them from the activity log.
-    pub fn take_observations(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.observations)
-    }
-
+impl CatalogCache {
     fn parent(
         &mut self,
         group: &'static str,
@@ -68,7 +62,7 @@ impl DiscoveryCache {
 impl BatchSearch {
     pub(crate) fn search_catalog(
         &mut self,
-        cache: &mut DiscoveryCache,
+        cache: &mut CatalogCache,
         stopped: &AtomicBool,
         rom: &str,
         set: &str,
@@ -90,7 +84,7 @@ impl BatchSearch {
 
     fn search_system(
         &mut self,
-        cache: &mut DiscoveryCache,
+        cache: &mut CatalogCache,
         stopped: &AtomicBool,
         rom: &str,
         set: &str,

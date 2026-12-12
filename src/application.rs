@@ -1,6 +1,6 @@
 //! Shared plan and source operations for the desktop presentation.
 
-pub use crate::minerva::DiscoveryCache;
+pub use crate::discover_command::DiscoveryCache;
 pub use crate::torrent::TorrentCacheLease;
 
 pub use crate::download::{
@@ -225,7 +225,7 @@ impl Session {
         scope: &str,
     ) -> io::Result<minerva::SearchResults> {
         let (rom, set) = self.reviewable_dat_names(row)?;
-        minerva::BatchSearch::new(self.plan.catalog().header.name.as_deref())
+        minerva::BatchSearch::for_catalog(&self.plan.catalog().header)
             .search(rom, set, scope)?
             .ok_or_else(|| io::Error::other("MiNERVA catalog lookup limit reached"))
     }
@@ -565,7 +565,7 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: Option<DiscoveryControl<'_>>,
-        cache: Option<crate::minerva::DiscoveryMode<'_>>,
+        cache: Option<crate::discover_command::DiscoveryMode<'_>>,
     ) -> io::Result<()> {
         let archive = InternetArchive::new();
         let github = GithubReleases::new();
@@ -605,7 +605,7 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: Option<DiscoveryControl<'_>>,
-        cache: Option<crate::minerva::DiscoveryMode<'_>>,
+        cache: Option<crate::discover_command::DiscoveryMode<'_>>,
         providers: DiscoveryProviders<
             impl FnMut(&str) -> io::Result<ItemListing>,
             impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,

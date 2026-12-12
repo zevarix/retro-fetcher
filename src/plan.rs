@@ -35,7 +35,10 @@ const TORRENT_PIECE_PLAN_VERSION: u32 = 7;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
 pub(crate) const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DAT_ZIP_ENTRIES: usize = 256;
-pub(crate) const MAX_TORRENT_REVIEW_MEMBERS: usize = 8_192;
+// Reviewed members are serialized plan records, not a single metadata work
+// batch. Bound both arrays together before decoding them. File indices and
+// the physical union per torrent are checked against its metainfo capacity.
+pub(crate) const MAX_TORRENT_REVIEW_MEMBERS: usize = MAX_PLAN_RECORDS;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,6 +110,20 @@ pub(crate) struct CatalogHeader {
     pub description: Option<String>,
     pub version: Option<String>,
     pub author: Option<String>,
+}
+
+impl CatalogHeader {
+    /// Retro Distro adds a display suffix to the FixDAT title. Its description
+    /// carries the original dataset system after the provider and version.
+    pub(crate) fn retro_distro_system(&self) -> Option<&str> {
+        if self.author.as_deref() != Some("Retro Distro")
+            || !self.name.as_deref()?.ends_with(" FixDAT")
+        {
+            return None;
+        }
+        let (_, system) = self.description.as_deref()?.rsplit_once(" · ")?;
+        (!system.is_empty()).then_some(system)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

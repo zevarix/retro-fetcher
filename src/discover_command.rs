@@ -20,6 +20,28 @@ pub(crate) const AMBIGUOUS_REVIEW: &str = "Multiple equally ranked candidates. C
 const MINERVA_INCOMPLETE_REVIEW: &str = "The MiNERVA listing is incomplete or has conflicting results. Review the candidates individually.";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
 
+/// Provider state lives only for the current Find operation. Keep backoff and
+/// lookup results across DAT boundaries, never across unrelated user actions.
+#[derive(Default)]
+pub struct DiscoveryCache {
+    pub(crate) minerva: minerva::CatalogCache,
+    edge_emu: Option<edgeemu::BatchSearch>,
+    edge_emu_rate_limited: bool,
+}
+
+impl DiscoveryCache {
+    /// Move the last catalog's request counts and timings into the operation
+    /// summary before per-file diagnostics displace them from the activity log.
+    pub fn take_observations(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.minerva.observations)
+    }
+}
+
+pub(crate) enum DiscoveryMode<'a> {
+    Listings(&'a mut DiscoveryCache),
+    PeerChecks(&'a mut DiscoveryCache),
+}
+
 /// Cumulative outcomes for one catalog's current discovery pass.
 ///
 /// `completed` counts rows with a recorded outcome, including unchecked rows.
@@ -278,7 +300,7 @@ pub(crate) struct DiscoverySelection<'a> {
 }
 
 pub(crate) struct DiscoveryReporting<'a, 'control, Record, Output> {
-    pub(crate) cache: Option<minerva::DiscoveryMode<'a>>,
+    pub(crate) cache: Option<DiscoveryMode<'a>>,
     pub(crate) record: &'a mut Record,
     pub(crate) output: &'a mut Output,
     pub(crate) diagnostics: &'a mut Vec<DiscoveryDiagnostic>,
@@ -337,21 +359,20 @@ pub(crate) fn search_with_providers_observed(
             DiscoveryProblem::from_error(error),
         );
     }
-    let mut catalog = BatchSearch::new(plan.catalog().header.name.as_deref());
-    let mut edge_emu = edgeemu::BatchSearch::new();
+    let mut catalog = BatchSearch::for_catalog(&plan.catalog().header);
     let running = AtomicBool::new(false);
     let stopped = control.as_ref().map_or(&running, |control| control.stopped);
-    let mut local = minerva::DiscoveryCache::default();
+    let mut local = DiscoveryCache::default();
     let cache = match cache {
-        Some(minerva::DiscoveryMode::PeerChecks(cache)) => {
+        Some(DiscoveryMode::PeerChecks(cache)) => {
             catalog.check_torrents = true;
             cache
         }
-        Some(minerva::DiscoveryMode::Listings(cache)) => cache,
+        Some(DiscoveryMode::Listings(cache)) => cache,
         None => &mut local,
     };
     let start = Instant::now();
-    cache.observations.clear();
+    cache.minerva.observations.clear();
     let mut directories = 0usize;
     let mut lookups = 0usize;
     let mut resolutions = 0usize;
@@ -367,9 +388,10 @@ pub(crate) fn search_with_providers_observed(
                 }
                 Ok(())
             };
-            catalog.search_catalog(cache, stopped, rom, set, scope, &mut report)
+            catalog.search_catalog(&mut cache.minerva, stopped, rom, set, scope, &mut report)
         },
         |set, rom, before_request| {
+            let edge_emu = cache.edge_emu.get_or_insert_with(edgeemu::BatchSearch::new);
             edge_emu.search(set, rom, &mut |phase| {
                 before_request(phase)?;
                 edge_lookups += 1;
@@ -377,6 +399,7 @@ pub(crate) fn search_with_providers_observed(
             })
         },
     );
+    pass.edge_emu_rate_limited = cache.edge_emu_rate_limited;
     pass.control = control;
     pass.rows = rows;
     pass.selected_rows = selection.map(|selection| selection.rows.to_vec());
@@ -390,20 +413,23 @@ pub(crate) fn search_with_providers_observed(
         output,
         &mut pass,
     );
+    cache.edge_emu_rate_limited = pass.edge_emu_rate_limited;
     let counts = pass.rows;
     diagnostics.extend(pass.diagnostics);
-    if directories + lookups + resolutions + edge_lookups != 0 || !cache.observations.is_empty() {
-        cache.observations.push(format!(
+    if directories + lookups + resolutions + edge_lookups != 0
+        || !cache.minerva.observations.is_empty()
+    {
+        cache.minerva.observations.push(format!(
             "MiNERVA: {directories} directory requests, {lookups} title lookups, {resolutions} peer metadata resolutions. EdgeEmu: {edge_lookups} title lookups."
         ));
-        cache.observations.push(format!(
+        cache.minerva.observations.push(format!(
             "Matching: {} ms, {} rows processed, {} with candidates or retained sources, {} unchecked.",
             start.elapsed().as_millis(),
             counts.completed,
             counts.candidates,
             counts.unchecked
         ));
-        for observation in &cache.observations {
+        for observation in &cache.minerva.observations {
             writeln!(output, "{observation}")?;
         }
     }
@@ -1132,7 +1158,7 @@ fn review_candidates(
                     counts.torrent_review += 1;
                     writeln!(
                         output,
-                        "    {} {} candidate(s) in scope {scope:?}. Choose a file before contacting peers.",
+                        "    {} {} candidate(s) in scope {scope:?}.",
                         candidates.len(),
                         source.definition().name,
                     )?;

@@ -591,7 +591,7 @@ fn reviewed_union<'a>(group: &Group<'a>) -> io::Result<Vec<&'a TorrentFile>> {
             {
                 return Err(invalid("Reviewed torrent member identity is inconsistent"));
             }
-            if members.len() > crate::plan::MAX_TORRENT_REVIEW_MEMBERS {
+            if members.len() > super::MAX_TORRENT_FILES {
                 return Err(invalid("Combined torrent review member limit exceeded"));
             }
         }

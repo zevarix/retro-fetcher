@@ -114,7 +114,7 @@ source. Do not sum those fields to measure unique network traffic.
 
 The output must be a new file. An exact duplicate DAT is rejected explicitly; identical display names are permitted when the original DAT content identities differ. Catalog order fixes the run's row numbers. Existing single-catalog plan, FixDAT, ZIP, and Archive-files commands retain their existing behavior. `plan-batch` accepts DAT/FixDAT plans; it does not turn Archive-files reviews into DAT catalogs.
 
-A batch can contain up to 256 catalogs, 64 MiB of portable metadata, 500,000 set and component records and 500,000 reviewed member records. Each individual plan can review up to 8,192 torrent members, including boundary companions. The transfer also checks that limit across selections from the same torrent.
+A batch can contain up to 256 catalogs, 64 MiB of portable metadata, 500,000 set and component records and 500,000 reviewed member records. Reviewed member records include boundary companions. A single torrent can contain up to 100,000 files. The metadata worker continues automatically after each group of up to 8,192 candidates. The separate limit of 8,192 approved members for sharing still applies.
 
 ## Identity and counting
 

@@ -20,14 +20,8 @@ use crate::torrent::reviewed_selection;
 
 mod directory;
 mod systems;
-pub use systems::DiscoveryCache;
-
-pub(crate) enum DiscoveryMode<'a> {
-    Listings(&'a mut DiscoveryCache),
-    PeerChecks(&'a mut DiscoveryCache),
-}
-
 use directory::DirectoryIndex;
+pub(crate) use systems::CatalogCache;
 
 const SEARCH_URL: &str = "https://minerva-archive.org/v1/api/rom/search";
 const MAX_QUERY_BYTES: usize = 1024;
@@ -114,6 +108,12 @@ pub(crate) struct BatchSearch {
 }
 
 impl BatchSearch {
+    pub(crate) fn for_catalog(header: &crate::plan::CatalogHeader) -> Self {
+        // A system is only a hint for the published directory. The exact
+        // source path and the requested DAT hashes are still authoritative.
+        Self::new(header.retro_distro_system().or(header.name.as_deref()))
+    }
+
     pub(crate) fn new(catalog_name: Option<&str>) -> Self {
         Self {
             agent: search_agent(),
@@ -140,7 +140,7 @@ impl BatchSearch {
         scope: &str,
     ) -> io::Result<Option<SearchResults>> {
         self.search_catalog(
-            &mut DiscoveryCache::default(),
+            &mut CatalogCache::default(),
             &std::sync::atomic::AtomicBool::new(false),
             rom_name,
             set_name,
@@ -417,16 +417,9 @@ fn search_page(
         })?;
     let status = response.status().as_u16();
     if status != 200 {
-        let kind = match status {
-            300..=399 => ErrorKind::InvalidData,
-            401 | 403 => ErrorKind::PermissionDenied,
-            408 => ErrorKind::TimedOut,
-            429 => ErrorKind::WouldBlock,
-            500..=599 => ErrorKind::ConnectionAborted,
-            _ => ErrorKind::Other,
-        };
-        return Err(io::Error::new(
-            kind,
+        return Err(crate::transfer::response_status_error(
+            status,
+            response.headers(),
             format!("MiNERVA catalog search returned HTTP {status}"),
         ));
     }

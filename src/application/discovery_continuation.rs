@@ -108,7 +108,7 @@ impl Session {
             preferences,
             output,
             control,
-            Some(crate::minerva::DiscoveryMode::Listings(cache)),
+            Some(crate::discover_command::DiscoveryMode::Listings(cache)),
         )
     }
 
@@ -117,7 +117,7 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: DiscoveryControl<'_>,
-        cache: Option<crate::minerva::DiscoveryMode<'_>>,
+        cache: Option<crate::discover_command::DiscoveryMode<'_>>,
     ) -> io::Result<()> {
         let archive = InternetArchive::new();
         let github = GithubReleases::new();
@@ -172,7 +172,7 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: DiscoveryControl<'_>,
-        cache: Option<crate::minerva::DiscoveryMode<'_>>,
+        cache: Option<crate::discover_command::DiscoveryMode<'_>>,
         providers: DiscoveryProviders<
             impl FnMut(&str) -> io::Result<ItemListing>,
             impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
