@@ -736,6 +736,7 @@ fn an_error_before_staging_leaves_no_empty_cleanup_directory() -> io::Result<()>
     let result = remove_owned_at_boundary(
         &fixture.raw[0],
         expected,
+        &FileVersion::read(&open_owned(&fixture.raw[0])?)?,
         Sha256::digest(b"abc").into(),
         &[],
         &mut silent_progress(&AtomicBool::new(false)),
@@ -831,6 +832,7 @@ fn a_last_instant_replacement_is_restored_instead_of_unlinked() -> io::Result<()
     let error = remove_owned_at_boundary(
         &fixture.raw[0],
         expected,
+        &FileVersion::read(&open_owned(&fixture.raw[0])?)?,
         Sha256::digest(b"abc").into(),
         &[],
         &mut silent_progress(&AtomicBool::new(false)),
@@ -854,6 +856,7 @@ fn a_same_inode_edit_before_staging_is_restored_with_its_changed_bytes() -> io::
     let error = remove_owned_at_boundary(
         &fixture.raw[0],
         expected,
+        &FileVersion::read(&open_owned(&fixture.raw[0])?)?,
         Sha256::digest(b"abc").into(),
         &[],
         &mut silent_progress(&AtomicBool::new(false)),
@@ -873,6 +876,7 @@ fn native_deletion_handle_blocks_last_instant_replacement() -> io::Result<()> {
     remove_owned_at_boundary(
         &fixture.raw[0],
         expected,
+        &FileVersion::read(&open_owned(&fixture.raw[0])?)?,
         Sha256::digest(b"abc").into(),
         &[],
         &mut silent_progress(&AtomicBool::new(false)),
