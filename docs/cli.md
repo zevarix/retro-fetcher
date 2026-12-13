@@ -156,6 +156,8 @@ EdgeEmu labels some No-Intro aftermarket entries as **Homebrew** where the DAT u
 
 ## Review a BitTorrent file
 
+For a torrent ZIP, Fetcher first looks for the requested DAT member. If the ZIP has just one safe, regular, unencrypted file, its extension can differ when the rest of its path matches exactly and the DAT supplies both size and SHA-256. Fetcher verifies the size and every supplied digest before publishing the unmodified bytes under the DAT name. A mismatch remains a verification failure.
+
 Use a BitTorrent v1 magnet for a DAT row. A file-scoped magnet such as a MiNERVA detail link can carry one file index. For a collection link, pass a zero-based `--file-index` explicitly. Planning contacts peers to resolve metadata and records the selected index, path, and size in a version 4 DAT plan. You can use `--plan existing.json` in place of `--dat` to add a selection to an existing review.
 
 ```sh
@@ -193,7 +195,11 @@ On the desktop, enable the MiNERVA catalogs you want in **Settings** and arrange
 
 Choose a workspace and use **Start downloads** to approve the displayed batch. Deselecting a DAT file also puts any target that needs its boundary bytes back in review. The downloader checks the reviewed file identities against current torrent metadata before requesting the pieces. Companion bytes remain in transfer staging. Completed torrent files keep their original names, containers, and directory structure in the chosen download folder. The Retro Distro handoff uses the separately verified DAT files. **Export plan** is optional.
 
-Batch discovery reads and indexes one page per applicable MiNERVA directory. It tries the system named in a No-Intro DAT or a directory chosen in Settings. Other scopes and incomplete directory misses use targeted catalog searches. MiNERVA limits each pass to 32 new requests within 30 seconds and 500,000 catalog row comparisons. When a lookup reaches a limit, that row can still use a lower-priority provider or be searched individually. In the CLI, `discover --sources` prints the candidate keys beside their rows. Its saved plan carries approved selections and HTTP candidate locators. MiNERVA listings stay in the active review or CLI output until you choose a file and resolve its torrent metadata by exact member path or a published file index.
+For a recognized system, discovery reads the parent directory and checks its exact system link and magnet. With peer checks enabled, the app indexes the validated torrent metadata once and reuses it for file and boundary checks. Listing-only searches read the system page without contacting peers. The file name and detail links must agree. A directory row number never identifies a torrent member.
+
+Unrecognized catalog layouts can still use targeted searches. The cache holds a bounded number of responses and evicts older pages as needed. Request timeouts, decoding limits, cancellation and provider rate limits still apply. Torrent metadata checks advance through internal batches automatically.
+
+In the CLI, `discover --sources` prints the candidate keys beside their rows. Its saved plan carries approved selections and HTTP candidate locators. MiNERVA listings stay in the active review or CLI output until you choose a file and resolve its torrent metadata by exact member path or a published file index.
 
 For an individual candidate, enable **BitTorrent magnet links** and use **Check torrent** to resolve the file. Review the exact file and choose a workspace before starting its download.
 

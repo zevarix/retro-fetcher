@@ -15,8 +15,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::plan::{
-    GameSet, MAX_PLAN_RECORDS, MAX_TORRENT_REVIEW_MEMBERS, MetadataWriter, Plan, PlanKind,
-    PlanRecordCheck, Rom, read_metadata_bytes,
+    GameSet, MAX_PLAN_RECORDS, MetadataWriter, Plan, PlanKind, PlanRecordCheck, Rom,
+    read_metadata_bytes,
 };
 
 const BATCH_FORMAT: &str = "retro-fetcher-batch";
@@ -363,7 +363,9 @@ fn count_catalogs<'de, D: Deserializer<'de>>(input: D) -> Result<(), D::Error> {
         fn visit_seq<S: SeqAccess<'de>>(self, mut sequence: S) -> Result<(), S::Error> {
             let mut catalogs = MAX_CATALOGS;
             let mut records = MAX_PLAN_RECORDS;
-            let mut members = MAX_TORRENT_REVIEW_MEMBERS;
+            // Each plan enforces its own piece review. Bound the aggregate by
+            // the portable batch record and serialized metadata budgets.
+            let mut members = MAX_PLAN_RECORDS;
             #[derive(Deserialize)]
             struct CatalogRecords {
                 plan: PlanRecordCheck,
@@ -392,7 +394,9 @@ fn count_catalogs<'de, D: Deserializer<'de>>(input: D) -> Result<(), D::Error> {
 pub(crate) fn check_plans<'a>(plans: impl Iterator<Item = &'a Plan>) -> io::Result<()> {
     let mut catalogs = MAX_CATALOGS;
     let mut records = MAX_PLAN_RECORDS;
-    let mut members = MAX_TORRENT_REVIEW_MEMBERS;
+    // Each plan enforces its own piece review. Bound the aggregate by
+    // the portable batch record and serialized metadata budgets.
+    let mut members = MAX_PLAN_RECORDS;
     let mut identities = HashSet::new();
     let mut request_ids = HashMap::new();
     for plan in plans {

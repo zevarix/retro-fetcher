@@ -52,7 +52,61 @@ impl Default for CoverageBudget {
     }
 }
 
+// Keep validated, list-only responses through the subsequent piece checks.
+// Evict older observations on capacity pressure, never pending catalog work.
+#[derive(Default)]
+pub(crate) struct MetadataCache {
+    listings: BTreeMap<String, io::Result<ListOnlyResponse>>,
+    bytes: usize,
+    files: usize,
+}
+
+impl MetadataCache {
+    pub(crate) fn resolve(
+        &mut self,
+        hash: &str,
+        stopped: &AtomicBool,
+        before: &mut dyn FnMut(
+            crate::discovery_diagnostics::DiscoverySourcePhase,
+        ) -> io::Result<()>,
+    ) -> io::Result<(&ListOnlyResponse, bool)> {
+        let fresh = !self.listings.contains_key(hash);
+        if fresh {
+            before(crate::discovery_diagnostics::DiscoverySourcePhase::TorrentMetadata)?;
+            let result = super::inspect_listing(hash, stopped, Ok);
+            if result
+                .as_ref()
+                .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted)
+            {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let (bytes, files) = result.as_ref().map_or((0, 0), |listing| {
+                (
+                    listing.torrent_bytes.len(),
+                    listing.info.iter_file_details().count(),
+                )
+            });
+            if self.bytes + bytes > super::MAX_METADATA_BYTES
+                || self.files + files > super::MAX_TORRENT_FILES
+                || self.listings.len() >= MAX_BATCH_TORRENTS
+            {
+                self.listings.clear();
+                self.bytes = 0;
+                self.files = 0;
+            }
+            self.bytes += bytes;
+            self.files += files;
+            self.listings.insert(hash.to_owned(), result);
+        }
+        self.listings[hash]
+            .as_ref()
+            .map(|listing| (listing, fresh))
+            .map_err(|error| io::Error::new(error.kind(), "MiNERVA torrent metadata unavailable"))
+    }
+}
+
 pub(crate) fn inspect(
+    cache: &MetadataCache,
     groups: &CatalogGroups,
     stopped: &AtomicBool,
     output: &mut impl Write,
@@ -62,20 +116,37 @@ pub(crate) fn inspect(
     if groups.is_empty() {
         return Ok(());
     }
+    let mut budget = CoverageBudget::default();
+    let deadline = Instant::now() + BATCH_TIMEOUT;
+    let mut missing = Vec::new();
+    for (hash, members) in groups {
+        check_stopped(stopped)?;
+        if let Some(Ok(listing)) = cache.listings.get(hash) {
+            writeln!(
+                output,
+                "Checking {} candidates against indexed torrent metadata.",
+                members.len()
+            )?;
+            check_members(listing, members, &mut budget, stopped, deadline, completed)?;
+        } else {
+            missing.push((hash, members));
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
     let directory = tempfile::tempdir()?;
     runtime()?.block_on(async {
         let session = start_session(directory.path(), Some(super::ephemeral_dht_config())).await?;
         let result = async {
-            let deadline = Instant::now() + BATCH_TIMEOUT;
-            let mut budget = CoverageBudget::default();
-            for (group, (hash, members)) in groups.iter().enumerate() {
+            for (group, &(hash, members)) in missing.iter().enumerate() {
                 check_stopped(stopped)?;
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     completed.extend(members.iter().map(|member| (member.row, Err(BATCH_LIMIT))));
                     continue;
                 }
-                writeln!(output, "Checking torrent {}/{} ({} file candidates)", group + 1, groups.len(), members.len())?;
+                writeln!(output, "Checking torrent {}/{} ({} file candidates)", group + 1, missing.len(), members.len())?;
                 output.flush()?;
                 match resolve_with_timeout(&session, hash, &[], stopped, remaining.min(GROUP_TIMEOUT)).await {
                     Ok(listing) => check_members(&listing, members, &mut budget, stopped, deadline, completed)?,
@@ -220,7 +291,7 @@ impl MemberCatalog<'_, '_> {
     }
 }
 
-fn raw_path<'a>(components: impl Iterator<Item = &'a [u8]>) -> Option<String> {
+pub(crate) fn raw_path<'a>(components: impl Iterator<Item = &'a [u8]>) -> Option<String> {
     let mut path = String::new();
     for component in components {
         let component = std::str::from_utf8(component).ok()?;

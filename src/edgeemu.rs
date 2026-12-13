@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind, Read};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use ureq::http::HeaderMap;
@@ -22,9 +22,8 @@ const MAX_SYSTEM_BYTES: usize = 64;
 const MAX_NAME_BYTES: usize = 255;
 const MAX_ENCODED_NAME_BYTES: usize = 3 * MAX_NAME_BYTES;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_BATCH_REQUESTS: usize = 32;
-const MAX_BATCH_ROW_CHECKS: usize = 500_000;
+// Bound cached responses without terminating a catalog search.
+const MAX_CACHED_PAGES: usize = 32;
 const PROVIDER: TransferCapability = TransferCapability::EdgeEmuZip;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -204,25 +203,21 @@ fn validate_search_query(query: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// One batch reuses catalog responses for equivalent titles, including failures.
+/// Reuse bounded catalog responses for equivalent titles, including failures.
 pub(crate) struct BatchSearch {
     provider: EdgeEmu,
-    deadline: Instant,
     pages: HashMap<String, io::Result<Vec<EdgeEmuCandidate>>>,
-    row_checks_left: usize,
 }
 
 impl BatchSearch {
     pub(crate) fn new() -> Self {
         Self {
             provider: EdgeEmu::new(),
-            deadline: Instant::now() + BATCH_TIMEOUT,
             pages: HashMap::new(),
-            row_checks_left: MAX_BATCH_ROW_CHECKS,
         }
     }
 
-    /// Return `None` when this batch cannot check the title within its limits.
+    /// Check each title with a per-request timeout and a bounded response cache.
     pub(crate) fn search(
         &mut self,
         set: &str,
@@ -239,27 +234,19 @@ impl BatchSearch {
         before_request: &mut dyn FnMut(DiscoverySourcePhase) -> io::Result<()>,
         request: impl FnOnce(&EdgeEmu, &str, Duration) -> io::Result<Vec<EdgeEmuCandidate>>,
     ) -> io::Result<Option<Vec<EdgeEmuCandidate>>> {
-        if self.row_checks_left == 0 {
-            return Ok(None);
-        }
         let title = search_title(set);
         validate_search_query(title)?;
         if !self.pages.contains_key(title) {
-            let time_left = self.deadline.saturating_duration_since(Instant::now());
-            if self.pages.len() >= MAX_BATCH_REQUESTS || time_left.is_zero() {
-                return Ok(None);
-            }
             before_request(DiscoverySourcePhase::Lookup)?;
-            let response = request(&self.provider, title, time_left.min(REQUEST_TIMEOUT));
+            if self.pages.len() >= MAX_CACHED_PAGES {
+                self.pages.clear();
+            }
+            let response = request(&self.provider, title, REQUEST_TIMEOUT);
             self.pages.insert(title.to_owned(), response);
         }
         let page = self.pages[title]
             .as_ref()
             .map_err(crate::discovery_diagnostics::copy_catalog_error)?;
-        let Some(remaining) = self.row_checks_left.checked_sub(page.len()) else {
-            return Ok(None);
-        };
-        self.row_checks_left = remaining;
         Ok(Some(
             page.iter()
                 .filter(|candidate| candidate.matches_component(set, rom))
@@ -446,7 +433,6 @@ mod tests {
             },
         )?;
         assert_eq!(matches, Some(vec![original]));
-        batch.deadline = Instant::now();
         let matches = batch.search_with(
             "Tobu Tobu Girl (Japan)",
             "Tobu Tobu Girl (Japan).gb",
@@ -454,16 +440,16 @@ mod tests {
             |_, _, _| panic!("Same title should reuse the result page"),
         )?;
         assert_eq!(matches, Some(Vec::new()));
-        assert!(
-            batch
-                .search_with(
-                    "Tobu Tobu Girl Deluxe",
-                    "tobudx.gbc",
-                    &mut |_| panic!("an expired batch must not report network I/O"),
-                    |_, _, _| { panic!("Do not request new titles after the batch deadline") }
-                )?
-                .is_none()
-        );
+        let later = batch.search_with(
+            "Tobu Tobu Girl Deluxe",
+            "tobudx.gbc",
+            &mut |_| Ok(()),
+            |_, _, timeout| {
+                assert_eq!(timeout, REQUEST_TIMEOUT);
+                Ok(Vec::new())
+            },
+        )?;
+        assert_eq!(later, Some(Vec::new()));
         Ok(())
     }
 
@@ -486,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn batch_bounds_title_requests_and_reuses_failures() -> io::Result<()> {
+    fn batch_bounds_cached_titles_and_reuses_failures() -> io::Result<()> {
         let mut batch = BatchSearch::new();
         for invalid in ["".into(), "Bad\0title".into(), "✓".repeat(MAX_QUERY_BYTES)] {
             let error = batch
@@ -509,7 +495,7 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        for index in 1..MAX_BATCH_REQUESTS {
+        for index in 1..MAX_CACHED_PAGES {
             batch.search_with(
                 &format!("Title {index}"),
                 "test.gb",
@@ -517,13 +503,17 @@ mod tests {
                 |_, _, _| Ok(Vec::new()),
             )?;
         }
-        assert!(
-            batch
-                .search_with("Another title", "another.gb", &mut |_| Ok(()), |_, _, _| {
-                    panic!("Do not exceed the request limit")
-                })?
-                .is_none()
-        );
+        let later = batch.search_with(
+            "Another title",
+            "another.gb",
+            &mut |_| Ok(()),
+            |_, _, timeout| {
+                assert_eq!(timeout, REQUEST_TIMEOUT);
+                Ok(Vec::new())
+            },
+        )?;
+        assert_eq!(later, Some(Vec::new()));
+        assert!(batch.pages.len() <= MAX_CACHED_PAGES);
         Ok(())
     }
 

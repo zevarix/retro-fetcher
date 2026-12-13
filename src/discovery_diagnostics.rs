@@ -11,11 +11,13 @@ use crate::sources::SourceId;
 pub enum DiscoverySourcePhase {
     Listing,
     Lookup,
+    TorrentMetadata,
 }
 
 impl DiscoverySourcePhase {
     pub fn label(self) -> &'static str {
         match self {
+            Self::TorrentMetadata => "Reading torrent metadata",
             Self::Listing => "Reading listing",
             Self::Lookup => "Looking up candidates",
         }

@@ -20,6 +20,31 @@ pub(crate) const AMBIGUOUS_REVIEW: &str = "Multiple equally ranked candidates. C
 const MINERVA_INCOMPLETE_REVIEW: &str = "The MiNERVA listing is incomplete or has conflicting results. Review the candidates individually.";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
 
+/// Provider state lives only for the current Find operation. Keep backoff and
+/// lookup results across DAT boundaries, never across unrelated user actions.
+#[derive(Default)]
+pub struct DiscoveryCache {
+    // A single bounded snapshot, including failed scopes. Reuse requires
+    // identical source order, toggles and scope identities.
+    configured: Option<(SourcePreferences, LoadedListings)>,
+    pub(crate) minerva: minerva::CatalogCache,
+    edge_emu: Option<edgeemu::BatchSearch>,
+    edge_emu_rate_limited: bool,
+}
+
+impl DiscoveryCache {
+    /// Move the last catalog's request counts and timings into the operation
+    /// summary before per-file diagnostics displace them from the activity log.
+    pub fn take_observations(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.minerva.observations)
+    }
+}
+
+pub(crate) enum DiscoveryMode<'a> {
+    Listings(&'a mut DiscoveryCache),
+    PeerChecks(&'a mut DiscoveryCache),
+}
+
 /// Cumulative outcomes for one catalog's current discovery pass.
 ///
 /// `completed` counts rows with a recorded outcome, including unchecked rows.
@@ -260,6 +285,7 @@ pub(crate) fn search_with_providers(
         preferences,
         save_candidates,
         DiscoveryReporting {
+            cache: None,
             record: &mut |_, note| record(note),
             output,
             diagnostics,
@@ -277,6 +303,7 @@ pub(crate) struct DiscoverySelection<'a> {
 }
 
 pub(crate) struct DiscoveryReporting<'a, 'control, Record, Output> {
+    pub(crate) cache: Option<DiscoveryMode<'a>>,
     pub(crate) record: &'a mut Record,
     pub(crate) output: &'a mut Output,
     pub(crate) diagnostics: &'a mut Vec<DiscoveryDiagnostic>,
@@ -295,6 +322,7 @@ pub(crate) fn search_with_providers_observed(
     >,
 ) -> io::Result<()> {
     let DiscoveryReporting {
+        cache,
         record,
         output,
         diagnostics,
@@ -326,7 +354,39 @@ pub(crate) fn search_with_providers_observed(
         }),
         ..DiscoveryRowCounts::default()
     };
-    let loaded = load_listings_until(preferences, providers, output, &mut control, rows)?;
+    let mut catalog = BatchSearch::for_catalog(&plan.catalog().header);
+    let running = AtomicBool::new(false);
+    let stopped = control.as_ref().map_or(&running, |control| control.stopped);
+    let mut local = DiscoveryCache::default();
+    let cache = match cache {
+        Some(DiscoveryMode::PeerChecks(cache)) => {
+            catalog.check_torrents = true;
+            cache
+        }
+        Some(DiscoveryMode::Listings(cache)) => cache,
+        None => &mut local,
+    };
+    let start = Instant::now();
+    cache.minerva.observations.clear();
+    check_stopped(control.as_ref().map(|control| control.stopped))?;
+    let (loaded, reused) = match &cache.configured {
+        Some((saved, listings)) if saved == preferences => (listings, true),
+        _ => {
+            let snapshot = load_listings_until(preferences, providers, output, &mut control, rows)?;
+            (
+                &cache.configured.insert((preferences.clone(), snapshot)).1,
+                false,
+            )
+        }
+    };
+    if !loaded.listings.is_empty() || !loaded.unavailable.is_empty() {
+        cache.minerva.observations.push(format!(
+            "Configured listings {}: {} available, {} unavailable.",
+            if reused { "reused" } else { "read" },
+            loaded.listings.len(),
+            loaded.unavailable.len(),
+        ));
+    }
     for (scope, error) in &loaded.unavailable {
         record_diagnostic(
             diagnostics,
@@ -334,12 +394,33 @@ pub(crate) fn search_with_providers_observed(
             DiscoveryProblem::from_error(error),
         );
     }
-    let mut catalog = BatchSearch::new(plan.catalog().header.name.as_deref());
-    let mut edge_emu = edgeemu::BatchSearch::new();
+    let mut directories = 0usize;
+    let mut lookups = 0usize;
+    let mut resolutions = 0usize;
+    let mut edge_lookups = 0usize;
     let mut pass = CatalogPass::new(
-        |rom, set, scope, before_request| catalog.search_observed(rom, set, scope, before_request),
-        |set, rom, before_request| edge_emu.search(set, rom, before_request),
+        |rom, set, scope, before_request| {
+            let mut report = |phase| {
+                before_request(phase)?;
+                match phase {
+                    DiscoverySourcePhase::Listing => directories += 1,
+                    DiscoverySourcePhase::Lookup => lookups += 1,
+                    DiscoverySourcePhase::TorrentMetadata => resolutions += 1,
+                }
+                Ok(())
+            };
+            catalog.search_catalog(&mut cache.minerva, stopped, rom, set, scope, &mut report)
+        },
+        |set, rom, before_request| {
+            let edge_emu = cache.edge_emu.get_or_insert_with(edgeemu::BatchSearch::new);
+            edge_emu.search(set, rom, &mut |phase| {
+                before_request(phase)?;
+                edge_lookups += 1;
+                Ok(())
+            })
+        },
     );
+    pass.edge_emu_rate_limited = cache.edge_emu_rate_limited;
     pass.control = control;
     pass.rows = rows;
     pass.selected_rows = selection.map(|selection| selection.rows.to_vec());
@@ -347,13 +428,32 @@ pub(crate) fn search_with_providers_observed(
     let result = review_loaded(
         plan,
         preferences,
-        &loaded,
+        loaded,
         save_candidates,
         record,
         output,
         &mut pass,
     );
+    cache.edge_emu_rate_limited = pass.edge_emu_rate_limited;
+    let counts = pass.rows;
     diagnostics.extend(pass.diagnostics);
+    if directories + lookups + resolutions + edge_lookups != 0
+        || !cache.minerva.observations.is_empty()
+    {
+        cache.minerva.observations.push(format!(
+            "MiNERVA: {directories} directory requests, {lookups} title lookups, {resolutions} peer metadata resolutions. EdgeEmu: {edge_lookups} title lookups."
+        ));
+        cache.minerva.observations.push(format!(
+            "Matching: {} ms, {} rows processed, {} with candidates or retained sources, {} unchecked.",
+            start.elapsed().as_millis(),
+            counts.completed,
+            counts.candidates,
+            counts.unchecked
+        ));
+        for observation in &cache.minerva.observations {
+            writeln!(output, "{observation}")?;
+        }
+    }
     result
 }
 
@@ -480,8 +580,19 @@ fn load_listings_until(
         check_stopped(stopped)?;
         match route {
             DiscoveryRoute::InternetArchive(items) => {
+                let mut rate_limited = false;
                 for (index, item) in items.iter().enumerate() {
                     check_stopped(stopped)?;
+                    if rate_limited {
+                        loaded.unavailable.push((
+                            UnavailableScope::InternetArchive(item.clone()),
+                            io::Error::new(
+                                io::ErrorKind::WouldBlock,
+                                "Skipped after an Internet Archive rate limit",
+                            ),
+                        ));
+                        continue;
+                    }
                     writeln!(
                         output,
                         "Reading Internet Archive item {}/{} {item:?}",
@@ -500,9 +611,12 @@ fn load_listings_until(
                             charge_listed_files(&mut files_left, listing.files.len())?;
                             loaded.push_listing(ListedScope::InternetArchive(listing));
                         }
-                        Err(error) => loaded
-                            .unavailable
-                            .push((UnavailableScope::InternetArchive(item.clone()), error)),
+                        Err(error) => {
+                            rate_limited = error.kind() == io::ErrorKind::WouldBlock;
+                            loaded
+                                .unavailable
+                                .push((UnavailableScope::InternetArchive(item.clone()), error));
+                        }
                     }
                 }
             }
@@ -758,6 +872,9 @@ where
         rom: &Rom,
         output: &mut impl Write,
     ) -> io::Result<BatchMatch<'a>> {
+        // The ordered listing indexes are bounded independently of DAT length.
+        // Only charge collisions for the row currently being matched.
+        matches.begin_row();
         let mut listings = matches.find_each(set, rom);
         let mut review = None;
         let mut unchecked = None;
@@ -1079,7 +1196,7 @@ fn review_candidates(
                     counts.torrent_review += 1;
                     writeln!(
                         output,
-                        "    {} {} candidate(s) in scope {scope:?}. Choose a file before contacting peers.",
+                        "    {} {} candidate(s) in scope {scope:?}.",
                         candidates.len(),
                         source.definition().name,
                     )?;
@@ -1366,6 +1483,7 @@ mod tests {
             &preferences,
             true,
             DiscoveryReporting {
+                cache: None,
                 record: &mut |_, note| notes.push(note),
                 output: &mut output,
                 diagnostics: &mut diagnostics,
@@ -1434,6 +1552,7 @@ mod tests {
             &preferences,
             false,
             DiscoveryReporting {
+                cache: None,
                 record: &mut |_, note| notes.push(note),
                 output: &mut io::sink(),
                 diagnostics: &mut Vec::new(),
@@ -1480,6 +1599,7 @@ mod tests {
             &preferences,
             true,
             DiscoveryReporting {
+                cache: None,
                 record: &mut |_, note| {
                     notes.push(note);
                     stopped.store(true, Ordering::Relaxed);
@@ -1544,6 +1664,7 @@ mod tests {
             &preferences,
             false,
             DiscoveryReporting {
+                cache: None,
                 record: &mut |_, _| panic!("Cancelling source setup must prevent row evaluation"),
                 output: &mut io::sink(),
                 diagnostics: &mut Vec::new(),
@@ -2752,4 +2873,58 @@ mod tests {
         );
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires two complete DATs and a public GitHub release with real assets"]
+fn live_shared_release_listing() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::application::Session;
+
+    let release = GithubReleaseScope::parse(&std::env::var("FETCHER_PUBLIC_RELEASE")?)?;
+    let mut preferences = SourcePreferences::with_enabled_sources(&[SourceId::GithubReleases]);
+    preferences.add_github_release(release)?;
+    let mut cache = DiscoveryCache::default();
+    let mut requests = 0;
+    for (name, expected) in [
+        ("FETCHER_FIRST_DAT", 1),
+        ("FETCHER_SECOND_DAT", 1),
+        ("FETCHER_FIRST_DAT", 2),
+    ] {
+        if expected == 2 {
+            // Change a toggle without introducing an additional provider request.
+            preferences.set_enabled(SourceId::BitTorrentMagnet, true);
+        }
+        let path = std::env::var(name)?;
+        let mut session = Session::open_dat(Path::new(&path))?;
+        session.search_remaining_with_cache(
+            &preferences,
+            &mut io::sink(),
+            DiscoveryControl {
+                stopped: &AtomicBool::new(false),
+                on_progress: &mut |event| {
+                    if matches!(
+                        event,
+                        DiscoveryProgress::WaitingForSource {
+                            source: SourceId::GithubReleases,
+                            phase: DiscoverySourcePhase::Listing,
+                            ..
+                        }
+                    ) {
+                        requests += 1;
+                    }
+                },
+            },
+            &mut cache,
+        )?;
+        let status = session.source_readiness(&preferences);
+        eprintln!("{status:?}");
+        assert_eq!(status.remaining_discovery(), 0);
+        assert_eq!(requests, expected);
+        let (saved, listings) = cache.configured.as_ref().ok_or("No listing snapshot")?;
+        assert_eq!(saved, &preferences);
+        assert!(matches!(listings.listings.as_slice(),
+            [ListedScope::GithubRelease(listing)] if !listing.assets.is_empty()));
+    }
+    Ok(())
 }
