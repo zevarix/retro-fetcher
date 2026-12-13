@@ -85,6 +85,9 @@ checked. Native app acceptance remains separate.
 The canonical site is **https://retrofetcher.com**. Astro's `site` setting owns
 that origin, and routes use the domain root. Keep `base` unset for this custom
 domain; `/retro-fetcher/` is not part of the public URL structure.
+The maintained `public/robots.txt` advertises the generated
+`sitemap-index.xml` at the canonical origin; built-site validation checks
+that both crawler-discovery files are published.
 
 The [Documentation site workflow](../.github/workflows/documentation-pages.yml)
 builds on relevant pull requests and pushes to `main`. It can also be run from
