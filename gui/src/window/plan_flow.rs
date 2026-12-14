@@ -950,16 +950,17 @@ impl FetcherWindow {
                         estimate.unresolved, estimate.skipped
                     )),
             )
-            .when(
-                review.summary.needs_review > 0 || review.summary.warnings > 0,
-                |view| {
-                    view.child(div().text_sm().child(format!(
-                        "{} · {}",
-                        count_label(review.summary.needs_review, "row needing source review", "rows needing source review"),
-                        count_label(review.summary.warnings, "catalog note", "catalog notes")
-                    )))
-                },
-            )
+            .child(div().text_sm().child(format!(
+                "Selected regions · {}",
+                plan_overview::readiness_summary(review.readiness)
+            )))
+            .when(review.summary.warnings > 0, |view| {
+                view.child(div().text_sm().child(count_label(
+                    review.summary.warnings,
+                    "catalog note",
+                    "catalog notes",
+                )))
+            })
             .child(div().text_sm().child(format!(
                 "Transfer estimate · {} · {}",
                 count_label(estimate.transfer_files, "unique file", "unique files"),
