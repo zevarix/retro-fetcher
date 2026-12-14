@@ -7,7 +7,7 @@
   },
   "scripts": {
     "dev": "astro dev",
-    "build": "astro build && node scripts/check-site.mjs",
+    "build": "node --test scripts/notify-indexnow.test.mjs && astro build && node scripts/check-site.mjs",
     "preview": "astro preview",
     "prepare-docs": "node scripts/prepare-docs.mjs",
     "check-links": "node scripts/check-site.mjs"
