@@ -559,6 +559,64 @@ impl BatchRun {
         )
     }
 
+    /// Capture the current saved choice and exactly the unfinished rows to be
+    /// shown in the desktop retry confirmation. This is read-only.
+    pub fn review_desktop_retry(
+        &self,
+        destination: &Path,
+        preferences: &SourcePreferences,
+        rows: Vec<usize>,
+    ) -> io::Result<download::BatchRetryReview> {
+        let view = self.view()?;
+        check_retry_rows(&view, &rows, preferences)?;
+        let layout = self.bound_workspace(destination)?;
+        download::review_batch_retry(
+            &view,
+            self.reviewed_fingerprint()?,
+            DownloadPaths {
+                workspace: &layout.workspace,
+                output: layout.output.as_deref(),
+            },
+            rows,
+            preferences,
+        )
+    }
+
+    /// Execute only the captured review. The workspace lock protects the
+    /// choice and row recheck through the actual transfer attempt.
+    pub fn retry_desktop_observed(
+        &self,
+        destination: &Path,
+        preferences: &SourcePreferences,
+        review: download::BatchRetryReview,
+        stopped: &AtomicBool,
+        reporter: DownloadReporter<'_, impl Write>,
+    ) -> io::Result<()> {
+        if review.preferences() != preferences
+            || (review.choice() == download::BatchSharingChoice::ShareVerified
+                && !preferences.is_enabled(crate::sources::SourceId::BitTorrentMagnet))
+        {
+            return Err(io::Error::other(
+                "Source settings or sharing availability changed. Review recovery again.",
+            ));
+        }
+        let view = self.view()?;
+        check_retry_rows(&view, review.rows(), preferences)?;
+        let layout = self.bound_workspace(destination)?;
+        download::run_selection_view_at(
+            &view,
+            self.reviewed_fingerprint()?,
+            DownloadPaths {
+                workspace: &layout.workspace,
+                output: layout.output.as_deref(),
+            },
+            download::RunSelection::DesktopBatchRetry(Box::new(review)),
+            preferences.https_manifests(),
+            stopped,
+            reporter,
+        )
+    }
+
     fn run_observed(
         &self,
         paths: DownloadPaths<'_>,

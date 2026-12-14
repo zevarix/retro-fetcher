@@ -40,8 +40,10 @@ use publication::Publication;
 pub(crate) use publication::open_published_torrent;
 use rate::RateMeter;
 pub use rate::TransferRate;
-pub use sharing_choice::BatchSharingChoice;
-pub(crate) use sharing_choice::read as read_batch_sharing_choice;
+pub use sharing_choice::{BatchRetryReview, BatchSharingChoice};
+pub(crate) use sharing_choice::{
+    read as read_batch_sharing_choice, review_retry as review_batch_retry,
+};
 pub use storage::{
     CacheCleanupDisposition, CacheCleanupEntry, CacheCleanupItemResult, CacheCleanupResult,
     CacheCleanupReview, StorageCategory, StoragePhase, StorageProgress, StorageUsage,
@@ -283,6 +285,7 @@ pub(crate) enum RunSelection {
     All,
     /// Initial desktop Start, including the effective sharing choice.
     DesktopBatchStart,
+    DesktopBatchRetry(Box<BatchRetryReview>),
     Rows(Vec<usize>),
     Row {
         number: usize,
@@ -390,15 +393,27 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
     let workspace_path: PathBuf = paths.workspace.components().collect();
     let folder = workspace_path.as_path();
     let desktop_start = matches!(selection, RunSelection::DesktopBatchStart);
-    let (mut selected_rows, restart, bulk_retry) = match selection {
-        RunSelection::All | RunSelection::DesktopBatchStart => (None, None, false),
+    let (mut selected_rows, restart, bulk_retry, retry_review) = match selection {
+        RunSelection::All | RunSelection::DesktopBatchStart => (None, None, false, None),
+        RunSelection::DesktopBatchRetry(review) => {
+            (Some(review.rows().to_vec()), None, false, Some(review))
+        }
         RunSelection::Rows(mut rows) => {
             rows.sort_unstable();
             rows.dedup();
-            (Some(rows), None, true)
+            (Some(rows), None, true, None)
         }
-        RunSelection::Row { number, restart } => (Some(vec![number]), restart, false),
+        RunSelection::Row { number, restart } => (Some(vec![number]), restart, false, None),
     };
+    if run.is_batch()
+        && reporter.on_torrent_completed.is_some()
+        && !desktop_start
+        && retry_review.is_none()
+    {
+        return Err(io::Error::other(
+            "Review the saved batch sharing choice before enabling sharing on recovery.",
+        ));
+    }
     if selected_rows.as_ref().is_some_and(|rows| {
         rows.is_empty() || rows.iter().any(|&number| number == 0 || number > run.len())
     }) {
@@ -454,6 +469,18 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
     }
     let torrent_piece_reviews = TorrentPieceReviews::from_view(run)?;
     require_approved_batch(run, fingerprint, folder)?;
+    if let Some(review) = &retry_review {
+        verification::check_stopped(stopped)?;
+        if !run.is_batch()
+            || (review.choice() == BatchSharingChoice::ShareVerified)
+                != reporter.on_torrent_completed.is_some()
+        {
+            return Err(io::Error::other(
+                "Sharing does not match the reviewed retry.",
+            ));
+        }
+        review.verify_identity(folder, fingerprint)?;
+    }
     let mut workspace = Workspace::open_for(folder, fingerprint, kind)?;
     if desktop_start {
         verification::check_stopped(stopped)?;
@@ -468,6 +495,10 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
             BatchSharingChoice::DownloadOnly
         };
         sharing_choice::record_start(&workspace, fingerprint, choice)?;
+    }
+    if let Some(review) = retry_review {
+        verification::check_stopped(stopped)?;
+        sharing_choice::admit_retry(&workspace, run, fingerprint, paths.output, &review)?;
     }
     if let Some(output) = paths.output {
         workspace.verify_root()?;
