@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui_kit::*;
 use retro_fetcher::application::{
     BatchRun, BatchSession, BatchVerifiedHandoff, CompletedTorrent, DesktopSharing,
-    DesktopSharingSettings, DownloadProgress, DownloadReporter, DownloadSelection,
-    SourcePreferences, TorrentCacheLease, WorkspaceStatus,
+    DesktopSharingSettings, DownloadProgress, DownloadReporter, SourcePreferences,
+    TorrentCacheLease, WorkspaceStatus,
 };
 use retro_fetcher::sources::SourceId;
 
@@ -761,10 +761,9 @@ fn execute_batch(
                 }
                 on_progress(event);
             };
-            approval.run().download_observed(
+            approval.run().start_desktop_observed(
                 &folder,
                 preferences,
-                DownloadSelection::All,
                 stopped,
                 DownloadReporter {
                     output,
@@ -1192,6 +1191,10 @@ mod tests {
         );
         assert_eq!(reopened.workspace_status(&destination)?, status);
         assert!(snapshot.is_file());
+        assert_eq!(
+            reopened.saved_sharing_choice(&destination)?,
+            Some(retro_fetcher::application::BatchSharingChoice::DownloadOnly)
+        );
         assert_eq!(
             fs::read_dir(destination)?.count(),
             1,

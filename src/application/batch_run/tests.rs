@@ -397,6 +397,119 @@ fn draft() -> io::Result<(BatchSession, Vec<CatalogId>)> {
     Ok((batch, ids))
 }
 
+#[test]
+fn desktop_start_retains_sharing_choice_and_rejects_unreviewed_changes() -> io::Result<()> {
+    use download::BatchSharingChoice;
+
+    let root = tempfile::tempdir()?;
+    let (batch, _) = draft()?;
+    let preferences = preferences();
+    let mut run = batch.prepare_run(&preferences)?;
+    let destination = root.path().join("new");
+    let (workspace, snapshot) = run.approve_download_destination(&destination, &preferences)?;
+    let approved_bytes = fs::read(&snapshot)?;
+    assert_eq!(run.saved_sharing_choice(&destination)?, None);
+
+    let stopped = AtomicBool::new(false);
+    let mut progress = |event: download::DownloadProgress<'_>| {
+        if matches!(event, download::DownloadProgress::Started { .. }) {
+            stopped.store(true, Ordering::Relaxed);
+        }
+    };
+    let mut completion = |_| panic!("Stopped before any source transfer");
+    let result = run.start_desktop_observed(
+        &destination,
+        &preferences,
+        &stopped,
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: Some(&mut completion),
+            on_progress: Some(&mut progress),
+            storage_readers: None,
+        },
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    let (reopened, _) = BatchRun::open_workspace(&destination)?;
+    assert_eq!(
+        reopened.saved_sharing_choice(&destination)?,
+        Some(BatchSharingChoice::ShareVerified)
+    );
+    let record_path = workspace.join("sharing-choice.json");
+    let record = fs::read(&record_path)?;
+
+    // A new draft cannot silently replace an existing saved choice.
+    let result = reopened.start_desktop_observed(
+        &destination,
+        &preferences,
+        &AtomicBool::new(false),
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |_| panic!("Unreviewed change started a transfer")),
+            storage_readers: None,
+        },
+    );
+    assert!(result.unwrap_err().to_string().contains("review recovery"));
+    assert_eq!(fs::read(&record_path)?, record);
+    assert_eq!(fs::read(&snapshot)?, approved_bytes);
+
+    // A legacy started run has no recorded approval for sharing.
+    let mut legacy = batch.prepare_run(&preferences)?;
+    let legacy_destination = root.path().join("legacy");
+    let (legacy_workspace, _) =
+        legacy.approve_download_destination(&legacy_destination, &preferences)?;
+    fs::write(
+        legacy_workspace.join("reviewed-plan.sha256"),
+        legacy.reviewed_fingerprint()?,
+    )?;
+    assert_eq!(legacy.saved_sharing_choice(&legacy_destination)?, None);
+    let result = legacy.start_desktop_observed(
+        &legacy_destination,
+        &preferences,
+        &AtomicBool::new(false),
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: Some(&mut |_| panic!("Legacy sharing was not approved")),
+            on_progress: Some(&mut |_| panic!("Unreviewed legacy transfer started")),
+            storage_readers: None,
+        },
+    );
+    assert!(result.unwrap_err().to_string().contains("review recovery"));
+    assert!(!legacy_workspace.join("sharing-choice.json").exists());
+    assert_eq!(fs::read(&record_path)?, record);
+
+    // Invalid identity cannot be interpreted as consent or overwritten.
+    let wrong = serde_json::json!({
+        "schema_version": 1,
+        "plan_sha256": "0".repeat(64),
+        "choice": "share_verified"
+    });
+    let wrong = serde_json::to_vec(&wrong)?;
+    fs::write(&record_path, &wrong)?;
+    assert_eq!(
+        reopened
+            .saved_sharing_choice(&destination)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    let result = reopened.start_desktop_observed(
+        &destination,
+        &preferences,
+        &AtomicBool::new(false),
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |_| panic!("Invalid choice started a transfer")),
+            storage_readers: None,
+        },
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(&record_path)?, wrong);
+    assert_eq!(fs::read(&snapshot)?, approved_bytes);
+    Ok(())
+}
+
 fn write_definition(path: &Path, definition: &ReviewedPlan) -> io::Result<()> {
     let mut bytes = Vec::new();
     definition.as_borrowed().write_json(&mut bytes)?;

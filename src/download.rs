@@ -6,6 +6,7 @@ mod handoff;
 mod publication;
 mod rate;
 mod recovery;
+mod sharing_choice;
 mod storage;
 mod workspace_plan;
 
@@ -39,6 +40,8 @@ use publication::Publication;
 pub(crate) use publication::open_published_torrent;
 use rate::RateMeter;
 pub use rate::TransferRate;
+pub use sharing_choice::BatchSharingChoice;
+pub(crate) use sharing_choice::read as read_batch_sharing_choice;
 pub use storage::{
     CacheCleanupDisposition, CacheCleanupEntry, CacheCleanupItemResult, CacheCleanupResult,
     CacheCleanupReview, StorageCategory, StoragePhase, StorageProgress, StorageUsage,
@@ -278,6 +281,8 @@ impl<W> DownloadReporter<'_, W> {
 
 pub(crate) enum RunSelection {
     All,
+    /// Initial desktop Start, including the effective sharing choice.
+    DesktopBatchStart,
     Rows(Vec<usize>),
     Row {
         number: usize,
@@ -384,8 +389,9 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
     // A trailing slash or dot can hide a directory link from symlink_metadata.
     let workspace_path: PathBuf = paths.workspace.components().collect();
     let folder = workspace_path.as_path();
+    let desktop_start = matches!(selection, RunSelection::DesktopBatchStart);
     let (mut selected_rows, restart, bulk_retry) = match selection {
-        RunSelection::All => (None, None, false),
+        RunSelection::All | RunSelection::DesktopBatchStart => (None, None, false),
         RunSelection::Rows(mut rows) => {
             rows.sort_unstable();
             rows.dedup();
@@ -449,6 +455,20 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
     let torrent_piece_reviews = TorrentPieceReviews::from_view(run)?;
     require_approved_batch(run, fingerprint, folder)?;
     let mut workspace = Workspace::open_for(folder, fingerprint, kind)?;
+    if desktop_start {
+        verification::check_stopped(stopped)?;
+        if !run.is_batch() {
+            return Err(io::Error::other(
+                "Desktop batch Start requires a catalog batch",
+            ));
+        }
+        let choice = if reporter.on_torrent_completed.is_some() {
+            BatchSharingChoice::ShareVerified
+        } else {
+            BatchSharingChoice::DownloadOnly
+        };
+        sharing_choice::record_start(&workspace, fingerprint, choice)?;
+    }
     if let Some(output) = paths.output {
         workspace.verify_root()?;
         workspace.publication = Some(Publication::open(output, &workspace.filesystem_root)?);
@@ -1794,6 +1814,7 @@ struct RowResult<'a> {
 struct Workspace {
     root: DirectoryAnchor,
     filesystem_root: PathBuf,
+    started_before: bool,
     cache: DirectoryAnchor,
     verified: DirectoryAnchor,
     _lock: File,
@@ -1841,7 +1862,8 @@ impl Workspace {
         if !new {
             recovery::verify_plan(&root, fingerprint)?;
         }
-        if !recovery::verify_legacy_plan(&root, fingerprint)? {
+        let started_before = recovery::verify_legacy_plan(&root, fingerprint)?;
+        if !started_before {
             root.verify_current()?;
             let mut temporary = tempfile::NamedTempFile::new_in(&filesystem_root)?;
             temporary.write_all(fingerprint.as_bytes())?;
@@ -1863,6 +1885,7 @@ impl Workspace {
         Ok(Self {
             root,
             filesystem_root,
+            started_before,
             cache,
             verified,
             _lock: lock,

@@ -1375,7 +1375,7 @@ fn is_workspace_metadata(workspace: &Path, path: &Path) -> bool {
     let name = relative.to_string_lossy();
     matches!(
         name.as_ref(),
-        "run.lock" | "reviewed-plan.json" | "reviewed-plan.sha256"
+        "run.lock" | "reviewed-plan.json" | "reviewed-plan.sha256" | "sharing-choice.json"
     ) || (name.starts_with("results-") && (name.ends_with(".jsonl") || name.ends_with(".csv")))
 }
 

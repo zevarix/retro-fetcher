@@ -524,6 +524,41 @@ impl BatchRun {
         )
     }
 
+    /// Read the local choice for this exact saved batch. Absence is a legacy
+    /// or unstarted workspace, not permission to share.
+    pub fn saved_sharing_choice(
+        &self,
+        destination: &Path,
+    ) -> io::Result<Option<download::BatchSharingChoice>> {
+        let layout = self.bound_workspace(destination)?;
+        download::read_batch_sharing_choice(&layout.workspace, self.reviewed_fingerprint()?)
+    }
+
+    /// Start a desktop batch with the effective choice represented by the
+    /// completion observer. The executor records it before any transfer.
+    pub fn start_desktop_observed(
+        &self,
+        destination: &Path,
+        preferences: &SourcePreferences,
+        stopped: &AtomicBool,
+        reporter: DownloadReporter<'_, impl Write>,
+    ) -> io::Result<()> {
+        self.check_sources(preferences)?;
+        let layout = self.bound_workspace(destination)?;
+        download::run_selection_view_at(
+            &self.view()?,
+            self.reviewed_fingerprint()?,
+            DownloadPaths {
+                workspace: &layout.workspace,
+                output: layout.output.as_deref(),
+            },
+            download::RunSelection::DesktopBatchStart,
+            preferences.https_manifests(),
+            stopped,
+            reporter,
+        )
+    }
+
     fn run_observed(
         &self,
         paths: DownloadPaths<'_>,
