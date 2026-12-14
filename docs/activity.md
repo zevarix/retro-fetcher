@@ -31,6 +31,11 @@ Open Details for its source, result, and recovery information. A physical
 transfer can supply more than one component; each component still needs its
 own verification.
 
+Reopening a saved batch displays recorded transfer outcomes rather than
+automatically rehashing all existing files. Choose **View Handoff** to
+check the current files against the catalogs. **Check folder** in Plan
+checks the existing destination content independently.
+
 Read the current phase before deciding that a job has stalled. Torrent
 metadata lookup, checking, waiting for peers, receiving bytes, and verifying
 components are distinct. A rate can be unknown or stale rather than a measured

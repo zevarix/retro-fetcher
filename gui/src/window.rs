@@ -866,11 +866,8 @@ impl FetcherWindow {
                                     input.set_value(display_path, window, cx);
                                 });
                             });
-                            this.batch_flow.destination_check =
-                                Some(batch_flow::BatchDestinationCheck {
-                                    folder,
-                                    error: None,
-                                });
+                            // Restoring recorded outcomes is not a full content check.
+                            this.batch_flow.destination_check = None;
                         } else {
                             this.invalidate_batch_review(
                                 "A saved single-catalog workspace is open.".into(),
@@ -899,9 +896,8 @@ impl FetcherWindow {
                         this.show_batch_activity = opened_batch;
                         this.show_batch_handoff = opened_batch;
                         this.status = "Approved download folder opened".into();
-                        if opened_batch {
-                            this.qualify_batch_handoff(None, cx);
-                        }
+                        // Handoff checks current file bytes when requested; opening
+                        // Activity must not make that separate operation compulsory.
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                         this.status = "Opening saved run stopped".into();
@@ -2936,16 +2932,10 @@ fn read_download_workspace(
                 .to_owned();
             let draft = BatchSession::open_plan(&saved_path)?;
             let approval = BatchApproval::restore(run, &draft, preferences)?;
-            let check = approval
-                .run()
-                .check_draft(&draft, preferences)
-                .and_then(|()| {
-                    approval.run().check_download_destination_with_stop(
-                        folder,
-                        preferences,
-                        stopped,
-                    )
-                });
+            // The exact saved identity is already resolved above. Full output
+            // preflight is required for a new Start or explicit folder check,
+            // not for reading historical outcomes.
+            let check = approval.run().check_draft(&draft, preferences);
             batch_flow::check_stopped(stopped)?;
             let status = approval.run().workspace_status(folder);
             let queue = QueueSeed::from_run(

@@ -156,6 +156,13 @@ share the folder. Match the catalog names, component count and **Review**
 identifier, then choose **Open run**. **Cancel** or Escape leaves the current
 draft or run unchanged.
 
+Opening a saved batch restores its recorded outcomes in Activity without a
+full content scan. Use **Check folder** to recheck existing destination bytes,
+or **View Handoff** to verify the current extracted files against the catalogs.
+Retry verifies the selected work at execution; a new Start still performs the
+full destination admission check. Previously recorded outcomes are not a fresh
+qualification of the files on disk.
+
 Existing single-run workspaces remain readable in place. Direct CLI workspaces
 keep their original layout. A CLI single-plan download in a direct workspace
 does not automatically save `reviewed-plan.json`, so retain its original plan
