@@ -1536,7 +1536,23 @@ mod tests {
             &mut Vec::new(),
             providers(),
         )?;
-        assert_eq!(output, plain);
+        // Only the independently measured wall-clock duration may differ.
+        // Validate it and compare every other byte, including all row counts.
+        let without_elapsed = |bytes: Vec<u8>| {
+            let text = String::from_utf8(bytes).expect("UTF-8 discovery output");
+            let (before, summary) = text.rsplit_once("\nMatching: ").expect("matching summary");
+            let (elapsed, counts) = summary.split_once(" ms, ").expect("elapsed milliseconds");
+            assert!(elapsed.parse::<u128>().is_ok());
+            format!("{before}\nMatching: <elapsed> ms, {counts}")
+        };
+        let summary = |elapsed, rows| {
+            without_elapsed(
+                format!("\nMatching: {elapsed} ms, {rows} rows processed.\n").into_bytes(),
+            )
+        };
+        assert_eq!(summary(14, 2006), summary(15, 2006));
+        assert_ne!(summary(14, 2006), summary(15, 2005));
+        assert_eq!(without_elapsed(output), without_elapsed(plain));
         Ok(())
     }
 
