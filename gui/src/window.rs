@@ -847,7 +847,7 @@ impl FetcherWindow {
                                 opened.status,
                             );
                             this.restore_batch_approval(Some(batch.approval), batch.check);
-                            this.set_reviewed_batch_preferences(preferences);
+                            this.restore_saved_batch_preferences(preferences);
                             this.batch_flow.last_run = Some(last_run);
                             // A recovery preview belongs to the previous workspace
                             // snapshot, even when its ordinals also exist in this run.

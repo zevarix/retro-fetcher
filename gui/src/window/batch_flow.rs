@@ -168,6 +168,15 @@ impl FetcherWindow {
         self.batch_flow.reviewed_preferences = Some(preferences);
     }
 
+    pub(super) fn restore_saved_batch_preferences(&mut self, preferences: SourcePreferences) {
+        // Saved batches do not yet record a sharing choice. A global source
+        // preference or a choice on a different run is not approval to share
+        // the restored batch.
+        self.batch_flow.download_only = true;
+        self.batch_flow.sharing_choice_set = true;
+        self.batch_flow.reviewed_preferences = Some(preferences);
+    }
+
     pub(super) fn invalidate_batch_destination(&mut self) {
         self.batch_flow.destination_check = None;
     }
