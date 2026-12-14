@@ -619,11 +619,6 @@ impl FetcherWindow {
                 view.child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child("Unresolved, review-needed and skipped components are outside transfer progress."))
             })
-            .when(!self.batch_flow.is_downloading()
-                && self.batch_flow.last_run.as_ref().is_some_and(|last| last.restored), |view| {
-                view.child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child("Recorded outcomes from the saved run. View Handoff to verify current files."))
-            })
             .when_some(handoff_progress.as_ref(), |view, progress| {
                 view.child(super::handoff_view::render_handoff_progress(progress, cx))
             })
@@ -713,7 +708,7 @@ impl FetcherWindow {
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(
-                            "Recorded outcomes. Handoff checks current files automatically after this run.",
+                            "Recorded outcomes. View Handoff to verify current files.",
                         ),
                 )
                 },
