@@ -1,6 +1,7 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { websiteRoot } from './pages.mjs';
+import { keyFile, validateKey } from './notify-indexnow.mjs';
 
 const output = path.join(websiteRoot, 'dist');
 const origin = 'https://documentation.invalid';
@@ -31,6 +32,7 @@ for (const filename of files) {
 }
 let checked = 0;
 const failures = [];
+validateKey(await readFile(path.join(output, keyFile)));
 // Crawlers need the canonical sitemap discovery endpoint at the site root.
 const robots = await readFile(path.join(output, 'robots.txt'), 'utf8');
 const expectedRobots = 'User-agent: *\nAllow: /\nSitemap: https://retrofetcher.com/sitemap-index.xml\n';
