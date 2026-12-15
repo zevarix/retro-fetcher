@@ -22,6 +22,58 @@ use super::{FetcherWindow, Section};
 
 const CATALOG_PAGE_SIZE: usize = 40;
 
+/// Qualification covers the full DAT. Only the frozen run can distinguish
+/// deliberate skips from rows excluded by the region filter.
+struct HandoffScope {
+    remaining: usize,
+    skipped: usize,
+    outside: usize,
+}
+
+impl HandoffScope {
+    fn checked(
+        verified: usize,
+        full_remaining: usize,
+        components: usize,
+        skipped: usize,
+    ) -> Option<Self> {
+        let unverified = components.checked_sub(verified)?;
+        Some(Self {
+            remaining: unverified.checked_sub(skipped)?,
+            skipped,
+            outside: full_remaining.checked_sub(unverified)?,
+        })
+    }
+
+    fn detail(&self, region: Option<&str>) -> String {
+        let scope = region.unwrap_or("scope");
+        let mut parts = vec![format!("{} remaining in {scope}", self.remaining)];
+        if self.skipped > 0 {
+            parts.push(format!("{} skipped by choice", self.skipped));
+        }
+        if self.outside > 0 {
+            parts.push(format!("{} outside {scope}", self.outside));
+        }
+        parts.join(" · ")
+    }
+}
+
+fn selected_detail(
+    verified: usize,
+    selected: usize,
+    failed: Option<usize>,
+    without_source: usize,
+) -> String {
+    let mut parts = vec![format!("{verified} of {selected} selected verified")];
+    if let Some(count) = failed.filter(|count| *count > 0) {
+        parts.push(format!("{count} failed in Activity"));
+    }
+    if without_source > 0 {
+        parts.push(format!("{without_source} without a selected source"));
+    }
+    parts.join(" · ")
+}
+
 impl FetcherWindow {
     pub(super) fn render_batch_handoff(&self, cx: &mut Context<Self>) -> AnyElement {
         let review = self.current_batch_handoff();
@@ -91,7 +143,7 @@ impl FetcherWindow {
                         .text_color(cx.theme().muted_foreground)
                         .tooltip(move |window, cx| Tooltip::new(folder.clone()).build(window, cx))
                         .child(format!(
-                            "Approved run · {} · {} · {}",
+                            "Approved run · {} · {} in scope · {}",
                             count_label(run_review.summary.catalogs, "catalog", "catalogs"),
                             count_label(run_review.summary.components, "component", "components"),
                             display_text(&run_folder.display().to_string())
@@ -174,15 +226,36 @@ impl FetcherWindow {
                     "Checking current files against their original catalogs. Results appear when qualification finishes.",
                 )),
             Some(BatchHandoffStatus::Checked(result)) => {
+                let run = self.batch_flow.last_run.as_ref();
+                let scoped = run.and_then(|run| {
+                    let summary = &run.review.summary;
+                    let scope = HandoffScope::checked(result.verified_rows, result.remaining_rows,
+                        summary.components, summary.skipped)?;
+                    let selected = run.review.estimate.selected;
+                    let without_source = summary.components.checked_sub(summary.skipped)?.checked_sub(selected)?;
+                    if result.verified_rows > selected {
+                        return None;
+                    }
+                    let region = match run.review.catalogs.as_slice() {
+                        [catalog] => catalog.region.map(|region| region.label()),
+                        _ => None,
+                    };
+                    let failed = run.status.is_ok().then(|| self.batch_flow.queue.counts().failed);
+                    Some((scope.remaining == 0, selected_detail(result.verified_rows, selected, failed, without_source), scope.detail(region)))
+                });
+                let (complete, counts, detail) = scoped.unwrap_or_else(|| (
+                    false, format!("{} verified", result.verified_rows),
+                    format!("{} remaining in the full catalog", result.remaining_rows),
+                ));
                 let (title, badge, color) = if result.verified_rows == 0 {
                     (
                         "No verified files to hand off",
                         "No qualified output",
                         cx.theme().muted_foreground,
                     )
-                } else if result.remaining_rows == 0 {
+                } else if complete {
                     (
-                        "All requested components are verified",
+                        "All requested components in scope are verified",
                         "Ready",
                         cx.theme().success,
                     )
@@ -203,13 +276,10 @@ impl FetcherWindow {
                 .child(
                     div().text_sm().child(Text::new(
                         "batch-handoff-qualified-counts".into(),
-                        format!(
-                            "{} verified · {} remaining at this check",
-                            result.verified_rows, result.remaining_rows
-                        )
-                        .into(),
+                        counts.into(),
                     )),
                 )
+                .child(div().text_sm().child(detail))
                 .map(|card| {
                     if let Some(folder) = review.and_then(BatchHandoffReview::ready_folder) {
                         let folder_label = display_text(&folder.display().to_string());
@@ -354,6 +424,29 @@ impl FetcherWindow {
                             .take(CATALOG_PAGE_SIZE)
                             .enumerate()
                             .map(|(offset, catalog)| {
+                                let detail = self
+                                    .batch_flow
+                                    .last_run
+                                    .as_ref()
+                                    .and_then(|run| run.review.catalogs.get(start + offset))
+                                    .filter(|entry| entry.id.to_string() == catalog.catalog_sha256)
+                                    .and_then(|entry| {
+                                        let scope = HandoffScope::checked(
+                                            catalog.verified_rows,
+                                            catalog.remaining_rows,
+                                            entry.readiness.components,
+                                            entry.readiness.skipped,
+                                        )?;
+                                        Some(
+                                            scope.detail(entry.region.map(|region| region.label())),
+                                        )
+                                    })
+                                    .unwrap_or_else(|| {
+                                        format!(
+                                            "{} remaining in the full catalog",
+                                            catalog.remaining_rows
+                                        )
+                                    });
                                 let name = display_text(
                                     catalog
                                         .catalog_name
@@ -401,8 +494,8 @@ impl FetcherWindow {
                                                     .child(name),
                                             )
                                             .child(div().flex_shrink_0().text_sm().child(format!(
-                                                "{} verified · {} remaining",
-                                                catalog.verified_rows, catalog.remaining_rows
+                                                "{} verified · {detail}",
+                                                catalog.verified_rows
                                             ))),
                                     )
                                     .when_some(version, |row, version| {
@@ -603,8 +696,43 @@ fn handoff_import_guidance(cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{progress_detail, progress_percent, progress_title};
+    use super::{HandoffScope, progress_detail, progress_percent, progress_title, selected_detail};
     use retro_fetcher::application::{HandoffPhase, HandoffProgress};
+
+    #[test]
+    fn regional_handoff_reconciles_the_approved_run_with_the_full_dat() {
+        let scope = HandoffScope::checked(473, 685, 492, 0).unwrap();
+        assert_eq!(
+            scope.detail(Some("USA")),
+            "19 remaining in USA · 666 outside USA"
+        );
+        assert_eq!(
+            selected_detail(473, 483, Some(10), 9),
+            "473 of 483 selected verified · 10 failed in Activity · 9 without a selected source"
+        );
+        assert_eq!(
+            selected_detail(473, 483, Some(0), 9),
+            "473 of 483 selected verified · 9 without a selected source"
+        );
+    }
+
+    #[test]
+    fn exclusions_and_deliberate_skips_do_not_prevent_completion() {
+        let filtered = HandoffScope::checked(1, 1, 1, 0).unwrap();
+        assert_eq!(
+            filtered.detail(Some("World")),
+            "0 remaining in World · 1 outside World"
+        );
+        let skipped = HandoffScope::checked(1, 1, 2, 1).unwrap();
+        assert_eq!(
+            skipped.detail(None),
+            "0 remaining in scope · 1 skipped by choice"
+        );
+        let missing = HandoffScope::checked(1, 1, 2, 0).unwrap();
+        assert_eq!(missing.detail(None), "1 remaining in scope");
+        assert!(HandoffScope::checked(1, 0, 2, 0).is_none());
+        assert!(HandoffScope::checked(1, 1, 1, 1).is_none());
+    }
 
     fn progress() -> HandoffProgress {
         HandoffProgress {
