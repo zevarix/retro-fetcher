@@ -410,6 +410,67 @@ pub(super) mod tests {
         close_settings_window(&view, cx);
     }
 
+    #[gpui::test]
+    fn opening_saved_runs_does_not_inherit_sharing_from_preferences_or_another_run(
+        cx: &mut TestAppContext,
+    ) {
+        let owned = tempfile::tempdir().unwrap();
+        use retro_fetcher::application::{BatchSharingChoice, DownloadReporter};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (destination, runs) = shared_runs_fixture(owned.path());
+        let path = owned.path().join("preferences.json");
+        let previous = SourcePreferences::open(&path).unwrap();
+        let mut preferences = previous.clone();
+        preferences.set_enabled(SourceId::BitTorrentMagnet, true);
+        preferences.save(&path, Some(&previous)).unwrap();
+        let run = open_activity_run(&destination, &runs[1].plan_sha256).unwrap();
+        let mut review = run
+            .review_desktop_retry(&destination, &preferences, vec![1])
+            .unwrap();
+        review.set_sharing_choice(BatchSharingChoice::ShareVerified);
+        let stopped = AtomicBool::new(false);
+        let result = run.retry_desktop_observed(
+            &destination,
+            &preferences,
+            review,
+            &stopped,
+            DownloadReporter {
+                output: &mut std::io::sink(),
+                on_torrent_completed: Some(&mut |_| panic!("Stopped before transfer")),
+                on_progress: Some(&mut |_| stopped.store(true, Ordering::Relaxed)),
+                storage_readers: None,
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        let (view, ref mut cx) = offline_settings_window(&path, cx);
+        view.read_with(cx, |view, _| {
+            assert!(view.preferences.is_enabled(SourceId::BitTorrentMagnet));
+        });
+
+        show_picker(&view, destination.clone(), cx);
+        click_settings("saved-run-select-0", cx);
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.batch_flow.last_run.is_some());
+            assert!(view.batch_flow.download_only);
+        });
+
+        view.update(cx, |view, cx| view.set_batch_download_only(false, cx));
+        show_picker(&view, destination.clone(), cx);
+        click_settings("saved-run-select-1", cx);
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(!view.batch_flow.download_only);
+        });
+        show_picker(&view, destination, cx);
+        click_settings("saved-run-select-0", cx);
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.batch_flow.download_only);
+        });
+        close_settings_window(&view, cx);
+    }
+
     #[test]
     fn activity_reopens_the_exact_run_in_a_shared_destination() {
         let owned = tempfile::tempdir().unwrap();
