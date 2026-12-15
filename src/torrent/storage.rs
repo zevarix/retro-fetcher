@@ -4,7 +4,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use librqbit::storage::filesystem::OurFileExt;
@@ -181,18 +181,27 @@ pub(super) fn verify_cache_owner(cache: &DirectoryAnchor, source: &TorrentFile) 
 }
 
 pub(super) fn open_owned_member(cache: &DirectoryAnchor, source: &TorrentFile) -> io::Result<File> {
+    located_member(cache, source).map(|(file, _)| file)
+}
+
+/// Return the exact path opened under the checked owner, for local display only.
+pub(crate) fn located_member(
+    cache: &DirectoryAnchor,
+    source: &TorrentFile,
+) -> io::Result<(File, PathBuf)> {
     source.validate()?;
     let key = format!("torrent-{}-{}", source.info_hash, source.index);
     cache.verify_current()?;
     verify_owner(&cache.path().join(format!("{key}.json")), source)?;
     let root = DirectoryAnchor::open(&cache.path().join(key))?;
-    let file = open_cache_file(&root.path().join("member.partial"), false, false)?;
+    let path = root.path().join("member.partial");
+    let file = open_cache_file(&path, false, false)?;
     if file.metadata()?.len() > source.size {
         return Err(invalid("Torrent checkpoint exceeds the reviewed file size"));
     }
     root.verify_current()?;
     cache.verify_current()?;
-    Ok(file)
+    Ok((file, path))
 }
 
 pub(super) fn open_seed_member(cache: &DirectoryAnchor, source: &TorrentFile) -> io::Result<File> {

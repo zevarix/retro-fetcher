@@ -31,6 +31,7 @@ use super::batch_recovery::{BatchRecoveryKind, BatchRecoveryReview, PartialResta
 use super::document::full_text_tooltip;
 use super::download_activity::{self, clock, format_bytes};
 use super::plan_overview::{plan_action, plan_background, plan_card};
+use super::presentation::technical;
 use super::sharing::{SharingPayload, SharingState, SharingTorrent};
 use super::{FetcherWindow, Section, has_more_below, sharing, sharing_payload, torrent_activity};
 
@@ -497,10 +498,10 @@ impl FetcherWindow {
                             bar.child(
                                 Button::new("activity-review-archives")
                                     .small()
-                                    .label("Review recoverable files…")
+                                    .label("Inspect retained ZIPs…")
                                     .disabled(self.busy() || self.batch_flow.last_run.is_none())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_archive_inspection(cx)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_archive_inspection(window, cx)
                                     })),
                             )
                         },
@@ -576,8 +577,11 @@ impl FetcherWindow {
                     restart.other_rows
                 ).into(), cx))
             })
-            .child(detail("Download folder", display_text(&review.folder.to_string_lossy()), cx))
-            .child(detail("Saved review · Plan SHA-256", wrapped_digest(&review.fingerprint).into(), cx))
+            .child(match review.folder.to_str() {
+                Some(path) => technical("activity-folder", "Download folder", path, cx),
+                None => detail("Download folder", "Native path cannot be copied as text".into(), cx),
+            })
+            .child(technical("review-digest","Saved plan SHA-256", &review.fingerprint,cx))
             .when_some(self.batch_flow.recovery_error.as_ref(), |view, message| {
                 view.child(div().text_sm().whitespace_normal().child(display_text(message)))
             });
@@ -1189,11 +1193,11 @@ impl FetcherWindow {
             QueuePhase::Verified | QueuePhase::AlreadyVerified
         );
         v_flex().min_w_0().p_3().gap_3().text_sm()
-            .child(div().font_semibold().whitespace_normal().child(display_text(row.name)))
+            .child(technical("activity-file","Filename",row.name,cx))
             .child(phase_badge(row.phase, cx))
             .child(v_flex().gap_1().text_xs()
                 .child(div().text_color(cx.theme().muted_foreground).child(display_text(row.catalog)))
-                .when_some(row.catalog_version, |view, version| view.child(div().child(display_text(version))))
+                .when_some(row.catalog_version, |view, version| view.child(div().font_family(cx.theme().mono_font_family.clone()).child(display_text(version))))
                 .child(div().child(format!("Catalog row {} · Run component {}", row.origin.row + 1, row.row))))
             .child(detail("Set", display_text(row.set), cx))
             .when_some(row.bytes, |view, (received, total)| view
@@ -1210,12 +1214,9 @@ impl FetcherWindow {
             .when_some(row.source, |view, source| view.child(
                 detail("Approved source", display_text(source), cx)))
             .when_some(row.expected_digest, |view, (algorithm, digest)| view.child(
-                v_flex().gap_1().text_xs()
-                    .child(div().font_semibold().child(if verified {
+                technical("activity-digest",if verified {
                         format!("Matched expected {algorithm}")
-                    } else { format!("Expected {algorithm}") }))
-                    .child(div().font_family(cx.theme().mono_font_family.clone())
-                        .whitespace_normal().child(wrapped_digest(digest)))))
+                    } else { format!("Expected {algorithm}") },digest,cx)))
             .when_some(row.detail, |view, message| view.child(
                 detail(if row.phase == QueuePhase::Failed { "Failure" } else { "Result" },
                     display_text(message), cx)))
@@ -1681,7 +1682,7 @@ fn torrent_failure_details(diagnostic: &TorrentFailureDiagnostics, cx: &App) -> 
         .child(detail("Verified selected-file coverage", format!("{} / {} · {} of {} files unfinished",
             format_bytes(diagnostic.verified_member_bytes), format_bytes(diagnostic.selected_member_bytes),
             diagnostic.unfinished_members, diagnostic.selected_members).into(), cx))
-        .child(detail("Torrent identity", wrapped_digest(&diagnostic.info_hash).into(), cx))
+        .child(technical("torrent-identity","Torrent identity", &diagnostic.info_hash,cx))
         .child(div().text_color(cx.theme().muted_foreground).whitespace_normal()
             .child("Verified files are kept. Retry failed reviews only eligible failed components; source changes require a new Plan review."))
 }
@@ -1704,17 +1705,6 @@ fn current_eta(row: QueueRowView<'_>) -> Option<u64> {
         .filter(|rate| rate.is_current(Instant::now()))?
         .eta(received, (total > 0).then_some(total))
         .map(|eta| eta.as_secs())
-}
-
-fn wrapped_digest(digest: &str) -> String {
-    let mut text = String::with_capacity(digest.len() + digest.len() / 32);
-    for (index, character) in digest.chars().enumerate() {
-        if index != 0 && index % 32 == 0 {
-            text.push('\n');
-        }
-        text.push(character);
-    }
-    text
 }
 
 fn percent(value: u64, total: u64) -> f32 {

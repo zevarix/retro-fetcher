@@ -5,12 +5,11 @@ pub use crate::torrent::TorrentCacheLease;
 
 pub use crate::download::{
     ArchiveInspection, ArchiveMatch, CacheCleanupDisposition, CacheCleanupEntry,
-    CacheCleanupItemResult, CacheCleanupResult, CacheCleanupReview, DownloadRun,
-    MAX_INSPECTION_ROWS, StorageCategory, StoragePhase, StorageProgress, StorageUsage,
-    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_download_run_storage,
-    inspect_workspace_storage, list_download_runs, list_download_runs_with_stop,
-    review_download_run_cache_cleanup_with_readers, review_workspace_cache_cleanup,
-    review_workspace_cache_cleanup_with_readers,
+    CacheCleanupItemResult, CacheCleanupResult, CacheCleanupReview, DownloadRun, StorageCategory,
+    StoragePhase, StorageProgress, StorageUsage, WorkspaceStorage, apply_workspace_cache_cleanup,
+    inspect_download_run_storage, inspect_workspace_storage, list_download_runs,
+    list_download_runs_with_stop, review_download_run_cache_cleanup_with_readers,
+    review_workspace_cache_cleanup, review_workspace_cache_cleanup_with_readers,
 };
 
 mod batch_review;

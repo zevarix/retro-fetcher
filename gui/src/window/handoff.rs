@@ -513,7 +513,7 @@ impl FetcherWindow {
                     .child(div().text_sm().child("Workspace"))
                     .child(
                         div().min_w_0().flex_1().child(
-                            Input::new(&self.workspace)
+                            Input::new(&self.workspace).font_family(cx.theme().mono_font_family.clone())
                                 .aria_label("Download workspace folder")
                                 .disabled(self.busy() || self.catalogs_overview_visible()),
                         ),

@@ -5,7 +5,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -31,6 +31,7 @@ impl FetcherWindow {
             })
             .child(
                 Input::new(&self.document)
+                    .font_family(cx.theme().mono_font_family.clone())
                     .aria_label("Catalog, collection request, or saved plan path")
                     .when(!self.recent_dats.is_empty(), |input| {
                         input.suffix(

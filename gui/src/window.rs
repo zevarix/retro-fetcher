@@ -55,6 +55,7 @@ mod handoff_view;
 mod incoming;
 mod plan_flow;
 mod plan_overview;
+mod presentation;
 mod recovery;
 mod sharing;
 mod storage;
@@ -2377,7 +2378,12 @@ impl FetcherWindow {
                     .border_color(cx.theme().sidebar_border)
                     .text_xs()
                     .text_color(secondary_text)
-                    .child(div().px_2().child(self.build_label.clone()))
+                    .child(
+                        div()
+                            .px_2()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(self.build_label.clone()),
+                    )
                     .when_some(document_title.as_ref(), |footer, title| {
                         footer.child(
                             div()
@@ -2446,6 +2452,7 @@ impl FetcherWindow {
             .child(
                 div().min_w_0().flex_1().child(
                     Input::new(&self.archive_url)
+                        .font_family(cx.theme().mono_font_family.clone())
                         .aria_label("Internet Archive item or file URL")
                         .disabled(busy),
                 ),
@@ -2742,6 +2749,16 @@ impl FetcherWindow {
                 }
             },
         );
+        let tone = if active.is_some() || (cfg!(target_os = "macos") && self.picker_open) {
+            presentation::Tone::Info
+        } else if self.error.is_some() {
+            presentation::Tone::Error
+        } else {
+            self.batch_flow.inspection.as_ref().map_or(
+                presentation::Tone::Info,
+                archive_inspection::Inspection::tone,
+            )
+        };
         v_flex()
             .px_5()
             .py_3()
@@ -2752,15 +2769,7 @@ impl FetcherWindow {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_bold()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(Text::new("workflow-status".into(), status.into())),
-                    )
+                    .child(tone.footer(status, cx))
                     .when(cfg!(target_os = "macos") && self.picker_open, |row| {
                         row.child(
                             Button::new("cancel-file-picker")
@@ -2824,6 +2833,7 @@ impl FetcherWindow {
                     footer.child(
                         div()
                             .id("handoff-footer-current-file")
+                            .font_family(cx.theme().mono_font_family.clone())
                             .min_w_0()
                             .truncate()
                             .text_xs()

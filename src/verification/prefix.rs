@@ -37,7 +37,11 @@ pub(crate) struct Prefix<'a> {
     pub archive_sha256: String,
 }
 
-fn archive_digest(file: &mut File, bytes: u64, stopped: &AtomicBool) -> io::Result<String> {
+pub(crate) fn archive_digest(
+    file: &mut File,
+    bytes: u64,
+    stopped: &AtomicBool,
+) -> io::Result<String> {
     let mut digest = Sha256::new();
     let mut buffer = [0; CHUNK_BYTES];
     let mut remaining = bytes;

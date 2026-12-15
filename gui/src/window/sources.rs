@@ -922,6 +922,7 @@ impl FetcherWindow {
                     .child(
                         div().min_w_0().flex_1().child(
                             Input::new(&self.minerva_scope)
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .aria_label("MiNERVA custom scope (path:<group>/<directory>)")
                                 .disabled(busy),
                         ),
@@ -1023,6 +1024,7 @@ impl FetcherWindow {
                     .child(
                         div().min_w_0().flex_1().child(
                             Input::new(&self.github_release)
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .aria_label("GitHub release (owner/repo@tag)")
                                 .disabled(busy),
                         ),
@@ -1102,6 +1104,7 @@ impl FetcherWindow {
                     .child(
                         div().min_w_0().flex_1().child(
                             Input::new(&self.new_source)
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .aria_label("Internet Archive item ID or link")
                                 .disabled(busy),
                         ),
