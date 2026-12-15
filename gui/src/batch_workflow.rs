@@ -23,6 +23,7 @@ pub(crate) struct BatchApproval {
 pub(crate) struct BatchReview {
     pub(crate) catalogs: Vec<ReviewedCatalog>,
     pub(crate) summary: BatchSummary,
+    pub(crate) readiness: SourceReadiness,
     pub(crate) estimate: BatchEstimate,
     pub(crate) sharing: Vec<TorrentShareReview>,
     pub(crate) remaining_sources: usize,
@@ -75,7 +76,7 @@ impl BatchApproval {
         let estimate = run.estimate()?;
         let sharing = run.proposed_torrent_sharing(None)?;
         let remaining_sources = run.remaining_source_count()?;
-        let catalogs = draft
+        let catalogs: Vec<_> = draft
             .catalogs()
             .iter()
             .map(|catalog| {
@@ -93,11 +94,13 @@ impl BatchApproval {
                 }
             })
             .collect();
+        let readiness = aggregate_readiness(catalogs.iter().map(|catalog| catalog.readiness));
         Ok(Self {
             run,
             review: Arc::new(BatchReview {
                 catalogs,
                 summary: draft.summary(),
+                readiness,
                 estimate,
                 sharing,
                 remaining_sources,
@@ -119,6 +122,21 @@ impl BatchApproval {
     pub(crate) fn run_mut(&mut self) -> &mut BatchRun {
         &mut self.run
     }
+}
+
+/// Aggregate the same mutually exclusive, region-scoped states shown per catalog.
+fn aggregate_readiness(catalogs: impl Iterator<Item = SourceReadiness>) -> SourceReadiness {
+    catalogs.fold(SourceReadiness::default(), |mut total, catalog| {
+        total.components += catalog.components;
+        total.ready += catalog.ready;
+        total.source_review += catalog.source_review;
+        total.unchecked += catalog.unchecked;
+        total.deferred += catalog.deferred;
+        total.no_match += catalog.no_match;
+        total.needs_review += catalog.needs_review;
+        total.skipped += catalog.skipped;
+        total
+    })
 }
 
 #[cfg(test)]
@@ -183,6 +201,10 @@ mod tests {
         assert_eq!(review.summary.components, 6);
         assert_eq!(review.summary.with_sources, 3);
         assert_eq!(review.summary.without_sources, 3);
+        assert_eq!(review.readiness.components, 6);
+        assert_eq!(review.readiness.ready, 3);
+        assert_eq!(review.readiness.unchecked, 3);
+        assert_eq!(review.readiness.needs_review, 0);
         assert_eq!(review.remaining_sources, 3);
         assert_eq!(
             (
@@ -214,6 +236,43 @@ mod tests {
         assert!(approval.run().saved_plan_sha256().is_none());
         assert_eq!(fs::read_dir(folder.path())?.count(), files_before);
         Ok(())
+    }
+
+    #[test]
+    fn batch_readiness_keeps_distinct_source_outcomes_across_catalogs() {
+        let first = SourceReadiness {
+            components: 20,
+            ready: 2,
+            source_review: 1,
+            unchecked: 3,
+            deferred: 4,
+            no_match: 5,
+            needs_review: 4,
+            skipped: 1,
+        };
+        let second = SourceReadiness {
+            components: 10,
+            ready: 3,
+            source_review: 2,
+            unchecked: 1,
+            deferred: 1,
+            no_match: 1,
+            needs_review: 1,
+            skipped: 1,
+        };
+        assert_eq!(
+            aggregate_readiness([first, second].into_iter()),
+            SourceReadiness {
+                components: 30,
+                ready: 5,
+                source_review: 3,
+                unchecked: 4,
+                deferred: 5,
+                no_match: 6,
+                needs_review: 5,
+                skipped: 2,
+            }
+        );
     }
 
     #[test]
