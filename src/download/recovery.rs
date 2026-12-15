@@ -114,7 +114,7 @@ struct RecordedRow {
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
-struct ReportFile {
+pub(super) struct ReportFile {
     attempt: Option<u64>,
     modified: SystemTime,
     created: Option<SystemTime>,
@@ -392,7 +392,7 @@ pub(super) fn verify_legacy_plan(root: &DirectoryAnchor, fingerprint: &str) -> i
     Ok(true)
 }
 
-fn reports(root: &DirectoryAnchor) -> io::Result<Vec<ReportFile>> {
+pub(super) fn reports(root: &DirectoryAnchor) -> io::Result<Vec<ReportFile>> {
     let mut reports = Vec::new();
     for (index, entry) in fs::read_dir(root.path())?.enumerate() {
         if index == MAX_PLAN_RECORDS {

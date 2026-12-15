@@ -38,6 +38,7 @@ pub(super) struct BatchFlowState {
     pub(super) activity: Option<DownloadActivity>,
     pub(super) queue: ActivityQueue,
     pub(super) recovery: Option<BatchRecoveryReview>,
+    pub(super) inspection: Option<super::archive_inspection::Inspection>,
     pub(super) recovery_error: Option<String>,
     pub(super) continuation: Option<super::continuation::SourceContinuation>,
     pub(super) continuation_conflict: Option<super::continuation::ContinuationConflict>,

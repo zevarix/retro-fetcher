@@ -823,6 +823,25 @@ impl BatchRun {
         )
     }
 
+    /// Inspect selected one-based failure rows without retrying or publishing.
+    pub fn inspect_archives(
+        &self,
+        destination: &Path,
+        rows: &[usize],
+        stopped: &AtomicBool,
+        progress: impl FnMut(usize),
+    ) -> io::Result<Vec<super::ArchiveInspection>> {
+        let layout = self.bound_workspace(destination)?;
+        download::inspect_archives(
+            &self.view()?,
+            &layout.workspace,
+            self.reviewed_fingerprint()?,
+            rows,
+            stopped,
+            progress,
+        )
+    }
+
     pub(crate) fn view(&self) -> io::Result<RunView<'_>> {
         RunView::new(self.definition.as_borrowed())
     }

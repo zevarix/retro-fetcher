@@ -17,6 +17,7 @@ use crate::package::ArchiveFormat;
 use crate::plan::{Hashes, ProviderLocator, Rom};
 
 mod bounds;
+pub(crate) mod prefix;
 mod seven_zip;
 use bounds::{CHUNK_BYTES, MAX_ZIP_DIRECTORY_BYTES};
 pub(crate) use seven_zip::SevenZipBudget;
