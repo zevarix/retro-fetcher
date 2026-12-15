@@ -240,7 +240,7 @@ fn region_exclusion_keeps_only_required_transport_companions() -> io::Result<()>
         assert!(excluded.skipped && excluded.region_excluded && excluded.source.is_none());
         assert_eq!(session.effective_plan().version(), 8);
 
-        let saved = root.path().join("projected-boundary-plan.json");
+        let saved = root.path().join(format!("projected-boundary-plan-{dependent}.json"));
         session.export_plan(&saved)?;
         let original = std::fs::read(&saved)?;
         let mut reopened = Session::open_plan(&saved)?;
