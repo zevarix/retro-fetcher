@@ -923,6 +923,8 @@ impl FetcherWindow {
                 .when_some(check, |view, check| view.child(div().text_sm()
                     .child(check.error.as_deref().map_or_else(
                         || "Folder checked for this reviewed batch.".into(), display_text))))
+                .when(check.is_none() && self.batch_resume_available(cx), |view| view.child(
+                    div().text_sm().child("Saved run opened. Use Check folder to recheck existing output bytes.")))
             )
             .when_some(self.batch_flow.review.as_deref(), |view, review|
                 view.child(self.render_frozen_batch(review, cx)))
@@ -954,16 +956,17 @@ impl FetcherWindow {
                         estimate.unresolved, estimate.skipped
                     )),
             )
-            .when(
-                review.summary.needs_review > 0 || review.summary.warnings > 0,
-                |view| {
-                    view.child(div().text_sm().child(format!(
-                        "{} · {}",
-                        count_label(review.summary.needs_review, "row needing source review", "rows needing source review"),
-                        count_label(review.summary.warnings, "catalog note", "catalog notes")
-                    )))
-                },
-            )
+            .child(div().text_sm().child(format!(
+                "Selected regions · {}",
+                plan_overview::readiness_summary(review.readiness)
+            )))
+            .when(review.summary.warnings > 0, |view| {
+                view.child(div().text_sm().child(count_label(
+                    review.summary.warnings,
+                    "catalog note",
+                    "catalog notes",
+                )))
+            })
             .child(div().text_sm().child(transfer_estimate(estimate)))
             .child(workspace_breakdown(estimate, cx))
             .child(
@@ -1041,11 +1044,12 @@ impl FetcherWindow {
     ) -> impl IntoElement {
         let sharing = self.batch_sharing_enabled(cx);
         let requested = !self.batch_flow.download_only;
+        let recovery = self.batch_resume_available(cx);
         setup_card(cx)
             .child(h_flex().gap_2().justify_between()
                 .child(div().font_semibold().child("BitTorrent sharing"))
                 .child(Checkbox::new("batch-download-only").label("Download only")
-                    .checked(self.batch_flow.download_only).disabled(self.busy())
+                    .checked(self.batch_flow.download_only).disabled(self.busy() || recovery)
                     .on_click(cx.listener(|this, value, _, cx| this.set_batch_download_only(*value, cx)))))
             .child(div().text_sm().child(if review.sharing.is_empty() {
                 "This batch has no torrent payload to share.".to_owned()
@@ -1057,6 +1061,7 @@ impl FetcherWindow {
             } else {
                 format!("Sharing Off · {} reviewed torrents will be downloaded without sharing.", review.sharing.len())
             }))
+            .when(recovery, |view| view.child(div().text_xs().child("Change sharing in the retry review before confirming.")))
             .when(!review.sharing.is_empty(), |view| view.child(
                 h_flex().gap_2()
                     .child(Button::new("batch-sharing-details").small()

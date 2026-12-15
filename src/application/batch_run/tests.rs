@@ -397,6 +397,360 @@ fn draft() -> io::Result<(BatchSession, Vec<CatalogId>)> {
     Ok((batch, ids))
 }
 
+#[test]
+fn desktop_start_retains_sharing_choice_and_rejects_unreviewed_changes() -> io::Result<()> {
+    use download::BatchSharingChoice;
+
+    let root = tempfile::tempdir()?;
+    let (batch, _) = draft()?;
+    let preferences = preferences();
+    let mut run = batch.prepare_run(&preferences)?;
+    let destination = root.path().join("new");
+    let (workspace, snapshot) = run.approve_download_destination(&destination, &preferences)?;
+    let approved_bytes = fs::read(&snapshot)?;
+    assert_eq!(run.saved_sharing_choice(&destination)?, None);
+
+    let stopped = AtomicBool::new(false);
+    let mut progress = |event: download::DownloadProgress<'_>| {
+        if matches!(event, download::DownloadProgress::Started { .. }) {
+            stopped.store(true, Ordering::Relaxed);
+        }
+    };
+    let mut completion = |_| panic!("Stopped before any source transfer");
+    let result = run.start_desktop_observed(
+        &destination,
+        &preferences,
+        &stopped,
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: Some(&mut completion),
+            on_progress: Some(&mut progress),
+            storage_readers: None,
+        },
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    let (reopened, _) = BatchRun::open_workspace(&destination)?;
+    assert_eq!(
+        reopened.saved_sharing_choice(&destination)?,
+        Some(BatchSharingChoice::ShareVerified)
+    );
+    let record_path = workspace.join("sharing-choice.json");
+    let record = fs::read(&record_path)?;
+
+    // A new draft cannot silently replace an existing saved choice.
+    let result = reopened.start_desktop_observed(
+        &destination,
+        &preferences,
+        &AtomicBool::new(false),
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |_| panic!("Unreviewed change started a transfer")),
+            storage_readers: None,
+        },
+    );
+    assert!(result.unwrap_err().to_string().contains("review recovery"));
+    assert_eq!(fs::read(&record_path)?, record);
+    assert_eq!(fs::read(&snapshot)?, approved_bytes);
+
+    // A legacy started run has no recorded approval for sharing.
+    let mut legacy = batch.prepare_run(&preferences)?;
+    let legacy_destination = root.path().join("legacy");
+    let (legacy_workspace, _) =
+        legacy.approve_download_destination(&legacy_destination, &preferences)?;
+    fs::write(
+        legacy_workspace.join("reviewed-plan.sha256"),
+        legacy.reviewed_fingerprint()?,
+    )?;
+    assert_eq!(legacy.saved_sharing_choice(&legacy_destination)?, None);
+    let result = legacy.start_desktop_observed(
+        &legacy_destination,
+        &preferences,
+        &AtomicBool::new(false),
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: Some(&mut |_| panic!("Legacy sharing was not approved")),
+            on_progress: Some(&mut |_| panic!("Unreviewed legacy transfer started")),
+            storage_readers: None,
+        },
+    );
+    assert!(result.unwrap_err().to_string().contains("review recovery"));
+    assert!(!legacy_workspace.join("sharing-choice.json").exists());
+    assert_eq!(fs::read(&record_path)?, record);
+
+    // Invalid identity cannot be interpreted as consent or overwritten.
+    let wrong = serde_json::json!({
+        "schema_version": 1,
+        "plan_sha256": "0".repeat(64),
+        "choice": "share_verified"
+    });
+    let wrong = serde_json::to_vec(&wrong)?;
+    fs::write(&record_path, &wrong)?;
+    assert_eq!(
+        reopened
+            .saved_sharing_choice(&destination)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    let result = reopened.start_desktop_observed(
+        &destination,
+        &preferences,
+        &AtomicBool::new(false),
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |_| panic!("Invalid choice started a transfer")),
+            storage_readers: None,
+        },
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(&record_path)?, wrong);
+    assert_eq!(fs::read(&snapshot)?, approved_bytes);
+    Ok(())
+}
+
+#[test]
+fn ordinary_batch_retry_cannot_bypass_reviewed_sharing_intent() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (batch, _) = draft()?;
+    let preferences = preferences();
+    let mut run = batch.prepare_run(&preferences)?;
+    let destination = root.path().join("download");
+    let (workspace, _) = run.approve_download_destination(&destination, &preferences)?;
+    let stopped = AtomicBool::new(false);
+    run.start_desktop_observed(
+        &destination,
+        &preferences,
+        &stopped,
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |_| stopped.store(true, Ordering::Relaxed)),
+            storage_readers: None,
+        },
+    )
+    .unwrap_err();
+    let before = fs::read_dir(&workspace)?.count();
+    let mut started = false;
+    stopped.store(false, Ordering::Relaxed);
+    let result = run.download_observed(
+        &destination,
+        &preferences,
+        DownloadSelection::RetryRows(vec![1]),
+        &stopped,
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: Some(&mut |_| panic!("Unreviewed sharing callback")),
+            on_progress: Some(&mut |_| {
+                started = true;
+                stopped.store(true, Ordering::Relaxed);
+            }),
+            storage_readers: None,
+        },
+    );
+    assert!(!started, "Unreviewed sharing must fail before transfer");
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("Review the saved batch sharing choice")
+    );
+    assert_eq!(fs::read_dir(workspace)?.count(), before);
+    Ok(())
+}
+
+#[test]
+fn reviewed_retry_persists_choice_and_rejects_stale_approval() -> io::Result<()> {
+    use download::BatchSharingChoice::{DownloadOnly, ShareVerified};
+
+    let fixture = HandoffFixture::new()?;
+    fixture.write_outputs(1)?;
+    let run = &fixture.run;
+    let destination = &fixture.destination;
+    let mut preferences = preferences();
+    preferences.set_enabled(SourceId::BitTorrentMagnet, true);
+    let snapshot = fs::read(&fixture.saved)?;
+    let review = run.review_desktop_retry(destination, &preferences, vec![2, 1])?;
+    assert_eq!(review.rows(), [1, 2]);
+    assert_eq!(review.choice(), DownloadOnly);
+    assert_eq!(run.saved_sharing_choice(destination)?, None);
+    assert!(
+        run.review_desktop_retry(destination, &preferences, vec![1, 1])
+            .is_err()
+    );
+
+    // Equal plan bytes at another destination do not grant that workspace's authority.
+    let other = HandoffFixture::new()?;
+    assert_eq!(run.saved_plan_sha256(), other.run.saved_plan_sha256());
+    let before_other = fs::read_dir(&other.workspace)?.count();
+    let rejected = other.run.retry_desktop_observed(
+        &other.destination,
+        &preferences,
+        run.review_desktop_retry(destination, &preferences, vec![1])?,
+        &AtomicBool::new(false),
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |_| panic!("Wrong workspace started a transfer")),
+            storage_readers: None,
+        },
+    );
+    assert!(rejected.is_err());
+    assert_eq!(fs::read_dir(&other.workspace)?.count(), before_other);
+    assert_eq!(other.run.saved_sharing_choice(&other.destination)?, None);
+
+    let mut changed_preferences = preferences.clone();
+    changed_preferences.set_enabled(SourceId::BitTorrentMagnet, false);
+    let rejected = run.retry_desktop_observed(
+        destination,
+        &changed_preferences,
+        run.review_desktop_retry(destination, &preferences, vec![1])?,
+        &AtomicBool::new(false),
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |_| panic!("Stale settings started a transfer")),
+            storage_readers: None,
+        },
+    );
+    assert!(
+        rejected
+            .unwrap_err()
+            .to_string()
+            .contains("Source settings")
+    );
+
+    let stopped = AtomicBool::new(false);
+    let mismatched = run.retry_desktop_observed(
+        destination,
+        &preferences,
+        review,
+        &stopped,
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: Some(&mut |_| panic!("Unexpected sharing")),
+            on_progress: Some(&mut |_| panic!("Unreviewed sharing started a transfer")),
+            storage_readers: None,
+        },
+    );
+    assert!(
+        mismatched
+            .unwrap_err()
+            .to_string()
+            .contains("reviewed retry")
+    );
+    assert_eq!(run.saved_sharing_choice(destination)?, None);
+
+    let stale_choice = run.review_desktop_retry(destination, &preferences, vec![2])?;
+    let mut accepted = run.review_desktop_retry(destination, &preferences, vec![1])?;
+    accepted.set_sharing_choice(ShareVerified);
+    let result = run.retry_desktop_observed(
+        destination,
+        &preferences,
+        accepted,
+        &stopped,
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: Some(&mut |_| panic!("Stopped before transfers")),
+            on_progress: Some(&mut |_| stopped.store(true, Ordering::Relaxed)),
+            storage_readers: None,
+        },
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    let (reopened, _) = BatchRun::open_workspace(destination)?;
+    assert_eq!(
+        reopened.saved_sharing_choice(destination)?,
+        Some(ShareVerified)
+    );
+    let record_path = fixture.workspace.join("sharing-choice.json");
+    let record = fs::read(&record_path)?;
+    let before = fs::read_dir(&fixture.workspace)?.count();
+    let rejected = |review| {
+        reopened.retry_desktop_observed(
+            destination,
+            &preferences,
+            review,
+            &AtomicBool::new(false),
+            DownloadReporter {
+                output: &mut io::sink(),
+                on_torrent_completed: None,
+                on_progress: Some(&mut |_| panic!("Stale approval started a transfer")),
+                storage_readers: None,
+            },
+        )
+    };
+    assert!(
+        rejected(stale_choice)
+            .unwrap_err()
+            .to_string()
+            .contains("Review recovery")
+    );
+    assert_eq!(fs::read(&record_path)?, record);
+    assert_eq!(fs::read_dir(&fixture.workspace)?.count(), before);
+
+    let mut stale_rows = reopened.review_desktop_retry(destination, &preferences, vec![1, 2])?;
+    assert_eq!(stale_rows.choice(), ShareVerified);
+    stale_rows.set_sharing_choice(DownloadOnly);
+    // The existing verified fixture file is rechecked by the real executor;
+    // no network or fabricated receipt is needed to change the row outcome.
+    reopened.download_observed(
+        destination,
+        &preferences,
+        DownloadSelection::RetryRows(vec![1]),
+        &AtomicBool::new(false),
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: None,
+            storage_readers: None,
+        },
+    )?;
+    let status = reopened.workspace_status(destination)?;
+    assert!(matches!(
+        status.rows[0].outcome,
+        RowOutcome::Verified | RowOutcome::AlreadyVerified
+    ));
+    let before = fs::read_dir(&fixture.workspace)?.count();
+    assert!(
+        rejected(stale_rows)
+            .unwrap_err()
+            .to_string()
+            .contains("Review recovery")
+    );
+    assert_eq!(fs::read(&record_path)?, record);
+    assert_eq!(fs::read_dir(&fixture.workspace)?.count(), before);
+
+    let mut accepted = reopened.review_desktop_retry(destination, &preferences, vec![2])?;
+    accepted.set_sharing_choice(DownloadOnly);
+    let stopped = AtomicBool::new(false);
+    let result = reopened.retry_desktop_observed(
+        destination,
+        &preferences,
+        accepted,
+        &stopped,
+        DownloadReporter {
+            output: &mut io::sink(),
+            on_torrent_completed: None,
+            on_progress: Some(&mut |_| stopped.store(true, Ordering::Relaxed)),
+            storage_readers: None,
+        },
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    let (reopened, _) = BatchRun::open_workspace(destination)?;
+    assert_eq!(
+        reopened.saved_sharing_choice(destination)?,
+        Some(DownloadOnly)
+    );
+    assert_eq!(fs::read(&fixture.saved)?, snapshot);
+    assert_eq!(fs::read(&fixture.outputs[0])?, b"abc");
+    assert_eq!(
+        reopened.workspace_status(destination)?.rows[0],
+        status.rows[0]
+    );
+    Ok(())
+}
+
 fn write_definition(path: &Path, definition: &ReviewedPlan) -> io::Result<()> {
     let mut bytes = Vec::new();
     definition.as_borrowed().write_json(&mut bytes)?;

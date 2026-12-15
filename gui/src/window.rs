@@ -16,9 +16,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
-    BatchEstimate, BatchRun, BatchSession, DesktopSharing, DesktopSharingSettings,
-    DesktopSharingView, DiscoveryControl, DiscoveryProgress, Region, Session, SourcePreferences,
-    TorrentShareAction, TorrentShareReview, TorrentShareState, WorkspaceStatus,
+    BatchEstimate, BatchRun, BatchSession, BatchSharingChoice, DesktopSharing,
+    DesktopSharingSettings, DesktopSharingView, DiscoveryControl, DiscoveryProgress, Region,
+    Session, SourcePreferences, TorrentShareAction, TorrentShareReview, TorrentShareState,
+    WorkspaceStatus,
 };
 use retro_fetcher::sources::SourceId;
 
@@ -240,6 +241,7 @@ impl Work {
 struct OpenedBatch {
     approval: BatchApproval,
     fingerprint: String,
+    sharing_choice: Option<BatchSharingChoice>,
     check: io::Result<()>,
     queue: QueueSeed,
 }
@@ -847,7 +849,7 @@ impl FetcherWindow {
                                 opened.status,
                             );
                             this.restore_batch_approval(Some(batch.approval), batch.check);
-                            this.set_reviewed_batch_preferences(preferences);
+                            this.restore_saved_batch_preferences(preferences, batch.sharing_choice);
                             this.batch_flow.last_run = Some(last_run);
                             // A recovery preview belongs to the previous workspace
                             // snapshot, even when its ordinals also exist in this run.
@@ -866,11 +868,8 @@ impl FetcherWindow {
                                     input.set_value(display_path, window, cx);
                                 });
                             });
-                            this.batch_flow.destination_check =
-                                Some(batch_flow::BatchDestinationCheck {
-                                    folder,
-                                    error: None,
-                                });
+                            // Restoring recorded outcomes is not a full content check.
+                            this.batch_flow.destination_check = None;
                         } else {
                             this.invalidate_batch_review(
                                 "A saved single-catalog workspace is open.".into(),
@@ -899,9 +898,8 @@ impl FetcherWindow {
                         this.show_batch_activity = opened_batch;
                         this.show_batch_handoff = opened_batch;
                         this.status = "Approved download folder opened".into();
-                        if opened_batch {
-                            this.qualify_batch_handoff(None, cx);
-                        }
+                        // Handoff checks current file bytes when requested; opening
+                        // Activity must not make that separate operation compulsory.
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                         this.status = "Opening saved run stopped".into();
@@ -2934,18 +2932,19 @@ fn read_download_workspace(
                 .saved_plan_sha256()
                 .ok_or_else(|| io::Error::other("The approved batch has no saved identity"))?
                 .to_owned();
+            let (sharing_choice, sharing_error) = match run.saved_sharing_choice(folder) {
+                Ok(choice) => (choice, None),
+                Err(error) => (None, Some(error)),
+            };
             let draft = BatchSession::open_plan(&saved_path)?;
             let approval = BatchApproval::restore(run, &draft, preferences)?;
+            // The exact saved identity is already resolved above. Full output
+            // preflight is required for a new Start or explicit folder check,
+            // not for reading historical outcomes.
             let check = approval
                 .run()
                 .check_draft(&draft, preferences)
-                .and_then(|()| {
-                    approval.run().check_download_destination_with_stop(
-                        folder,
-                        preferences,
-                        stopped,
-                    )
-                });
+                .and_then(|()| sharing_error.map_or(Ok(()), Err));
             batch_flow::check_stopped(stopped)?;
             let status = approval.run().workspace_status(folder);
             let queue = QueueSeed::from_run(
@@ -2966,6 +2965,7 @@ fn read_download_workspace(
                 batch: Some(OpenedBatch {
                     approval,
                     fingerprint,
+                    sharing_choice,
                     check,
                     queue,
                 }),

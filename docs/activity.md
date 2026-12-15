@@ -31,6 +31,11 @@ Open Details for its source, result, and recovery information. A physical
 transfer can supply more than one component; each component still needs its
 own verification.
 
+Reopening a saved batch displays recorded transfer outcomes rather than
+automatically rehashing all existing files. Choose **View Handoff** to
+check the current files against the catalogs. **Check folder** in Plan
+checks the existing destination content independently.
+
 Read the current phase before deciding that a job has stalled. Torrent
 metadata lookup, checking, waiting for peers, receiving bytes, and verifying
 components are distinct. A rate can be unknown or stale rather than a measured
@@ -65,10 +70,10 @@ metadata and peer problems from verification failures.
 
 - Stop interrupts the active operation. Keep the existing destination and
   hidden workspace so eligible transfers can be resumed or retried.
-- Review the offered retry scope before applying it. Bulk retry excludes a
-  partial checkpoint that needs an explicit restart; follow the
-  [restart procedure](troubleshooting.md#when-a-partial-transfer-must-start-again)
-  for that case.
+- Check which components the retry includes. If a partial download must start
+  again, select its row in **Components** and choose **Review partial restart…**
+  beside **Details**. [Check what will be discarded](troubleshooting.md#when-a-partial-transfer-must-start-again)
+  before confirming. A bulk retry skips these rows.
 - Components that never had a selected source need a new draft through
   Prepare remaining sources, not a retry of a nonexistent transfer.
 - Changing a selected source requires a new review. The new run can use the
