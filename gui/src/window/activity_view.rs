@@ -1603,7 +1603,8 @@ impl FetcherWindow {
 fn run_label(counts: QueueCounts, phase: Option<DownloadPhase>, running: bool) -> &'static str {
     if running {
         return match phase {
-            Some(DownloadPhase::Verifying) => "Verifying components",
+            // The last row can finish before another torrent reports a new phase.
+            Some(DownloadPhase::Verifying) if counts.verifying > 0 => "Verifying components",
             Some(DownloadPhase::Finalizing) => "Checking run outcomes",
             _ => "Download in progress",
         };
@@ -1780,6 +1781,40 @@ mod tests {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
+
+    #[test]
+    fn batch_heading_tracks_current_verification_after_a_row_finishes() {
+        let mut counts = super::QueueCounts {
+            total: 2,
+            active: 1,
+            verifying: 1,
+            ..Default::default()
+        };
+        let phase = Some(DownloadPhase::Verifying);
+        assert_eq!(
+            super::run_label(counts, phase, true),
+            "Verifying components"
+        );
+
+        // The other torrent can still be finding metadata without a fresh rate sample.
+        counts.verifying = 0;
+        counts.verified = 1;
+        assert_eq!(
+            super::run_label(counts, phase, true),
+            "Download in progress"
+        );
+
+        counts.active = 0;
+        counts.verified = 2;
+        assert_eq!(
+            super::run_label(counts, Some(DownloadPhase::Finalizing), true),
+            "Checking run outcomes"
+        );
+        assert_eq!(
+            super::run_label(counts, phase, false),
+            "All components recorded as verified"
+        );
+    }
 
     fn offline_window(
         folder: &Path,
