@@ -447,19 +447,23 @@ impl FetcherWindow {
         let Some(folder) = input_path(&self.batch_destination, cx) else {
             return Some("Choose a download folder or use Browse.".into());
         };
-        let Some(checked) = self
+        let checked = self
             .batch_flow
             .destination_check
             .as_ref()
-            .filter(|checked| checked.folder == folder)
-        else {
-            return Some("Check the selected download folder before starting.".into());
-        };
-        if let Some(error) = &checked.error {
+            .filter(|checked| checked.folder == folder);
+        if let Some(error) = checked.and_then(|checked| checked.error.as_ref()) {
             return Some(error.clone());
         }
         if self.batch_resume_available(cx) {
-            return None;
+            return self
+                .batch_flow
+                .last_run
+                .as_ref()
+                .and_then(|last| last.status.as_ref().err().map(ToString::to_string));
+        }
+        if checked.is_none() {
+            return Some("Check the selected download folder before starting.".into());
         }
         if !self.batch_flow.download_only
             && self

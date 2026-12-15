@@ -768,7 +768,7 @@ impl FetcherWindow {
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(
-                            "Recorded outcomes. Handoff checks current files automatically after this run.",
+                            "Recorded outcomes. View Handoff to verify current files.",
                         ),
                 )
                 },

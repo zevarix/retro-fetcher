@@ -919,6 +919,8 @@ impl FetcherWindow {
                 .when_some(check, |view, check| view.child(div().text_sm()
                     .child(check.error.as_deref().map_or_else(
                         || "Folder checked for this reviewed batch.".into(), display_text))))
+                .when(check.is_none() && self.batch_resume_available(cx), |view| view.child(
+                    div().text_sm().child("Saved run opened. Use Check folder to recheck existing output bytes.")))
             )
             .when_some(self.batch_flow.review.as_deref(), |view, review|
                 view.child(self.render_frozen_batch(review, cx)))
