@@ -207,7 +207,25 @@ impl Session {
         index: Option<usize>,
         stopped: &AtomicBool,
     ) -> io::Result<()> {
-        self.choose_torrent_with(row, || torrent::inspect(magnet, index, stopped))
+        self.require_dat()?;
+        let rom = self
+            .plan
+            .sets()
+            .iter()
+            .flat_map(|set| &set.roms)
+            .nth(row)
+            .ok_or_else(dat_row_required)?;
+        if let Some(reason) = rom.review_reason() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
+        }
+        let (member, window) = torrent::catalog_batch::inspect_magnet(magnet, index, stopped)?;
+        self.apply_magnet_review(row, member, window)
+    }
+
+    pub fn has_saved_torrent_sources(&self) -> bool {
+        self.regional_plan()
+            .map_or(&self.saved_source_ids, |scope| &scope.source_ids)
+            .contains(&SourceId::BitTorrentMagnet)
     }
 
     pub(crate) fn search_minerva(

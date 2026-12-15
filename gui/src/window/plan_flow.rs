@@ -18,7 +18,9 @@ use gpui_kit::*;
 use retro_fetcher::application::{CatalogId, Session, SourceReview};
 use retro_fetcher::sources::SourceId;
 
-use super::batch::{ReviewExport, count_label, estimated_bytes, workspace_breakdown};
+use super::batch::{
+    ReviewExport, count_label, estimated_bytes, transfer_estimate, workspace_breakdown,
+};
 use super::document::full_text_tooltip;
 use super::plan_overview::{self, plan_action, plan_background, plan_card};
 use super::{
@@ -790,6 +792,8 @@ impl FetcherWindow {
                     .text_color(cx.theme().muted_foreground)
                     .child(if self.busy() {
                         "Updating this catalog. Torrent files will return when its review is ready."
+                    } else if self.session.as_ref().is_some_and(Session::has_saved_torrent_sources) {
+                        "Companions and transfer estimate unavailable. Recheck the magnet with plan-torrent to review its pieces."
                     } else {
                         "No torrent files are available in this catalog review."
                     })
@@ -960,16 +964,8 @@ impl FetcherWindow {
                     )))
                 },
             )
-            .child(div().text_sm().child(format!(
-                "Transfer estimate · {} · {}",
-                count_label(estimate.transfer_files, "unique file", "unique files"),
-                estimated_bytes(estimate.transfer_bytes, estimate.unknown_transfers)
-            )))
-            .child(workspace_breakdown(
-                (estimate.transfer_bytes, estimate.unknown_transfers),
-                (estimate.output_bytes, estimate.unknown_outputs),
-                cx,
-            ))
+            .child(div().text_sm().child(transfer_estimate(estimate)))
+            .child(workspace_breakdown(estimate, cx))
             .child(
                 v_flex()
                     .gap_2()
