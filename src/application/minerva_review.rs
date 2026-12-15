@@ -123,7 +123,9 @@ impl MinervaReview {
             .flat_map(|set| set.roms.iter().map(|rom| (&set.name, rom)))
             .enumerate()
         {
-            if rom.skipped {
+            // Region-only skips are output restrictions, not transport vetoes.
+            // Deliberate skips and conflicting source identities still block.
+            if rom.skipped && !rom.region_excluded {
                 if let Some(file) = self.excluded.get(&row).or_else(|| torrent_source(rom)) {
                     blocked.insert(member_index(file));
                 }
@@ -131,6 +133,7 @@ impl MinervaReview {
             }
             if let Some(candidate) = self.checked.get(&row)
                 && ((rom.skipped
+                    && !rom.region_excluded
                     && !(old_targets.contains(&candidate.file)
                         && selected.contains(&candidate.file)))
                     || (rom.source.is_some()

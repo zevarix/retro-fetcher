@@ -347,6 +347,7 @@ fn read_rom(tag: &BytesStart<'_>) -> io::Result<Rom> {
         status,
         source: None,
         skipped: false,
+        region_excluded: false,
         evidence: None,
     })
 }

@@ -73,6 +73,7 @@ fn published_original_serves_verified_pieces_after_raw_cache_retirement() -> any
         status: None,
         source: None,
         skipped: false,
+        region_excluded: false,
         evidence: None,
     };
     let receipt = TorrentReceipt {
@@ -179,6 +180,7 @@ fn shares_a_large_selection_while_download_storage_can_open() -> anyhow::Result<
             status: None,
             source: None,
             skipped: false,
+            region_excluded: false,
             evidence: None,
         };
         let total = u64::try_from((MEMBERS + 1) * PIECE)?;

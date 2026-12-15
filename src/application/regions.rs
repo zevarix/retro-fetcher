@@ -180,11 +180,18 @@ impl Session {
             // Preserve row numbers for exact recovery and for editing visible
             // rows. A portable copy carries no source for an excluded row.
             for (set, included) in plan.sets_mut().iter_mut().zip(&scope.included_sets) {
-                if !included {
-                    for rom in &mut set.roms {
+                for rom in &mut set.roms {
+                    if !included {
+                        // Only region-imposed exclusions may supply incidental
+                        // boundary bytes. A deliberate skip stays deliberate.
+                        rom.region_excluded |= !rom.skipped;
                         rom.skipped = true;
                         rom.source = None;
                         rom.evidence = None;
+                    } else {
+                        // Widening an imported, already projected plan does not
+                        // restore an omitted source or automatically reselect it.
+                        rom.region_excluded = false;
                     }
                 }
             }
@@ -222,12 +229,14 @@ pub(super) fn validate_frozen_region(plan: &Plan, label: &str) -> io::Result<()>
             )
         })?;
     for set in plan.sets() {
-        if !regions_in_name(&set.name).any(|tag| tag == region)
-            && set
-                .roms
-                .iter()
-                .any(|rom| !rom.skipped || rom.source.is_some() || rom.evidence.is_some())
-        {
+        let included = regions_in_name(&set.name).any(|tag| tag == region);
+        if set.roms.iter().any(|rom| {
+            if included {
+                rom.region_excluded
+            } else {
+                !rom.skipped || rom.source.is_some() || rom.evidence.is_some()
+            }
+        }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "The saved batch does not match its approved region scope",
@@ -236,7 +245,8 @@ pub(super) fn validate_frozen_region(plan: &Plan, label: &str) -> io::Result<()>
     }
     // Validate the same piece-member narrowing used by region selection without
     // changing either the imported definition or its exact-byte fingerprint.
-    // A companion can otherwise retain an explicitly excluded DAT component.
+    // Explicitly excluded members remain forbidden; region-only skips may
+    // supply exact reviewed boundary pieces without becoming output targets.
     let mut projected = plan.clone();
     super::minerva_review::MinervaReview::opened(plan).narrow_piece_review(&mut projected);
     projected.upgrade();

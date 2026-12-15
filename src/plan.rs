@@ -32,6 +32,7 @@ const TORRENT_PLAN_VERSION: u32 = 4;
 const EDGE_EMU_PLAN_VERSION: u32 = 5;
 const HTTPS_MANIFEST_PLAN_VERSION: u32 = 6;
 const TORRENT_PIECE_PLAN_VERSION: u32 = 7;
+const REGION_EXCLUSION_PLAN_VERSION: u32 = 8;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
 pub(crate) const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DAT_ZIP_ENTRIES: usize = 256;
@@ -151,6 +152,10 @@ pub(crate) struct Rom {
     pub source: Option<ProviderLocator>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skipped: bool,
+    /// Excluded by region projection, not by a deliberate manual exclusion.
+    /// Still skipped as output; only reviewed transport companions may use its bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub region_excluded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Evidence>,
 }
@@ -264,6 +269,7 @@ impl Plan {
                     file_md5: file.md5,
                 }),
                 skipped: exact.is_none(),
+                region_excluded: false,
                 evidence: None,
             })
             .collect();
@@ -404,6 +410,10 @@ impl Plan {
 
     pub(crate) fn upgrade(&mut self) {
         if self.kind == PlanKind::Dat {
+            if self.sets.iter().flat_map(|set| &set.roms).any(|rom| rom.region_excluded) {
+                self.schema_version = REGION_EXCLUSION_PLAN_VERSION;
+                return;
+            }
             if self.torrent_piece_review.is_some() {
                 self.schema_version = TORRENT_PIECE_PLAN_VERSION;
                 return;
@@ -480,6 +490,7 @@ impl Plan {
                     | EDGE_EMU_PLAN_VERSION
                     | HTTPS_MANIFEST_PLAN_VERSION
                     | TORRENT_PIECE_PLAN_VERSION
+                    | REGION_EXCLUSION_PLAN_VERSION
             ) | (PlanKind::ArchiveFiles, ARCHIVE_PLAN_VERSION)
         ) {
             return Err(invalid_data(format!(
@@ -506,6 +517,15 @@ impl Plan {
         for set in &self.sets {
             require_name("set", &set.name)?;
             for rom in &set.roms {
+                if rom.region_excluded
+                    && (self.kind != PlanKind::Dat
+                        || self.schema_version != REGION_EXCLUSION_PLAN_VERSION
+                        || !rom.skipped
+                        || rom.source.is_some()
+                        || rom.evidence.is_some())
+                {
+                    return Err(invalid_data("A region-excluded row must be skipped without a selected source or evidence in a version 8 DAT plan"));
+                }
                 if self.schema_version == 1 && (rom.skipped || rom.evidence.is_some()) {
                     return Err(invalid_data(
                         "Version 1 plans cannot contain batch selection fields",
@@ -583,9 +603,11 @@ impl Plan {
                 Ok(())
             };
         };
-        if self.kind != PlanKind::Dat || self.schema_version != TORRENT_PIECE_PLAN_VERSION {
+        if self.kind != PlanKind::Dat
+            || !matches!(self.schema_version, TORRENT_PIECE_PLAN_VERSION | REGION_EXCLUSION_PLAN_VERSION)
+        {
             return Err(invalid_data(
-                "Torrent piece review requires a version 7 DAT plan",
+                "Torrent piece review requires a version 7 or 8 DAT plan",
             ));
         }
         if review.targets.is_empty() {
