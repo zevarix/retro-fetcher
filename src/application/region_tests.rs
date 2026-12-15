@@ -223,9 +223,19 @@ fn region_exclusion_keeps_only_required_transport_companions() -> io::Result<()>
         assert!(session.can_start_download());
         let review = session.torrent_batch_review().unwrap();
         assert_eq!(review.targets, std::slice::from_ref(&first));
-        assert_eq!(review.companions, if dependent { std::slice::from_ref(&second) } else { &[] });
+        assert_eq!(
+            review.companions,
+            if dependent {
+                std::slice::from_ref(&second)
+            } else {
+                &[]
+            }
+        );
         assert_eq!(review.output_bytes, Some(3));
-        assert_eq!(session.estimate().transfer_bytes, if dependent { 6 } else { 3 });
+        assert_eq!(
+            session.estimate().transfer_bytes,
+            if dependent { 6 } else { 3 }
+        );
         let excluded = &session.effective_plan().sets()[1].roms[0];
         assert!(excluded.skipped && excluded.region_excluded && excluded.source.is_none());
         assert_eq!(session.effective_plan().version(), 8);
@@ -235,8 +245,14 @@ fn region_exclusion_keeps_only_required_transport_companions() -> io::Result<()>
         let original = std::fs::read(&saved)?;
         let mut reopened = Session::open_plan(&saved)?;
         reopened.mark_selection_changed()?;
-        assert_eq!(reopened.torrent_batch_review().unwrap().targets, std::slice::from_ref(&first));
-        assert_eq!(reopened.torrent_batch_review().unwrap().companions, review.companions);
+        assert_eq!(
+            reopened.torrent_batch_review().unwrap().targets,
+            std::slice::from_ref(&first)
+        );
+        assert_eq!(
+            reopened.torrent_batch_review().unwrap().companions,
+            review.companions
+        );
         reopened.set_skipped(1, true)?;
         assert!(!reopened.plan.sets()[1].roms[0].region_excluded);
         assert_eq!(reopened.can_start_download(), !dependent);

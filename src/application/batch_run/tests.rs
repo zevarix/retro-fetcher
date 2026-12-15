@@ -783,7 +783,10 @@ fn region_label_must_match_the_frozen_rows_and_piece_companions() -> io::Result<
     assert_eq!(fs::read(&path)?, bytes);
 
     plan.sets_mut()[1].roms[0].region_excluded = true;
-    assert!(plan.validate().is_err(), "a legacy plan cannot assert the new marker");
+    assert!(
+        plan.validate().is_err(),
+        "a legacy plan cannot assert the new marker"
+    );
     plan.upgrade();
     plan.validate()?;
     let definition = ReviewedPlan::Batch(vec![BatchPlan {
@@ -797,7 +800,10 @@ fn region_label_must_match_the_frozen_rows_and_piece_companions() -> io::Result<
     assert_eq!(fs::read(&path)?, bytes);
 
     plan.sets_mut()[1].roms[0].skipped = false;
-    assert!(plan.validate().is_err(), "a region-excluded row cannot become output");
+    assert!(
+        plan.validate().is_err(),
+        "a region-excluded row cannot become output"
+    );
     Ok(())
 }
 

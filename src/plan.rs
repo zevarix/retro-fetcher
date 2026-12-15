@@ -410,7 +410,12 @@ impl Plan {
 
     pub(crate) fn upgrade(&mut self) {
         if self.kind == PlanKind::Dat {
-            if self.sets.iter().flat_map(|set| &set.roms).any(|rom| rom.region_excluded) {
+            if self
+                .sets
+                .iter()
+                .flat_map(|set| &set.roms)
+                .any(|rom| rom.region_excluded)
+            {
                 self.schema_version = REGION_EXCLUSION_PLAN_VERSION;
                 return;
             }
@@ -524,7 +529,9 @@ impl Plan {
                         || rom.source.is_some()
                         || rom.evidence.is_some())
                 {
-                    return Err(invalid_data("A region-excluded row must be skipped without a selected source or evidence in a version 8 DAT plan"));
+                    return Err(invalid_data(
+                        "A region-excluded row must be skipped without a selected source or evidence in a version 8 DAT plan",
+                    ));
                 }
                 if self.schema_version == 1 && (rom.skipped || rom.evidence.is_some()) {
                     return Err(invalid_data(
@@ -604,7 +611,10 @@ impl Plan {
             };
         };
         if self.kind != PlanKind::Dat
-            || !matches!(self.schema_version, TORRENT_PIECE_PLAN_VERSION | REGION_EXCLUSION_PLAN_VERSION)
+            || !matches!(
+                self.schema_version,
+                TORRENT_PIECE_PLAN_VERSION | REGION_EXCLUSION_PLAN_VERSION
+            )
         {
             return Err(invalid_data(
                 "Torrent piece review requires a version 7 or 8 DAT plan",
