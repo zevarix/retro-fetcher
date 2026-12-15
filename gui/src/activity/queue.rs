@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use retro_fetcher::application::{
     BatchRowId, BatchRun, CatalogId, DownloadProgress, RecoveryFailure, RowOutcome,
-    TorrentBatchProgress, TorrentBatchState, TorrentDownloadStatus, TorrentFailureDiagnostics,
-    TransferRate, WorkspaceStatus,
+    TorrentBatchProgress, TorrentBatchState, TorrentBatchStats, TorrentDownloadStatus,
+    TorrentFailureDiagnostics, TransferRate, WorkspaceStatus,
 };
 
 use super::DownloadPhase;
@@ -103,6 +103,14 @@ impl QueuePhase {
                 ..
             } => Self::WaitingForPieces,
             TorrentDownloadStatus::Receiving { .. } => Self::Active,
+        }
+    }
+
+    pub(crate) fn batch_wait(connected: u32) -> Self {
+        if connected == 0 {
+            Self::WaitingForPeers
+        } else {
+            Self::WaitingForPieces
         }
     }
 
@@ -1159,7 +1167,7 @@ pub(super) struct QueueReporter {
     members: HashMap<TransferKey, MemberProgress>,
     dirty_members: HashMap<TransferKey, MemberProgress>,
     groups: HashMap<usize, Vec<usize>>,
-    group_phases: HashMap<usize, TorrentBatchState>,
+    group_phases: HashMap<usize, QueuePhase>,
     member_rows: HashMap<TransferKey, Vec<usize>>,
     finished: std::collections::HashSet<usize>,
 }
@@ -1205,8 +1213,19 @@ impl QueueReporter {
         self.dirty_members.insert(key, *member);
     }
 
-    fn group_phase(&mut self, group: usize, phase: TorrentBatchState) {
-        // Group phase changes may affect every alias; byte ticks never do.
+    fn group_phase(&mut self, group: usize, stats: TorrentBatchStats) {
+        let phase = match stats.state {
+            TorrentBatchState::FindingMetadata => QueuePhase::FindingMetadata,
+            TorrentBatchState::CheckingFiles => QueuePhase::CheckingFiles,
+            TorrentBatchState::WaitingForPieces => QueuePhase::batch_wait(stats.connected),
+            TorrentBatchState::Downloading => QueuePhase::Active,
+            // The ordered per-row outcome events decide these states.
+            TorrentBatchState::Finished | TorrentBatchState::Retry | TorrentBatchState::Stopped => {
+                self.group_phases.remove(&group);
+                return;
+            }
+        };
+        // A change in wait reason affects every alias. Other peer and byte ticks do not.
         if self.group_phases.insert(group, phase) == Some(phase) {
             return;
         }
@@ -1218,25 +1237,15 @@ impl QueueReporter {
             if !state.phase.is_live() || state.phase == QueuePhase::Verifying {
                 continue;
             }
-            let next = match phase {
-                TorrentBatchState::FindingMetadata => QueuePhase::FindingMetadata,
-                TorrentBatchState::CheckingFiles => QueuePhase::CheckingFiles,
-                TorrentBatchState::WaitingForPieces => QueuePhase::WaitingForPieces,
-                TorrentBatchState::Downloading => {
-                    if state
-                        .transfer
-                        .and_then(|key| self.members.get(&key))
-                        .is_some_and(|member| member.received > 0)
-                    {
-                        QueuePhase::Active
-                    } else {
-                        QueuePhase::Queued
-                    }
-                }
-                // The ordered per-row outcome events decide these states.
-                TorrentBatchState::Finished
-                | TorrentBatchState::Retry
-                | TorrentBatchState::Stopped => continue,
+            let next = if phase == QueuePhase::Active
+                && state
+                    .transfer
+                    .and_then(|key| self.members.get(&key))
+                    .is_none_or(|member| member.received == 0)
+            {
+                QueuePhase::Queued
+            } else {
+                phase
             };
             if state.phase != next {
                 state.phase = next;
@@ -1356,7 +1365,7 @@ impl QueueReporter {
                             .is_none_or(|member| member.received == 0);
                     self.member(key, |member| member.received = received);
                     if first_progress
-                        && self.group_phases.get(&group) == Some(&TorrentBatchState::Downloading)
+                        && self.group_phases.get(&group) == Some(&QueuePhase::Active)
                         && let Some(rows) = self.member_rows.get(&key)
                     {
                         for &row in rows {
@@ -1367,9 +1376,7 @@ impl QueueReporter {
                         }
                     }
                 }
-                TorrentBatchProgress::Transfer { group, stats } => {
-                    self.group_phase(group, stats.state)
-                }
+                TorrentBatchProgress::Transfer { group, stats } => self.group_phase(group, stats),
                 TorrentBatchProgress::Parent { .. } | TorrentBatchProgress::Outcome { .. } => {}
             },
             DownloadProgress::TorrentPayload { .. }
@@ -1439,7 +1446,7 @@ impl QueueReporter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use retro_fetcher::application::{TorrentBatchState, TorrentBatchStats, WorkspaceRow};
+    use retro_fetcher::application::WorkspaceRow;
 
     fn seed(count: usize, attempt: u64) -> QueueSeed {
         let catalogs = vec![
@@ -1577,6 +1584,59 @@ mod tests {
         deliver(&mut reporter, &mut queue);
         assert_eq!(queue.row(1).unwrap().phase, QueuePhase::Verified);
         assert_eq!(queue.visible_len(), 0);
+    }
+
+    #[test]
+    fn batch_wait_changes_only_when_the_reason_changes() {
+        let writer = super::super::ActivityWriter::default();
+        let initial = seed(2, 1);
+        let origins = initial
+            .metadata
+            .rows
+            .iter()
+            .map(|row| row.origin)
+            .collect::<Vec<_>>();
+        writer.seed_queue(initial);
+        for (index, origin) in origins.into_iter().enumerate() {
+            writer.report_download(DownloadProgress::TorrentRowQueued {
+                row: index + 1,
+                origin: Some(origin),
+                group: 0,
+                index: 7,
+            });
+        }
+        let mut queue = ActivityQueue::default();
+        queue.begin_attempt(1);
+        let wait = |connected, observed_at| {
+            writer.report_download(DownloadProgress::TorrentBatch(
+                TorrentBatchProgress::Transfer {
+                    group: 0,
+                    stats: TorrentBatchStats {
+                        state: TorrentBatchState::WaitingForPieces,
+                        observed_at: Some(observed_at),
+                        connected,
+                        seeders: 0,
+                        ..stats(0)
+                    },
+                },
+            ));
+            writer.snapshot(0).unwrap().queue
+        };
+        let now = std::time::Instant::now();
+        for (connected, label) in [
+            (0, "Waiting for peers"),
+            (2, "Waiting for pieces"),
+            (0, "Waiting for peers"),
+        ] {
+            assert!(queue.apply(wait(connected, now).unwrap()));
+            for row in 1..=2 {
+                assert_eq!(queue.row(row).unwrap().phase.label(), label);
+            }
+            assert_eq!(queue.counts().active, 2);
+            assert!(wait(connected * 2, now).is_none());
+        }
+        // A late sample rejected by the group must not change its rows.
+        assert!(wait(1, now - std::time::Duration::from_millis(1)).is_none());
     }
 
     #[test]
