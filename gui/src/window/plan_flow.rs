@@ -18,7 +18,9 @@ use gpui_kit::*;
 use retro_fetcher::application::{CatalogId, Session, SourceReview};
 use retro_fetcher::sources::SourceId;
 
-use super::batch::{ReviewExport, count_label, estimated_bytes, workspace_breakdown};
+use super::batch::{
+    ReviewExport, count_label, estimated_bytes, transfer_estimate, workspace_breakdown,
+};
 use super::document::full_text_tooltip;
 use super::plan_overview::{self, plan_action, plan_background, plan_card};
 use super::{
@@ -962,16 +964,8 @@ impl FetcherWindow {
                     )))
                 },
             )
-            .child(div().text_sm().child(format!(
-                "Transfer estimate · {} · {}",
-                count_label(estimate.transfer_files, "unique file", "unique files"),
-                estimated_bytes(estimate.transfer_bytes, estimate.unknown_transfers)
-            )))
-            .child(workspace_breakdown(
-                (estimate.transfer_bytes, estimate.unknown_transfers),
-                (estimate.output_bytes, estimate.unknown_outputs),
-                cx,
-            ))
+            .child(div().text_sm().child(transfer_estimate(estimate)))
+            .child(workspace_breakdown(estimate, cx))
             .child(
                 v_flex()
                     .gap_2()

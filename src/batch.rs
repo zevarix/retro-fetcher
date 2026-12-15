@@ -30,6 +30,14 @@ pub struct BatchEstimate {
     pub transfer_files: usize,
     pub transfer_bytes: u128,
     pub unknown_transfers: usize,
+    /// Known file lengths count distinct selected torrent members, not companions.
+    pub torrent_members: usize,
+    pub torrent_member_bytes: u128,
+    /// Missing piece ranges are different from unknown source file lengths.
+    pub missing_piece_windows: usize,
+    pub unknown_file_sizes: usize,
+    /// Extra bytes in the union of complete pieces, when every range is known.
+    pub torrent_boundary_bytes: Option<u128>,
     pub output_bytes: u128,
     pub unknown_outputs: usize,
 }
@@ -90,14 +98,23 @@ fn estimate_rows<'a>(
             if transfers.insert(source) {
                 let bytes = match source {
                     ProviderLocator::BitTorrent(file) => {
+                        result.torrent_members += 1;
+                        result.torrent_member_bytes += u128::from(file.size);
                         if let Some(window) = windows.get(file) {
                             ranges.push((file.info_hash.as_str(), *window));
                             continue;
                         }
-                        // A file length alone cannot account for boundary bytes.
+                        // A transient length cannot identify overlap with another target.
+                        result.missing_piece_windows += 1;
                         checked_piece_bytes(row, file)
                     }
-                    _ => source.file_size(),
+                    _ => {
+                        let size = source.file_size();
+                        if size.is_none() {
+                            result.unknown_file_sizes += 1;
+                        }
+                        size
+                    }
                 };
                 match bytes {
                     Some(bytes) => result.transfer_bytes += u128::from(bytes),
@@ -108,7 +125,11 @@ fn estimate_rows<'a>(
             result.unresolved += 1;
         }
     }
-    result.transfer_bytes += covered_bytes(ranges);
+    let piece_bytes = covered_bytes(ranges);
+    if result.torrent_members > 0 && result.missing_piece_windows == 0 {
+        result.torrent_boundary_bytes = piece_bytes.checked_sub(result.torrent_member_bytes);
+    }
+    result.transfer_bytes += piece_bytes;
     result.transfer_files = transfers.len();
     result
 }

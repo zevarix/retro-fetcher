@@ -7,7 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{CandidateChoice, RowComparison, Session};
+use retro_fetcher::application::{BatchEstimate, CandidateChoice, RowComparison, Session};
 use retro_fetcher::sources::SourceId;
 
 use crate::review::{ReviewEntry, display_text};
@@ -166,8 +166,6 @@ impl FetcherWindow {
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .when_some(self.estimate.as_ref(), |summary, estimate| {
-                let workspace_bytes = estimate.transfer_bytes + estimate.output_bytes;
-                let unknown = estimate.unknown_transfers + estimate.unknown_outputs;
                 summary
                     .when(archive_download, |summary| {
                         summary.child(div().child(format!(
@@ -175,21 +173,20 @@ impl FetcherWindow {
                             estimate.selected, estimate.skipped
                         )))
                     })
-                    .child(div().child(format!(
-                        "Transfer estimate · {} · {}",
-                        count_label(estimate.transfer_files, "unique file", "unique files"),
-                        estimated_bytes(estimate.transfer_bytes, estimate.unknown_transfers),
-                    )))
+                    .child(div().child(transfer_estimate(estimate)))
                     .child(div().child(format!(
                         "Workspace estimate · {} (transfers and verified output)",
-                        estimated_bytes(workspace_bytes, unknown),
+                        if missing_coverage(estimate) {
+                            "Total unknown".to_owned()
+                        } else {
+                            estimated_bytes(
+                                estimate.transfer_bytes + estimate.output_bytes,
+                                estimate.unknown_transfers + estimate.unknown_outputs,
+                            )
+                        },
                     )))
                     .when(estimate.selected > 0, |summary| {
-                        summary.child(workspace_breakdown(
-                            (estimate.transfer_bytes, estimate.unknown_transfers),
-                            (estimate.output_bytes, estimate.unknown_outputs),
-                            cx,
-                        ))
+                        summary.child(workspace_breakdown(estimate, cx))
                     })
             })
     }
@@ -459,11 +456,46 @@ pub(super) fn estimated_bytes(known: u128, unknown: usize) -> String {
     }
 }
 
-pub(super) fn workspace_breakdown(
-    (transfer, unknown_transfers): (u128, usize),
-    (output, unknown_outputs): (u128, usize),
-    cx: &App,
-) -> impl IntoElement {
+fn missing_coverage(estimate: &BatchEstimate) -> bool {
+    estimate.torrent_members > 0 && estimate.torrent_boundary_bytes.is_none()
+}
+
+pub(super) fn transfer_estimate(estimate: &BatchEstimate) -> String {
+    let files = count_label(estimate.transfer_files, "unique file", "unique files");
+    let total = if missing_coverage(estimate) {
+        "Total unknown".to_owned()
+    } else {
+        estimated_bytes(estimate.transfer_bytes, estimate.unknown_transfers)
+    };
+    format!("Transfer estimate · {files} · {total}")
+}
+
+fn torrent_detail(estimate: &BatchEstimate) -> Option<String> {
+    if estimate.torrent_members == 0 {
+        return None;
+    }
+    let members = count_label(estimate.torrent_members, "torrent file", "torrent files");
+    let size = estimated_bytes(estimate.torrent_member_bytes, 0);
+    let overhead = match estimate.torrent_boundary_bytes {
+        Some(bytes) => estimated_bytes(bytes, 0),
+        None => format!(
+            "unknown ({} missing)",
+            count_label(
+                estimate.missing_piece_windows,
+                "piece range",
+                "piece ranges"
+            )
+        ),
+    };
+    Some(format!(
+        "Selected · {members} · {size} · Boundary overhead · {overhead}"
+    ))
+}
+
+pub(super) fn workspace_breakdown(estimate: &BatchEstimate, cx: &App) -> impl IntoElement {
+    let transfer = estimate.transfer_bytes;
+    let output = estimate.output_bytes;
+    let incomplete = missing_coverage(estimate);
     let total = transfer as f64 + output as f64;
     let staging = rgb(if cx.theme().is_dark() {
         0xb3a99f
@@ -472,13 +504,33 @@ pub(super) fn workspace_breakdown(
     })
     .into();
     let parts = [
-        ("Transfer staging", transfer, unknown_transfers, staging),
-        ("Verified output", output, unknown_outputs, plan_accent(cx)),
+        (
+            if incomplete {
+                "Known staging"
+            } else {
+                "Transfer staging"
+            },
+            transfer,
+            estimate.unknown_file_sizes,
+            staging,
+        ),
+        (
+            "Verified output",
+            output,
+            estimate.unknown_outputs,
+            plan_accent(cx),
+        ),
     ];
     v_flex()
         .gap_1()
+        .when_some(torrent_detail(estimate), |view, detail| {
+            view.child(div().text_sm().child(detail))
+        })
         .when(
-            total > 0. && unknown_transfers == 0 && unknown_outputs == 0,
+            !incomplete
+                && total > 0.
+                && estimate.unknown_transfers == 0
+                && estimate.unknown_outputs == 0,
             |chart| {
                 chart.child(
                     h_flex()
@@ -503,18 +555,68 @@ pub(super) fn workspace_breakdown(
                 .gap_3()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .children(parts.map(|(label, bytes, unknown, color)| {
-                    h_flex()
-                        .gap_1()
-                        .child(div().size(px(7.)).rounded_full().bg(color))
-                        .child(format!("{label} · {}", estimated_bytes(bytes, unknown)))
-                })),
+                .children(
+                    parts
+                        .into_iter()
+                        .skip(usize::from(
+                            incomplete && transfer == 0 && estimate.unknown_file_sizes == 0,
+                        ))
+                        .map(|(label, bytes, unknown, color)| {
+                            h_flex()
+                                .gap_1()
+                                .child(div().size(px(7.)).rounded_full().bg(color))
+                                .child(format!("{label} · {}", estimated_bytes(bytes, unknown)))
+                        }),
+                ),
         )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{count_label, estimated_bytes};
+    use super::{BatchEstimate, count_label, estimated_bytes, torrent_detail, transfer_estimate};
+
+    #[test]
+    fn known_members_survive_missing_piece_ranges() {
+        let estimate = BatchEstimate {
+            transfer_files: 483,
+            torrent_members: 483,
+            torrent_member_bytes: 6_586_600_687,
+            unknown_transfers: 483,
+            missing_piece_windows: 483,
+            output_bytes: 8_726_290_672,
+            ..BatchEstimate::default()
+        };
+        assert_eq!(
+            transfer_estimate(&estimate),
+            "Transfer estimate · 483 unique files · Total unknown"
+        );
+        assert_eq!(
+            torrent_detail(&estimate).as_deref(),
+            Some(
+                "Selected · 483 torrent files · 6.1 GiB · Boundary overhead · unknown (483 piece ranges missing)"
+            )
+        );
+    }
+
+    #[test]
+    fn complete_pieces_include_boundary_bytes_once() {
+        let estimate = BatchEstimate {
+            transfer_files: 1,
+            transfer_bytes: 33_642,
+            torrent_members: 1,
+            torrent_member_bytes: 2_922,
+            torrent_boundary_bytes: Some(30_720),
+            ..BatchEstimate::default()
+        };
+        assert_eq!(
+            transfer_estimate(&estimate),
+            "Transfer estimate · 1 unique file · 32.9 KiB"
+        );
+        assert_eq!(
+            torrent_detail(&estimate).as_deref(),
+            Some("Selected · 1 torrent file · 2.9 KiB · Boundary overhead · 30.0 KiB")
+        );
+    }
 
     #[test]
     fn count_labels_use_singular_only_for_one() {

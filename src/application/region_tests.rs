@@ -191,6 +191,8 @@ fn region_exclusion_keeps_only_required_transport_companions() -> io::Result<()>
             [first.clone(), second.clone()]
         );
 
+        check_saved_region_windows(root.path(), session.plan.clone(), dependent)?;
+
         if dependent {
             let saved = root.path().join("reopened-boundary-plan.json");
             session.export_plan(&saved)?;
@@ -271,5 +273,60 @@ fn region_exclusion_keeps_only_required_transport_companions() -> io::Result<()>
         assert!(!session.effective_plan().sets()[1].roms[0].region_excluded);
         assert_eq!(session.can_start_download(), !dependent);
     }
+    Ok(())
+}
+
+fn check_saved_region_windows(
+    root: &std::path::Path,
+    mut manual: Plan,
+    dependent: bool,
+) -> io::Result<()> {
+    // A saved manual review has a window for each checked target. It can
+    // distinguish a shared boundary from two pieces that merely touch.
+    let first = manual.torrent_piece_targets()[0].clone();
+    let second = manual.torrent_piece_targets()[1].clone();
+    manual.record_torrent_window(&first, 0..if dependent { 6 } else { 3 })?;
+    let mut partial = Session::new(manual.clone(), None);
+    partial.set_region(Some(partial.regions()[1]))?;
+    assert!(!partial.can_start_download());
+    manual.record_torrent_window(&second, if dependent { 0 } else { 3 }..6)?;
+    let mut ambiguous = manual.clone();
+    let extra = TorrentFile {
+        index: 2,
+        path: "third.bin".into(),
+        ..second.clone()
+    };
+    ambiguous.set_torrent_piece_review(vec![first.clone(), second.clone()], vec![extra])?;
+    let mut unresolved = Session::new(ambiguous, None);
+    unresolved.set_region(Some(unresolved.regions()[1]))?;
+    assert!(!unresolved.can_start_download());
+    let path = root.join(format!("manual-{dependent}.json"));
+    Session::new(manual, None).export_plan(&path)?;
+    let original = std::fs::read(&path)?;
+    let mut saved = Session::open_plan(&path)?;
+    let usa = saved.regions()[1];
+    saved.set_region(Some(usa))?;
+    assert!(saved.can_start_download());
+    let narrowed = saved.torrent_batch_review().unwrap();
+    assert_eq!(narrowed.targets, std::slice::from_ref(&first));
+    assert_eq!(
+        narrowed.companions,
+        if dependent {
+            std::slice::from_ref(&second)
+        } else {
+            &[]
+        }
+    );
+    assert_eq!(narrowed.transfer_bytes, Some(if dependent { 6 } else { 3 }));
+    let projected = root.join(format!("narrow-{dependent}.json"));
+    saved.export_plan(&projected)?;
+    let reopened = Session::open_plan(&projected)?;
+    assert_eq!(reopened.plan, *saved.effective_plan());
+    saved.set_region(None)?;
+    assert_eq!(saved.torrent_batch_review().unwrap().targets.len(), 2);
+    saved.set_skipped(1, true)?;
+    saved.set_region(Some(usa))?;
+    assert!(!saved.can_start_download());
+    assert_eq!(std::fs::read(path)?, original);
     Ok(())
 }

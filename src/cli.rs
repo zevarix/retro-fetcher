@@ -818,6 +818,53 @@ fn invalid_usage() -> io::Error {
     )
 }
 
+fn preview_torrent_estimate(
+    estimate: &crate::batch::BatchEstimate,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    writeln!(
+        output,
+        "Selected torrent members — {} ({} bytes)",
+        estimate.torrent_members, estimate.torrent_member_bytes
+    )?;
+    match estimate.torrent_boundary_bytes {
+        Some(bytes) => writeln!(output, "Torrent boundary overhead — {bytes} bytes")?,
+        None => writeln!(
+            output,
+            "Torrent boundary overhead unknown (missing piece ranges — {})",
+            estimate.missing_piece_windows
+        )?,
+    }
+    if estimate.torrent_boundary_bytes.is_none() || estimate.unknown_file_sizes > 0 {
+        writeln!(output, "Full transfer estimate unknown")?;
+        if estimate.unknown_file_sizes > 0 {
+            writeln!(
+                output,
+                "Unknown source file sizes — {}",
+                estimate.unknown_file_sizes
+            )?;
+        }
+        if estimate.transfer_bytes > 0 {
+            writeln!(
+                output,
+                "Known transfer subtotal — {} bytes",
+                estimate.transfer_bytes
+            )?;
+        }
+    } else {
+        writeln!(
+            output,
+            "Transfer estimate — {} bytes including boundary overhead",
+            estimate.transfer_bytes
+        )?;
+    }
+    writeln!(
+        output,
+        "Requested output — {} known bytes (unknown sizes — {})",
+        estimate.output_bytes, estimate.unknown_outputs
+    )
+}
+
 fn preview_run(run: &SavedRun, output: &mut impl Write) -> io::Result<()> {
     let view = run.view()?;
     if !view.is_batch() {
@@ -835,15 +882,19 @@ fn preview_run(run: &SavedRun, output: &mut impl Write) -> io::Result<()> {
         "{} selected, {} skipped, {} unresolved",
         estimate.selected, estimate.skipped, estimate.unresolved
     )?;
-    writeln!(
-        output,
-        "New workspace estimate — {} known bytes across {} transfers ({} unknown sizes); {} requested output bytes ({} unknown sizes)",
-        estimate.transfer_bytes,
-        estimate.transfer_files,
-        estimate.unknown_transfers,
-        estimate.output_bytes,
-        estimate.unknown_outputs
-    )?;
+    if estimate.torrent_members > 0 {
+        preview_torrent_estimate(&estimate, output)?;
+    } else {
+        writeln!(
+            output,
+            "New workspace estimate — {} known bytes across {} transfers ({} unknown sizes); {} requested output bytes ({} unknown sizes)",
+            estimate.transfer_bytes,
+            estimate.transfer_files,
+            estimate.unknown_transfers,
+            estimate.output_bytes,
+            estimate.unknown_outputs
+        )?;
+    }
     writeln!(
         output,
         "Transfers count shared sources once; output bytes count each catalog component."
@@ -1066,15 +1117,19 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
         "{} selected, {} skipped, {} unresolved",
         estimate.selected, estimate.skipped, estimate.unresolved
     )?;
-    writeln!(
-        output,
-        "New workspace estimate — {} known bytes across {} transfers ({} unknown sizes) plus {} known output bytes ({} unknown sizes)",
-        estimate.transfer_bytes,
-        estimate.transfer_files,
-        estimate.unknown_transfers,
-        estimate.output_bytes,
-        estimate.unknown_outputs,
-    )?;
+    if estimate.torrent_members > 0 {
+        preview_torrent_estimate(&estimate, output)?;
+    } else {
+        writeln!(
+            output,
+            "New workspace estimate — {} known bytes across {} transfers ({} unknown sizes) plus {} known output bytes ({} unknown sizes)",
+            estimate.transfer_bytes,
+            estimate.transfer_files,
+            estimate.unknown_transfers,
+            estimate.output_bytes,
+            estimate.unknown_outputs,
+        )?;
+    }
 
     let mut row = 0;
     for set in sets {
