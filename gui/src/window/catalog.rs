@@ -115,7 +115,7 @@ impl FetcherWindow {
                     )
                     .child(
                         div().min_w_0().flex_1().child(
-                            Input::new(&self.catalog_item)
+                            Input::new(&self.catalog_item).font_family(cx.theme().mono_font_family.clone())
                                 .aria_label("Internet Archive item ID, item URL, or file URL")
                                 .disabled(self.busy()),
                         ),

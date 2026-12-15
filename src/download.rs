@@ -47,9 +47,9 @@ pub(crate) use sharing_choice::{
 pub(crate) use storage::inspect_archives;
 pub use storage::{
     ArchiveInspection, ArchiveMatch, CacheCleanupDisposition, CacheCleanupEntry,
-    CacheCleanupItemResult, CacheCleanupResult, CacheCleanupReview, MAX_INSPECTION_ROWS,
-    StorageCategory, StoragePhase, StorageProgress, StorageUsage, WorkspaceStorage,
-    apply_workspace_cache_cleanup, inspect_download_run_storage, inspect_workspace_storage,
+    CacheCleanupItemResult, CacheCleanupResult, CacheCleanupReview, StorageCategory, StoragePhase,
+    StorageProgress, StorageUsage, WorkspaceStorage, apply_workspace_cache_cleanup,
+    inspect_download_run_storage, inspect_workspace_storage,
     review_download_run_cache_cleanup_with_readers, review_workspace_cache_cleanup,
     review_workspace_cache_cleanup_with_readers,
 };

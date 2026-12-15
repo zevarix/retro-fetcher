@@ -227,6 +227,7 @@ impl TableDelegate for ActivityTable {
                 body.child(
                     div()
                         .id(("activity-component-name", cell.row))
+                        .font_family(cx.theme().mono_font_family.clone())
                         .min_w_0()
                         .h(px(16.))
                         .line_height(px(16.))

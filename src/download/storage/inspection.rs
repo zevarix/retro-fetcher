@@ -2,7 +2,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use super::{FileVersion, Identity, identity, identity_for, lock_workspace};
@@ -16,13 +16,17 @@ use crate::verification::{
     prefix::{self, Budget, Lengths},
 };
 
-pub const MAX_INSPECTION_ROWS: usize = 64;
+// Eight worst-case inputs and their final digest rechecks fit in 4 GiB.
+// This bounds a processing pass, never the number of rows the user can choose.
+const BATCH_ROWS: usize = 8;
 
 pub struct ArchiveInspection {
     pub row: usize,
     pub origin: BatchRowId,
     pub requested: String,
     pub expected: Option<u64>,
+    /// Owner-checked cache path. Never use displayed text to reopen an archive.
+    pub retained_path: Option<PathBuf>,
     pub result: Result<ArchiveMatch, String>,
 }
 
@@ -40,31 +44,35 @@ pub struct ArchiveMatch {
 
 struct Retained<'a> {
     source: &'a TorrentFile,
-    file: File,
+    digest: String,
     identity: Identity,
     version: FileVersion,
 }
 
 impl<'a> Retained<'a> {
-    fn open(cache: &DirectoryAnchor, source: &'a TorrentFile) -> io::Result<Self> {
-        let file = torrent::reopen_cache_member(cache, source)?;
+    fn open(cache: &DirectoryAnchor, source: &'a TorrentFile) -> io::Result<(Self, File, PathBuf)> {
+        let (file, path) = torrent::located_member(cache, source)?;
         let version = FileVersion::read(&file)?;
         if version.bytes != source.size {
             return Err(io::Error::other("Incomplete retained download"));
         }
-        Ok(Self {
-            source,
-            identity: identity(&file)?,
-            version,
+        Ok((
+            Self {
+                source,
+                identity: identity(&file)?,
+                version,
+                digest: String::new(),
+            },
             file,
-        })
+            path,
+        ))
     }
 
-    fn check(&self, cache: &DirectoryAnchor) -> io::Result<()> {
+    fn check(&self, cache: &DirectoryAnchor, file: &File) -> io::Result<()> {
         let current = torrent::reopen_cache_member(cache, self.source)?;
         if identity(&current)? != self.identity
             || FileVersion::read(&current)? != self.version
-            || FileVersion::read(&self.file)? != self.version
+            || FileVersion::read(file)? != self.version
         {
             return Err(io::Error::other("A retained file changed. Inspect again."));
         }
@@ -144,7 +152,7 @@ pub(crate) fn inspect(
     if !run.is_batch()
         || run.len() > 100_000
         || selected.is_empty()
-        || selected.len() > MAX_INSPECTION_ROWS
+        || selected.len() > run.len()
         || selected.iter().copied().collect::<HashSet<_>>().len() != selected.len()
     {
         return Err(io::Error::other(
@@ -172,44 +180,47 @@ pub(crate) fn inspect(
         }
     }
     let mut retained = Vec::new();
-    let mut budget = Budget::default();
     let mut results = Vec::new();
     let mut claims = HashMap::new();
-    for &ordinal in selected {
-        check_stopped(stopped)?;
-        let row = ordinal
-            .checked_sub(1)
-            .and_then(|i| rows.get(i))
-            .copied()
-            .ok_or_else(|| io::Error::other("Unknown batch row"))?;
-        let result = (|| {
-            let source = source_for(row, &status)?;
-            let archive = Retained::open(&cache, source)?;
-            let lengths = catalogs
-                .get(&row.origin.catalog)
-                .ok_or_else(|| io::Error::other("No catalog lengths"))?;
-            let found = prefix::inspect(
-                archive.file.try_clone()?,
-                row.rom,
-                lengths,
-                &mut budget,
-                stopped,
-            )?;
-            archive.check(&cache)?;
-            retained.push(archive);
-            let matched = eligible_target(found, &status)?;
-            *claims.entry(matched.target).or_insert(0usize) += 1;
-            Ok::<_, io::Error>(matched)
-        })();
-        check_stopped(stopped)?;
-        results.push(ArchiveInspection {
-            row: ordinal,
-            origin: row.origin,
-            requested: row.rom.name.clone(),
-            expected: row.rom.size,
-            result: result.map_err(|error| error.to_string()),
-        });
-        progress(results.len());
+    // Keep lock, snapshot, target claims, file evidence and progress across
+    // every pass. Only transient decompression work resets between batches.
+    for batch in selected.chunks(BATCH_ROWS) {
+        let mut budget = Budget::default();
+        for &ordinal in batch {
+            check_stopped(stopped)?;
+            let row = ordinal
+                .checked_sub(1)
+                .and_then(|i| rows.get(i))
+                .copied()
+                .ok_or_else(|| io::Error::other("Unknown batch row"))?;
+            let mut retained_path = None;
+            let result = (|| {
+                let source = source_for(row, &status)?;
+                let (mut archive, file, path) = Retained::open(&cache, source)?;
+                retained_path = Some(path);
+                let lengths = catalogs
+                    .get(&row.origin.catalog)
+                    .ok_or_else(|| io::Error::other("No catalog lengths"))?;
+                let found =
+                    prefix::inspect(file.try_clone()?, row.rom, lengths, &mut budget, stopped)?;
+                archive.check(&cache, &file)?;
+                archive.digest = found.archive_sha256.clone();
+                retained.push(archive);
+                let matched = eligible_target(found, &status)?;
+                *claims.entry(matched.target).or_insert(0usize) += 1;
+                Ok::<_, io::Error>(matched)
+            })();
+            check_stopped(stopped)?;
+            results.push(ArchiveInspection {
+                row: ordinal,
+                retained_path,
+                origin: row.origin,
+                requested: row.rom.name.clone(),
+                expected: row.rom.size,
+                result: result.map_err(|error| error.to_string()),
+            });
+            progress(results.len());
+        }
     }
     for row in &mut results {
         if let Ok(found) = &row.result
@@ -220,7 +231,14 @@ pub(crate) fn inspect(
     }
     for archive in retained {
         check_stopped(stopped)?;
-        archive.check(&cache)?;
+        // No unbounded vector of open handles. Reopen through the owner
+        // marker and check the bytes too, even if size and timestamps agree.
+        let mut file = torrent::reopen_cache_member(&cache, archive.source)?;
+        archive.check(&cache, &file)?;
+        if prefix::archive_digest(&mut file, archive.version.bytes, stopped)? != archive.digest {
+            return Err(io::Error::other("A retained ZIP changed. Inspect again."));
+        }
+        archive.check(&cache, &file)?;
     }
     verify_snapshot(&root, fingerprint)?;
     if identity(&lock)? != identity_for(&root.path().join("run.lock"))?
@@ -283,13 +301,38 @@ fn replay_failed_archives() -> Result<(), Box<dyn std::error::Error>> {
         io::ErrorKind::Interrupted
     );
     stop.store(false, Ordering::Relaxed);
+    if rows.len() > BATCH_ROWS {
+        let interrupted = run.inspect_archives(&folder, &rows, &stop, |count| {
+            if count == BATCH_ROWS {
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(
+            interrupted
+                .err()
+                .ok_or("Stop at batch boundary was ignored")?
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        stop.store(false, Ordering::Relaxed);
+    }
     let mut completed = 0;
-    let results = run.inspect_archives(&folder, &rows, &stop, |count| completed = count)?;
+    let results = run.inspect_archives(&folder, &rows, &stop, |count| {
+        assert_eq!(count, completed + 1);
+        completed = count
+    })?;
     assert_eq!(completed, rows.len());
     let mut targets = HashSet::new();
     let (mut same, mut other, mut unresolved, mut bytes) = (0, 0, 0, 0);
-    for item in results {
+    for (ordinal, item) in rows.iter().zip(results) {
+        assert_eq!(*ordinal, item.row);
         let found = item.result?;
+        let mut file = File::open(item.retained_path.ok_or("Missing retained path")?)?;
+        let archive_bytes = file.metadata()?.len();
+        assert_eq!(
+            prefix::archive_digest(&mut file, archive_bytes, &stop)?,
+            found.archive_sha256
+        );
         assert!(targets.insert(found.target));
         assert_eq!(item.origin.catalog, found.target.catalog);
         assert!(found.length < found.expanded);

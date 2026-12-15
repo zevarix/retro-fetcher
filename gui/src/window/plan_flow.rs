@@ -904,7 +904,7 @@ impl FetcherWindow {
                 .child(div().font_semibold().child("Download folder"))
                 .child(h_flex().gap_2()
                     .child(div().flex_1().min_w_0().child(
-                        Input::new(&self.batch_destination).aria_label("Batch download folder")
+                        Input::new(&self.batch_destination).font_family(cx.theme().mono_font_family.clone()).aria_label("Batch download folder")
                             .disabled(self.busy())))
                     .child(Button::new("browse-batch-destination").label("Browse…")
                         .accessibility_label("Browse for a batch download folder")
@@ -1221,7 +1221,7 @@ impl FetcherWindow {
                 .child(div().font_semibold().child("Download folder"))
                 .child(h_flex().gap_2()
                     .child(div().flex_1().min_w_0().child(
-                        Input::new(&self.workspace).aria_label("Download folder").disabled(self.busy())))
+                        Input::new(&self.workspace).font_family(cx.theme().mono_font_family.clone()).aria_label("Download folder").disabled(self.busy())))
                     .child(Button::new("browse-workspace").label("Browse…").disabled(self.busy())
                         .on_click(cx.listener(|this, _, _, cx| this.browse_workspace(cx)))))
                 .child(div().text_sm().text_color(cx.theme().muted_foreground)

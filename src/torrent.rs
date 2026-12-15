@@ -35,6 +35,7 @@ pub(crate) mod seed_jobs;
 mod seed_storage;
 pub(crate) mod sharing_service;
 mod storage;
+pub(crate) use storage::located_member;
 
 const MAX_MAGNET_BYTES: usize = 16 * 1024;
 const MAX_METADATA_BYTES: usize = 32 * 1024 * 1024;
