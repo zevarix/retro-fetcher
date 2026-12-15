@@ -89,15 +89,34 @@ verified rows stay outside it. This fixture reuses existing synthetic bytes.
 
 #### When a partial transfer must start again
 
-Use `--restart-row 4` in place of `--retry-row 4` only after that row reports a
-partial requiring restart and you have reviewed the loss of its saved transfer
-progress. Multiple components can share one physical transfer checkpoint.
-Verified output is preserved. Ordinary retry does not silently discard a
-checkpoint that requires an explicit restart.
+If a saved batch reports **Partial needs restart**, its saved progress cannot
+be reused. A bulk retry skips that component. You can review it separately
+without leaving the desktop.
 
-The current batch Activity view reports these rows but does not offer a per-row
-restart action; [issue #240](https://github.com/zevarix/retro-fetcher/issues/240)
-tracks that desktop gap. To address a desktop batch through the CLI:
+1. Open the original download folder and select the intended saved run.
+   In **Activity → Components**, select the failed file and choose
+   **Review partial restart…** beside **Details**. If you are already in
+   **Retry failed…** or **Retry remaining…**, the review offers a shortcut
+   to the first component that needs a restart. Choose **Cancel** to return
+   to the list and select a different one.
+2. Check the component number, catalog, filename, approved source, download
+   folder and **Plan SHA-256**. The number belongs to the saved run. Sorting
+   or filtering the table does not renumber the components.
+3. Read how many saved bytes will be discarded along with the resume record.
+   Check the list of other components that share those bytes, if shown.
+   **Cancel** keeps the partial and all recorded results.
+4. Choose **Discard partial & restart** only if you accept that loss. Only
+   the selected component starts again. Verified files stay in place.
+   If the saved run or partial has changed, reopen the run and review it again.
+5. Check the new result in **Activity** and the current files in **Handoff**.
+   After a successful restart, use **Retry failed…** for other failed components
+   that shared the transfer. They can retry normally once the shared partial
+   is gone. Each still needs its own verification.
+
+**CLI alternative for a saved batch**
+
+Use `--restart-row` in place of `--retry-row` only after checking the same
+component and accepting the loss of its shared progress.
 
 1. Locate that run's retained snapshot at
    `<download-folder>/.retro-fetcher/runs/<run-key>/reviewed-plan.json`.
