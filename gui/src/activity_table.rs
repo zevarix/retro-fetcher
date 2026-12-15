@@ -168,14 +168,16 @@ impl TableDelegate for ActivityTable {
     }
 
     fn column(&self, index: usize, _: &App) -> Column {
+        let state_width = px(148.);
+        let progress_width = px(108.);
         let (id, name, width) = match index {
             0 => (
                 "component",
                 "Component / catalog",
-                px(196.).max(self.viewport_width - px(220.)),
+                px(196.).max(self.viewport_width - state_width - progress_width - px(16.)),
             ),
-            1 => ("state", "State", px(112.)),
-            _ => ("progress", "File bytes", px(92.)),
+            1 => ("state", "State", state_width),
+            _ => ("progress", "File bytes", progress_width),
         };
         Column::new(id, name)
             .width(width)
@@ -295,14 +297,18 @@ pub(crate) fn phase_badge(phase: QueuePhase, cx: &App) -> Div {
         QueuePhase::Verified | QueuePhase::AlreadyVerified => (0xe5f2e9, 0x245c34),
         QueuePhase::Failed if cx.theme().is_dark() => (0x4a2827, 0xffc6bf),
         QueuePhase::Failed => (0xffe7e3, 0x8d2723),
-        QueuePhase::NeedsReview | QueuePhase::Unresolved | QueuePhase::Waiting
+        QueuePhase::NeedsReview
+        | QueuePhase::Unresolved
+        | QueuePhase::WaitingForPeers
+        | QueuePhase::WaitingForPieces
             if cx.theme().is_dark() =>
         {
             (0x463a23, 0xffdfa0)
         }
-        QueuePhase::NeedsReview | QueuePhase::Unresolved | QueuePhase::Waiting => {
-            (0xfff2d7, 0x765116)
-        }
+        QueuePhase::NeedsReview
+        | QueuePhase::Unresolved
+        | QueuePhase::WaitingForPeers
+        | QueuePhase::WaitingForPieces => (0xfff2d7, 0x765116),
         _ if cx.theme().is_dark() => (0x343432, 0xe0ddd6),
         _ => (0xebe8e1, 0x49453e),
     };

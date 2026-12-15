@@ -294,6 +294,11 @@ pub enum DownloadProgress<'a> {
         total: u64,
         rate: Option<TransferRate>,
     },
+    /// Cumulative network payload for this single-member torrent attempt.
+    /// Starts at zero before file progress, which may include cached bytes.
+    TorrentPayload {
+        received: u64,
+    },
     /// Associate each requested component with one shared physical transfer.
     TorrentRowQueued {
         row: usize,
@@ -1660,11 +1665,16 @@ fn report_transfer<T>(
     let mut last_rate = None;
     let mut pending = None;
     let mut progress = |update| {
-        let torrent::TransferUpdate::Bytes(written, total) = update else {
-            if let torrent::TransferUpdate::Torrent(status) = update {
-                reporter.progress(DownloadProgress::Torrent(status));
+        let (written, total) = match update {
+            torrent::TransferUpdate::Bytes(written, total) => (written, total),
+            torrent::TransferUpdate::TorrentPayload(received) => {
+                reporter.progress(DownloadProgress::TorrentPayload { received });
+                return Ok(());
             }
-            return Ok(());
+            torrent::TransferUpdate::Torrent(status) => {
+                reporter.progress(DownloadProgress::Torrent(status));
+                return Ok(());
+            }
         };
         let now = clock();
         let restarted = transfer_progress

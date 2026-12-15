@@ -169,10 +169,16 @@ impl ActivityWriter {
     pub(crate) fn report_download(&self, progress: DownloadProgress<'_>) {
         let observed_at = Instant::now();
         if let Ok(mut buffer) = self.0.lock() {
-            buffer
-                .download
-                .get_or_insert_default()
-                .report(progress, observed_at);
+            let download = buffer.download.get_or_insert_default();
+            download.report(progress, observed_at);
+            // The group can reject late observations. Its rows must use the same sample.
+            let mut progress = progress;
+            if let DownloadProgress::TorrentBatch(TorrentBatchProgress::Transfer { group, stats }) =
+                &mut progress
+                && let Some(latest) = download.torrents.groups.get(*group).and_then(|g| g.stats)
+            {
+                *stats = latest;
+            }
             if let Some(queue) = &mut buffer.queue {
                 queue.report(progress);
             }
@@ -269,6 +275,7 @@ pub(crate) struct DownloadActivity {
     pub(crate) review: usize,
     pub(crate) failed: usize,
     pub(crate) current: Option<DownloadRow>,
+    pub(crate) last_transfer: Option<usize>,
     pub(crate) history: TransferHistory,
     pub(crate) torrents: TorrentActivity,
     pub(crate) log: Option<Arc<RunLog>>,
@@ -287,6 +294,7 @@ pub(crate) struct DownloadRow {
     pub(crate) bytes: Option<(u64, u64)>,
     pub(crate) rate: Option<TransferRate>,
     pub(crate) torrent_status: Option<TorrentDownloadStatus>,
+    torrent_payload: Option<u64>,
 }
 
 impl DownloadActivity {
@@ -324,6 +332,7 @@ impl DownloadActivity {
                     bytes: None,
                     rate: None,
                     torrent_status: None,
+                    torrent_payload: None,
                 });
             }
             DownloadProgress::Transferring {
@@ -333,13 +342,26 @@ impl DownloadActivity {
             } => {
                 self.phase = DownloadPhase::Transferring;
                 if let Some(row) = &mut self.current {
-                    self.history.observe(
-                        row.bytes.map(|(previous, _)| previous),
-                        received,
-                        observed_at,
-                    );
+                    // Torrent member progress includes checked cache bytes
+                    // and excludes boundary bytes. Its traffic arrives separately.
+                    if row.torrent_payload.is_none() {
+                        let previous = row.bytes.map(|(bytes, _)| bytes);
+                        self.history.observe(previous, received, observed_at);
+                        if previous.is_some_and(|bytes| received > bytes) {
+                            self.last_transfer = Some(row.index);
+                        }
+                    }
                     row.bytes = Some((received, total));
                     row.rate = rate;
+                }
+            }
+            DownloadProgress::TorrentPayload { received } => {
+                if let Some(row) = &mut self.current {
+                    let previous = row.torrent_payload.replace(received);
+                    self.history.observe(previous, received, observed_at);
+                    if received > 0 {
+                        self.last_transfer = Some(row.index);
+                    }
                 }
             }
             DownloadProgress::TorrentRowQueued { .. } => {}
@@ -441,6 +463,66 @@ mod tests {
         assert!(next.download.is_none());
         assert!(next.queue.is_none());
         assert!(writer.snapshot(next.revision).is_none());
+    }
+
+    #[test]
+    fn torrent_payload_is_separate_from_file_progress_and_later_skips() {
+        let mut activity = DownloadActivity::default();
+        let now = Instant::now();
+        let start = |row| DownloadProgress::RowStarted {
+            row,
+            origin: None,
+            name: "member",
+            source: None,
+            expected_digest: None,
+        };
+        let file = |received| DownloadProgress::Transferring {
+            received,
+            total: 2_922,
+            rate: None,
+        };
+        let payload = |received| DownloadProgress::TorrentPayload { received };
+        activity.report(DownloadProgress::Started { rows: 3 }, now);
+        activity.report(start(1), now);
+        activity.report(payload(0), now);
+        activity.report(file(0), now);
+        activity.report(payload(33_642), now);
+        activity.report(file(2_922), now);
+        activity.report(payload(33_642), now);
+        assert_eq!(
+            activity.current.as_ref().unwrap().bytes,
+            Some((2_922, 2_922))
+        );
+        assert_eq!(activity.history.bytes_received, 33_642);
+        activity.report(
+            DownloadProgress::RowFinished {
+                outcome: RowOutcome::Verified,
+                detail: None,
+            },
+            now,
+        );
+
+        activity.report(start(2), now);
+        activity.report(payload(0), now);
+        activity.report(file(2_922), now);
+        activity.report(
+            DownloadProgress::RowFinished {
+                outcome: RowOutcome::AlreadyVerified,
+                detail: None,
+            },
+            now,
+        );
+        activity.report(start(3), now);
+        activity.report(
+            DownloadProgress::RowFinished {
+                outcome: RowOutcome::Skipped,
+                detail: None,
+            },
+            now,
+        );
+        assert_eq!(activity.history.bytes_received, 33_642);
+        assert_eq!(activity.last_transfer, Some(1));
+        assert_eq!(activity.skipped, 1);
     }
 
     #[test]
