@@ -686,7 +686,13 @@ mod tests {
         assert_eq!(review.targets.len(), 2);
         assert_eq!(review.companions.len(), 1);
         assert_eq!(review.transfer_bytes, None);
-        assert_eq!(reopened.estimate().unknown_transfers, 2);
+        let estimate = reopened.estimate();
+        assert_eq!(estimate.unknown_transfers, 2);
+        assert_eq!(estimate.torrent_members, 2);
+        assert_eq!(estimate.torrent_member_bytes, 6);
+        assert_eq!(estimate.missing_piece_windows, 2);
+        assert_eq!(estimate.unknown_file_sizes, 0);
+        assert_eq!(estimate.torrent_boundary_bytes, None);
         reopened.set_skipped(1, true)?;
         assert!(reopened.torrent_batch_review().is_none());
         assert!(!reopened.can_start_download());
@@ -832,6 +838,8 @@ mod tests {
             (Some(8), Some(3))
         );
         assert_eq!(saved.estimate().transfer_bytes, 8);
+        assert_eq!(saved.estimate().torrent_member_bytes, 3);
+        assert_eq!(saved.estimate().torrent_boundary_bytes, Some(5));
         let sharing = saved.torrent_sharing_review(None);
         assert_eq!(sharing[0].members.len(), 1);
         assert_eq!(sharing[0].members[0].index, 0);
@@ -864,6 +872,8 @@ mod tests {
             (estimate.transfer_bytes, estimate.unknown_transfers),
             (8, 0)
         );
+        assert_eq!(estimate.torrent_member_bytes, 6);
+        assert_eq!(estimate.torrent_boundary_bytes, Some(2));
         both.set_skipped(1, true)?;
         assert!(both.torrent_batch_review().is_none());
         assert!(!both.can_start_download());

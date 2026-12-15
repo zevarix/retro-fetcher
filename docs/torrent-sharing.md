@@ -38,8 +38,19 @@ that share a piece in one torrent count that piece once. A short final piece
 counts only its actual length. Peer retries and existing cached pieces can
 change the number of bytes received.
 
-Older plans remain readable. If a plan lacks piece ranges, the estimate may
-show **unknown sizes** or **Transfer estimate unavailable**. To check a
+In **Download**, the selected torrent file subtotal counts each distinct
+member once. For a compressed source this is the archive size. **Verified
+output** shows the expected size after extraction. **Boundary overhead**
+counts the extra bytes needed to complete the selected pieces. It is already
+included in a complete transfer estimate.
+
+Automatic selections and older plans can have known member sizes without
+the piece ranges needed to calculate overhead. In that case **Total unknown**
+keeps the member subtotal visible. **Known staging** covers only transfers
+with an estimate. It can overlap the member subtotal, so do not add the two.
+An unknown source file size is reported separately from missing piece ranges.
+
+Older plans remain readable. To check a
 manual selection again, use `plan-torrent --plan` with its original row,
 magnet and file index, and save to a new path. Review the new plan before
 starting. **Verified output** gives the requested DAT size before transfer.
