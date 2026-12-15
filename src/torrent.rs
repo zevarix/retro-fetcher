@@ -188,6 +188,7 @@ pub enum TorrentDownloadStatus {
 
 pub(crate) enum TransferUpdate {
     Bytes(u64, u64),
+    TorrentPayload(u64),
     Torrent(TorrentDownloadStatus),
 }
 
@@ -353,6 +354,17 @@ async fn transfer_member(
     };
     check_stopped(stopped)?;
     let metainfo = capture_metainfo.then(|| listing.torrent_bytes.clone());
+    // DownloadSession runs one member at a time. Its payload counter survives
+    // detachment, unlike the live job, and excludes rechecked staging data.
+    let baseline = session.stats_snapshot().counters.fetched_bytes;
+    let fetched = || {
+        session
+            .stats_snapshot()
+            .counters
+            .fetched_bytes
+            .saturating_sub(baseline)
+    };
+    let mut last_payload = 0;
     let result = async {
         let session_handle = session.clone();
         let torrent_bytes = listing.torrent_bytes.clone();
@@ -381,6 +393,7 @@ async fn transfer_member(
                 io::Error::other(format!("Could not check torrent staging. {error:#}"))
             })?;
         let resumed = job.stats();
+        progress(TransferUpdate::TorrentPayload(0))?;
         progress(TransferUpdate::Bytes(
             resumed.progress_bytes.min(file.size),
             file.size,
@@ -394,6 +407,11 @@ async fn transfer_member(
             loop {
                 check_stopped(stopped)?;
                 let stats = job.stats();
+                let received = fetched();
+                if received > last_payload {
+                    progress(TransferUpdate::TorrentPayload(received))?;
+                    last_payload = received;
+                }
                 if let Some(error) = stats.error {
                     return Err(io::Error::other(format!(
                         "Torrent transfer failed. {error}"
@@ -445,7 +463,14 @@ async fn transfer_member(
     };
     staging.sync()?;
     detach?;
-    result?;
+    // Stop or failure may interrupt polling before the final observation.
+    let received = fetched();
+    let observation = if received > last_payload {
+        progress(TransferUpdate::TorrentPayload(received))
+    } else {
+        Ok(())
+    };
+    result.and(observation)?;
     check_stopped(stopped)?;
     staging.verified_member(file.size, metainfo)
 }

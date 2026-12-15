@@ -1680,6 +1680,7 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
     let stopped = AtomicBool::new(false);
     let mut completions = 0;
     let mut torrent_events = Vec::new();
+    let mut payload = Vec::new();
     let result = if mode == "verify-all" {
         // Keep the existing download-only entry point in the loopback fixture.
         download::run(
@@ -1707,10 +1708,12 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
             application::DownloadReporter {
                 storage_readers: None,
                 output: &mut io::sink(),
-                on_progress: Some(&mut |event| {
-                    if let application::DownloadProgress::Torrent(status) = event {
-                        torrent_events.push(status);
+                on_progress: Some(&mut |event| match event {
+                    application::DownloadProgress::Torrent(status) => torrent_events.push(status),
+                    application::DownloadProgress::TorrentPayload { received } => {
+                        payload.push(received)
                     }
+                    _ => {}
                 }),
                 on_torrent_completed: Some(&mut |completion| {
                     assert_eq!(mode, "resume", "Unexpected torrent completion");
@@ -1740,6 +1743,16 @@ fn torrent_queue_worker() -> anyhow::Result<()> {
         )
     };
     assert_eq!(completions, usize::from(mode == "resume"));
+    if matches!(mode.as_str(), "stop" | "resume") {
+        assert_eq!(payload.first(), Some(&0));
+        assert!(payload.is_sorted());
+        assert!(payload.last().is_some_and(|&bytes| bytes > 0));
+    } else if matches!(
+        mode.as_str(),
+        "already-verified" | "missing-companion" | "stale-companion"
+    ) {
+        assert!(payload.is_empty());
+    }
     if mode == "resume" {
         assert_eq!(
             &torrent_events[..2],

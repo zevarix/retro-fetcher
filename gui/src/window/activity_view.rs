@@ -626,14 +626,28 @@ impl FetcherWindow {
                 view.child(super::storage::render_storage_progress(progress, cx))
             })
             .when_some(self.batch_flow.activity.as_ref(), |view, activity| {
+                let running = self.batch_flow.is_downloading();
+                let show_transfer = handoff_progress.is_none() && storage_progress.is_none();
                 view.when_some(
-                    activity
-                        .current
-                        .as_ref()
-                        .filter(|row| {
-                            handoff_progress.is_none() && storage_progress.is_none()
-                                && (!self.batch_flow.is_downloading() || row.outcome.is_none())
-                        }),
+                    activity.last_transfer
+                        .filter(|_| show_transfer && !running && activity.torrents.groups.is_empty())
+                        .and_then(|index| self.batch_flow.queue.row(index)),
+                    |view, row| {
+                        view.child(div().text_xs().truncate().child(format!(
+                            "Last transfer · {} · {}",
+                            row.provider.map_or("Source unknown", |provider| provider.as_ref()),
+                            display_text(row.name),
+                        )))
+                    },
+                )
+                .when_some(
+                    activity.current.as_ref().filter(|row| {
+                        show_transfer && if running {
+                            row.outcome.is_none()
+                        } else {
+                            !activity.torrents.groups.is_empty() && row.source.is_some()
+                        }
+                    }),
                     |view, row| {
                         view.child(
                             h_flex()
