@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::fmt;
 use std::io::{self, ErrorKind, Read};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::de::{self, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -19,17 +19,17 @@ use crate::package::ArchiveFormat;
 use crate::torrent::reviewed_selection;
 
 mod directory;
-
+mod systems;
 use directory::DirectoryIndex;
+pub(crate) use systems::CatalogCache;
 
 const SEARCH_URL: &str = "https://minerva-archive.org/v1/api/rom/search";
 const MAX_QUERY_BYTES: usize = 1024;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const PAGE_SIZE: usize = 100;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_BATCH_REQUESTS: usize = 32;
-const MAX_BATCH_ROW_CHECKS: usize = 500_000;
+// Bound retained response pages, not the number of titles a catalog can search.
+const MAX_CACHED_PAGES: usize = 32;
 
 #[derive(Debug)]
 pub(crate) struct SearchResults {
@@ -51,6 +51,7 @@ pub(crate) struct Candidate {
 pub(crate) enum CandidateOrigin {
     Targeted,
     Directory,
+    Torrent,
 }
 
 impl Candidate {
@@ -64,6 +65,9 @@ impl Candidate {
         // A fresh directory lookup must preserve the row's exact path and
         // the file index when its magnet specifies one.
         let path = hex::encode(Sha256::digest(self.path.as_bytes()));
+        if self.origin == CandidateOrigin::Torrent {
+            return format!("torrent:{}:{path}:{}", self.info_hash, self.id);
+        }
         match self.file_index {
             Some(index) => format!("{}:{}:{path}:{index}:directory", self.id, self.info_hash),
             None => format!("{}:{}:{path}:directory", self.id, self.info_hash),
@@ -92,23 +96,28 @@ pub(crate) fn search(rom_name: &str, set_name: &str, scope: &str) -> io::Result<
     Ok(matches.into_results())
 }
 
-/// Reuse catalog pages for one batch across rows and directory scopes.
+/// Reuse bounded catalog pages and directory indexes throughout a catalog search.
 pub(crate) struct BatchSearch {
     agent: ureq::Agent,
-    deadline: Instant,
-    // One entry per attempted request, including failures, with each page limited to 100
-    // rows from at most 2 MiB of JSON. Directory and DAT row filters are applied on lookup.
+    pub(crate) check_torrents: bool,
+    // Retain bounded recent lookup pages, including failures. Each page is separately
+    // limited to 100 rows from at most 2 MiB of JSON.
     pages: BTreeMap<(&'static str, String), io::Result<CatalogPage>>,
     directories: BTreeMap<String, io::Result<DirectoryIndex>>,
     no_intro_directory: Option<String>,
-    remaining_row_checks: usize,
 }
 
 impl BatchSearch {
+    pub(crate) fn for_catalog(header: &crate::plan::CatalogHeader) -> Self {
+        // A system is only a hint for the published directory. The exact
+        // source path and the requested DAT hashes are still authoritative.
+        Self::new(header.retro_distro_system().or(header.name.as_deref()))
+    }
+
     pub(crate) fn new(catalog_name: Option<&str>) -> Self {
         Self {
             agent: search_agent(),
-            deadline: Instant::now() + BATCH_TIMEOUT,
+            check_torrents: false,
             pages: BTreeMap::new(),
             directories: BTreeMap::new(),
             // No-Intro's canonical platform titles match the system directory
@@ -120,22 +129,28 @@ impl BatchSearch {
                         && portable_relative_path(name).is_some()
                 })
                 .map(str::to_owned),
-            remaining_row_checks: MAX_BATCH_ROW_CHECKS,
         }
     }
 
-    /// Return `None` if a missing page could not be fetched within the batch budgets.
+    /// Check a row using the current directory index or bounded per-request lookups.
     pub(crate) fn search(
         &mut self,
         rom_name: &str,
         set_name: &str,
         scope: &str,
     ) -> io::Result<Option<SearchResults>> {
-        self.search_observed(rom_name, set_name, scope, &mut |_| Ok(()))
+        self.search_catalog(
+            &mut CatalogCache::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            rom_name,
+            set_name,
+            scope,
+            &mut |_| Ok(()),
+        )
     }
 
-    /// Observe actual requests while retaining the same per-batch cache and limits.
-    pub(crate) fn search_observed(
+    /// Observe actual requests while retaining the bounded response cache.
+    fn search_fallback(
         &mut self,
         rom_name: &str,
         set_name: &str,
@@ -200,21 +215,19 @@ impl BatchSearch {
             return Ok(None);
         };
         let directory = format!("{}/{directory}", scope.group);
-        let at_limit = self.directories.len() + self.pages.len() >= MAX_BATCH_REQUESTS;
         let index = match self.directories.entry(directory) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let remaining = self.deadline.saturating_duration_since(Instant::now());
-                if at_limit || remaining.is_zero() {
-                    return Ok(None);
-                }
-                let index = fetch(&self.agent, entry.key(), remaining.min(REQUEST_TIMEOUT));
+                let index = fetch(&self.agent, entry.key(), directory::DIRECTORY_TIMEOUT);
                 entry.insert(index)
             }
         };
         let index = index.as_ref().map_err(copy_catalog_error)?;
         let names = SearchNames::new(rom_name, set_name)?;
-        Ok(index.search(&names, &mut self.remaining_row_checks))
+        // Every directory candidate belongs to exactly one stem bucket. Bound
+        // the work for this lookup by the maximum admitted directory rows.
+        let mut remaining = directory::MAX_DIRECTORY_ROWS;
+        Ok(index.search(&names, &mut remaining))
     }
 
     fn search_with(
@@ -224,33 +237,26 @@ impl BatchSearch {
         scope: &str,
         mut fetch_page: impl FnMut(&ureq::Agent, &str, &str, Duration) -> io::Result<CatalogPage>,
     ) -> io::Result<Option<SearchResults>> {
-        if self.remaining_row_checks == 0 {
-            return Ok(None);
-        }
         let scope = Scope::parse(scope)?;
         let names = SearchNames::new(rom_name, set_name)?;
         let mut matches = SearchMatches::default();
 
         for query in names.queries()?.into_iter().flatten() {
-            let at_page_limit = self.pages.len() + self.directories.len() >= MAX_BATCH_REQUESTS;
-            let page = match self.pages.entry((scope.group, query)) {
+            let key = (scope.group, query);
+            // Cache pressure only evicts prior lookup pages. Directory indexes
+            // remain available and a new title is never deferred by cache size.
+            if self.pages.len() >= MAX_CACHED_PAGES && !self.pages.contains_key(&key) {
+                self.pages.clear();
+            }
+            let page = match self.pages.entry(key) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
-                    let remaining = self.deadline.saturating_duration_since(Instant::now());
-                    if at_page_limit || remaining.is_zero() {
-                        return Ok(None);
-                    }
                     let (group, query) = entry.key();
-                    let fetched =
-                        fetch_page(&self.agent, query, group, remaining.min(REQUEST_TIMEOUT));
+                    let fetched = fetch_page(&self.agent, query, group, REQUEST_TIMEOUT);
                     entry.insert(fetched)
                 }
             };
             let page = page.as_ref().map_err(copy_catalog_error)?;
-            let Some(remaining) = self.remaining_row_checks.checked_sub(page.rows.len()) else {
-                return Ok(None);
-            };
-            self.remaining_row_checks = remaining;
             matches.add_page(page, &scope, &names);
         }
 
@@ -411,16 +417,9 @@ fn search_page(
         })?;
     let status = response.status().as_u16();
     if status != 200 {
-        let kind = match status {
-            300..=399 => ErrorKind::InvalidData,
-            401 | 403 => ErrorKind::PermissionDenied,
-            408 => ErrorKind::TimedOut,
-            429 => ErrorKind::WouldBlock,
-            500..=599 => ErrorKind::ConnectionAborted,
-            _ => ErrorKind::Other,
-        };
-        return Err(io::Error::new(
-            kind,
+        return Err(crate::transfer::response_status_error(
+            status,
+            response.headers(),
             format!("MiNERVA catalog search returned HTTP {status}"),
         ));
     }
@@ -650,6 +649,7 @@ mod tests {
                     &mut |phase| {
                         events.borrow_mut().push(match phase {
                             DiscoverySourcePhase::Listing => "listing wait",
+                            DiscoverySourcePhase::TorrentMetadata => "metadata wait",
                             DiscoverySourcePhase::Lookup => "lookup wait",
                         });
                         Ok(())
@@ -942,11 +942,12 @@ mod tests {
     }
 
     #[test]
-    fn batch_counts_attempts_and_preserves_cached_pages_after_the_limit() {
+    fn batch_bounds_cached_pages_without_limiting_later_lookups() {
         let mut batch = BatchSearch::new(None);
         let mut requests = 0;
-        let mut fetch = |_: &ureq::Agent, query: &str, _: &str, _: Duration| {
+        let mut fetch = |_: &ureq::Agent, query: &str, _: &str, timeout: Duration| {
             requests += 1;
+            assert_eq!(timeout, REQUEST_TIMEOUT);
             if query == "entry0" {
                 let mut page = parse_page(&[candidate_fixture(1, "./TOSEC/First/Entry0.bin", 0)]);
                 page.truncated = true;
@@ -957,7 +958,7 @@ mod tests {
                 Ok(parse_page(&[]))
             }
         };
-        for index in 0..MAX_BATCH_REQUESTS {
+        for index in 0..MAX_CACHED_PAGES {
             let query = format!("entry{index}");
             let result = batch.search_with(&format!("{query}.bin"), &query, "tosec", &mut fetch);
             if index == 1 {
@@ -966,39 +967,30 @@ mod tests {
                 assert!(result.unwrap().is_some());
             }
         }
-        assert_eq!(requests, MAX_BATCH_REQUESTS);
-        let unexpected_request = |_: &ureq::Agent, _: &str, _: &str, _: Duration| {
-            panic!("exhausted batch made an HTTP request")
-        };
-
-        for (rom, set) in [("New.bin", "New"), ("Entry0.bin", "New")] {
-            let result = batch
-                .search_with(rom, set, "tosec", unexpected_request)
-                .unwrap();
-            assert!(result.is_none());
-        }
-
-        let result = batch
-            .search_with(
-                "Entry0.bin",
-                "Entry0",
-                "path:TOSEC/First",
-                unexpected_request,
-            )
+        let cached = batch
+            .search_with("Entry0.bin", "Entry0", "path:TOSEC/First", |_, _, _, _| {
+                panic!("cache hit made another request")
+            })
             .unwrap()
             .unwrap();
-        assert_eq!(result.candidates[0].id, 1);
-        assert!(result.truncated);
+        assert_eq!(cached.candidates[0].id, 1);
+        assert!(cached.truncated);
+
+        let later = batch
+            .search_with("New.bin", "New", "tosec", &mut fetch)
+            .unwrap()
+            .unwrap();
+        assert!(later.candidates.is_empty());
+        assert_eq!(requests, MAX_CACHED_PAGES + 1);
+        assert!(batch.pages.len() <= MAX_CACHED_PAGES);
     }
 
     #[test]
-    fn batch_limits_requests_to_the_remaining_time_and_keeps_cache_hits() {
+    fn batch_applies_request_timeout_independently_of_prior_lookups() {
         let mut batch = BatchSearch::new(None);
-        let budget = Duration::from_secs(15);
-        batch.deadline = Instant::now() + budget;
         let result = batch
             .search_with("Entry.bin", "Entry", "tosec", |_, _, _, timeout| {
-                assert!(!timeout.is_zero() && timeout <= budget);
+                assert_eq!(timeout, REQUEST_TIMEOUT);
                 Ok(parse_page(&[candidate_fixture(
                     1,
                     "./TOSEC/First/Entry.bin",
@@ -1008,26 +1000,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(result.candidates[0].id, 1);
-
-        batch.deadline = Instant::now();
-        let unexpected_request = |_: &ureq::Agent, _: &str, _: &str, _: Duration| {
-            panic!("expired batch made an HTTP request")
-        };
         let cached = batch
-            .search_with("Entry.bin", "Entry", "path:tosec/First", unexpected_request)
+            .search_with("Entry.bin", "Entry", "path:tosec/First", |_, _, _, _| {
+                panic!("cached lookup made another request")
+            })
             .unwrap()
             .unwrap();
         assert_eq!(cached.candidates[0].id, 1);
-        let missing = batch
-            .search_with("Entry.bin", "Entry", "redump", unexpected_request)
+        let other = batch
+            .search_with("Entry.bin", "Entry", "redump", |_, _, _, timeout| {
+                assert_eq!(timeout, REQUEST_TIMEOUT);
+                Ok(parse_page(&[]))
+            })
+            .unwrap()
             .unwrap();
-        assert!(missing.is_none());
-
-        batch.remaining_row_checks = 0;
-        let exhausted = batch
-            .search_with("Entry.bin", "Entry", "tosec", unexpected_request)
-            .unwrap();
-        assert!(exhausted.is_none());
+        assert!(other.candidates.is_empty());
     }
 
     #[test]

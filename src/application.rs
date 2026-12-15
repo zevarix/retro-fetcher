@@ -1,5 +1,6 @@
 //! Shared plan and source operations for the desktop presentation.
 
+pub use crate::discover_command::DiscoveryCache;
 pub use crate::torrent::TorrentCacheLease;
 
 pub use crate::download::{
@@ -64,9 +65,9 @@ pub use crate::discovery_diagnostics::{
 };
 use crate::download::{self, DesktopDestination, DownloadPaths};
 pub use crate::download::{
-    CompletedTorrent, DownloadProgress, DownloadReporter, DownloadSelection, HandoffPhase,
-    HandoffProgress, PartialRestartReview, RecoveryFailure, RowOutcome, TransferRate,
-    VerifiedHandoff, WorkspaceRow, WorkspaceStatus,
+    BatchRetryReview, BatchSharingChoice, CompletedTorrent, DownloadProgress, DownloadReporter,
+    DownloadSelection, HandoffPhase, HandoffProgress, PartialRestartReview, RecoveryFailure,
+    RowOutcome, TransferRate, VerifiedHandoff, WorkspaceRow, WorkspaceStatus,
 };
 use crate::edgeemu::{self, EdgeEmu, EdgeEmuAsset, EdgeEmuCandidate};
 use crate::github_releases::{GithubReleaseListing, GithubReleaseScope, GithubReleases};
@@ -224,7 +225,7 @@ impl Session {
         scope: &str,
     ) -> io::Result<minerva::SearchResults> {
         let (rom, set) = self.reviewable_dat_names(row)?;
-        minerva::BatchSearch::new(self.plan.catalog().header.name.as_deref())
+        minerva::BatchSearch::for_catalog(&self.plan.catalog().header)
             .search(rom, set, scope)?
             .ok_or_else(|| io::Error::other("MiNERVA catalog lookup limit reached"))
     }
@@ -546,7 +547,7 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
     ) -> io::Result<()> {
-        self.search_using(preferences, output, None)
+        self.search_using(preferences, output, None, None)
     }
 
     /// Find candidates with typed progress and a stop request between provider calls.
@@ -556,7 +557,7 @@ impl Session {
         output: &mut impl Write,
         control: DiscoveryControl<'_>,
     ) -> io::Result<()> {
-        self.search_using(preferences, output, Some(control))
+        self.search_using(preferences, output, Some(control), None)
     }
 
     fn search_using(
@@ -564,6 +565,7 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: Option<DiscoveryControl<'_>>,
+        cache: Option<crate::discover_command::DiscoveryMode<'_>>,
     ) -> io::Result<()> {
         let archive = InternetArchive::new();
         let github = GithubReleases::new();
@@ -571,6 +573,7 @@ impl Session {
             preferences,
             output,
             control,
+            cache,
             DiscoveryProviders {
                 list_item: |id: &str| archive.list_item(id),
                 list_release: |scope: &GithubReleaseScope| github.list_release(scope),
@@ -589,6 +592,7 @@ impl Session {
             preferences,
             output,
             None,
+            None,
             DiscoveryProviders {
                 list_item,
                 list_release: |_: &GithubReleaseScope| Err(io::ErrorKind::NotFound.into()),
@@ -601,6 +605,7 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: Option<DiscoveryControl<'_>>,
+        cache: Option<crate::discover_command::DiscoveryMode<'_>>,
         providers: DiscoveryProviders<
             impl FnMut(&str) -> io::Result<ItemListing>,
             impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
@@ -635,6 +640,7 @@ impl Session {
             preferences,
             true,
             DiscoveryReporting {
+                cache,
                 record: &mut |row, note| {
                     if let SearchNote::SavedSourceCheck(outcome) = note {
                         checked.record_search_check(row, outcome);
@@ -690,7 +696,7 @@ impl Session {
             return Err(io::Error::other(SourceReview::Disabled.reason()));
         }
         let scoped = preferences.for_internet_archive_search(items.to_vec())?;
-        self.search_using(&scoped, output, control)
+        self.search_using(&scoped, output, control, None)
     }
 
     pub fn suggest_items(

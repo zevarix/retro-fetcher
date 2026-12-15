@@ -177,6 +177,12 @@ impl<'a> CatalogMatches<'a> {
         }
     }
 
+    /// A cancellable catalog pass starts a new comparison budget per row.
+    /// Bounded suggestion probes retain their existing cumulative budget.
+    pub(crate) fn begin_row(&mut self) {
+        self.remaining_raw_comparisons = MAX_RAW_COMPARISONS;
+    }
+
     pub(crate) fn find(&mut self, set_name: &str, rom: &Rom) -> io::Result<Match<'a>> {
         let mut review = None;
         for found in self.find_each(set_name, rom) {

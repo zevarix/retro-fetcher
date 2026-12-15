@@ -167,16 +167,15 @@ impl InternetArchive {
             })?;
         match response.status().as_u16() {
             200 => {}
-            401 | 403 => return Err(restricted_item(item_id)),
+            401 => return Err(restricted_item(item_id)),
+            403 if !response.headers().contains_key("retry-after") => {
+                return Err(restricted_item(item_id));
+            }
             404 | 410 => return Err(missing_item(item_id)),
             status => {
-                let kind = match status {
-                    408 => io::ErrorKind::TimedOut,
-                    429 => io::ErrorKind::WouldBlock,
-                    _ => io::ErrorKind::Other,
-                };
-                return Err(io::Error::new(
-                    kind,
+                return Err(crate::transfer::response_status_error(
+                    status,
+                    response.headers(),
                     format!("Internet Archive returned HTTP {status} for {item_id:?}"),
                 ));
             }

@@ -1,6 +1,7 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { websiteRoot } from './pages.mjs';
+import { keyFile, validateKey } from './notify-indexnow.mjs';
 
 const output = path.join(websiteRoot, 'dist');
 const origin = 'https://documentation.invalid';
@@ -31,6 +32,20 @@ for (const filename of files) {
 }
 let checked = 0;
 const failures = [];
+validateKey(await readFile(path.join(output, keyFile)));
+// Crawlers need the canonical sitemap discovery endpoint at the site root.
+const robots = await readFile(path.join(output, 'robots.txt'), 'utf8');
+const expectedRobots = 'User-agent: *\nAllow: /\nSitemap: https://retrofetcher.com/sitemap-index.xml\n';
+if (robots !== expectedRobots) {
+  failures.push('robots.txt: expected public crawling and the canonical sitemap index URL');
+}
+const sitemap = await readFile(path.join(output, 'sitemap-index.xml'), 'utf8');
+if (!sitemap.includes('<loc>https://retrofetcher.com/sitemap-0.xml</loc>')) {
+  failures.push('sitemap-index.xml: expected the canonical generated sitemap URL');
+}
+if (!(await stat(path.join(output, 'sitemap-0.xml'))).isFile()) {
+  failures.push('sitemap-0.xml: expected the generated sitemap');
+}
 for (const filename of files) {
   const relative = path.relative(output, filename).split(path.sep).join('/');
   const location = new URL(relative.endsWith('index.html') ? relative.slice(0, -10) : relative, `${origin}/`);

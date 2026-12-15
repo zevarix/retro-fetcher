@@ -85,6 +85,9 @@ checked. Native app acceptance remains separate.
 The canonical site is **https://retrofetcher.com**. Astro's `site` setting owns
 that origin, and routes use the domain root. Keep `base` unset for this custom
 domain; `/retro-fetcher/` is not part of the public URL structure.
+The maintained `public/robots.txt` advertises the generated
+`sitemap-index.xml` at the canonical origin; built-site validation checks
+that both crawler-discovery files are published.
 
 The [Documentation site workflow](../.github/workflows/documentation-pages.yml)
 builds on relevant pull requests and pushes to `main`. It can also be run from
@@ -106,6 +109,29 @@ Repository Pages settings own the GitHub Actions publishing source, custom
 domain, and HTTPS configuration. DNS is managed separately. The workflow reads
 that Pages configuration and publishes the verified static output; it does not
 need a hosting password or an additional deployment secret.
+
+### Search discovery notifications
+
+The maintained root IndexNow text file is a deliberately public,
+host-specific ownership marker, not a private credential. Build validation
+checks that the marker is present and valid in the generated site.
+
+After the reviewed website has actually been published, use the following
+explicit command from this directory to notify participating search engines
+of selected new or changed canonical pages. Use the matching built artifact
+in the ignored dist directory; do not submit a speculative preview.
+
+    node scripts/notify-indexnow.mjs / /docs/
+
+Supply only genuinely new or changed sitemap paths. The command validates
+the selection, matches the live marker and each page's exact bytes against
+the reviewed build, and sends a single HTTPS POST only if all checks pass.
+It accepts HTTP 200 (receipt) or 202 (key validation pending), neither of
+which establishes indexing or ranking. It does not automatically retry or
+run on ordinary native-app or documentation builds. Record the receipt
+before considering another submission; never repeat an uncertain POST.
+Google sitemap submission is separate. See the
+[official IndexNow protocol](https://www.indexnow.org/documentation).
 
 ### Domain operations
 

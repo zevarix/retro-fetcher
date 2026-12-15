@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::*;
 use retro_fetcher::application::{
-    BatchRun, BatchSession, BatchVerifiedHandoff, CompletedTorrent, DesktopSharing,
-    DesktopSharingSettings, DownloadProgress, DownloadReporter, DownloadSelection,
-    SourcePreferences, TorrentCacheLease, WorkspaceStatus,
+    BatchRun, BatchSession, BatchSharingChoice, BatchVerifiedHandoff, CompletedTorrent,
+    DesktopSharing, DesktopSharingSettings, DownloadProgress, DownloadReporter, SourcePreferences,
+    TorrentCacheLease, WorkspaceStatus,
 };
 use retro_fetcher::sources::SourceId;
 
@@ -165,6 +165,18 @@ impl FetcherWindow {
             self.batch_flow.download_only = !preferences.is_enabled(SourceId::BitTorrentMagnet);
             self.batch_flow.sharing_choice_set = true;
         }
+        self.batch_flow.reviewed_preferences = Some(preferences);
+    }
+
+    pub(super) fn restore_saved_batch_preferences(
+        &mut self,
+        preferences: SourcePreferences,
+        choice: Option<BatchSharingChoice>,
+    ) {
+        // Unknown legacy history cannot inherit approval from global settings
+        // or another run.
+        self.batch_flow.download_only = choice != Some(BatchSharingChoice::ShareVerified);
+        self.batch_flow.sharing_choice_set = true;
         self.batch_flow.reviewed_preferences = Some(preferences);
     }
 
@@ -446,6 +458,9 @@ impl FetcherWindow {
         if let Some(error) = &checked.error {
             return Some(error.clone());
         }
+        if self.batch_resume_available(cx) {
+            return None;
+        }
         if !self.batch_flow.download_only
             && self
                 .batch_flow
@@ -459,10 +474,26 @@ impl FetcherWindow {
         None
     }
 
-    fn batch_resume_available(&self, cx: &App) -> bool {
+    pub(super) fn sync_saved_batch_choice(
+        &mut self,
+        saved: &BatchRunResult,
+        choice: BatchSharingChoice,
+        cx: &App,
+    ) {
+        // Activity may belong to another saved run than the visible draft.
+        if input_path(&self.batch_destination, cx).as_ref() == Some(&saved.folder)
+            && self.batch_flow.approval.as_ref().is_some_and(|approval| {
+                approval.run().saved_plan_sha256() == Some(saved.fingerprint.as_str())
+            })
+        {
+            self.batch_flow.download_only = choice == BatchSharingChoice::DownloadOnly;
+            self.batch_flow.sharing_choice_set = true;
+        }
+    }
+
+    pub(super) fn batch_resume_available(&self, cx: &App) -> bool {
         self.batch_flow.last_run.as_ref().is_some_and(|last| {
-            (last.stopped || last.restored)
-                && input_path(&self.batch_destination, cx).as_ref() == Some(&last.folder)
+            input_path(&self.batch_destination, cx).as_ref() == Some(&last.folder)
                 && self.batch_flow.approval.as_ref().is_some_and(|approval| {
                     approval.run().saved_plan_sha256() == Some(last.fingerprint.as_str())
                 })
@@ -752,10 +783,9 @@ fn execute_batch(
                 }
                 on_progress(event);
             };
-            approval.run().download_observed(
+            approval.run().start_desktop_observed(
                 &folder,
                 preferences,
-                DownloadSelection::All,
                 stopped,
                 DownloadReporter {
                     output,
@@ -1183,6 +1213,10 @@ mod tests {
         );
         assert_eq!(reopened.workspace_status(&destination)?, status);
         assert!(snapshot.is_file());
+        assert_eq!(
+            reopened.saved_sharing_choice(&destination)?,
+            Some(retro_fetcher::application::BatchSharingChoice::DownloadOnly)
+        );
         assert_eq!(
             fs::read_dir(destination)?.count(),
             1,

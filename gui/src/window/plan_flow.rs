@@ -1045,11 +1045,12 @@ impl FetcherWindow {
     ) -> impl IntoElement {
         let sharing = self.batch_sharing_enabled(cx);
         let requested = !self.batch_flow.download_only;
+        let recovery = self.batch_resume_available(cx);
         setup_card(cx)
             .child(h_flex().gap_2().justify_between()
                 .child(div().font_semibold().child("BitTorrent sharing"))
                 .child(Checkbox::new("batch-download-only").label("Download only")
-                    .checked(self.batch_flow.download_only).disabled(self.busy())
+                    .checked(self.batch_flow.download_only).disabled(self.busy() || recovery)
                     .on_click(cx.listener(|this, value, _, cx| this.set_batch_download_only(*value, cx)))))
             .child(div().text_sm().child(if review.sharing.is_empty() {
                 "This batch has no torrent payload to share.".to_owned()
@@ -1061,6 +1062,7 @@ impl FetcherWindow {
             } else {
                 format!("Sharing Off · {} reviewed torrents will be downloaded without sharing.", review.sharing.len())
             }))
+            .when(recovery, |view| view.child(div().text_xs().child("Change sharing in the retry review before confirming.")))
             .when(!review.sharing.is_empty(), |view| view.child(
                 h_flex().gap_2()
                     .child(Button::new("batch-sharing-details").small()

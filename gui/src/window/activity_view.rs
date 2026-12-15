@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use gpui_base::{ElementExt as _, InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::progress::Progress;
@@ -16,7 +17,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
-    CatalogId, RecoveryFailure, TorrentFailureDiagnostics, TorrentShareState,
+    BatchSharingChoice, CatalogId, RecoveryFailure, TorrentFailureDiagnostics, TorrentShareState,
 };
 
 use crate::activity::queue::QueueCounts;
@@ -545,6 +546,7 @@ impl FetcherWindow {
             .child(div().text_sm().whitespace_normal().child(format!(
                 "Discard {bytes} saved {unit} and the resume record, then retry component {number}. Verified files will be kept."
             )))
+            .child(div().text_sm().child("Sharing Off (HTTP partial restart)"))
             .when_some(row, |view, row| {
                 view.child(detail("Component", format!("#{number} · {} · {}", row.catalog, row.name).into(), cx))
                     .when_some(row.provider.zip(row.source), |view, (provider, source)| {
@@ -1363,6 +1365,33 @@ impl FetcherWindow {
                 review.runnable.len(),
                 review.verified,
             )))
+            .when_some(review.sharing_choice(), |view, choice| {
+                let download_only = choice == BatchSharingChoice::DownloadOnly;
+                let available = self.retry_sharing_available();
+                view.child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .debug_selector(|| "activity-retry-sharing-choice".into())
+                                .font_semibold()
+                                .child(review.sharing_label()),
+                        )
+                        .child(
+                            Checkbox::new("activity-retry-download-only")
+                                .label("Download only")
+                                .checked(download_only)
+                                .disabled(self.busy() || (download_only && !available))
+                                .on_click(cx.listener(|this, value, _, cx| {
+                                    this.set_retry_download_only(*value, cx)
+                                })),
+                        )
+                        .when(!download_only && !available, |line| {
+                            line.child(div().child("Sharing unavailable; choose Download only."))
+                        }),
+                )
+            })
             .when_some(self.batch_flow.last_run.as_ref(), |view, run| {
                 let folder = display_text(&run.folder.to_string_lossy());
                 view.child(
@@ -1440,9 +1469,10 @@ impl FetcherWindow {
                         self.activity_tab != ActivityTab::Components,
                         |summary| {
                             summary.child(format!(
-                                "{} eligible · {} recorded verified",
+                                "{} eligible · {} recorded verified · {}",
                                 review.runnable.len(),
                                 review.verified,
+                                review.sharing_label(),
                             ))
                         },
                     ))
@@ -1465,7 +1495,13 @@ impl FetcherWindow {
                             .debug_selector(|| "activity-apply-recovery".into())
                             .label(review.kind.label())
                             .custom(plan_action(cx))
-                            .disabled(self.busy() || review.runnable.is_empty())
+                            .disabled(
+                                self.busy()
+                                    || review.runnable.is_empty()
+                                    || (review.sharing_choice()
+                                        == Some(BatchSharingChoice::ShareVerified)
+                                        && !self.retry_sharing_available()),
+                            )
                             .on_click(cx.listener(|this, _, _, cx| this.accept_batch_recovery(cx))),
                     )
                 },
@@ -1719,8 +1755,8 @@ mod tests {
         VisualTestContext, point, px, size,
     };
     use retro_fetcher::application::{
-        BatchSession, DownloadProgress, RowOutcome, Session, SourcePreferences, TorrentShareState,
-        TorrentShareStatus,
+        BatchSession, BatchSharingChoice, DownloadProgress, RowOutcome, Session, SourcePreferences,
+        TorrentShareState, TorrentShareStatus,
     };
     use retro_fetcher::sources::SourceId;
     use std::fs;
@@ -2334,6 +2370,8 @@ mod tests {
             );
             last.stopped = true;
             view.batch_flow.last_run = Some(last);
+            // A draft choice must not be used to authorize this saved retry.
+            view.batch_flow.download_only = false;
             view.refresh_activity_page(cx);
             cx.notify();
         });
@@ -2367,12 +2405,17 @@ mod tests {
             cx.run_until_parked();
             frame(cx);
             assert!(cx.debug_bounds("activity-apply-recovery").is_some());
+            assert!(cx.debug_bounds("activity-retry-sharing-choice").is_some());
             view.read_with(cx, |view, cx| {
                 assert_eq!(view.activity_tab, ActivityTab::Components);
                 assert!(!view.activity_details_open);
                 let review = view.batch_flow.recovery.as_ref().unwrap();
                 assert!(review.kind == kind);
                 assert_eq!(review.runnable, expected);
+                assert_eq!(
+                    review.sharing_choice(),
+                    Some(BatchSharingChoice::DownloadOnly)
+                );
                 assert_eq!(
                     (review.verified, review.blocked, review.restart_partial),
                     (1, 1, 1)
@@ -2421,9 +2464,11 @@ mod tests {
         click("activity-review-partial", cx);
         cx.run_until_parked();
         frame(cx);
+        assert!(cx.debug_bounds("activity-retry-sharing-choice").is_none());
         view.read_with(cx, |view, _| {
             let review = view.batch_flow.recovery.as_ref().unwrap();
             assert_eq!(review.kind, BatchRecoveryKind::Restart(3));
+            assert!(review.sharing_choice().is_none());
             assert_eq!(review.runnable, [3]);
             let restart = review.restart.as_ref().unwrap();
             assert_eq!(restart.approval.bytes(), 2);

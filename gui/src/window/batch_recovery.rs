@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::*;
 use retro_fetcher::application::{
-    BatchRun, CompletedTorrent, DesktopSharing, DesktopSharingSettings, DownloadProgress,
-    DownloadReporter, DownloadSelection, PartialRestartReview, RecoveryFailure, RowOutcome,
-    SourcePreferences, WorkspaceStatus, list_download_runs,
+    BatchRetryReview, BatchRun, BatchSharingChoice, CompletedTorrent, DesktopSharing,
+    DesktopSharingSettings, DownloadProgress, DownloadReporter, DownloadSelection,
+    PartialRestartReview, RecoveryFailure, RowOutcome, SourcePreferences, WorkspaceStatus,
+    list_download_runs,
 };
 use retro_fetcher::sources::SourceId;
 
@@ -90,9 +91,34 @@ pub(super) struct BatchRecoveryReview {
     pub(super) folder: PathBuf,
     pub(super) fingerprint: String,
     preferences: SourcePreferences,
+    retry: Option<BatchRetryReview>,
 }
 
 impl BatchRecoveryReview {
+    fn prepare_retry(&mut self, run: &BatchRun) -> io::Result<()> {
+        if self.restart.is_none() && !self.runnable.is_empty() {
+            self.retry = Some(run.review_desktop_retry(
+                &self.folder,
+                &self.preferences,
+                self.runnable.clone(),
+            )?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn sharing_choice(&self) -> Option<BatchSharingChoice> {
+        self.retry.as_ref().map(BatchRetryReview::choice)
+    }
+
+    pub(super) fn sharing_label(&self) -> &'static str {
+        match self.sharing_choice() {
+            Some(BatchSharingChoice::ShareVerified) => "Sharing On",
+            None if self.restart.is_some() => "Sharing Off (HTTP partial restart)",
+            Some(BatchSharingChoice::DownloadOnly) => "Sharing Off · Download only",
+            None => "No retry available",
+        }
+    }
+
     fn matches(&self, run: &BatchRunResult) -> bool {
         self.folder == run.folder && self.fingerprint == run.fingerprint
     }
@@ -151,6 +177,7 @@ fn review_recovery(
             .ok_or_else(|| io::Error::other("The batch has no saved identity"))?
             .to_owned(),
         preferences: preferences.clone(),
+        retry: None,
     };
     for (row, current) in rows.iter().zip(&status.rows) {
         if row.row != current.row || Some(row.origin) != current.origin {
@@ -277,7 +304,8 @@ impl FetcherWindow {
         let job = cx.background_spawn(async move {
             let run = open_activity_run(&worker_folder, &worker_fingerprint)?;
             let status = run.workspace_status(&worker_folder)?;
-            let review = review_recovery(&run, &worker_folder, &status, &preferences, kind)?;
+            let mut review = review_recovery(&run, &worker_folder, &status, &preferences, kind)?;
+            review.prepare_retry(&run)?;
             let queue = QueueSeed::from_run(&run, &worker_folder, 0, Some(&status), phase)?;
             Ok::<_, io::Error>((review, status, queue))
         });
@@ -367,7 +395,7 @@ impl FetcherWindow {
         let sharing = match if review.restart.is_some() {
             Ok(None)
         } else {
-            self.recovery_sharing(&batch_review)
+            self.recovery_sharing(&batch_review, &review)
         } {
             Ok(sharing) => sharing,
             Err(error) => {
@@ -441,6 +469,9 @@ impl FetcherWindow {
                 let phase = phase_for_result(&execution.result);
                 let refresh_handoff = execution.saved.is_some();
                 if let Some(saved) = execution.saved {
+                    if let Some(choice) = execution.saved_choice {
+                        this.sync_saved_batch_choice(&saved, choice, cx);
+                    }
                     this.batch_flow.last_run = Some(saved);
                 }
                 if let Some(activity) = &mut this.batch_flow.activity {
@@ -473,9 +504,51 @@ impl FetcherWindow {
         }));
     }
 
-    fn recovery_sharing(&self, review: &BatchReview) -> io::Result<Option<DesktopSharing>> {
-        if self.batch_flow.download_only || review.sharing.is_empty() {
-            return Ok(None);
+    pub(super) fn retry_sharing_available(&self) -> bool {
+        self.batch_flow
+            .last_run
+            .as_ref()
+            .is_some_and(|run| !run.review.sharing.is_empty())
+            && self.preferences.is_enabled(SourceId::BitTorrentMagnet)
+            && self
+                .sharing_runtime
+                .as_ref()
+                .is_some_and(|runtime| !runtime.is_closed())
+    }
+
+    pub(super) fn set_retry_download_only(&mut self, download_only: bool, cx: &mut Context<Self>) {
+        if self.busy() || (!download_only && !self.retry_sharing_available()) {
+            return;
+        }
+        if let Some(retry) = self
+            .batch_flow
+            .recovery
+            .as_mut()
+            .and_then(|review| review.retry.as_mut())
+        {
+            retry.set_sharing_choice(if download_only {
+                BatchSharingChoice::DownloadOnly
+            } else {
+                BatchSharingChoice::ShareVerified
+            });
+            self.batch_flow.recovery_error = None;
+            cx.notify();
+        }
+    }
+
+    fn recovery_sharing(
+        &self,
+        batch: &BatchReview,
+        review: &BatchRecoveryReview,
+    ) -> io::Result<Option<DesktopSharing>> {
+        match review.sharing_choice() {
+            Some(BatchSharingChoice::DownloadOnly) => return Ok(None),
+            Some(BatchSharingChoice::ShareVerified) if !batch.sharing.is_empty() => {}
+            _ => {
+                return Err(io::Error::other(
+                    "Review the retry and its sharing choice again.",
+                ));
+            }
         }
         let runtime = self.sharing_runtime.as_ref()
             .filter(|runtime| !runtime.is_closed())
@@ -498,10 +571,11 @@ struct RecoveryExecution {
     saved: Option<BatchRunResult>,
     handoff: Option<BatchHandoffReview>,
     changed_review: Option<BatchRecoveryReview>,
+    saved_choice: Option<BatchSharingChoice>,
 }
 
 fn execute_recovery(
-    review: BatchRecoveryReview,
+    mut review: BatchRecoveryReview,
     batch_review: Arc<BatchReview>,
     preferences: &SourcePreferences,
     stopped: &AtomicBool,
@@ -517,6 +591,7 @@ fn execute_recovery(
                 saved: None,
                 handoff: None,
                 changed_review: None,
+                saved_choice: None,
             };
         }
     };
@@ -528,13 +603,16 @@ fn execute_recovery(
         let status = run.workspace_status(&review.folder)?;
         // Never refresh a destructive approval on the user's behalf. The core
         // checks the captured file handles and marker under the run lock.
-        let selection = if let BatchRecoveryKind::Restart(row) = review.kind {
+        let partial = if let BatchRecoveryKind::Restart(row) = review.kind {
             let restart = review
                 .restart
+                .take()
                 .ok_or_else(|| io::Error::other("Review the partial transfer again."))?;
             if restart.approval.row() != row
                 || review.runnable != [row]
                 || review.preferences != *preferences
+                || review.retry.is_some()
+                || attempt.sharing.is_some()
                 || !status.rows.iter().any(|r| {
                     r.row == row
                         && r.outcome == RowOutcome::Failed
@@ -545,13 +623,15 @@ fn execute_recovery(
                     "The selected transfer changed. Review the partial restart again.",
                 ));
             }
-            DownloadSelection::RestartPartial(restart.approval)
+            Some(restart.approval)
         } else {
-            let current = review_recovery(&run, &review.folder, &status, preferences, review.kind)?;
+            let mut current =
+                review_recovery(&run, &review.folder, &status, preferences, review.kind)?;
             if current.runnable != review.runnable || current.preferences != review.preferences {
+                current.prepare_retry(&run)?;
                 changed_review = Some(current);
             }
-            DownloadSelection::RetryRows(review.runnable.clone())
+            None
         };
         let scope_changed = changed_review.is_some();
         let seed = QueueSeed::from_run(
@@ -608,21 +688,32 @@ fn execute_recovery(
             }
             on_progress(event);
         };
-        run.download_observed(
-            &review.folder,
-            preferences,
-            selection,
-            stopped,
-            DownloadReporter {
-                output,
-                on_torrent_completed: attempt
-                    .sharing
-                    .as_ref()
-                    .map(|_| &mut completed as &mut dyn FnMut(CompletedTorrent)),
-                on_progress: Some(&mut report),
-                storage_readers: attempt.storage_readers.clone(),
-            },
-        )
+        let reporter = DownloadReporter {
+            output,
+            on_torrent_completed: attempt
+                .sharing
+                .as_ref()
+                .map(|_| &mut completed as &mut dyn FnMut(CompletedTorrent)),
+            on_progress: Some(&mut report),
+            storage_readers: attempt.storage_readers.clone(),
+        };
+        if let Some(partial) = partial {
+            return run.download_observed(
+                &review.folder,
+                preferences,
+                DownloadSelection::RestartPartial(partial),
+                stopped,
+                reporter,
+            );
+        }
+        let retry = review
+            .retry
+            .take()
+            .ok_or_else(|| io::Error::other("Review the retry again."))?;
+        if retry.rows() != review.runnable.as_slice() {
+            return Err(io::Error::other("The reviewed retry rows changed."));
+        }
+        run.retry_desktop_observed(&review.folder, preferences, retry, stopped, reporter)
     })();
     let was_stopped = result
         .as_ref()
@@ -656,6 +747,7 @@ fn execute_recovery(
             output.finish_queue(phase_for_result(&result));
         }
     }
+    let saved_choice = run.saved_sharing_choice(&review.folder).ok().flatten();
     let saved = BatchRunResult {
         folder: review.folder,
         fingerprint: review.fingerprint,
@@ -670,6 +762,7 @@ fn execute_recovery(
         saved: Some(saved),
         handoff,
         changed_review,
+        saved_choice,
     }
 }
 
@@ -765,8 +858,11 @@ mod tests {
         fs::write(&marker, b"{}")?;
         assert!(check(&status, &preferences).is_err());
         fs::write(&marker, format!(r#"{{"key":"{KEY}"}}"#))?;
-        let review = check(&status, &preferences)?;
+        let mut review = check(&status, &preferences)?;
         assert_eq!(review.runnable, [5]);
+        review.prepare_retry(run)?;
+        assert!(review.sharing_choice().is_none());
+        assert_eq!(review.sharing_label(), "Sharing Off (HTTP partial restart)");
         let restart = review.restart.unwrap();
         assert_eq!(restart.approval.row(), 5);
         assert_eq!(restart.approval.bytes(), 1);
@@ -838,6 +934,89 @@ mod tests {
         )?;
         assert!(review.runnable.is_empty());
         assert_eq!(review.blocked, 6);
+        Ok(())
+    }
+
+    #[test]
+    fn accepted_recovery_uses_the_reviewed_download_only_choice() -> io::Result<()> {
+        use retro_fetcher::application::BatchSharingChoice;
+
+        let owned = tempfile::tempdir()?;
+        let (approval, preferences, destination) = fixture(owned.path())?;
+        let run = approval.run();
+        let snapshot = run.approved_workspace_plan_path(&destination)?;
+        let workspace = snapshot.parent().unwrap();
+        let original_plan = fs::read(&snapshot)?;
+        fs::write(
+            workspace.join("reviewed-plan.sha256"),
+            run.saved_plan_sha256().unwrap(),
+        )?;
+        // Existing files are verified by the production worker; no source is contacted.
+        for (set, rows) in [(1, [1, 2, 3]), (2, [5, 6, 7])] {
+            let directory = workspace
+                .join("verified")
+                .join(format!("{set:06}-Owned set"));
+            fs::create_dir_all(&directory)?;
+            for row in rows {
+                fs::write(directory.join(format!("row-{row}.bin")), b"abc")?;
+            }
+        }
+        let status = run.workspace_status(&destination)?;
+        let mut review = review_recovery(
+            run,
+            &destination,
+            &status,
+            &preferences,
+            BatchRecoveryKind::Remaining,
+        )?;
+        review.prepare_retry(run)?;
+        assert_eq!(
+            review.sharing_choice(),
+            Some(BatchSharingChoice::DownloadOnly)
+        );
+        assert_eq!(run.saved_sharing_choice(&destination)?, None);
+        let execution = execute_recovery(
+            review,
+            approval.review(),
+            &preferences,
+            &AtomicBool::new(false),
+            &mut ActivityWriter::default(),
+            BatchAttempt {
+                operation: 1,
+                sharing: None,
+                storage_readers: None,
+            },
+            |_| {},
+        );
+        execution.result?;
+        assert_eq!(
+            execution.saved_choice,
+            Some(BatchSharingChoice::DownloadOnly)
+        );
+        let saved = execution.saved.unwrap();
+        assert_eq!(
+            saved
+                .status?
+                .rows
+                .iter()
+                .filter(|row| matches!(
+                    row.outcome,
+                    RowOutcome::Verified | RowOutcome::AlreadyVerified
+                ))
+                .count(),
+            6
+        );
+        assert_eq!(
+            run.saved_sharing_choice(&destination)?,
+            Some(BatchSharingChoice::DownloadOnly)
+        );
+        assert_eq!(fs::read(&snapshot)?, original_plan);
+        for row in [1, 2, 3, 5, 6, 7] {
+            assert_eq!(
+                fs::read(destination.join(format!("row-{row}.bin")))?,
+                b"abc"
+            );
+        }
         Ok(())
     }
 

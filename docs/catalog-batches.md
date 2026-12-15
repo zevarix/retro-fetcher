@@ -63,7 +63,7 @@ Adding a catalog supplies the expected files and their verification metadata. So
 | --- | --- |
 | Selected sources | Files with an eligible source for Download review. The actual bytes still need verification. |
 | Unchecked | Search has not established a result in the current review. Check sources again. An imported plan may have no saved discovery history. |
-| Search deferred | A bounded provider search reached its limit. Use **Continue search** to check more entries while retaining earlier choices. |
+| Search deferred | A search or metadata check did not reach this entry. Internal work batches advance automatically; use **Continue search** after stopping or when work remains unfinished. |
 | No match | The checked source listings had no compatible match. Review another source or scope. |
 | Needs review | A candidate needs a choice or another check, or the DAT itself requires review. Open the file details for the reason. |
 | Source review | A selected source needs attention under the current source settings. Resolve that source issue before starting its transfer. |
@@ -71,7 +71,7 @@ Adding a catalog supplies the expected files and their verification metadata. So
 
 Use **Find remaining sources** to check unfinished catalogs in one operation. The progress identifies the catalog being checked. Stop retains completed search work; start the remaining search again to continue. Individual catalog cards also offer **Find sources** or **Continue search**. Source failures remain visible, with **Retry remaining checks** for a recoverable check.
 
-Each search keeps the existing provider request, time and candidate limits. A completed search pass can leave deferred entries or source problems. Its completion message reports the catalog's actual readiness. It does not mean every file is ready to download.
+Requests have individual timeouts and bounded response sizes. A full search can continue through multiple internal batches. During one search, the desktop reuses MiNERVA system metadata and configured Internet Archive, GitHub release and HTTPS manifest listings across catalogs. A rate limit pauses further requests to that provider for the rest of the search. Other enabled providers remain available in their configured order. Start a new search after the provider’s retry interval to refresh unavailable listings. With torrent checks enabled, it checks exact paths and boundary pieces against the system metadata. With checks disabled, it reads directory listings without contacting peers. Open **Activity → Catalog activity → Show diagnostics** after discovery to see request counts and timings. The Plan counts show which files are ready for review. Verification happens during download.
 
 **Review selected download** supports a partial batch. The review shows which catalogs and files are selected and which entries still need discovery or review. Selected transfer progress covers that approved subset; the full catalog coverage can remain incomplete.
 
@@ -114,7 +114,7 @@ source. Do not sum those fields to measure unique network traffic.
 
 The output must be a new file. An exact duplicate DAT is rejected explicitly; identical display names are permitted when the original DAT content identities differ. Catalog order fixes the run's row numbers. Existing single-catalog plan, FixDAT, ZIP, and Archive-files commands retain their existing behavior. `plan-batch` accepts DAT/FixDAT plans; it does not turn Archive-files reviews into DAT catalogs.
 
-The batch is bounded as a whole: at most 256 catalogs, 64 MiB of portable metadata, 500,000 set/component records, and the existing shared torrent-review member limit. A large incoming catalog cannot bypass these limits by being individually valid.
+A batch can contain up to 256 catalogs, 64 MiB of portable metadata, 500,000 set and component records and 500,000 reviewed member records. Reviewed member records include boundary companions. A single torrent can contain up to 100,000 files. The metadata worker continues automatically after each group of up to 8,192 candidates. The separate limit of 8,192 approved members for sharing still applies.
 
 ## Identity and counting
 

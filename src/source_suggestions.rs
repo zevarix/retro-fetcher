@@ -294,7 +294,7 @@ fn suggest_from_collection(
 
 fn catalog_scopes(header: &CatalogHeader) -> Vec<Vec<String>> {
     // Only catalog descriptors participate. Set names, ROM names and digests remain local.
-    let mut scopes = [retro_distro_system(header), header.name.as_deref()]
+    let mut scopes = [header.retro_distro_system(), header.name.as_deref()]
         .into_iter()
         .flatten()
         .map(scope_terms)
@@ -362,16 +362,6 @@ fn scope_terms(text: &str) -> Vec<String> {
         }
     }
     terms
-}
-
-fn retro_distro_system(header: &CatalogHeader) -> Option<&str> {
-    let name = header.name.as_deref()?;
-    if header.author.as_deref() != Some("Retro Distro") || !name.ends_with(" FixDAT") {
-        return None;
-    }
-    // Retro Distro appends its dataset system after the provider and version.
-    let (_, system) = header.description.as_deref()?.rsplit_once(" · ")?;
-    Some(system)
 }
 
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {

@@ -86,12 +86,38 @@ impl Session {
 
     /// Search only still-unchecked/deferred rows, keeping earlier proposals,
     /// deliberate selections, ambiguities and no-match evidence intact.
-    /// Each invocation retains the normal provider request/time limits.
+    /// Per-request timeouts and provider failures remain distinct from internal cache windows.
     pub fn search_remaining_observed(
         &mut self,
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: DiscoveryControl<'_>,
+    ) -> io::Result<()> {
+        self.search_remaining_using(preferences, output, control, None)
+    }
+
+    /// Keep provider requests and rate limits shared across a listing-only search.
+    pub fn search_remaining_with_cache(
+        &mut self,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+        control: DiscoveryControl<'_>,
+        cache: &mut super::DiscoveryCache,
+    ) -> io::Result<()> {
+        self.search_remaining_using(
+            preferences,
+            output,
+            control,
+            Some(crate::discover_command::DiscoveryMode::Listings(cache)),
+        )
+    }
+
+    pub(super) fn search_remaining_using(
+        &mut self,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+        control: DiscoveryControl<'_>,
+        cache: Option<crate::discover_command::DiscoveryMode<'_>>,
     ) -> io::Result<()> {
         let archive = InternetArchive::new();
         let github = GithubReleases::new();
@@ -99,6 +125,7 @@ impl Session {
             preferences,
             output,
             control,
+            cache,
             DiscoveryProviders {
                 list_item: |id: &str| archive.list_item(id),
                 list_release: |scope: &GithubReleaseScope| github.list_release(scope),
@@ -145,6 +172,7 @@ impl Session {
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: DiscoveryControl<'_>,
+        cache: Option<crate::discover_command::DiscoveryMode<'_>>,
         providers: DiscoveryProviders<
             impl FnMut(&str) -> io::Result<ItemListing>,
             impl FnMut(&GithubReleaseScope) -> io::Result<GithubReleaseListing>,
@@ -169,6 +197,7 @@ impl Session {
             preferences,
             true,
             DiscoveryReporting {
+                cache,
                 record: &mut |row, note| {
                     if let SearchNote::SavedSourceCheck(outcome) = note {
                         checked.record_search_check(row, outcome);
@@ -357,6 +386,7 @@ mod tests {
                 stopped,
                 on_progress: observe,
             },
+            None,
             DiscoveryProviders {
                 list_item: |_: &str| Ok(listing()),
                 list_release: crate::discover_command::unexpected_release,
@@ -495,6 +525,7 @@ mod tests {
                     stopped: &AtomicBool::new(false),
                     on_progress: &mut |_| {},
                 },
+                None,
                 DiscoveryProviders {
                     list_item: |_: &str| {
                         panic!("oversized retained evidence must fail before provider access")
@@ -594,6 +625,7 @@ mod tests {
                     stopped: &stopped,
                     on_progress: &mut |_| {},
                 },
+                None,
                 DiscoveryProviders {
                     list_item: |_: &str| {
                         Ok(first_listing.take().expect("one owned listing request"))

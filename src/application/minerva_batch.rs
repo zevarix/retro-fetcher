@@ -32,13 +32,17 @@ impl Session {
             stopped,
             on_progress,
         } = control;
-        self.search_observed(
+        let mut cache = super::DiscoveryCache::default();
+        self.search_using(
             preferences,
             output,
-            DiscoveryControl {
+            Some(DiscoveryControl {
                 stopped,
                 on_progress: &mut *on_progress,
-            },
+            }),
+            Some(crate::discover_command::DiscoveryMode::PeerChecks(
+                &mut cache,
+            )),
         )?;
         self.check_minerva_batch(
             output,
@@ -46,17 +50,35 @@ impl Session {
                 stopped,
                 on_progress,
             },
-            |groups, output, completed| catalog_batch::inspect(groups, stopped, output, completed),
+            |groups, output, completed| {
+                catalog_batch::inspect(&cache.minerva.metadata, groups, stopped, output, completed)
+            },
         )
     }
 
     /// Continue unresolved catalog lookups and check their exact torrent metadata.
-    /// Earlier selections and candidate reviews remain intact between bounded passes.
+    /// Earlier selections and candidate reviews remain intact while internal batches advance.
     pub fn find_and_check_remaining_minerva(
         &mut self,
         preferences: &SourcePreferences,
         output: &mut impl Write,
         control: DiscoveryControl<'_>,
+    ) -> io::Result<()> {
+        self.find_remaining_with_cache(
+            preferences,
+            output,
+            control,
+            &mut super::DiscoveryCache::default(),
+        )
+    }
+
+    /// Reuse immutable system listings within this one multi-catalog operation.
+    pub fn find_remaining_with_cache(
+        &mut self,
+        preferences: &SourcePreferences,
+        output: &mut impl Write,
+        control: DiscoveryControl<'_>,
+        cache: &mut super::DiscoveryCache,
     ) -> io::Result<()> {
         if !preferences.is_enabled(SourceId::BitTorrentMagnet)
             || preferences.minerva_scopes().next().is_none()
@@ -70,13 +92,14 @@ impl Session {
             stopped,
             on_progress,
         } = control;
-        self.search_remaining_observed(
+        self.search_remaining_using(
             preferences,
             output,
             DiscoveryControl {
                 stopped,
                 on_progress: &mut *on_progress,
             },
+            Some(crate::discover_command::DiscoveryMode::PeerChecks(cache)),
         )?;
         self.check_minerva_batch(
             output,
@@ -84,7 +107,9 @@ impl Session {
                 stopped,
                 on_progress,
             },
-            |groups, output, completed| catalog_batch::inspect(groups, stopped, output, completed),
+            |groups, output, completed| {
+                catalog_batch::inspect(&cache.minerva.metadata, groups, stopped, output, completed)
+            },
         )
     }
 
@@ -92,86 +117,129 @@ impl Session {
         &mut self,
         output: &mut W,
         control: DiscoveryControl<'_>,
-        inspect: impl FnOnce(&CatalogGroups, &mut W, &mut MemberChecks) -> io::Result<()>,
+        mut inspect: impl FnMut(&CatalogGroups, &mut W, &mut MemberChecks) -> io::Result<()>,
     ) -> io::Result<()> {
         control.check_stopped()?;
         (control.on_progress)(DiscoveryProgress::CheckingTorrentMetadata);
-        let mut groups = CatalogGroups::new();
-        let mut queued = 0;
-        let eligible_rows: HashSet<_> = self
-            .review_rows()
-            .filter(|row| !row.skipped && !row.warning && row.provider.is_none())
-            .filter_map(|row| row.index)
-            .collect();
-        for (row, note) in self.evidence.iter_mut().enumerate() {
-            if !eligible_rows.contains(&row) {
-                continue;
+        // Internal batches bound work and retained metadata, not the user's search.
+        // A completed batch automatically advances any candidates it could not reach.
+        loop {
+            control.check_stopped()?;
+            let mut groups = CatalogGroups::new();
+            let mut queued = 0;
+            let mut pending = 0;
+            let eligible_rows: HashSet<_> = self
+                .review_rows()
+                .filter(|row| !row.skipped && !row.warning && row.provider.is_none())
+                .filter_map(|row| row.index)
+                .collect();
+            for (row, note) in self.evidence.iter_mut().enumerate() {
+                if !eligible_rows.contains(&row) {
+                    continue;
+                }
+                let SearchNote::Minerva(listing) = note else {
+                    continue;
+                };
+                if listing.truncated || (listing.review_reason.is_some() && !listing.deferred) {
+                    continue;
+                }
+                listing.deferred = false;
+                let [candidate] = listing.candidates.as_slice() else {
+                    listing.review_reason =
+                        Some("Several MiNERVA candidates need individual review.");
+                    continue;
+                };
+                let Some(path) = candidate.path.strip_prefix("./") else {
+                    listing.review_reason = Some("The MiNERVA catalog member path is invalid.");
+                    continue;
+                };
+                pending += 1;
+                if queued == MAX_BATCH_MEMBERS
+                    || (groups.len() == MAX_BATCH_TORRENTS
+                        && !groups.contains_key(&candidate.info_hash))
+                {
+                    listing.review_reason = Some(BATCH_LIMIT);
+                    listing.deferred = true;
+                    continue;
+                }
+                groups
+                    .entry(candidate.info_hash.clone())
+                    .or_default()
+                    .push(CatalogMember {
+                        row,
+                        path: path.to_owned(),
+                        expected_index: candidate.file_index,
+                    });
+                queued += 1;
             }
-            let SearchNote::Minerva(listing) = note else {
-                continue;
-            };
-            if listing.truncated || (listing.review_reason.is_some() && !listing.deferred) {
-                continue;
-            }
-            listing.deferred = false;
-            let [candidate] = listing.candidates.as_slice() else {
-                listing.review_reason = Some("Several MiNERVA candidates need individual review.");
-                continue;
-            };
-            let Some(path) = candidate.path.strip_prefix("./") else {
-                listing.review_reason = Some("The MiNERVA catalog member path is invalid.");
-                continue;
-            };
-            if queued == MAX_BATCH_MEMBERS
-                || (groups.len() == MAX_BATCH_TORRENTS
-                    && !groups.contains_key(&candidate.info_hash))
-            {
-                listing.review_reason = Some(BATCH_LIMIT);
-                listing.deferred = true;
-                continue;
-            }
-            groups
-                .entry(candidate.info_hash.clone())
-                .or_default()
-                .push(CatalogMember {
-                    row,
-                    path: path.to_owned(),
-                    expected_index: candidate.file_index,
-                });
-            queued += 1;
-        }
-        let mut checks = MemberChecks::new();
-        let result = inspect(&groups, output, &mut checks);
-        if result.is_err() {
-            let reason = if result
-                .as_ref()
-                .is_err_and(|error| error.kind() == ErrorKind::Interrupted)
-            {
-                "Batch metadata check stopped before reaching this candidate."
-            } else {
-                "Batch metadata check ended before reaching this candidate."
-            };
-            for members in groups.values() {
-                for member in members {
-                    if let std::collections::btree_map::Entry::Vacant(entry) =
-                        checks.entry(member.row)
-                    {
-                        entry.insert(Err(reason));
-                        if let Some(SearchNote::Minerva(listing)) =
-                            self.evidence.get_mut(member.row)
+            let mut checks = MemberChecks::new();
+            let result = inspect(&groups, output, &mut checks);
+            if result.is_err() {
+                let reason = if result
+                    .as_ref()
+                    .is_err_and(|error| error.kind() == ErrorKind::Interrupted)
+                {
+                    "Batch metadata check stopped before reaching this candidate."
+                } else {
+                    "Batch metadata check ended before reaching this candidate."
+                };
+                for members in groups.values() {
+                    for member in members {
+                        if let std::collections::btree_map::Entry::Vacant(entry) =
+                            checks.entry(member.row)
                         {
-                            listing.deferred = true;
+                            entry.insert(Err(reason));
+                            if let Some(SearchNote::Minerva(listing)) =
+                                self.evidence.get_mut(member.row)
+                            {
+                                listing.deferred = true;
+                            }
                         }
                     }
                 }
             }
+            let ready = self.apply_minerva_checks(checks)?;
+            result?;
+            writeln!(
+                output,
+                "{ready} torrent members ready out of {queued} queued for metadata checks."
+            )?;
+            let remaining = eligible_rows
+                .iter()
+                .filter(|&&row| {
+                    matches!(
+                        self.evidence.get(row),
+                        Some(SearchNote::Minerva(listing))
+                            if listing.deferred && listing.review_reason == Some(BATCH_LIMIT)
+                    )
+                })
+                .count();
+            if remaining == 0 {
+                return Ok(());
+            }
+            if remaining >= pending {
+                // Retrying an unchanged set would spin forever. Preserve candidates
+                // with an actionable resource error instead of pretending they were checked.
+                // Only classify candidates actually attempted in this batch.
+                // Later groups must still get their turn, even if the first
+                // group could not make progress.
+                for member in groups.values().flatten() {
+                    if let Some(SearchNote::Minerva(listing)) = self.evidence.get_mut(member.row)
+                        && listing.deferred
+                        && listing.review_reason == Some(BATCH_LIMIT)
+                    {
+                        listing.deferred = false;
+                        listing.review_reason = Some(
+                            "Torrent metadata review cannot advance within its supported resource bounds. Review this candidate individually.",
+                        );
+                    }
+                }
+            }
+            writeln!(
+                output,
+                "Continuing metadata checks for {remaining} remaining candidates."
+            )?;
         }
-        let ready = self.apply_minerva_checks(checks)?;
-        result?;
-        writeln!(
-            output,
-            "{ready} torrent members ready out of {queued} queued for metadata checks."
-        )
     }
 
     fn apply_minerva_checks(&mut self, mut checks: MemberChecks) -> io::Result<usize> {
@@ -233,8 +301,10 @@ impl Session {
             if self.minerva_review.record(row, member, &mut retained_bytes) {
                 checked_rows.insert(row);
             } else {
-                listing.review_reason = Some(BATCH_LIMIT);
-                listing.deferred = true;
+                listing.review_reason = Some(
+                    "The retained torrent review reached its supported capacity. Review the remaining candidates separately.",
+                );
+                listing.deferred = false;
             }
         }
         if !checked_rows.is_empty() {
@@ -437,4 +507,54 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::Interrupted);
         Ok(())
     }
+}
+
+/// Exercise the production discovery and portable review path with an actual
+/// full DAT. This contacts public catalogs and peers for metadata only.
+#[cfg(test)]
+#[test]
+#[ignore = "requires a pinned full DAT with more than one batch of eligible torrent members and live peer metadata"]
+fn live_multi_batch_review() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::atomic::AtomicBool;
+
+    let path = std::path::PathBuf::from(std::env::var("FETCHER_LARGE_DAT")?);
+    let expected = std::env::var("FETCHER_LARGE_DAT_SHA256")?;
+    let mut session = Session::open_dat(&path)?;
+    assert_eq!(session.plan.catalog().sha256, expected);
+    let preferences = SourcePreferences::default();
+    let mut cache = super::DiscoveryCache::default();
+    session.find_remaining_with_cache(
+        &preferences,
+        &mut io::sink(),
+        DiscoveryControl {
+            stopped: &AtomicBool::new(false),
+            on_progress: &mut |_| {},
+        },
+        &mut cache,
+    )?;
+    for observation in cache.take_observations() {
+        eprintln!("{observation}");
+    }
+    let status = session.source_readiness(&preferences);
+    eprintln!("{status:?}");
+    assert_eq!(status.remaining_discovery(), 0);
+    let review = session
+        .torrent_batch_review()
+        .ok_or("No reviewed targets")?;
+    eprintln!(
+        "{} targets, {} boundary members",
+        review.targets.len(),
+        review.companions.len()
+    );
+    assert!(review.targets.len() > MAX_BATCH_MEMBERS);
+    let folder = tempfile::tempdir()?;
+    let saved = folder.path().join("checked.json");
+    session.export_plan(&saved)?;
+    let reopened = Session::open_plan(&saved)?;
+    let loaded = reopened
+        .torrent_batch_review()
+        .ok_or("Missing saved review")?;
+    assert_eq!(loaded.targets, review.targets);
+    assert_eq!(loaded.companions, review.companions);
+    Ok(())
 }
