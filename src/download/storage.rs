@@ -26,6 +26,10 @@ const MAX_STORAGE_DEPTH: usize = 64;
 const MAX_RETAINED_FILES: usize = 64;
 const MAX_RETAINED_DIRECTORIES: usize = 32;
 
+mod inspection;
+pub(crate) use inspection::inspect as inspect_archives;
+pub use inspection::{ArchiveInspection, ArchiveMatch, MAX_INSPECTION_ROWS};
+
 #[cfg(test)]
 mod tests;
 

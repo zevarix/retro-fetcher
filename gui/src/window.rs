@@ -40,6 +40,7 @@ use crate::theme;
 
 mod activity_log;
 mod activity_view;
+mod archive_inspection;
 mod batch;
 mod batch_flow;
 mod batch_recovery;
@@ -119,6 +120,7 @@ enum Work {
     CheckWorkspace(PathBuf),
     VerifyHandoff,
     VerifyBatchHandoff(Arc<HandoffCheck>),
+    InspectArchives(Arc<AtomicBool>),
     Storage(storage::StorageAction, Arc<storage::StorageCheck>),
     Download {
         folder: PathBuf,
@@ -147,6 +149,7 @@ impl Work {
             Self::FindMinerva => "Searching MiNERVA catalogs",
             Self::Choose => "Selecting candidate",
             Self::Download { stop, .. }
+            | Self::InspectArchives(stop)
             | Self::CheckTorrent(stop)
             | Self::SearchAndCheckTorrents(stop)
             | Self::FindRemainingSources(stop)
@@ -176,6 +179,7 @@ impl Work {
             Self::PrepareRemainingSources => "Preparing plan for remaining files",
             Self::CheckBatchDestination(_) => "Checking download folder",
             Self::CheckWorkspace(_) => "Reading workspace outcomes",
+            Self::InspectArchives(_) => "Inspecting retained ZIPs",
             Self::VerifyHandoff => "Rechecking verified files",
             Self::VerifyBatchHandoff(check) if check.stopped.load(Ordering::Relaxed) => {
                 "Stopping Handoff check"
@@ -193,6 +197,7 @@ impl Work {
         match self {
             Self::Download { stop, .. }
             | Self::CheckTorrent(stop)
+            | Self::InspectArchives(stop)
             | Self::Search(stop)
             | Self::SearchAndCheckTorrents(stop)
             | Self::FindRemainingSources(stop)
@@ -1571,6 +1576,9 @@ impl FetcherWindow {
                 | Work::VerifyHandoff
         ) {
             self.handoff = None;
+        }
+        if !matches!(work, Work::InspectArchives(_)) {
+            self.batch_flow.inspection = None;
         }
         let reports_activity = work.reports_activity();
         if reports_activity && !self.batch_flow.is_downloading() {

@@ -450,6 +450,9 @@ impl FetcherWindow {
         let queue = &self.batch_flow.queue;
         let counts = queue.counts();
         let running = self.batch_flow.is_downloading();
+        if let Some(review) = &self.batch_flow.inspection {
+            return self.render_archive_inspection(review, cx);
+        }
         if let Some(review) = &self.batch_flow.recovery
             && let Some(restart) = &review.restart
         {
@@ -487,6 +490,20 @@ impl FetcherWindow {
                                 count_label(queue.catalogs().len(), "catalog", "catalogs"),
                                 count_label(queue.len(), "component", "components")
                             )),
+                    )
+                    .when(
+                        !running && counts.failed > 0 && self.batch_flow.recovery.is_none(),
+                        |bar| {
+                            bar.child(
+                                Button::new("activity-review-archives")
+                                    .small()
+                                    .label("Review recoverable files…")
+                                    .disabled(self.busy() || self.batch_flow.last_run.is_none())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_archive_inspection(cx)
+                                    })),
+                            )
+                        },
                     )
                     .child(
                         Button::new("activity-catalog-scope")
@@ -1708,7 +1725,7 @@ fn percent(value: u64, total: u64) -> f32 {
     }
 }
 
-fn activity_scroll(
+pub(super) fn activity_scroll(
     id: &'static str,
     label: &'static str,
     scroll: &ScrollHandle,

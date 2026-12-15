@@ -44,12 +44,14 @@ pub use sharing_choice::{BatchRetryReview, BatchSharingChoice};
 pub(crate) use sharing_choice::{
     read as read_batch_sharing_choice, review_retry as review_batch_retry,
 };
+pub(crate) use storage::inspect_archives;
 pub use storage::{
-    CacheCleanupDisposition, CacheCleanupEntry, CacheCleanupItemResult, CacheCleanupResult,
-    CacheCleanupReview, StorageCategory, StoragePhase, StorageProgress, StorageUsage,
-    WorkspaceStorage, apply_workspace_cache_cleanup, inspect_download_run_storage,
-    inspect_workspace_storage, review_download_run_cache_cleanup_with_readers,
-    review_workspace_cache_cleanup, review_workspace_cache_cleanup_with_readers,
+    ArchiveInspection, ArchiveMatch, CacheCleanupDisposition, CacheCleanupEntry,
+    CacheCleanupItemResult, CacheCleanupResult, CacheCleanupReview, MAX_INSPECTION_ROWS,
+    StorageCategory, StoragePhase, StorageProgress, StorageUsage, WorkspaceStorage,
+    apply_workspace_cache_cleanup, inspect_download_run_storage, inspect_workspace_storage,
+    review_download_run_cache_cleanup_with_readers, review_workspace_cache_cleanup,
+    review_workspace_cache_cleanup_with_readers,
 };
 pub(crate) use workspace_plan::{
     approve_workspace_plan, approve_workspace_run, open_workspace_plan, open_workspace_run,
