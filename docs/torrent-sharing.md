@@ -30,11 +30,21 @@ groups. Compare **Transfer estimate** and **Verified output** before approval.
 Companions supply boundary bytes; only verified DAT targets are published as
 qualified components.
 
-Reopening a saved plan retains its reviewed members but may show
-**Transfer estimate unavailable**. That means the estimate is not available,
-not that the transfer requires zero bytes. **Verified output** is the expected
-DAT-target size; it does not include companion bytes or claim that verification
-has already completed.
+When you use `plan-torrent`, Retro Fetcher checks the selected member and
+the files that supply neighboring bytes in the same metadata lookup. A new
+version 9 plan saves these identities and the byte range of the pieces needed
+for each checked target. Reopening the plan restores the estimate. Targets
+that share a piece in one torrent count that piece once. A short final piece
+counts only its actual length. Peer retries and existing cached pieces can
+change the number of bytes received.
+
+Older plans remain readable. If a plan lacks piece ranges, the estimate may
+show **unknown sizes** or **Transfer estimate unavailable**. To check a
+manual selection again, use `plan-torrent --plan` with its original row,
+magnet and file index, and save to a new path. Review the new plan before
+starting. **Verified output** gives the requested DAT size before transfer.
+The engine checks current metadata against the reviewed members before
+downloading. Estimates grant no permission to publish or share files.
 
 ![Windows Plan Torrent files view showing one selected DAT target of 24 KiB, one companion, an unavailable transfer estimate and expected verified output of 24 KiB.](screenshots/torrent-targets.png)
 

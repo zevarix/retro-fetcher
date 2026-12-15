@@ -19,7 +19,7 @@ impl Session {
         batch::estimate_with(
             self.effective_plan(),
             |set| self.region_includes(set),
-            |row| self.checked_piece_bytes(row),
+            |row, file| self.checked_piece_bytes(row, file),
         )
     }
 

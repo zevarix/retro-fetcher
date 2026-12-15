@@ -790,6 +790,8 @@ impl FetcherWindow {
                     .text_color(cx.theme().muted_foreground)
                     .child(if self.busy() {
                         "Updating this catalog. Torrent files will return when its review is ready."
+                    } else if self.session.as_ref().is_some_and(Session::has_saved_torrent_sources) {
+                        "Companions and transfer estimate unavailable. Recheck the magnet with plan-torrent to review its pieces."
                     } else {
                         "No torrent files are available in this catalog review."
                     })
