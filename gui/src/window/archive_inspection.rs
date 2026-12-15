@@ -1,15 +1,17 @@
 //! A transient, read-only view of retained failures in the frozen Activity run.
-use std::collections::BTreeSet;
+
+mod tables;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::presentation::{Tone, technical};
 use gpui_base::StyledExt;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::component::table::{TableDelegate, TableEvent, TableState};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{ArchiveInspection, RecoveryFailure, RowOutcome};
@@ -18,41 +20,20 @@ use super::activity_view::activity_scroll;
 use super::batch_recovery::open_activity_run;
 use super::download_activity::format_bytes;
 use super::plan_overview::{plan_background, plan_card};
+use super::presentation::{Tone, technical};
 use super::{FetcherWindow, Work};
 use crate::activity::QueuePhase;
 use crate::review::display_text;
-
-// Neither page size controls the amount of work submitted to the core.
-const CHOICES_PER_PAGE: usize = 8;
-const RESULTS_PER_PAGE: usize = 3;
-
-struct Entry {
-    row: usize,
-    name: String,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Order {
-    Row,
-    Name,
-}
+use tables::{Choices, Results, viewport};
 
 pub(super) struct Inspection {
-    failures: Vec<Entry>,
-    matching: Vec<usize>,
-    // Visible selection edits cannot change this count. Recompute on
-    // filter changes and reset when clearing the entire selection.
-    hidden_selected: usize,
-    selected: BTreeSet<usize>,
+    choices: Entity<TableState<Choices>>,
+    results: Entity<TableState<Results>>,
     search: Entity<InputState>,
-    _subscription: Subscription,
-    order: Order,
-    descending: bool,
-    page: usize,
-    result_page: usize,
+    _subscriptions: Vec<Subscription>,
     scroll: ScrollHandle,
     completed: Arc<AtomicUsize>,
-    results: Option<Vec<ArchiveInspection>>,
+    showing_results: bool,
     message: Option<(Tone, String)>,
 }
 
@@ -61,46 +42,18 @@ impl Inspection {
         if let Some((tone, _)) = &self.message {
             return *tone;
         }
-        if self.results.is_some() {
+        if self.showing_results {
             Tone::Success
         } else {
             Tone::Info
         }
     }
 
-    fn filter(&mut self, cx: &App) {
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        self.matching = self
-            .failures
-            .iter()
-            .filter(|entry| {
-                query.is_empty()
-                    || entry.name.contains(&query)
-                    || entry.row.to_string() == query.trim_start_matches('#')
-            })
-            .map(|entry| entry.row)
-            .collect();
-        self.hidden_selected = self.selected.len()
-            - self
-                .matching
-                .iter()
-                .filter(|i| self.selected.contains(i))
-                .count();
-        self.page = 0;
-        self.scroll.set_offset(Point::default());
-    }
-
-    fn sort(&mut self, order: Order, cx: &App) {
-        self.descending = self.order == order && !self.descending;
-        self.order = order;
-        self.failures.sort_unstable_by(|a, b| match order {
-            Order::Name => a.name.cmp(&b.name).then(a.row.cmp(&b.row)),
-            Order::Row => a.row.cmp(&b.row),
+    fn edit_choices(&self, cx: &mut App, change: impl FnOnce(&mut Choices)) {
+        self.choices.update(cx, |state, cx| {
+            change(state.delegate_mut());
+            cx.notify();
         });
-        if self.descending {
-            self.failures.reverse();
-        }
-        self.filter(cx);
     }
 }
 
@@ -116,43 +69,46 @@ impl FetcherWindow {
             return;
         }
         let queue = &self.batch_flow.queue;
-        let failures: Vec<_> = (1..=queue.len())
-            .filter_map(|i| {
-                let row = queue.row(i)?;
-                (row.phase == QueuePhase::Failed
-                    && row.failure_kind == Some(RecoveryFailure::Verification))
-                .then(|| Entry {
-                    row: i,
-                    name: row.name.to_lowercase(),
-                })
-            })
-            .collect();
-        let matching: Vec<_> = failures.iter().map(|e| e.row).collect();
-        let selected = matching.iter().copied().collect();
+        let data = Choices::new((1..=queue.len()).filter_map(|i| {
+            let row = queue.row(i)?;
+            (row.phase == QueuePhase::Failed
+                && row.failure_kind == Some(RecoveryFailure::Verification))
+            .then_some((i, row.name.as_ref()))
+        }));
+        let choices = cx.new(|cx| TableState::new(data, window, cx));
+        let results = cx.new(|cx| TableState::new(Results::default(), window, cx));
+        let checked = cx.observe(&choices, |_, _, cx| cx.notify());
+        let active = cx.subscribe(&results, |this, _, event, cx| {
+            if matches!(event, TableEvent::SelectRow(_) | TableEvent::ClearSelection) {
+                if let Some(r) = &this.batch_flow.inspection {
+                    r.scroll.set_offset(Point::default());
+                }
+                cx.notify();
+            }
+        });
         let search = cx
             .new(|cx| InputState::new(window, cx).placeholder("Filter by filename or row number"));
         let subscription = cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change)
                 && let Some(review) = &mut this.batch_flow.inspection
             {
-                review.filter(cx);
-                cx.notify();
+                let query = review.search.read(cx).value();
+                review.choices.update(cx, |state, cx| {
+                    state.delegate_mut().filter(&query);
+                    state.clear_selection(cx);
+                    state.scroll_to_row(0, cx);
+                    cx.notify();
+                });
             }
         });
         self.batch_flow.inspection = Some(Inspection {
-            failures,
-            matching,
-            hidden_selected: 0,
-            selected,
+            choices,
+            results,
             search,
-            _subscription: subscription,
-            order: Order::Row,
-            descending: false,
-            result_page: 0,
-            page: 0,
-            scroll: ScrollHandle::new(),
+            _subscriptions: vec![subscription, checked, active],
+            showing_results: false,
+            scroll: ScrollHandle::default(),
             completed: Arc::default(),
-            results: None,
             message: None,
         });
         cx.notify();
@@ -170,12 +126,18 @@ impl FetcherWindow {
         let Some(review) = self.batch_flow.inspection.as_mut() else {
             return;
         };
-        let rows: Vec<_> = review.selected.iter().copied().collect();
+        let rows: Vec<_> = review
+            .choices
+            .read(cx)
+            .delegate()
+            .checked
+            .iter()
+            .copied()
+            .collect();
         if rows.is_empty() {
             return;
         }
-        review.results = None;
-        review.result_page = 0;
+        review.edit_choices(cx, |data| data.busy = true);
         review.message = None;
         review.completed.store(0, Ordering::Relaxed);
         let completed = Arc::clone(&review.completed);
@@ -201,10 +163,17 @@ impl FetcherWindow {
                     return;
                 };
                 review.scroll.set_offset(Point::default());
+                review.edit_choices(cx,|data|data.busy=false);
                 match work.read_result(result) {
                     Ok(rows) => {
                         let blocked = rows.iter().filter(|r| r.result.is_err()).count();
-                        review.results = Some(rows);
+                        review.results.update(cx, |state, cx| {
+                            state.delegate_mut().replace(rows);
+                            state.set_selected_row(0, cx);
+                            state.scroll_to_row(0, cx);
+                            cx.notify();
+                        });
+                        review.showing_results = true;
                         this.status = if blocked == 0 {
                             "Inspection complete. No recovery performed.".into()
                         } else {
@@ -270,53 +239,17 @@ impl FetcherWindow {
             .gap_2()
             .bg(plan_background(cx))
             .child(header);
-        if let Some(results) = &review.results {
+        if review.showing_results {
             return self
-                .inspection_results(panel, review, results, cx)
+                .inspection_results(panel, review, cx)
                 .into_any_element();
         }
-        let selected = review.selected.len();
-        let matches = review.matching.len();
-        let total = review.failures.len();
-        let hidden = review.hidden_selected;
+        let data = review.choices.read(cx).delegate();
+        let selected = data.checked.len();
+        let matches = data.rows_count(cx);
+        let total = data.total();
+        let hidden = data.hidden;
         let checked = selected - hidden;
-        let start = review.page * CHOICES_PER_PAGE;
-        let end = (start + CHOICES_PER_PAGE).min(matches);
-        let mut list = v_flex().gap_2();
-        if matches == 0 {
-            list = list.child(div().text_sm().child(if total == 0 {
-                "No verification failures to inspect."
-            } else {
-                "No matching rows. Clear the filter to see all failures."
-            }));
-        }
-        for &i in &review.matching[start..end] {
-            let Some(row) = self.batch_flow.queue.row(i) else {
-                continue;
-            };
-            list = list.child(
-                div()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .child(
-                        Checkbox::new(("archive-row", i))
-                            .checked(review.selected.contains(&i))
-                            .label(format!("#{i}  {}", display_text(row.name)))
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, value, _, cx| {
-                                if !this.busy()
-                                    && let Some(r) = &mut this.batch_flow.inspection
-                                {
-                                    if *value {
-                                        r.selected.insert(i);
-                                    } else {
-                                        r.selected.remove(&i);
-                                    }
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            );
-        }
         let info = if busy {
             let count = review.completed.load(Ordering::Relaxed);
             if count == selected {
@@ -327,7 +260,7 @@ impl FetcherWindow {
         } else {
             "Read-only inspection checks for matching content. Files and Activity results stay unchanged.".into()
         };
-        let mut tools = h_flex().gap_2().flex_shrink_0().child(
+        let tools = h_flex().gap_2().flex_shrink_0().child(
             div().flex_1().min_w_0().child(
                 Input::new(&review.search)
                     .aria_label("Filter verification failures by filename or row number")
@@ -335,39 +268,6 @@ impl FetcherWindow {
                     .cleanable(true),
             ),
         );
-        for (id, label, order) in [
-            ("by-row", "Row", Order::Row),
-            ("by-name", "Filename", Order::Name),
-        ] {
-            let suffix = if order != review.order {
-                ""
-            } else if review.descending {
-                " ↓"
-            } else {
-                " ↑"
-            };
-            tools = tools.child(
-                Button::new(id)
-                    .label(format!("{label}{suffix}"))
-                    .disabled(busy)
-                    .accessibility_label(format!(
-                        "Sort by {label} {}",
-                        if order == review.order && !review.descending {
-                            "descending"
-                        } else {
-                            "ascending"
-                        }
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.busy()
-                            && let Some(r) = &mut this.batch_flow.inspection
-                        {
-                            r.sort(order, cx);
-                            cx.notify();
-                        }
-                    })),
-            );
-        }
         let actions = h_flex()
             .gap_2()
             .flex_shrink_0()
@@ -380,7 +280,7 @@ impl FetcherWindow {
                         if !this.busy()
                             && let Some(r) = &mut this.batch_flow.inspection
                         {
-                            r.selected.extend(r.matching.iter().copied());
+                            r.edit_choices(cx, |data| data.check_matching(true));
                             cx.notify();
                         }
                     })),
@@ -394,9 +294,7 @@ impl FetcherWindow {
                         if !this.busy()
                             && let Some(r) = &mut this.batch_flow.inspection
                         {
-                            for i in &r.matching {
-                                r.selected.remove(i);
-                            }
+                            r.edit_choices(cx, |data| data.check_matching(false));
                             cx.notify();
                         }
                     })),
@@ -410,8 +308,10 @@ impl FetcherWindow {
                         if !this.busy()
                             && let Some(r) = &mut this.batch_flow.inspection
                         {
-                            r.selected.clear();
-                            r.hidden_selected = 0;
+                            r.edit_choices(cx, |data| {
+                                data.checked.clear();
+                                data.hidden = 0;
+                            });
                             cx.notify();
                         }
                     })),
@@ -427,137 +327,146 @@ impl FetcherWindow {
             .when_some(review.message.as_ref(), |panel, (tone, msg)| {
                 panel.child(tone.notice(cx, "inspection-state", msg.clone()))
             })
-            .child(activity_scroll(
-                "archive-selection",
-                "Verification failures",
-                &review.scroll,
-                list,
-                cx,
-            ))
+            .child(if matches == 0 {
+                div().flex_1().p_3().text_sm().child(if total == 0 {
+                    "No verification failures to inspect."
+                } else {
+                    "No matching rows. Clear the filter to see all failures."
+                })
+            } else {
+                viewport(
+                    &review.choices,
+                    "Verification failures",
+                    |data| &mut data.width,
+                    32.,
+                )
+                .on_key_down(cx.listener(Self::inspection_key))
+            })
             .child(
-                self.inspection_pages(review.page, CHOICES_PER_PAGE, matches, cx)
-                    .child(div().flex_1())
+                h_flex()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Use ↑ and ↓ to move between rows. Space toggles the highlighted checkbox."),
+                    )
                     .child(
                         Button::new("inspect-archives")
-                            .primary()
-                            .label(format!("Inspect selected ({selected})"))
-                            .disabled(busy || selected == 0)
-                            .on_click(cx.listener(|this, _, _, cx| this.inspect_selected(cx))),
-                    ),
+                        .primary()
+                        .label(format!("Inspect selected ({selected})"))
+                        .disabled(busy || selected == 0)
+                        .on_click(cx.listener(|this, _, _, cx| this.inspect_selected(cx))),
+                ),
             )
             .into_any_element()
     }
 
-    fn inspection_pages(
-        &self,
-        page: usize,
-        per_page: usize,
-        total: usize,
+    fn inspection_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let pages = total.div_ceil(per_page);
-        let mut bar = h_flex().gap_2().flex_shrink_0();
-        if pages <= 1 {
-            return bar;
+    ) {
+        if event.keystroke.key != "space"
+            || event.keystroke.modifiers != Modifiers::default()
+            || self.busy()
+        {
+            return;
         }
-        bar = bar.child(
-            div()
-                .text_sm()
-                .child(format!("Page {} of {pages}", page + 1)),
+        let Some(review) = &self.batch_flow.inspection else {
+            return;
+        };
+        // A focused checkbox or header button handles Space on its own.
+        if review.choices.focus_handle(cx).is_focused(window)
+            && let Some(pos) = review.choices.read(cx).selected_row()
+        {
+            review.edit_choices(cx, |data| data.toggle(pos));
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
+    fn inspection_results(&self, panel: Div, review: &Inspection, cx: &mut Context<Self>) -> Div {
+        let table = review.results.read(cx);
+        let data = table.delegate();
+        let total = data.rows.len();
+        let matches = data.original + data.alternatives;
+        let unavailable = total - matches;
+        let summary = format!(
+            "Showing {} of {total}   ·   Overall — {} original requests · {} different revisions · {unavailable} unavailable",
+            data.rows_count(cx),
+            data.original,
+            data.alternatives
         );
-        for (id, label, next, disabled) in [
-            (
-                "inspection-prev",
-                "Previous",
-                page.saturating_sub(1),
-                page == 0,
-            ),
-            ("inspection-next", "Next", page + 1, page + 1 >= pages),
+        let complete = format!(
+            "{matches} candidates · {} matching content. No recovery performed. Verification failures and assignments are unchanged.",
+            format_bytes(data.bytes)
+        );
+        let mut filters = h_flex().flex_shrink_0().gap_2();
+        for (different, label) in [
+            (false, format!("All results ({total})")),
+            (true, format!("Different revisions ({})", data.alternatives)),
         ] {
-            bar = bar.child(
-                Button::new(id)
+            filters = filters.child(
+                Button::new(("result-filter", usize::from(different)))
+                    .small()
                     .label(label)
-                    .disabled(self.busy() || disabled)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.busy()
-                            && let Some(r) = &mut this.batch_flow.inspection
-                        {
-                            if r.results.is_some() {
-                                r.result_page = next;
+                    .selected(data.different == different)
+                    .toggled(data.different == different)
+                    .disabled(different && data.alternatives == 0)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let Some(review) = &this.batch_flow.inspection else {
+                            return;
+                        };
+                        review.results.update(cx, |state, cx| {
+                            let current = state
+                                .selected_row()
+                                .and_then(|pos| state.delegate().item(pos))
+                                .map(|row| row.row);
+                            if let Some(pos) = state.delegate_mut().filter(different, current) {
+                                state.set_selected_row(pos, cx);
+                                state.scroll_to_row(pos, cx);
                             } else {
-                                r.page = next;
+                                state.clear_selection(cx);
                             }
-                            r.scroll.set_offset(Point::default());
                             cx.notify();
-                        }
+                        });
+                        window.focus(&review.results.focus_handle(cx), cx);
+                        cx.notify();
                     })),
             );
         }
-        bar
-    }
-
-    fn inspection_results(
-        &self,
-        panel: Div,
-        review: &Inspection,
-        results: &[ArchiveInspection],
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut original = 0;
-        let mut other = 0;
-        let mut bytes = 0;
-        for row in results {
-            if let Ok(found) = &row.result {
-                if found.target == row.origin {
-                    original += 1;
-                } else {
-                    other += 1;
-                }
-                bytes += found.length;
-            }
-        }
-        let matches = original + other;
-        let unavailable = results.len() - matches;
-        let summary = format!(
-            "{} inspected · {matches} candidates · {original} original requests · {other} different revisions · {unavailable} unavailable",
-            results.len()
-        );
-        let list = v_flex().gap_3().children(
-            results
-                .iter()
-                .skip(review.result_page * RESULTS_PER_PAGE)
-                .take(RESULTS_PER_PAGE)
-                .map(|row| result_card(row, cx)),
-        );
-        let complete = format!(
-            "Inspection complete · {} of matching content. No recovery performed. Verification failures and assignments are unchanged.",
-            format_bytes(bytes)
-        );
         let change = Button::new("choose-archives")
+            .small()
             .label("Change selection")
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(r) = &mut this.batch_flow.inspection {
-                    r.results = None;
+                    r.showing_results = false;
+                    r.results.update(cx, |state, cx| {
+                        state.delegate_mut().replace(Vec::new());
+                        state.clear_selection(cx);
+                    });
                     r.message = None;
                     r.scroll.set_offset(Point::default());
                 }
                 cx.notify();
             }));
+        let active = table.selected_row().and_then(|index| data.item(index));
         panel
             .child(review.tone().notice(cx, "inspection-complete", complete))
+            .child(filters.child(div().flex_1()).child(change))
             .child(div().font_semibold().text_sm().child(summary))
-            .child(activity_scroll(
-                "archive-results",
+            .child(viewport(
+                &review.results,
                 "Inspection results",
-                &review.scroll,
-                list,
-                cx,
+                |data| &mut data.width,
+                26.,
             ))
-            .child(
-                self.inspection_pages(review.result_page, RESULTS_PER_PAGE, results.len(), cx)
-                    .child(div().flex_1())
-                    .child(change),
-            )
+            .when_some(active, |p, row| {
+                p.child(result_card(row, &review.scroll, cx))
+            })
     }
 }
 
@@ -570,22 +479,15 @@ fn size_label(bytes: u64) -> String {
     }
 }
 
-fn result_card(row: &ArchiveInspection, cx: &App) -> Div {
+fn result_card(row: &ArchiveInspection, scroll: &ScrollHandle, cx: &App) -> Div {
     let i = row.row;
-    let mut card = v_flex()
-        .min_w_0()
-        .flex_shrink_0()
-        .gap_1()
-        .p_3()
-        .rounded(cx.theme().radius)
-        .bg(plan_card(cx))
-        .text_sm()
-        .child(technical(
-            ("requested", i),
-            format!("Requested · #{i}"),
-            &row.requested,
-            cx,
-        ));
+    let mut identity = v_flex().gap_1().flex_shrink_0().child(technical(
+        ("requested", i),
+        format!("Requested · #{i}"),
+        &row.requested,
+        cx,
+    ));
+    let mut card = v_flex().min_w_0().flex_shrink_0().gap_1().text_sm();
     match &row.result {
         Ok(found) => {
             if row.origin == found.target {
@@ -600,14 +502,13 @@ fn result_card(row: &ArchiveInspection, cx: &App) -> Div {
                 } else {
                     "Different revision · Belongs to another failed request."
                 };
-                card = card
-                    .child(technical(
-                        ("found", i),
-                        format!("Found · #{}", found.target_row),
-                        &found.target_name,
-                        cx,
-                    ))
-                    .child(Tone::Warning.notice(cx, ("revision", i), reason));
+                identity = identity.child(technical(
+                    ("found", i),
+                    format!("Found · #{}", found.target_row),
+                    &found.target_name,
+                    cx,
+                ));
+                card = card.child(Tone::Warning.notice(cx, ("revision", i), reason));
             }
             let sizes = format!(
                 "Extra bytes · {} expected · {} expanded · {} match all declared digests · {} trailing",
@@ -653,5 +554,29 @@ fn result_card(row: &ArchiveInspection, cx: &App) -> Div {
             cx,
         ));
     }
-    card
+    v_flex()
+        .h(relative(0.35))
+        .min_h(px(244.))
+        .flex_shrink_0()
+        .min_w_0()
+        .p_2()
+        .gap_1()
+        .rounded(cx.theme().radius)
+        .bg(plan_card(cx))
+        // Keep unusually long names from pushing the evidence offscreen.
+        .child(
+            div()
+                .id(("inspection-identity", i))
+                .flex_shrink_0()
+                .max_h(px(100.))
+                .overflow_y_scroll()
+                .child(identity),
+        )
+        .child(activity_scroll(
+            "inspection-details",
+            "Selected archive evidence",
+            scroll,
+            card,
+            cx,
+        ))
 }
