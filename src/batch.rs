@@ -1,8 +1,9 @@
 //! Batch estimates, candidate comparisons, and spreadsheet exports.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
+use std::ops::Range;
 use std::path::Path;
 
 use crate::application::ReviewRow;
@@ -29,20 +30,28 @@ pub struct BatchEstimate {
     pub transfer_files: usize,
     pub transfer_bytes: u128,
     pub unknown_transfers: usize,
+    /// Known file lengths count distinct selected torrent members, not companions.
+    pub torrent_members: usize,
+    pub torrent_member_bytes: u128,
+    /// Missing piece ranges are different from unknown source file lengths.
+    pub missing_piece_windows: usize,
+    pub unknown_file_sizes: usize,
+    /// Extra bytes in the union of complete pieces, when every range is known.
+    pub torrent_boundary_bytes: Option<u128>,
     pub output_bytes: u128,
     pub unknown_outputs: usize,
 }
 
 pub(crate) fn estimate(plan: &Plan) -> BatchEstimate {
-    estimate_with(plan, |_| true, |_| None)
+    estimate_with(plan, |_| true, |_, _| None)
 }
 
 pub(crate) fn estimate_with(
     plan: &Plan,
     included_set: impl Fn(usize) -> bool,
-    checked_piece_bytes: impl Fn(usize) -> Option<u64>,
+    checked_piece_bytes: impl Fn(usize, &TorrentFile) -> Option<u64>,
 ) -> BatchEstimate {
-    let strict: HashSet<_> = plan.torrent_piece_targets().iter().collect();
+    let windows = plan.torrent_windows().collect();
     let rows = plan
         .sets()
         .iter()
@@ -51,31 +60,32 @@ pub(crate) fn estimate_with(
         .enumerate()
         .filter(|(_, (set_index, _))| included_set(*set_index))
         .map(|(row, (_, rom))| (row, rom));
-    estimate_rows(rows, &strict, checked_piece_bytes)
+    estimate_rows(rows, &windows, checked_piece_bytes)
 }
 
 /// Aggregate original components while counting complete source locators once.
 /// Torrent boundary overhead stays unknown until actual piece coverage is checked.
 pub(crate) fn estimate_run(run: &RunView<'_>) -> BatchEstimate {
-    let strict = run
+    let windows = run
         .catalogs()
         .iter()
-        .flat_map(|catalog| catalog.plan.torrent_piece_targets())
+        .flat_map(|catalog| catalog.plan.torrent_windows())
         .collect();
     estimate_rows(
         run.rows().map(|row| (row.ordinal - 1, row.rom)),
-        &strict,
-        |_| None,
+        &windows,
+        |_, _| None,
     )
 }
 
 fn estimate_rows<'a>(
     rows: impl Iterator<Item = (usize, &'a Rom)>,
-    strict: &HashSet<&TorrentFile>,
-    checked_piece_bytes: impl Fn(usize) -> Option<u64>,
+    windows: &HashMap<&TorrentFile, &Range<u64>>,
+    checked_piece_bytes: impl Fn(usize, &TorrentFile) -> Option<u64>,
 ) -> BatchEstimate {
     let mut result = BatchEstimate::default();
     let mut transfers = HashSet::new();
+    let mut ranges = Vec::new();
     for (row, rom) in rows {
         if rom.skipped {
             result.skipped += 1;
@@ -87,10 +97,24 @@ fn estimate_rows<'a>(
             }
             if transfers.insert(source) {
                 let bytes = match source {
-                    ProviderLocator::BitTorrent(file) if strict.contains(file) => {
-                        checked_piece_bytes(row)
+                    ProviderLocator::BitTorrent(file) => {
+                        result.torrent_members += 1;
+                        result.torrent_member_bytes += u128::from(file.size);
+                        if let Some(window) = windows.get(file) {
+                            ranges.push((file.info_hash.as_str(), *window));
+                            continue;
+                        }
+                        // A transient length cannot identify overlap with another target.
+                        result.missing_piece_windows += 1;
+                        checked_piece_bytes(row, file)
                     }
-                    _ => source.file_size(),
+                    _ => {
+                        let size = source.file_size();
+                        if size.is_none() {
+                            result.unknown_file_sizes += 1;
+                        }
+                        size
+                    }
                 };
                 match bytes {
                     Some(bytes) => result.transfer_bytes += u128::from(bytes),
@@ -101,8 +125,41 @@ fn estimate_rows<'a>(
             result.unresolved += 1;
         }
     }
+    let piece_bytes = covered_bytes(ranges);
+    if result.torrent_members > 0 && result.missing_piece_windows == 0 {
+        result.torrent_boundary_bytes = piece_bytes.checked_sub(result.torrent_member_bytes);
+    }
+    result.transfer_bytes += piece_bytes;
     result.transfer_files = transfers.len();
     result
+}
+
+pub(crate) fn saved_torrent_bytes(plan: &Plan) -> Option<u128> {
+    let windows: Vec<_> = plan
+        .torrent_windows()
+        .map(|(file, range)| (file.info_hash.as_str(), range))
+        .collect();
+    (!windows.is_empty() && windows.len() == plan.torrent_piece_targets().len())
+        .then(|| covered_bytes(windows))
+}
+
+/// Adjacent targets of one torrent can use the same piece. Count it once.
+fn covered_bytes(mut windows: Vec<(&str, &Range<u64>)>) -> u128 {
+    windows.sort_unstable_by_key(|(hash, range)| (*hash, range.start));
+    let mut total = 0;
+    let mut previous = None;
+    let mut end = 0;
+    for (hash, range) in windows {
+        if previous != Some(hash) {
+            previous = Some(hash);
+            end = 0;
+        }
+        if range.end > end {
+            total += u128::from(range.end - range.start.max(end));
+            end = range.end;
+        }
+    }
+    total
 }
 
 #[derive(Clone)]

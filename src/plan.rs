@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Cursor, Read, Write};
+use std::ops::Range;
 use std::path::Path;
 
 use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
@@ -32,6 +33,8 @@ const TORRENT_PLAN_VERSION: u32 = 4;
 const EDGE_EMU_PLAN_VERSION: u32 = 5;
 const HTTPS_MANIFEST_PLAN_VERSION: u32 = 6;
 const TORRENT_PIECE_PLAN_VERSION: u32 = 7;
+const REGION_EXCLUSION_PLAN_VERSION: u32 = 8;
+const TORRENT_WINDOW_PLAN_VERSION: u32 = 9;
 pub(crate) const MAX_PLAN_RECORDS: usize = 500_000;
 pub(crate) const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DAT_ZIP_ENTRIES: usize = 256;
@@ -49,7 +52,7 @@ pub(crate) struct Plan {
     catalog: Catalog,
     sets: Vec<GameSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    torrent_piece_review: Option<TorrentPieceReview>,
+    torrent_piece_review: Option<Box<TorrentPieceReview>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +63,10 @@ struct TorrentPieceReview {
     /// Additional reviewed members that can supply boundary bytes only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     companions: Vec<TorrentFile>,
+    /// Estimated piece ranges in target order. Never used to authorize downloads.
+    /// A missing entry means this target still needs a metadata check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    windows: Vec<Option<Range<u64>>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +158,10 @@ pub(crate) struct Rom {
     pub source: Option<ProviderLocator>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skipped: bool,
+    /// Excluded by region projection, not by a deliberate manual exclusion.
+    /// Still skipped as output; only reviewed transport companions may use its bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub region_excluded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Evidence>,
 }
@@ -264,6 +275,7 @@ impl Plan {
                     file_md5: file.md5,
                 }),
                 skipped: exact.is_none(),
+                region_excluded: false,
                 evidence: None,
             })
             .collect();
@@ -404,6 +416,23 @@ impl Plan {
 
     pub(crate) fn upgrade(&mut self) {
         if self.kind == PlanKind::Dat {
+            if self
+                .torrent_piece_review
+                .as_ref()
+                .is_some_and(|review| !review.windows.is_empty())
+            {
+                self.schema_version = TORRENT_WINDOW_PLAN_VERSION;
+                return;
+            }
+            if self
+                .sets
+                .iter()
+                .flat_map(|set| &set.roms)
+                .any(|rom| rom.region_excluded)
+            {
+                self.schema_version = REGION_EXCLUSION_PLAN_VERSION;
+                return;
+            }
             if self.torrent_piece_review.is_some() {
                 self.schema_version = TORRENT_PIECE_PLAN_VERSION;
                 return;
@@ -435,6 +464,37 @@ impl Plan {
             .map_or(&[], |review| &review.companions)
     }
 
+    pub(crate) fn torrent_windows(&self) -> impl Iterator<Item = (&TorrentFile, &Range<u64>)> {
+        self.torrent_piece_review.iter().flat_map(|review| {
+            review
+                .targets
+                .iter()
+                .zip(&review.windows)
+                .filter_map(|(file, range)| Some((file, range.as_ref()?)))
+        })
+    }
+
+    pub(crate) fn record_torrent_window(
+        &mut self,
+        file: &TorrentFile,
+        window: Range<u64>,
+    ) -> io::Result<()> {
+        let Some(review) = &mut self.torrent_piece_review else {
+            return Err(invalid_data("Missing torrent piece review"));
+        };
+        let index = review
+            .targets
+            .iter()
+            .position(|target| target == file)
+            .ok_or_else(|| {
+                invalid_data("The selected file is outside the reviewed torrent targets")
+            })?;
+        review.windows.resize(review.targets.len(), None);
+        review.windows[index] = Some(window);
+        self.upgrade();
+        self.validate_torrent_piece_review()
+    }
+
     pub(crate) fn set_torrent_piece_review(
         &mut self,
         mut targets: Vec<TorrentFile>,
@@ -449,11 +509,25 @@ impl Plan {
         };
         targets.sort_unstable_by(order);
         companions.sort_unstable_by(order);
-        let review =
-            (!targets.is_empty() || !companions.is_empty()).then_some(TorrentPieceReview {
+        // Carry estimates only for exact identities that survived the edit.
+        let old: HashMap<_, _> = self.torrent_windows().collect();
+        let mut windows = Vec::new();
+        if !old.is_empty() {
+            windows = targets
+                .iter()
+                .map(|file| old.get(file).map(|window| (*window).clone()))
+                .collect();
+            if windows.iter().all(Option::is_none) {
+                windows.clear();
+            }
+        }
+        let review = (!targets.is_empty() || !companions.is_empty()).then(|| {
+            Box::new(TorrentPieceReview {
                 targets,
                 companions,
-            });
+                windows,
+            })
+        });
         let previous = std::mem::replace(&mut self.torrent_piece_review, review);
         let version = self.schema_version;
         self.upgrade();
@@ -480,6 +554,8 @@ impl Plan {
                     | EDGE_EMU_PLAN_VERSION
                     | HTTPS_MANIFEST_PLAN_VERSION
                     | TORRENT_PIECE_PLAN_VERSION
+                    | REGION_EXCLUSION_PLAN_VERSION
+                    | TORRENT_WINDOW_PLAN_VERSION
             ) | (PlanKind::ArchiveFiles, ARCHIVE_PLAN_VERSION)
         ) {
             return Err(invalid_data(format!(
@@ -506,6 +582,17 @@ impl Plan {
         for set in &self.sets {
             require_name("set", &set.name)?;
             for rom in &set.roms {
+                if rom.region_excluded
+                    && (self.kind != PlanKind::Dat
+                        || self.schema_version < REGION_EXCLUSION_PLAN_VERSION
+                        || !rom.skipped
+                        || rom.source.is_some()
+                        || rom.evidence.is_some())
+                {
+                    return Err(invalid_data(
+                        "A region-excluded row must be skipped without a selected source or evidence in a version 8 or newer DAT plan",
+                    ));
+                }
                 if self.schema_version == 1 && (rom.skipped || rom.evidence.is_some()) {
                     return Err(invalid_data(
                         "Version 1 plans cannot contain batch selection fields",
@@ -575,17 +662,27 @@ impl Plan {
 
     fn validate_torrent_piece_review(&self) -> io::Result<()> {
         let Some(review) = &self.torrent_piece_review else {
-            return if self.schema_version == TORRENT_PIECE_PLAN_VERSION {
+            return if matches!(
+                self.schema_version,
+                TORRENT_PIECE_PLAN_VERSION | TORRENT_WINDOW_PLAN_VERSION
+            ) {
                 Err(invalid_data(
-                    "A version 7 plan needs an explicit torrent piece review",
+                    "A version 7 or 9 plan needs an explicit torrent piece review",
                 ))
             } else {
                 Ok(())
             };
         };
-        if self.kind != PlanKind::Dat || self.schema_version != TORRENT_PIECE_PLAN_VERSION {
+        if self.kind != PlanKind::Dat
+            || !matches!(
+                self.schema_version,
+                TORRENT_PIECE_PLAN_VERSION
+                    | REGION_EXCLUSION_PLAN_VERSION
+                    | TORRENT_WINDOW_PLAN_VERSION
+            )
+        {
             return Err(invalid_data(
-                "Torrent piece review requires a version 7 DAT plan",
+                "Torrent piece review requires a version 7 or newer DAT plan",
             ));
         }
         if review.targets.is_empty() {
@@ -596,6 +693,55 @@ impl Plan {
             return Err(invalid_data(format!(
                 "A plan may review up to {MAX_TORRENT_REVIEW_MEMBERS} torrent members"
             )));
+        }
+        if self.schema_version == TORRENT_WINDOW_PLAN_VERSION {
+            if review.windows.len() != review.targets.len()
+                || review.windows.iter().all(Option::is_none)
+            {
+                return Err(invalid_data(
+                    "Expected one transfer window slot per reviewed torrent target",
+                ));
+            }
+            if !review.targets.is_sorted_by(|left, right| {
+                (&left.info_hash, left.index) <= (&right.info_hash, right.index)
+            }) {
+                return Err(invalid_data(
+                    "Torrent transfer windows require ordered targets",
+                ));
+            }
+            let mut previous = None;
+            let mut earliest_end = 0;
+            for (file, window) in self.torrent_windows() {
+                // Files in metadata order must fit inside their windows without
+                // overlapping, even when neighboring targets share a piece.
+                if previous != Some(&file.info_hash) {
+                    previous = Some(&file.info_hash);
+                    earliest_end = 0;
+                }
+                earliest_end = window
+                    .start
+                    .max(earliest_end)
+                    .checked_add(file.size)
+                    .filter(|end| *end <= window.end)
+                    .ok_or_else(|| {
+                        invalid_data("Selected files do not fit the reviewed transfer windows")
+                    })?;
+                // At most two partial pieces flank the target. Check all
+                // imported ranges before subtracting or summing them.
+                let max_extra = 2 * (u64::from(crate::torrent::MAX_PIECE_BYTES) - 1);
+                if window
+                    .end
+                    .checked_sub(window.start)
+                    .and_then(|len| len.checked_sub(file.size))
+                    .is_none_or(|extra| extra > max_extra)
+                {
+                    return Err(invalid_data("Invalid reviewed torrent transfer window"));
+                }
+            }
+        } else if !review.windows.is_empty() {
+            return Err(invalid_data(
+                "Transfer windows require a version 9 DAT plan",
+            ));
         }
         let hashes: HashSet<_> = review
             .targets
@@ -751,6 +897,12 @@ struct PieceReviewRecordCount {
     targets: usize,
     #[serde(default, deserialize_with = "count_torrent_members")]
     companions: usize,
+    #[serde(
+        default,
+        rename = "windows",
+        deserialize_with = "count_torrent_members"
+    )]
+    windows: usize,
 }
 
 #[derive(Deserialize)]
@@ -777,6 +929,11 @@ fn count_rows<'de, D: Deserializer<'de>>(input: D) -> Result<usize, D::Error> {
 
 fn count_piece_review<'de, D: Deserializer<'de>>(input: D) -> Result<usize, D::Error> {
     let counts = PieceReviewRecordCount::deserialize(input)?;
+    if counts.windows != 0 && counts.windows != counts.targets {
+        return Err(D::Error::custom(
+            "Torrent window count differs from target count",
+        ));
+    }
     let total = counts.targets + counts.companions;
     if total > MAX_TORRENT_REVIEW_MEMBERS {
         return Err(D::Error::custom(format!(
@@ -1450,15 +1607,16 @@ mod tests {
         let Some(ProviderLocator::BitTorrent(target)) = &plan.sets[0].roms[0].source else {
             panic!("expected the legacy fixture's exact torrent locator");
         };
-        plan.torrent_piece_review = Some(TorrentPieceReview {
+        plan.torrent_piece_review = Some(Box::new(TorrentPieceReview {
             targets: vec![target.clone()],
+            windows: Vec::new(),
             companions: vec![TorrentFile {
                 info_hash: "a".repeat(40),
                 index: 8,
                 path: "collection/neighbor.bin".into(),
                 size: 12,
             }],
-        });
+        }));
         plan.upgrade();
         Ok(plan)
     }
@@ -1470,7 +1628,41 @@ mod tests {
         let mut saved = Vec::new();
         plan.write_json(&mut saved)?;
         assert_eq!(saved, LEGACY_TORRENT_PLAN);
+        let estimate = crate::batch::estimate(&plan);
+        assert_eq!(
+            (estimate.transfer_bytes, estimate.unknown_transfers),
+            (0, 1)
+        );
+        assert_eq!(estimate.output_bytes, 23);
         assert_eq!(Plan::read_fingerprint(saved.as_slice())?, fingerprint);
+        Ok(())
+    }
+
+    #[test]
+    fn saved_windows_are_bounded_versioned_and_bound_to_the_review() -> io::Result<()> {
+        let mut plan = companion_plan()?;
+        let target = plan.torrent_piece_targets()[0].clone();
+        plan.record_torrent_window(&target, 32..64)?;
+        let mut bytes = Vec::new();
+        plan.write_json(&mut bytes)?;
+        let reopened = Plan::from_json(&bytes)?;
+        assert_eq!(reopened.version(), 9);
+        assert_eq!(crate::batch::estimate(&reopened).transfer_bytes, 32);
+        for bad in [
+            serde_json::json!([]),
+            serde_json::json!([null]),
+            serde_json::json!([{"start": 32, "end": 64}, null]),
+            serde_json::json!([{"start": 32, "end": 31}]),
+            serde_json::json!([{"start": 0, "end": 22}]),
+            serde_json::json!([{"start": 0, "end": u64::MAX}]),
+        ] {
+            let mut json = serde_json::to_value(&plan)?;
+            json["torrent_piece_review"]["windows"] = bad;
+            assert!(Plan::from_json(&serde_json::to_vec(&json)?).is_err());
+        }
+        let mut older = serde_json::to_value(&plan)?;
+        older["schema_version"] = 7.into();
+        assert!(Plan::from_json(&serde_json::to_vec(&older)?).is_err());
         Ok(())
     }
 

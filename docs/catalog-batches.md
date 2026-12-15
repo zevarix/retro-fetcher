@@ -146,7 +146,7 @@ Portable metadata and a prepared `BatchRun` do not authorize transfer effects. A
 
 The CLI checks `--approve` against the exact input file bytes before it creates anything. It then reports the actual saved run hash. The workspace's canonical formatting can make that hash differ from a compact input file's hash. Read-only reopening accepts formatting differences only when the complete parsed definition is equal; source, membership, order, or scope changes are rejected. The saved bytes are not rewritten to make an input fit.
 
-Region-bearing definitions must already contain their effective scope. Import checks that excluded components and torrent piece companions agree with that scope. It rejects an inconsistent definition instead of silently projecting a different selection under its old fingerprint.
+Region-bearing definitions must already contain their effective scope. The region filter selects verified output, not the physical BitTorrent piece window. A version 8 DAT plan distinguishes region-only skipped rows from deliberate exclusions: exact reviewed neighboring members can supply required boundary bytes without becoming selected outputs. The existing torrent companion review shows transport overhead separately; approval never adds these neighbors to Handoff or sharing. Older plans remain readable with their existing conservative skip semantics. Import rejects an inconsistent definition instead of silently projecting a different selection under its old fingerprint.
 
 Keep the complete download folder when reopening a desktop run. Its hidden
 `.retro-fetcher/` directory contains each run's reviewed plan, transfer cache,

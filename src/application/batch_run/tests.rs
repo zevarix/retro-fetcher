@@ -1125,16 +1125,39 @@ fn region_label_must_match_the_frozen_rows_and_piece_companions() -> io::Result<
     plan.upgrade();
     plan.validate()?;
     let definition = ReviewedPlan::Batch(vec![BatchPlan {
-        plan,
+        plan: plan.clone(),
         region: Some("USA".into()),
     }]);
     write_definition(&path, &definition)?;
     let bytes = fs::read(&path)?;
     assert!(
         BatchRun::open_plan(&path).is_err(),
-        "excluded component cannot survive as a companion"
+        "a legacy or deliberate skip cannot survive as a companion"
     );
     assert_eq!(fs::read(&path)?, bytes);
+
+    plan.sets_mut()[1].roms[0].region_excluded = true;
+    assert!(
+        plan.validate().is_err(),
+        "a legacy plan cannot assert the new marker"
+    );
+    plan.upgrade();
+    plan.validate()?;
+    let definition = ReviewedPlan::Batch(vec![BatchPlan {
+        plan: plan.clone(),
+        region: Some("USA".into()),
+    }]);
+    write_definition(&path, &definition)?;
+    let bytes = fs::read(&path)?;
+    let run = BatchRun::open_plan(&path)?;
+    assert_eq!(run.definition, definition);
+    assert_eq!(fs::read(&path)?, bytes);
+
+    plan.sets_mut()[1].roms[0].skipped = false;
+    assert!(
+        plan.validate().is_err(),
+        "a region-excluded row cannot become output"
+    );
     Ok(())
 }
 

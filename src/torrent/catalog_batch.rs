@@ -183,6 +183,44 @@ fn check_members(
         }));
         return Ok(());
     };
+    with_catalog(review, listing.info_hash.as_string(), stopped, |catalog| {
+        for member in members {
+            check_stopped(stopped)?;
+            let result = if Instant::now() >= deadline {
+                Err(BATCH_LIMIT)
+            } else {
+                catalog.check(member, budget)
+            };
+            completed.insert(member.row, result);
+        }
+        Ok(())
+    })
+}
+
+/// Resolve one explicit magnet index using the same bounded companion and
+/// regular-file checks as catalog discovery, with no second peer lookup.
+pub(crate) fn inspect_magnet(
+    magnet: &str,
+    index: Option<usize>,
+    stopped: &AtomicBool,
+) -> io::Result<(CheckedMember, std::ops::Range<u64>)> {
+    let (hash, index) = super::reviewed_selection(magnet, index)?;
+    super::inspect_listing(&hash, stopped, |listing| {
+        let review = PieceReview::new(&listing)?;
+        with_catalog(review, listing.info_hash.as_string(), stopped, |catalog| {
+            catalog
+                .check_index(index, &mut CoverageBudget::default())
+                .map_err(super::invalid)
+        })
+    })
+}
+
+fn with_catalog<T>(
+    review: PieceReview<'_>,
+    hash: String,
+    stopped: &AtomicBool,
+    inspect: impl FnOnce(&MemberCatalog<'_, '_>) -> io::Result<T>,
+) -> io::Result<T> {
     let mut paths = Vec::with_capacity(review.files().len());
     for file in review.files() {
         check_stopped(stopped)?;
@@ -199,20 +237,11 @@ fn check_members(
     }
     let catalog = MemberCatalog {
         review,
-        hash: listing.info_hash.as_string(),
+        hash,
         paths: &paths,
         by_path,
     };
-    for member in members {
-        check_stopped(stopped)?;
-        let result = if Instant::now() >= deadline {
-            Err(BATCH_LIMIT)
-        } else {
-            catalog.check(member, budget)
-        };
-        completed.insert(member.row, result);
-    }
-    Ok(())
+    inspect(&catalog)
 }
 
 struct MemberCatalog<'a, 'm> {
@@ -239,6 +268,17 @@ impl MemberCatalog<'_, '_> {
         {
             return Err("Torrent metadata does not match the MiNERVA catalog index.");
         }
+        self.check_index(index, budget).map(|(member, _)| member)
+    }
+
+    fn check_index(
+        &self,
+        index: usize,
+        budget: &mut CoverageBudget,
+    ) -> Result<(CheckedMember, std::ops::Range<u64>), &'static str> {
+        if index >= self.review.files().len() {
+            return Err("The magnet file index is missing from the torrent");
+        }
         let file = self.locator(index, budget)?;
         let touched = self
             .review
@@ -253,11 +293,14 @@ impl MemberCatalog<'_, '_> {
         let window = self.review.verify(&file, &reviewed).map_err(
             |_| "Torrent boundary pieces could not be covered by the exact regular files.",
         )?;
-        Ok(CheckedMember {
-            file,
-            companions,
-            transfer_bytes: window.end - window.start,
-        })
+        Ok((
+            CheckedMember {
+                file,
+                companions,
+                transfer_bytes: window.end - window.start,
+            },
+            window,
+        ))
     }
 
     fn locator(
@@ -382,6 +425,38 @@ mod tests {
         let final_member = completed[&2].as_ref().unwrap();
         assert_eq!(final_member.transfer_bytes, 2);
         assert!(final_member.companions.is_empty());
+    }
+
+    #[test]
+    fn manual_index_checks_both_boundaries_and_rejects_an_absent_target() -> io::Result<()> {
+        let listing = listing(&[("prefix", 6, ""), ("target", 3, ""), ("suffix", 1, "")]);
+        with_catalog(
+            PieceReview::new(&listing)?,
+            listing.info_hash.as_string(),
+            &AtomicBool::new(false),
+            |catalog| {
+                let (checked, window) = catalog
+                    .check_index(1, &mut CoverageBudget::default())
+                    .unwrap();
+                assert_eq!(window, 0..10);
+                assert_eq!(checked.transfer_bytes, 10);
+                assert_eq!(checked.file.path, "target");
+                assert_eq!(
+                    checked
+                        .companions
+                        .iter()
+                        .map(|file| file.index)
+                        .collect::<Vec<_>>(),
+                    [0, 2]
+                );
+                assert!(
+                    catalog
+                        .check_index(3, &mut CoverageBudget::default())
+                        .is_err()
+                );
+                Ok(())
+            },
+        )
     }
 
     #[test]

@@ -1194,6 +1194,7 @@ fn transport_expectation(row: &Rom, source: &ProviderLocator) -> io::Result<Rom>
         status: None,
         source: None,
         skipped: false,
+        region_excluded: false,
         evidence: None,
     })
 }

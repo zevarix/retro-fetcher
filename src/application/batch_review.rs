@@ -19,7 +19,7 @@ impl Session {
         batch::estimate_with(
             self.effective_plan(),
             |set| self.region_includes(set),
-            |row| self.checked_piece_bytes(row),
+            |row, file| self.checked_piece_bytes(row, file),
         )
     }
 
@@ -287,6 +287,7 @@ impl Session {
         rom.source = Some(locator);
         rom.evidence = Some(method);
         rom.skipped = false;
+        rom.region_excluded = false;
         self.retain_reviewed_row(row, SearchNote::Candidate(method.label()))
     }
 
@@ -409,7 +410,7 @@ impl Session {
             .flat_map(|set| &mut set.roms)
             .nth(row)
             .ok_or_else(invalid_row)?;
-        if rom.skipped != skipped {
+        if rom.skipped != skipped || rom.region_excluded {
             if kind == crate::plan::PlanKind::ArchiveFiles {
                 if !skipped && let Some(reason) = kind.review_reason(rom) {
                     return Err(io::Error::other(reason));
@@ -439,7 +440,7 @@ impl Session {
             .flat_map(|set| &mut set.roms)
             .enumerate()
         {
-            if rows.contains(&row) && !rom.skipped {
+            if rows.contains(&row) && (!rom.skipped || rom.region_excluded) {
                 self.minerva_review.set_excluded(row, rom, true);
                 skip(rom, true);
                 changed.push(row);
@@ -486,7 +487,7 @@ impl Session {
             .enumerate()
         {
             let skipped = !keep.contains(&row);
-            if rom.skipped != skipped {
+            if rom.skipped != skipped || rom.region_excluded {
                 self.minerva_review.set_excluded(row, rom, skipped);
                 skip(rom, skipped);
                 changes.push(row);
@@ -523,6 +524,7 @@ impl Session {
 
 fn skip(rom: &mut crate::plan::Rom, skipped: bool) {
     rom.skipped = skipped;
+    rom.region_excluded = false;
     rom.source = None;
     rom.evidence = None;
 }

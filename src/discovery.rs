@@ -691,6 +691,7 @@ mod tests {
             status: None,
             source: None,
             skipped: false,
+            region_excluded: false,
             evidence: None,
         }
     }

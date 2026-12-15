@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 
 use crate::package::ArchiveFormat;
@@ -44,6 +44,7 @@ impl MinervaReview {
             .collect();
         Self {
             frozen,
+            transfer_bytes: crate::batch::saved_torrent_bytes(plan),
             output_bytes: output_bytes(plan),
             ..Self::default()
         }
@@ -117,13 +118,25 @@ impl MinervaReview {
         let manual_paths: HashSet<_> = manual.iter().map(|file| member_path(file)).collect();
         let mut blocked = HashSet::new();
         let mut skipped_names = SkippedNames::default();
+        let mut region_only = HashSet::new();
         for (row, (set, rom)) in plan
             .sets()
             .iter()
             .flat_map(|set| set.roms.iter().map(|rom| (&set.name, rom)))
             .enumerate()
         {
-            if rom.skipped {
+            // Region-only skips are output restrictions, not transport vetoes.
+            // Deliberate skips and conflicting source identities still block.
+            if reviewed_only
+                && rom.region_excluded
+                && rom.skipped
+                && rom.source.is_none()
+                && let Some(file) = self.frozen.get(&row)
+                && !selected.contains(file)
+            {
+                region_only.insert(file);
+            }
+            if rom.skipped && !rom.region_excluded {
                 if let Some(file) = self.excluded.get(&row).or_else(|| torrent_source(rom)) {
                     blocked.insert(member_index(file));
                 }
@@ -131,6 +144,7 @@ impl MinervaReview {
             }
             if let Some(candidate) = self.checked.get(&row)
                 && ((rom.skipped
+                    && !rom.region_excluded
                     && !(old_targets.contains(&candidate.file)
                         && selected.contains(&candidate.file)))
                     || (rom.source.is_some()
@@ -147,15 +161,17 @@ impl MinervaReview {
                 || skipped_names.matches(&file.path)
         };
 
-        // Imported plans carry exact locators but no per-target piece windows.
-        // An edit that affects one of those dependencies invalidates that
-        // torrent's imported review until metadata is checked again.
+        // Only a region projection can narrow an intact saved review.
+        // Missing metadata, deliberate skips and conflicting edits still
+        // invalidate the affected torrent until its members are checked again.
+        let companions = narrow_saved_targets(plan, &mut region_only);
         let mut retired: HashSet<_> =
             plan.torrent_piece_targets()
                 .iter()
                 .filter(|file| {
                     frozen_hashes.contains(file.info_hash.as_str())
-                        && (!selected.contains(file) || conflicts(file))
+                        && ((!selected.contains(file) && !region_only.contains(file))
+                            || conflicts(file))
                 })
                 .chain(plan.torrent_piece_companions().iter().filter(|file| {
                     frozen_hashes.contains(file.info_hash.as_str()) && conflicts(file)
@@ -165,15 +181,22 @@ impl MinervaReview {
         for (row, rom) in plan.sets().iter().flat_map(|set| &set.roms).enumerate() {
             if let Some(file) = self.frozen.get(&row)
                 && (rom.skipped || torrent_source(rom) != Some(file))
+                && !(rom.region_excluded && region_only.contains(file))
             {
                 retired.insert(file.info_hash.as_str());
             }
         }
         let keep_frozen = |file: &&TorrentFile| !retired.contains(file.info_hash.as_str());
-        let mut targets: HashSet<_> = self.frozen.values().filter(keep_frozen).collect();
+        let mut targets: HashSet<_> = self
+            .frozen
+            .values()
+            .filter(keep_frozen)
+            .filter(|file| !region_only.contains(file))
+            .collect();
         let frozen_indices: HashSet<_> = targets.iter().map(|file| member_index(file)).collect();
         let has_frozen_targets = !targets.is_empty();
         let mut members = targets.clone();
+        members.extend(companions.into_iter().filter(keep_frozen));
         members.extend(
             plan.torrent_piece_companions().iter().filter(|file| {
                 frozen_hashes.contains(file.info_hash.as_str()) && keep_frozen(file)
@@ -274,8 +297,69 @@ impl MinervaReview {
             plan.clear_torrent_piece_review();
             return None;
         }
-        prepared.transfer_bytes
+        crate::batch::saved_torrent_bytes(plan).or(prepared.transfer_bytes)
     }
+}
+
+/// Keep only region omissions that can be resolved from the existing review.
+/// Targets share bytes of a piece exactly when their full piece windows overlap.
+/// Windows can narrow the set of reviewed identities, never introduce new ones.
+/// The transfer still checks actual metadata and piece coverage.
+fn narrow_saved_targets<'a>(
+    plan: &'a Plan,
+    omitted: &mut HashSet<&'a TorrentFile>,
+) -> Vec<&'a TorrentFile> {
+    if omitted.is_empty() {
+        return Vec::new();
+    }
+    let windows: HashMap<_, _> = plan.torrent_windows().collect();
+    // A companion without its own window might belong only to a dropped
+    // target. Do not guess or carry unused members into a new approval.
+    let ambiguous: HashSet<_> = plan
+        .torrent_piece_companions()
+        .iter()
+        .map(|file| &file.info_hash)
+        .collect();
+    let mut companions = Vec::new();
+    for group in plan
+        .torrent_piece_targets()
+        .chunk_by(|a, b| a.info_hash == b.info_hash)
+    {
+        if !group.iter().any(|file| omitted.contains(file)) {
+            continue;
+        }
+        let ranges: Vec<_> = group
+            .iter()
+            .filter_map(|file| windows.get(file).copied())
+            .collect();
+        if ambiguous.contains(&group[0].info_hash)
+            || ranges.len() != group.len()
+            || ranges.iter().any(|range| range.is_empty())
+            || !ranges.is_sorted_by(|a, b| a.start <= b.start && a.end <= b.end)
+        {
+            for file in group {
+                omitted.remove(file);
+            }
+            continue;
+        }
+        let selected: Vec<_> = group
+            .iter()
+            .zip(&ranges)
+            .filter_map(|(file, range)| (!omitted.contains(file)).then_some(*range))
+            .collect();
+        for (file, range) in group.iter().zip(ranges) {
+            if omitted.contains(file) {
+                let next = selected.partition_point(|other| other.end <= range.start);
+                if selected
+                    .get(next)
+                    .is_some_and(|other| other.start < range.end)
+                {
+                    companions.push(file);
+                }
+            }
+        }
+    }
+    companions
 }
 
 fn checked_bytes(member: &CheckedMember) -> usize {
@@ -354,6 +438,56 @@ struct PreparedReview {
 }
 
 impl Session {
+    /// The CLI edits a portable plan one selection at a time. Rebuild the
+    /// review on a draft so conflicts cannot partially change a saved choice.
+    pub(super) fn apply_magnet_review(
+        &mut self,
+        row: usize,
+        member: CheckedMember,
+        window: std::ops::Range<u64>,
+    ) -> io::Result<()> {
+        let mut draft = Self::new(self.plan.clone(), None);
+        let file = member.file.clone();
+        let rom = draft
+            .plan
+            .sets_mut()
+            .iter_mut()
+            .flat_map(|set| &mut set.roms)
+            .nth(row)
+            .ok_or_else(super::dat_row_required)?;
+        if let Some(reason) = rom.torrent_review_reason(&file) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
+        // A rechecked target replaces its prior observation. An unreviewed
+        // locator must first become an ordinary candidate, never a companion.
+        if draft.minerva_review.frozen.remove(&row).as_ref() != Some(&file) {
+            rom.source = None;
+        }
+        rom.evidence = None;
+        let mut retained = draft.minerva_review.retained_bytes();
+        if !draft.minerva_review.record(row, member, &mut retained) {
+            return Err(io::Error::other(REVIEW_LIMIT));
+        }
+        draft.refresh_minerva_review()?;
+        for (index, (prior, edited)) in self
+            .plan
+            .sets()
+            .iter()
+            .flat_map(|set| &set.roms)
+            .zip(draft.plan.sets().iter().flat_map(|set| &set.roms))
+            .enumerate()
+        {
+            if (index == row && torrent_source(edited) != Some(&file))
+                || (index != row && prior.source != edited.source)
+            {
+                return Err(io::Error::other(CHANGED_NEIGHBOR));
+            }
+        }
+        draft.plan.record_torrent_window(&file, window)?;
+        *self = Self::new(draft.plan, None);
+        Ok(())
+    }
+
     pub fn torrent_batch_review(&self) -> Option<TorrentBatchReview<'_>> {
         let scoped = self.regional_plan();
         let plan = scoped.map_or(&self.plan, |scope| &scope.plan);
@@ -370,10 +504,11 @@ impl Session {
         })
     }
 
-    pub(super) fn checked_piece_bytes(&self, row: usize) -> Option<u64> {
+    pub(super) fn checked_piece_bytes(&self, row: usize, file: &TorrentFile) -> Option<u64> {
         self.minerva_review
             .checked
             .get(&row)
+            .filter(|member| &member.file == file)
             .map(|member| member.transfer_bytes)
     }
 
@@ -469,7 +604,8 @@ impl Session {
             self.minerva_review.output_bytes = None;
             return Err(error);
         }
-        self.minerva_review.transfer_bytes = prepared.transfer_bytes;
+        self.minerva_review.transfer_bytes =
+            crate::batch::saved_torrent_bytes(&self.plan).or(prepared.transfer_bytes);
         self.minerva_review.output_bytes = output_bytes(&self.plan);
         Ok(())
     }
@@ -550,7 +686,13 @@ mod tests {
         assert_eq!(review.targets.len(), 2);
         assert_eq!(review.companions.len(), 1);
         assert_eq!(review.transfer_bytes, None);
-        assert_eq!(reopened.estimate().unknown_transfers, 2);
+        let estimate = reopened.estimate();
+        assert_eq!(estimate.unknown_transfers, 2);
+        assert_eq!(estimate.torrent_members, 2);
+        assert_eq!(estimate.torrent_member_bytes, 6);
+        assert_eq!(estimate.missing_piece_windows, 2);
+        assert_eq!(estimate.unknown_file_sizes, 0);
+        assert_eq!(estimate.torrent_boundary_bytes, None);
         reopened.set_skipped(1, true)?;
         assert!(reopened.torrent_batch_review().is_none());
         assert!(!reopened.can_start_download());
@@ -669,6 +811,95 @@ mod tests {
         session.mark_selection_changed()?;
         assert!(session.torrent_batch_review().is_none());
         assert!(session.review_rows().all(|row| row.discovery_needs_review));
+        Ok(())
+    }
+
+    #[test]
+    fn manual_magnets_keep_companions_and_count_shared_pieces_once() -> io::Result<()> {
+        let (root, mut session) = test_session()?;
+        let first = file(0, "first.bin");
+        let second = file(1, "second.bin");
+        let other = file(2, "boundary.bin");
+        let select_first = || CheckedMember {
+            file: first.clone(),
+            companions: vec![second.clone(), other.clone()],
+            transfer_bytes: 8,
+        };
+        session.apply_magnet_review(0, select_first(), 0..8)?;
+        let path = root.path().join("manual.json");
+        session.save(&path)?;
+        let mut saved = Session::open_plan(&path)?;
+        let original = saved.saved_plan_sha256().unwrap().to_owned();
+        let review = saved.torrent_batch_review().unwrap();
+        assert_eq!(review.targets, std::slice::from_ref(&first));
+        assert_eq!(review.companions, [second.clone(), other.clone()]);
+        assert_eq!(
+            (review.transfer_bytes, review.output_bytes),
+            (Some(8), Some(3))
+        );
+        assert_eq!(saved.estimate().transfer_bytes, 8);
+        assert_eq!(saved.estimate().torrent_member_bytes, 3);
+        assert_eq!(saved.estimate().torrent_boundary_bytes, Some(5));
+        let sharing = saved.torrent_sharing_review(None);
+        assert_eq!(sharing[0].members.len(), 1);
+        assert_eq!(sharing[0].members[0].index, 0);
+
+        saved.apply_magnet_review(
+            1,
+            CheckedMember {
+                file: second.clone(),
+                companions: vec![first, other.clone()],
+                transfer_bytes: 8,
+            },
+            0..8,
+        )?;
+        assert!(saved.saved_plan_sha256().is_none());
+        let second_path = root.path().join("both.json");
+        saved.save(&second_path)?;
+        assert_ne!(saved.saved_plan_sha256(), Some(original.as_str()));
+        let mut both = Session::open_plan(&second_path)?;
+        let review = both.torrent_batch_review().unwrap();
+        assert_eq!(review.targets.len(), 2);
+        assert_eq!(review.companions, [other]);
+        assert_eq!(
+            (review.transfer_bytes, review.output_bytes),
+            (Some(8), Some(6))
+        );
+        let view =
+            crate::run_plan::RunView::new(crate::run_plan::BorrowedPlan::Single(&both.plan))?;
+        let estimate = crate::batch::estimate_run(&view);
+        assert_eq!(
+            (estimate.transfer_bytes, estimate.unknown_transfers),
+            (8, 0)
+        );
+        assert_eq!(estimate.torrent_member_bytes, 6);
+        assert_eq!(estimate.torrent_boundary_bytes, Some(2));
+        both.set_skipped(1, true)?;
+        assert!(both.torrent_batch_review().is_none());
+        assert!(!both.can_start_download());
+        assert!(both.saved_plan_sha256().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn manual_magnet_conflict_leaves_the_saved_selection_unchanged() -> io::Result<()> {
+        let (root, mut session) = test_session()?;
+        session.set_skipped(1, true)?;
+        session.save(&root.path().join("skipped.json"))?;
+        let before = session.plan.clone();
+        let fingerprint = session.saved_plan_sha256().map(str::to_owned);
+        let result = session.apply_magnet_review(
+            0,
+            CheckedMember {
+                file: file(0, "first.bin"),
+                companions: vec![file(1, "second.bin")],
+                transfer_bytes: 6,
+            },
+            0..6,
+        );
+        assert!(result.is_err());
+        assert_eq!(session.plan, before);
+        assert_eq!(session.saved_plan_sha256(), fingerprint.as_deref());
         Ok(())
     }
 }
