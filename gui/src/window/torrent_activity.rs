@@ -10,7 +10,7 @@ use retro_fetcher::application::TorrentBatchState;
 
 use super::FetcherWindow;
 use super::download_activity::{clock, download_outcome_label, format_bytes};
-use crate::activity::{DownloadPhase, TorrentActivity, TorrentGroup};
+use crate::activity::{DownloadPhase, QueuePhase, TorrentActivity, TorrentGroup};
 use crate::review::display_text;
 
 const PARENTS_PER_PAGE: usize = 10;
@@ -303,14 +303,22 @@ fn percent(received: u64, total: u64) -> f32 {
 }
 
 pub(super) fn state_label(group: &TorrentGroup, stopped: bool, now: Instant) -> &'static str {
-    match group.stats.map(|stats| stats.state) {
-        Some(TorrentBatchState::Finished) if group.failed > 0 => "Check file results",
-        Some(TorrentBatchState::Downloading | TorrentBatchState::WaitingForPieces)
-            if !group.has_current_stats(now) =>
+    match group.stats {
+        Some(stats) if stats.state == TorrentBatchState::Finished && group.failed > 0 => {
+            "Check file results"
+        }
+        Some(stats)
+            if matches!(
+                stats.state,
+                TorrentBatchState::Downloading | TorrentBatchState::WaitingForPieces
+            ) && !group.has_current_stats(now) =>
         {
             "Transfer update delayed"
         }
-        Some(state) => state.label(),
+        Some(stats) if stats.state == TorrentBatchState::WaitingForPieces => {
+            QueuePhase::batch_wait(stats.connected).label()
+        }
+        Some(stats) => stats.state.label(),
         None if stopped => "Not started",
         None => "Queued",
     }
@@ -433,6 +441,32 @@ mod tests {
     use crate::activity::TorrentGroup;
     use retro_fetcher::application::{TorrentBatchState, TorrentBatchStats};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn batch_wait_uses_peer_count_only_for_current_observations() {
+        let at = Instant::now();
+        let mut group = TorrentGroup {
+            stats: Some(TorrentBatchStats {
+                state: TorrentBatchState::WaitingForPieces,
+                observed_at: Some(at),
+                received: 0,
+                total: 200,
+                downloaded_this_run: 0,
+                down_bytes_per_second: 0,
+                up_bytes_per_second: 0,
+                connected: 0,
+                seeders: 0,
+            }),
+            ..TorrentGroup::default()
+        };
+        assert_eq!(state_label(&group, false, at), "Waiting for peers");
+        let stale = at + Duration::from_secs(3);
+        assert_eq!(state_label(&group, false, stale), "Transfer update delayed");
+        group.stats.as_mut().unwrap().connected = 1;
+        assert_eq!(state_label(&group, false, at), "Waiting for pieces");
+        group.stats.as_mut().unwrap().observed_at = None;
+        assert_eq!(state_label(&group, false, at), "Transfer update delayed");
+    }
 
     #[test]
     fn stale_shared_observations_do_not_present_live_speed_peers_or_phase() {

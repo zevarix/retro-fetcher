@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{RowOutcome, TorrentBatchState, TorrentDownloadStatus};
 
-use crate::activity::{DownloadActivity, DownloadPhase, DownloadRow};
+use crate::activity::{DownloadActivity, DownloadPhase, DownloadRow, QueuePhase};
 use crate::review::display_text;
 
 pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &App) -> Div {
@@ -201,14 +201,7 @@ pub(super) fn render(activity: &DownloadActivity, folder: Option<&Path>, cx: &Ap
 
 pub(super) fn transfer_status(row: &DownloadRow, phase: DownloadPhase) -> &'static str {
     match row.torrent_status {
-        Some(TorrentDownloadStatus::FindingMetadata) => "Finding torrent metadata",
-        Some(TorrentDownloadStatus::CheckingFiles) => "Checking torrent files",
-        Some(TorrentDownloadStatus::Receiving { connected: 0, .. }) => "Waiting for peers",
-        Some(TorrentDownloadStatus::Receiving {
-            waiting_for_pieces: true,
-            ..
-        }) => "Waiting for pieces",
-        Some(TorrentDownloadStatus::Receiving { .. }) => "Downloading",
+        Some(status) => QueuePhase::from_torrent(status).label(),
         None if phase == DownloadPhase::Transferring => "Downloading",
         None => "Preparing download",
     }
@@ -400,11 +393,7 @@ pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Di
             } else {
                 cx.theme().primary
             };
-            let label = if waiting && stats.connected == 0 {
-                "Waiting for peers"
-            } else {
-                super::torrent_activity::state_label(group, false, now)
-            };
+            let label = super::torrent_activity::state_label(group, false, now);
             v_flex()
                 .min_w_0()
                 .gap_1()
