@@ -14,6 +14,7 @@ use retro_fetcher::application::{HandoffProgress, ReviewRow, Session, VerifiedHa
 use crate::review::display_text;
 
 use super::handoff_state::{BatchHandoffReview, BatchHandoffStatus, HandoffKey};
+use super::handoff_view::checked_status;
 use super::{FetcherWindow, Section, Work, input_path};
 
 const HANDOFF_PAGE_SIZE: usize = 40;
@@ -81,10 +82,7 @@ impl FetcherWindow {
         if let Some(review) = self.current_batch_handoff()
             && let BatchHandoffStatus::Checked(result) = &review.state
         {
-            self.status = format!(
-                "Handoff checked: {} verified, {} remaining",
-                result.verified_rows, result.remaining_rows
-            );
+            self.status = checked_status(self.batch_flow.last_run.as_ref(), result);
         } else {
             self.qualify_batch_handoff(None, cx);
         }
@@ -393,10 +391,7 @@ impl FetcherWindow {
                     return;
                 }
                 this.status = match &review.state {
-                    BatchHandoffStatus::Checked(result) => format!(
-                        "Handoff checked: {} verified, {} remaining",
-                        result.verified_rows, result.remaining_rows
-                    ),
+                    BatchHandoffStatus::Checked(result) => checked_status(Some(current), result),
                     BatchHandoffStatus::Failed(_) => {
                         "Handoff needs attention. View Handoff for details.".into()
                     }
