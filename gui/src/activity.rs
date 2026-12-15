@@ -169,10 +169,16 @@ impl ActivityWriter {
     pub(crate) fn report_download(&self, progress: DownloadProgress<'_>) {
         let observed_at = Instant::now();
         if let Ok(mut buffer) = self.0.lock() {
-            buffer
-                .download
-                .get_or_insert_default()
-                .report(progress, observed_at);
+            let download = buffer.download.get_or_insert_default();
+            download.report(progress, observed_at);
+            // The group can reject late observations. Its rows must use the same sample.
+            let mut progress = progress;
+            if let DownloadProgress::TorrentBatch(TorrentBatchProgress::Transfer { group, stats }) =
+                &mut progress
+                && let Some(latest) = download.torrents.groups.get(*group).and_then(|g| g.stats)
+            {
+                *stats = latest;
+            }
             if let Some(queue) = &mut buffer.queue {
                 queue.report(progress);
             }

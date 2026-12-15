@@ -393,11 +393,7 @@ pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Di
             } else {
                 cx.theme().primary
             };
-            let label = if waiting && stats.connected == 0 {
-                "Waiting for peers"
-            } else {
-                super::torrent_activity::state_label(group, false, now)
-            };
+            let label = super::torrent_activity::state_label(group, false, now);
             v_flex()
                 .min_w_0()
                 .gap_1()
