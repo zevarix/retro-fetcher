@@ -73,16 +73,22 @@ hashes match. Wait for the final result before using a folder.
 | Result | Meaning and next action |
 | --- | --- |
 | Verified files with remaining components | A partial result. You can import the qualified subset and continue the remaining acquisition separately. |
-| Verified files with no remaining components | The reviewed DAT/batch is complete at this check. For a FixDAT, refresh completeness in Retro Distro against the original full catalog afterward. |
+| Verified files with no remaining components | All requested components in the approved scope are verified at this check. For a FixDAT, refresh completeness in Retro Distro against the original full catalog afterward. |
 | No verified files | No qualified folder is available. Inspect the run's results and obtain at least one eligible component. |
 | Failed check | Read the reported path or reason. Resolve the mismatch or workspace problem, then recheck. Earlier Activity success does not override this result. |
 | Stopped check | The check did not finish qualifying a folder. Recheck when ready; stopping the check does not remove verified output. |
 
-The combined and per-catalog counts describe catalog components in the reviewed
-definition. The same downloaded file can satisfy components in more than one
-catalog. Unverified entries, including skipped entries, remain in the remaining
-count. Finishing the selected transfers does not establish that every catalog
-entry is present.
+Desktop batch Handoff uses the approved region for each catalog. **Remaining**
+counts components in that scope that still need verification, including those
+without a selected source. It excludes deliberate skips and components outside
+the region, which appear separately. **Ready** applies to the requested scope.
+The full DAT still includes the skipped and excluded entries. One downloaded
+file can satisfy components in more than one catalog.
+
+For example, if 473 of 483 selected components verify, 10 failed in Activity
+and another nine have no selected source, 19 remain in the region. The 666
+outside it make up the rest of the full catalog's 685 unverified components.
+Activity reports recorded failures. A recheck counts files that qualify now.
 
 ![The selected two-catalog run has two currently verified components and one remaining component, with its qualified folder and Recheck action.](screenshots/handoff-partial.png)
 
