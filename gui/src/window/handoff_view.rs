@@ -14,6 +14,7 @@ use retro_fetcher::application::{BatchVerifiedHandoff, HandoffPhase, HandoffProg
 use crate::review::display_text;
 
 use super::batch::count_label;
+use super::batch_flow::BatchRunResult;
 use super::download_activity::format_bytes;
 use super::handoff::HandoffAction;
 use super::handoff_state::{BatchHandoffReview, BatchHandoffStatus};
@@ -56,6 +57,57 @@ impl HandoffScope {
         }
         parts.join(" · ")
     }
+}
+
+struct RunScope {
+    complete: bool,
+    without_source: usize,
+    detail: String,
+}
+
+fn checked_run_scope(run: &BatchRunResult, result: &BatchVerifiedHandoff) -> Option<RunScope> {
+    let summary = &run.review.summary;
+    let scope = HandoffScope::checked(
+        result.verified_rows,
+        result.remaining_rows,
+        summary.components,
+        summary.skipped,
+    )?;
+    let selected = run.review.estimate.selected;
+    if result.verified_rows > selected {
+        return None;
+    }
+    let region = match run.review.catalogs.as_slice() {
+        [catalog] => catalog.region.map(|region| region.label()),
+        _ => None,
+    };
+    Some(RunScope {
+        complete: scope.remaining == 0,
+        without_source: summary
+            .components
+            .checked_sub(summary.skipped)?
+            .checked_sub(selected)?,
+        detail: scope.detail(region),
+    })
+}
+
+fn remaining_detail(scope: Option<RunScope>, full_remaining: usize) -> String {
+    scope.map_or_else(
+        || format!("{full_remaining} remaining in the full catalog"),
+        |scope| scope.detail,
+    )
+}
+
+pub(super) fn checked_status(
+    run: Option<&BatchRunResult>,
+    result: &BatchVerifiedHandoff,
+) -> String {
+    let scope = run.and_then(|run| checked_run_scope(run, result));
+    let detail = remaining_detail(scope, result.remaining_rows);
+    format!(
+        "Handoff checked: {} verified · {detail}",
+        result.verified_rows
+    )
 }
 
 fn selected_detail(
@@ -227,26 +279,16 @@ impl FetcherWindow {
                 )),
             Some(BatchHandoffStatus::Checked(result)) => {
                 let run = self.batch_flow.last_run.as_ref();
-                let scoped = run.and_then(|run| {
-                    let summary = &run.review.summary;
-                    let scope = HandoffScope::checked(result.verified_rows, result.remaining_rows,
-                        summary.components, summary.skipped)?;
-                    let selected = run.review.estimate.selected;
-                    let without_source = summary.components.checked_sub(summary.skipped)?.checked_sub(selected)?;
-                    if result.verified_rows > selected {
-                        return None;
+                let scope = run.and_then(|run| checked_run_scope(run, result));
+                let complete = scope.as_ref().is_some_and(|scope| scope.complete);
+                let counts = match (&scope, run) {
+                    (Some(scope), Some(run)) => {
+                        let failed = run.status.is_ok().then(|| self.batch_flow.queue.counts().failed);
+                        selected_detail(result.verified_rows, run.review.estimate.selected, failed, scope.without_source)
                     }
-                    let region = match run.review.catalogs.as_slice() {
-                        [catalog] => catalog.region.map(|region| region.label()),
-                        _ => None,
-                    };
-                    let failed = run.status.is_ok().then(|| self.batch_flow.queue.counts().failed);
-                    Some((scope.remaining == 0, selected_detail(result.verified_rows, selected, failed, without_source), scope.detail(region)))
-                });
-                let (complete, counts, detail) = scoped.unwrap_or_else(|| (
-                    false, format!("{} verified", result.verified_rows),
-                    format!("{} remaining in the full catalog", result.remaining_rows),
-                ));
+                    _ => format!("{} verified", result.verified_rows),
+                };
+                let detail = remaining_detail(scope, result.remaining_rows);
                 let (title, badge, color) = if result.verified_rows == 0 {
                     (
                         "No verified files to hand off",
@@ -713,6 +755,14 @@ mod tests {
         assert_eq!(
             selected_detail(473, 483, Some(0), 9),
             "473 of 483 selected verified · 9 without a selected source"
+        );
+    }
+
+    #[test]
+    fn missing_run_scope_labels_the_full_catalog_total() {
+        assert_eq!(
+            super::remaining_detail(None, 685),
+            "685 remaining in the full catalog"
         );
     }
 
