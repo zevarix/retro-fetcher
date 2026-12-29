@@ -842,6 +842,64 @@ impl BatchRun {
         )
     }
 
+    /// Prepare exact source-to-catalog mappings and destination paths without
+    /// creating anything. Approval applies only to the resulting frozen review.
+    pub fn review_archive_copies(
+        &self,
+        destination: &Path,
+        parent: &Path,
+        choices: &[super::ArchiveCopyChoice],
+        stopped: &AtomicBool,
+        progress: impl FnMut(usize),
+    ) -> io::Result<super::ArchiveCopyReview> {
+        download::copies::review(
+            &self.view()?,
+            &self.bound_workspace(destination)?,
+            self.reviewed_fingerprint()?,
+            parent,
+            choices,
+            stopped,
+            progress,
+        )
+    }
+
+    /// Revalidate and create separate copies without modifying the saved run.
+    /// The result rechecks all recovery sets for this run in the chosen parent.
+    pub fn create_archive_copies(
+        &self,
+        destination: &Path,
+        review: &super::ArchiveCopyReview,
+        stopped: &AtomicBool,
+        progress: impl FnMut(usize),
+    ) -> io::Result<super::ArchiveCopyReport> {
+        download::copies::create(
+            &self.view()?,
+            &self.bound_workspace(destination)?,
+            self.reviewed_fingerprint()?,
+            review,
+            stopped,
+            progress,
+        )
+    }
+
+    /// Check recovered files against the saved batch, independent of Handoff.
+    pub fn recheck_archive_copies(
+        &self,
+        destination: &Path,
+        parent: &Path,
+        stopped: &AtomicBool,
+        progress: impl FnMut(usize),
+    ) -> io::Result<super::ArchiveCopyReport> {
+        download::copies::recheck(
+            &self.view()?,
+            &self.bound_workspace(destination)?,
+            self.reviewed_fingerprint()?,
+            parent,
+            stopped,
+            progress,
+        )
+    }
+
     pub(crate) fn view(&self) -> io::Result<RunView<'_>> {
         RunView::new(self.definition.as_borrowed())
     }

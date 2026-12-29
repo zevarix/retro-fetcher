@@ -26,7 +26,12 @@ const MAX_STORAGE_DEPTH: usize = 64;
 const MAX_RETAINED_FILES: usize = 64;
 const MAX_RETAINED_DIRECTORIES: usize = 32;
 
+pub(crate) mod copies;
+mod copy_receipt;
 mod inspection;
+pub use copies::{
+    ArchiveCopyChoice, ArchiveCopyEntry, ArchiveCopyReport, ArchiveCopyReview, CopyConsent,
+};
 pub(crate) use inspection::inspect as inspect_archives;
 pub use inspection::{ArchiveInspection, ArchiveMatch};
 
@@ -183,7 +188,7 @@ struct RetainedFile {
     parents: Vec<Arc<DirectoryAnchor>>,
 }
 
-#[derive(Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct FileVersion {
     bytes: u64,
     modified: std::time::SystemTime,

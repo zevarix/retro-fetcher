@@ -1,5 +1,6 @@
-//! A transient, read-only view of retained failures in the frozen Activity run.
+//! Read-only inspection in a frozen Activity run. Copy review is a separate decision.
 
+mod copies;
 mod tables;
 
 use std::sync::Arc;
@@ -34,6 +35,7 @@ pub(super) struct Inspection {
     scroll: ScrollHandle,
     completed: Arc<AtomicUsize>,
     showing_results: bool,
+    copies: copies::Copies,
     message: Option<(Tone, String)>,
 }
 
@@ -107,6 +109,7 @@ impl FetcherWindow {
             search,
             _subscriptions: vec![subscription, checked, active],
             showing_results: false,
+            copies: copies::Copies::default(),
             scroll: ScrollHandle::default(),
             completed: Arc::default(),
             message: None,
@@ -210,18 +213,16 @@ impl FetcherWindow {
                 [catalog] => catalog.region.map(|region| region.label()),
                 _ => None,
             });
+        let title = match &self.work {
+            Some(Work::ArchiveCopies(label, _)) => *label,
+            _ => review.copies.title(),
+        };
         let header = h_flex()
+            .flex_shrink_0()
             .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .text_xl()
-                    .font_bold()
-                    .child(region.map_or_else(
-                        || "Inspect retained ZIPs".to_owned(),
-                        |label| format!("Inspect retained ZIPs · {label}"),
-                    )),
-            )
+            .child(div().flex_1().text_xl().font_bold().child(
+                region.map_or_else(|| title.to_owned(), |label| format!("{title} · {label}")),
+            ))
             .child(
                 Button::new("close-inspection")
                     .label("Back to Activity")
@@ -239,6 +240,9 @@ impl FetcherWindow {
             .gap_2()
             .bg(plan_background(cx))
             .child(header);
+        if let Some(view) = self.render_archive_copies(review, cx) {
+            return panel.child(view).into_any_element();
+        }
         if review.showing_results {
             return self
                 .inspection_results(panel, review, cx)
@@ -315,6 +319,15 @@ impl FetcherWindow {
                             cx.notify();
                         }
                     })),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("recheck-archive-copies")
+                    .small()
+                    .label("Recheck copies…")
+                    .tooltip("Choose the parent folder used to create separate copies")
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_copy_parent(true, cx))),
             );
         let count = format!(
             "{selected} selected · {hidden} hidden by filter · {matches} matching · {total} failures"
@@ -401,7 +414,7 @@ impl FetcherWindow {
             data.alternatives
         );
         let complete = format!(
-            "{matches} candidates · {} matching content. No recovery performed. Verification failures and assignments are unchanged.",
+            "{matches} candidates · {} matching content. Inspection leaves verification failures and assignments unchanged.",
             format_bytes(data.bytes)
         );
         let mut filters = h_flex().flex_shrink_0().gap_2();
@@ -456,7 +469,16 @@ impl FetcherWindow {
         let active = table.selected_row().and_then(|index| data.item(index));
         panel
             .child(review.tone().notice(cx, "inspection-complete", complete))
-            .child(filters.child(div().flex_1()).child(change))
+            .child(
+                filters.child(div().flex_1()).child(change).child(
+                    Button::new("review-archive-copies")
+                        .small()
+                        .primary()
+                        .label("Review copies")
+                        .disabled(self.busy() || matches == 0)
+                        .on_click(cx.listener(|this, _, _, cx| this.choose_archive_copies(cx))),
+                ),
+            )
             .child(div().font_semibold().text_sm().child(summary))
             .child(viewport(
                 &review.results,

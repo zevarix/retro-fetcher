@@ -33,6 +33,18 @@ impl DirectoryAnchor {
 
     /// Open one ordinary file immediately beneath this held directory.
     pub(crate) fn open_child_file(&self, name: &std::ffi::OsStr) -> io::Result<File> {
+        self.open_child(name, false)
+    }
+
+    /// Deny concurrent writes and renames during Windows copy verification.
+    /// Other readers (e.g. the live workspace journal) keep default sharing.
+    pub(crate) fn open_checked_file(&self, name: &std::ffi::OsStr) -> io::Result<File> {
+        self.open_child(name, true)
+    }
+
+    fn open_child(&self, name: &std::ffi::OsStr, checked: bool) -> io::Result<File> {
+        #[cfg(not(windows))]
+        let _ = checked;
         let mut components = Path::new(name).components();
         if !matches!(components.next(), Some(std::path::Component::Normal(_)))
             || components.next().is_some()
@@ -60,7 +72,11 @@ impl DirectoryAnchor {
         let file = {
             use std::os::windows::fs::OpenOptionsExt;
             const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-            fs::OpenOptions::new()
+            let mut options = fs::OpenOptions::new();
+            if checked {
+                options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+            }
+            options
                 .read(true)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(&path)?
@@ -154,4 +170,144 @@ pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
 #[cfg(not(windows))]
 pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
     metadata.is_symlink()
+}
+
+fn check_leaf(name: &str) -> io::Result<()> {
+    if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected one path component",
+        ));
+    }
+    Ok(())
+}
+
+impl DirectoryAnchor {
+    /// Always claim a fresh child. Never adopt a pre-existing staging directory.
+    pub(crate) fn create_subdir(&self, name: &str) -> io::Result<Self> {
+        check_leaf(name)?;
+        self.verify_current()?;
+        #[cfg(unix)]
+        rustix::fs::mkdirat(self.held.as_file(), name, rustix::fs::Mode::RWXU)?;
+        #[cfg(windows)]
+        fs::create_dir(self.extended_path()?.join(name))?;
+        let child = Self::open(&self.path.join(name))?;
+        self.verify_current()?;
+        Ok(child)
+    }
+
+    pub(crate) fn create_file(&self, name: &str) -> io::Result<File> {
+        check_leaf(name)?;
+        self.verify_current()?;
+        #[cfg(unix)]
+        let file = {
+            use rustix::fs::{Mode, OFlags, openat};
+            File::from(openat(
+                self.held.as_file(),
+                name,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?)
+        };
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .open(self.extended_path()?.join(name))?
+        };
+        self.verify_current()?;
+        Ok(file)
+    }
+
+    /// Commit the entire private staging directory as one no-replace operation.
+    pub(crate) fn publish_staging(&self, stage: Self) -> io::Result<()> {
+        self.verify_current()?;
+        stage.verify_path(&self.path.join("staging"))?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use rustix::fs::{RenameFlags, renameat_with};
+            let dir = self.held.as_file();
+            renameat_with(dir, "staging", dir, "files", RenameFlags::NOREPLACE)?;
+            stage.verify_path(&self.path.join("files"))?;
+            dir.sync_all()?;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+                FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            };
+            let root = self.extended_path()?;
+            let source = root.join("staging");
+            // Keep identity pinned while exchanging the no-delete anchor for a
+            // handle that can rename the directory. Refuse a replacement even
+            // if another process moved the directory during that exchange.
+            let held = Handle::from_path(&source)?;
+            if held != stage.held {
+                return Err(stage.changed());
+            }
+            drop(stage);
+            let file = fs::OpenOptions::new()
+                .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(source)?;
+            let rename = Handle::from_file(file)?;
+            if rename != held {
+                return Err(self.changed());
+            }
+            self.verify_path(&root)?;
+            rename_exclusive(rename.as_file(), &root.join("files"))?;
+            drop(rename);
+            if open_directory(&root.join("files"))? != held {
+                return Err(self.changed());
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Exclusive directory publication is unavailable",
+        ));
+        self.verify_current()
+    }
+}
+
+#[cfg(windows)]
+fn rename_exclusive(file: &File, destination: &Path) -> io::Result<()> {
+    use std::mem::{offset_of, size_of, size_of_val};
+    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
+    };
+
+    let path: Vec<u16> = destination.as_os_str().encode_wide().collect();
+    let name_bytes = u32::try_from(size_of_val(path.as_slice()))
+        .map_err(|_| io::Error::other("Recovery path is too long"))?;
+    let len = size_of::<FILE_RENAME_INFO>()
+        .checked_add(name_bytes as usize)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| io::Error::other("Recovery path is too long"))?;
+    // FILE_RENAME_INFO ends in a variable-length UTF-16 field. Use aligned
+    // storage with room for the full destination and the trailing zero.
+    let mut words = vec![0usize; (len as usize).div_ceil(size_of::<usize>())];
+    let buffer = words.as_mut_ptr().cast::<u8>();
+    // SAFETY: The allocation covers the header and path and has pointer
+    // alignment. The zeroed flags forbid replacement, and a null root uses
+    // the absolute path. Both the allocation and the handle outlive the call.
+    let ok = unsafe {
+        (*buffer.cast::<FILE_RENAME_INFO>()).FileNameLength = name_bytes;
+        let name = buffer
+            .add(offset_of!(FILE_RENAME_INFO, FileName))
+            .cast::<u16>();
+        std::ptr::copy_nonoverlapping(path.as_ptr(), name, path.len());
+        SetFileInformationByHandle(file.as_raw_handle(), FileRenameInfo, buffer.cast(), len)
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }

@@ -1,7 +1,7 @@
-//! Offline evidence only. The whole-member verifier never accepts a prefix.
+//! Offline inspection and optional reviewed staging. A prefix never satisfies ordinary verification.
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::sync::atomic::AtomicBool;
 
 use super::{CHUNK_BYTES, Crc32, Digest, Md5, Sha1, Sha256, ZipIterable, ZipReadOptions};
@@ -103,15 +103,35 @@ fn matches(expected: &Hashes, actual: &Hashes) -> bool {
 /// Check every identity before considering region or selection. Never use a
 /// name, row order or trailing byte pattern to resolve competing lengths.
 pub(crate) fn inspect<'a>(
-    mut file: File,
+    file: File,
     original: &Rom,
     lengths: &Lengths<'a>,
     budget: &mut Budget,
     stopped: &AtomicBool,
 ) -> io::Result<Prefix<'a>> {
+    inspect_into(file, original, lengths, budget, stopped, None)
+}
+
+/// Only stage into a new, private file. Consume the entire member even after
+/// the reviewed length and discard the proposed result on any mismatch.
+pub(crate) fn inspect_into<'a>(
+    mut file: File,
+    original: &Rom,
+    lengths: &Lengths<'a>,
+    budget: &mut Budget,
+    stopped: &AtomicBool,
+    mut output: Option<(&mut File, u64, &str)>,
+) -> io::Result<Prefix<'a>> {
     let bytes = file.metadata()?.len();
     charge(&mut budget.input, bytes)?;
     let archive_sha256 = archive_digest(&mut file, bytes, stopped)?;
+    if let Some((_, length, digest)) = &output
+        && (archive_sha256 != *digest || !lengths.contains_key(length))
+    {
+        return Err(invalid_data(
+            "Archive or reviewed length changed. Inspect again.",
+        ));
+    }
     let mut archive = ZipIterable::try_new(&mut file, Config::default()).map_err(zip_failure)?;
     if archive.len() != 1 {
         return Err(invalid_data("Expected one ZIP member"));
@@ -170,6 +190,12 @@ pub(crate) fn inspect<'a>(
             check_stopped(stopped)?;
             let count = (endpoint - offset).min(CHUNK_BYTES as u64) as usize;
             member.read_exact(&mut buffer[..count])?;
+            // Each endpoint is a catalog length, including the approved one.
+            if let Some((sink, length, _)) = &mut output
+                && endpoint <= *length
+            {
+                sink.write_all(&buffer[..count])?;
+            }
             digests.extend(&buffer[..count]);
             offset += count as u64;
         }
@@ -199,6 +225,11 @@ pub(crate) fn inspect<'a>(
     }
     let (target, length) = candidate
         .ok_or_else(|| invalid_data("No exact prefix with SHA-256 and all declared digests"))?;
+    if let Some((_, approved, _)) = output
+        && approved != length
+    {
+        return Err(invalid_data("The matching length changed. Inspect again."));
+    }
     let sha256 = target
         .rom
         .hashes
