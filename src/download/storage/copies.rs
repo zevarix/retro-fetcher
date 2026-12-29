@@ -192,17 +192,31 @@ impl ArchiveCopyReview {
     }
 }
 
+/// Keep the native path separate so a diagnostic never becomes a copyable path.
+#[derive(Clone, Debug)]
+pub struct ArchiveCopyIssue {
+    pub folder: PathBuf,
+    pub message: String,
+}
+
 /// Only independently reverified targets count. Handoff is checked separately.
 #[derive(Clone, Debug)]
 pub struct ArchiveCopyReport {
     pub parent: PathBuf,
     pub payloads: Vec<PathBuf>,
     pub verified: usize,
-    pub issues: Vec<String>,
+    pub issues: Vec<ArchiveCopyIssue>,
     pub(super) origins: HashSet<BatchRowId>,
 }
 
 impl ArchiveCopyReport {
+    pub(super) fn record_issue(&mut self, folder: &Path, message: String) {
+        self.issues.push(ArchiveCopyIssue {
+            folder: folder.to_owned(),
+            message,
+        });
+    }
+
     /// A fresh Handoff can include files that were added since the failed
     /// attempt. Count a target once regardless of which folder supplies it.
     pub fn combined_count(&self, original: &BatchVerifiedHandoff) -> usize {

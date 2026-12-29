@@ -213,6 +213,10 @@ fn check_missing_and_changed(
         let report =
             run.recheck_archive_copies(folder, test.path(), &AtomicBool::new(false), |_| {})?;
         assert!(!report.issues.is_empty());
+        for issue in &report.issues {
+            assert_eq!(issue.folder, set.path());
+            assert!(!issue.message.contains(&review.child));
+        }
         assert!(report.payloads.is_empty());
         assert_eq!(report.verified, others.len());
         assert!(!report.origins.contains(&missing.target));

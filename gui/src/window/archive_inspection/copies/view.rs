@@ -427,14 +427,23 @@ impl FetcherWindow {
                     cx,
                 ));
             }
-            for (i, reason) in report
+            for (i, issue) in report
                 .issues
                 .iter()
                 .enumerate()
                 .skip(page * PAGE_SIZE)
                 .take(PAGE_SIZE)
             {
-                list = list.child(Tone::Warning.notice(cx, ("copy-issue", i), reason.clone()));
+                list = list.child(
+                    card(cx)
+                        .child(Tone::Warning.notice(cx, ("copy-issue", i), issue.message.clone()))
+                        .child(technical_path(
+                            ("copy-issue-path", i),
+                            "Affected folder",
+                            &issue.folder,
+                            cx,
+                        )),
+                );
             }
         } else if let Some(path) = &inspection.copies.parent {
             list = list.child(technical_path(

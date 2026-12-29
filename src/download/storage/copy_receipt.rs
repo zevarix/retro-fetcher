@@ -314,18 +314,16 @@ impl CheckedSet {
             let entry = &self.entries[index];
             match stamp.check(&folder, &entry.name) {
                 Ok(()) => valid.push(entry.target),
-                Err(e) => report.issues.push(format!(
-                    "Target #{} changed during recheck in {:?}. {e}",
-                    entry.target_row, self.path
-                )),
+                Err(e) => report.record_issue(
+                    &self.path,
+                    format!("Target #{} changed during recheck. {e}", entry.target_row),
+                ),
             }
         }
         let complete = match check_inventory(&folder, &self.entries) {
             Ok(()) => valid.len() == self.entries.len(),
             Err(e) => {
-                report
-                    .issues
-                    .push(format!("Check the contents of {:?}. {e}", self.path));
+                report.record_issue(&self.path, format!("Check the folder contents. {e}"));
                 false
             }
         };
@@ -399,9 +397,7 @@ pub(super) fn recheck(
         let (child, folder, mut set) = match result {
             Ok(v) => v,
             Err(e) => {
-                report
-                    .issues
-                    .push(format!("Incomplete or invalid recovery at {path:?}. {e}"));
+                report.record_issue(&path, format!("Incomplete or invalid recovery. {e}"));
                 continue;
             }
         };
@@ -413,10 +409,10 @@ pub(super) fn recheck(
                 Ok(stamp) => set.checked.push((index, stamp)),
                 Err(e) => {
                     check_stopped(stopped)?;
-                    report.issues.push(format!(
-                        "Could not verify target #{} in {path:?}. {e}",
-                        entry.target_row
-                    ));
+                    report.record_issue(
+                        &path,
+                        format!("Could not verify target #{}. {e}", entry.target_row),
+                    );
                 }
             }
             count += 1;
@@ -431,9 +427,7 @@ pub(super) fn recheck(
         let path = set.path.clone();
         if let Err(e) = set.reconcile(&mut report, stopped) {
             check_stopped(stopped)?;
-            report
-                .issues
-                .push(format!("Recovery changed at {path:?}. {e}"));
+            report.record_issue(&path, format!("Recovery changed during recheck. {e}"));
         }
     }
     parent.verify_current()?;

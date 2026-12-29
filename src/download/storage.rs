@@ -30,7 +30,8 @@ pub(crate) mod copies;
 mod copy_receipt;
 mod inspection;
 pub use copies::{
-    ArchiveCopyChoice, ArchiveCopyEntry, ArchiveCopyReport, ArchiveCopyReview, CopyConsent,
+    ArchiveCopyChoice, ArchiveCopyEntry, ArchiveCopyIssue, ArchiveCopyReport, ArchiveCopyReview,
+    CopyConsent,
 };
 pub(crate) use inspection::inspect as inspect_archives;
 pub use inspection::{ArchiveInspection, ArchiveMatch};

@@ -45,10 +45,10 @@ pub(crate) use sharing_choice::{
     read as read_batch_sharing_choice, review_retry as review_batch_retry,
 };
 pub use storage::{
-    ArchiveCopyChoice, ArchiveCopyEntry, ArchiveCopyReport, ArchiveCopyReview, ArchiveInspection,
-    ArchiveMatch, CacheCleanupDisposition, CacheCleanupEntry, CacheCleanupItemResult,
-    CacheCleanupResult, CacheCleanupReview, CopyConsent, StorageCategory, StoragePhase,
-    StorageProgress, StorageUsage, WorkspaceStorage, apply_workspace_cache_cleanup,
+    ArchiveCopyChoice, ArchiveCopyEntry, ArchiveCopyIssue, ArchiveCopyReport, ArchiveCopyReview,
+    ArchiveInspection, ArchiveMatch, CacheCleanupDisposition, CacheCleanupEntry,
+    CacheCleanupItemResult, CacheCleanupResult, CacheCleanupReview, CopyConsent, StorageCategory,
+    StoragePhase, StorageProgress, StorageUsage, WorkspaceStorage, apply_workspace_cache_cleanup,
     inspect_download_run_storage, inspect_workspace_storage,
     review_download_run_cache_cleanup_with_readers, review_workspace_cache_cleanup,
     review_workspace_cache_cleanup_with_readers,
