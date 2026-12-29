@@ -4,7 +4,7 @@ mod view;
 
 use std::collections::BTreeSet;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -122,6 +122,77 @@ impl Action {
             Self::Recheck => "Rechecking separate copies",
         }
     }
+
+    fn execute(
+        self,
+        folder: &Path,
+        fingerprint: &str,
+        parent: &Path,
+        stop: &AtomicBool,
+        mut progress: impl FnMut(usize),
+        mut handoff: impl FnMut(Option<&HandoffProgress>) -> io::Result<()>,
+    ) -> io::Result<Outcome> {
+        let run = open_activity_run(folder, fingerprint)?;
+        let mut processed = 0;
+        let created = match self {
+            Self::Preview(choices) => {
+                let frozen = run.review_archive_copies(folder, parent, &choices, stop, progress)?;
+                if frozen.payload().to_str().is_none() {
+                    return Err(io::Error::other(
+                        "Choose a destination the app can display exactly.",
+                    ));
+                }
+                return Ok(Outcome::Preview(Arc::new(frozen)));
+            }
+            Self::Create(frozen) => {
+                run.create_archive_copies(folder, &frozen, stop, |n| {
+                    processed = n;
+                    progress(n);
+                })?;
+                Some(frozen)
+            }
+            Self::Recheck => None,
+        };
+
+        // Handoff may scan a large collection. Do not carry a publication
+        // report across that scan. Manual rechecks read the copies only once.
+        let mut verify = || {
+            let checked = run.verified_handoff_with_progress(folder, stop, |p| handoff(Some(p)));
+            handoff(None)?;
+            if stop.load(Ordering::Relaxed) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "Check stopped."));
+            }
+            let report = run.recheck_archive_copies(folder, parent, stop, |n| {
+                progress(processed + n);
+            })?;
+            if let Some(review) = &created
+                && !report.payloads.iter().any(|path| path == review.payload())
+            {
+                // Only complete sets supply payload paths. Older sets can
+                // still cover the same targets if this new set disappeared.
+                return Err(io::Error::other(
+                    "The new copy folder could not be verified after checking Handoff.",
+                ));
+            }
+            let original = checked.and_then(|checked| {
+                if checked.plan_sha256 != fingerprint {
+                    return Err(io::Error::other("Saved run changed. Reopen its folder."));
+                }
+                Ok(Coverage {
+                    original: checked.verified_rows,
+                    combined: report.combined_count(&checked),
+                })
+            });
+            Ok(Outcome::Checked { report, original })
+        };
+        verify().map_err(|error| {
+            if created.is_some() {
+                io::Error::new(error.kind(), format!("Copies were published. {error}"))
+            } else {
+                error
+            }
+        })
+    }
 }
 
 impl FetcherWindow {
@@ -224,45 +295,20 @@ impl FetcherWindow {
         let output = self.begin(Work::ArchiveCopies(action.label(), Arc::clone(&stop)), cx);
         let folder_id = (folder.clone(), fingerprint.clone());
         let job = cx.background_spawn(async move {
-            let run = open_activity_run(&folder, &fingerprint)?;
-            let progress = move |n| completed.store(n, Ordering::Relaxed);
-            let report = match action {
-                Action::Preview(choices) => {
-                    let frozen =
-                        run.review_archive_copies(&folder, &parent, &choices, &stop, progress)?;
-                    if frozen.payload().to_str().is_none() {
-                        return Err(io::Error::other(
-                            "Choose a destination the app can display exactly.",
-                        ));
-                    }
-                    return Ok(Outcome::Preview(Arc::new(frozen)));
-                }
-                Action::Create(frozen) => {
-                    run.create_archive_copies(&folder, &frozen, &stop, progress)?
-                }
-                Action::Recheck => run.recheck_archive_copies(&folder, &parent, &stop, progress)?,
-            };
-            // A copy report remains meaningful even if the separate check
-            // of all original files fails or is stopped. Never add a cached
-            // Activity count to freshly rechecked recovery files.
-            let original = run
-                .verified_handoff_with_progress(&folder, &stop, |p| {
+            action.execute(
+                &folder,
+                &fingerprint,
+                &parent,
+                &stop,
+                |n| completed.store(n, Ordering::Relaxed),
+                |p| {
                     *handoff
                         .lock()
                         .map_err(|_| io::Error::other("Could not update check progress"))? =
-                        Some(p.clone());
+                        p.cloned();
                     Ok(())
-                })
-                .and_then(|checked| {
-                    if checked.plan_sha256 != fingerprint {
-                        return Err(io::Error::other("Saved run changed. Reopen its folder."));
-                    }
-                    Ok(Coverage {
-                        original: checked.verified_rows,
-                        combined: report.combined_count(&checked),
-                    })
-                });
-            Ok(Outcome::Checked { report, original })
+                },
+            )
         });
         self._task = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -281,11 +327,14 @@ impl FetcherWindow {
                 let Some(inspection) = &mut this.batch_flow.inspection else {
                     return;
                 };
-                // Stop can suppress a late preview, but never undo publication.
-                let result = if creating {
-                    result
-                } else {
-                    work.read_result(result)
+                // Stop can suppress a late report, but never undo publication
+                // or replace the worker's account of what reached disk.
+                let result = match result {
+                    Err(error) if creating => Err(error),
+                    Ok(outcome) if creating => work.read_result(Ok(outcome)).map_err(|error| {
+                        io::Error::new(error.kind(), "Copies were published. Check stopped.")
+                    }),
+                    result => work.read_result(result),
                 };
                 inspection.copies.page = 0;
                 inspection.scroll.set_offset(Point::default());
@@ -409,6 +458,118 @@ fn real_copy_consent() -> Result<(), Box<dyn std::error::Error>> {
     choices.acknowledge(unresolved.row, false);
     choices.confirm(alternate, false);
     assert_eq!(choices.choices(&rows)?.len(), originals);
+    assert_eq!(status, run.workspace_status(&folder)?);
+    Ok(())
+}
+
+/// Recheck after Handoff using only new, test-owned copies of real originals.
+/// Keep both sets for inspection. Never link an input.
+#[cfg(test)]
+#[test]
+#[ignore = "requires FETCHER_INSPECTION_FOLDER, FETCHER_RECOVERY_PARENT and FETCHER_RECOVERY_COPY_TEST=yes"]
+fn real_copy_coverage() -> Result<(), Box<dyn std::error::Error>> {
+    use retro_fetcher::application::{BatchRun, RecoveryFailure};
+
+    assert_eq!(std::env::var("FETCHER_RECOVERY_COPY_TEST")?, "yes");
+    let folder = PathBuf::from(std::env::var_os("FETCHER_INSPECTION_FOLDER").ok_or("Missing run")?);
+    let base = PathBuf::from(
+        std::env::var_os("FETCHER_RECOVERY_PARENT").ok_or("Missing private test folder")?,
+    );
+    let (run, _) = BatchRun::open_workspace(&folder)?;
+    let fingerprint = run.saved_plan_sha256().ok_or("Missing fingerprint")?;
+    let status = run.workspace_status(&folder)?;
+    let failures: Vec<_> = status
+        .rows
+        .iter()
+        .filter(|r| {
+            r.outcome == RowOutcome::Failed && r.failure_kind == Some(RecoveryFailure::Verification)
+        })
+        .map(|r| r.row)
+        .collect();
+    let stop = AtomicBool::default();
+    let rows = run.inspect_archives(&folder, &failures, &stop, |_| {})?;
+    let mut selected = Copies::default();
+    selected.select_originals(&rows);
+    let choices = selected.choices(&rows)?;
+    let [first, second, ..] = choices.as_slice() else {
+        return Err("Choose a run with two original matches".into());
+    };
+    // Require a separate parent before creating a private test subfolder.
+    run.review_archive_copies(&folder, &base, std::slice::from_ref(first), &stop, |_| {})?;
+    let parent = tempfile::Builder::new()
+        .prefix("gui-copy-test-")
+        .tempdir_in(&base)?
+        .keep();
+    let review = |choice| {
+        run.review_archive_copies(
+            &folder,
+            &parent,
+            std::slice::from_ref(choice),
+            &stop,
+            |_| {},
+        )
+    };
+    let older = Arc::new(review(first)?);
+    let result = Action::Create(Arc::clone(&older)).execute(
+        &folder,
+        fingerprint,
+        &parent,
+        &stop,
+        |_| {},
+        |p| {
+            if p.is_some() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        },
+    );
+    let error = result.err().ok_or("Stop returned stale coverage")?;
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert!(error.to_string().contains("published"));
+    assert!(older.payload().is_dir());
+    stop.store(false, Ordering::Relaxed);
+
+    let newer = Arc::new(review(second)?);
+    let file = newer.payload().join(&newer.entries()[0].name);
+    let mut linked = false;
+    let result = Action::Create(newer).execute(
+        &folder,
+        fingerprint,
+        &parent,
+        &stop,
+        |_| {},
+        |p| {
+            if p.is_some() && !linked {
+                std::fs::hard_link(&file, parent.join("duplicate-copy"))?;
+                linked = true;
+            }
+            Ok(())
+        },
+    );
+    assert!(linked);
+    let error = result
+        .err()
+        .ok_or("A previous set certified a changed publication")?;
+    assert!(error.to_string().contains("new copy folder"));
+
+    let mut processed = 0;
+    let Outcome::Checked { report, original } = Action::Recheck.execute(
+        &folder,
+        fingerprint,
+        &parent,
+        &stop,
+        |_| processed += 1,
+        |_| Ok(()),
+    )?
+    else {
+        return Err("Recheck returned a preview".into());
+    };
+    assert_eq!(processed, 2);
+    assert_eq!(report.verified, 1);
+    assert_eq!(report.payloads, [older.payload()]);
+    assert!(!report.issues.is_empty());
+    let coverage = original?;
+    assert_eq!(coverage.combined, coverage.original + 1);
     assert_eq!(status, run.workspace_status(&folder)?);
     Ok(())
 }
