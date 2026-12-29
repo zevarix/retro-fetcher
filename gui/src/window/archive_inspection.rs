@@ -116,6 +116,7 @@ impl FetcherWindow {
             completed: Arc::default(),
             message: None,
         });
+        self.focus_inspection_header(window, cx);
         cx.notify();
     }
 
@@ -265,16 +266,21 @@ impl FetcherWindow {
         let total = data.total();
         let hidden = data.hidden;
         let checked = selected - hidden;
-        let info = if busy {
+        if matches!(self.work, Some(Work::InspectArchives(_))) {
+            // Keep the table out of the tab order while the worker can
+            // replace it with results. Stop remains available in the footer.
             let count = review.completed.load(Ordering::Relaxed);
-            if count == selected {
+            let progress = if count == selected {
                 format!("Inspected {count} of {selected} · Rechecking archives and saved run…")
             } else {
                 format!("Inspected {count} of {selected} archives · Stop discards partial results.")
-            }
-        } else {
-            "Read-only inspection checks for matching content. Files and Activity results stay unchanged.".into()
-        };
+            };
+            return panel
+                .child(Tone::Info.notice(cx, "inspection-progress", progress))
+                .child("Inspection leaves files and Activity results unchanged.")
+                .into_any_element();
+        }
+        let info = "Read-only inspection checks for matching content. Files and Activity results stay unchanged.";
         let tools = h_flex().gap_2().flex_shrink_0().child(
             div().flex_1().min_w_0().child(
                 Input::new(&review.search)
