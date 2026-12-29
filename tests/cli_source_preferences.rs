@@ -67,7 +67,25 @@ fn cli_download_respects_local_source_settings_and_plan_approval() -> io::Result
         "{}",
         String::from_utf8_lossy(&allowed.stderr)
     );
-    assert!(String::from_utf8_lossy(&allowed.stdout).contains("1 skipped"));
+    let report = String::from_utf8_lossy(&allowed.stdout);
+    assert!(
+        report.contains("0 verified, 0 skipped, 0 unresolved, 1 needing review, 0 failed"),
+        "{report}"
+    );
+    let preview = Command::new(env!("CARGO_BIN_EXE_retro-fetcher"))
+        .arg("preview")
+        .arg(&plan)
+        .output()?;
+    assert!(preview.status.success());
+    let review = String::from_utf8_lossy(&preview.stdout);
+    assert!(
+        review.contains("0 selected, 0 skipped, 0 unresolved, 1 needing review"),
+        "{review}"
+    );
+    assert!(
+        review.contains("0 known bytes across 0 transfers"),
+        "{review}"
+    );
     assert!(workspace.is_dir());
     assert_eq!(fs::read(&plan)?, bytes);
     Ok(())

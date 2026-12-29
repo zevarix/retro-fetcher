@@ -4,11 +4,12 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use retro_fetcher::application::{SeedHold, SeedSnapshot};
+use retro_fetcher::application::{SeedHold, SeedSnapshot, StoppedShareLabel};
 
 use crate::review::display_text;
 
 use super::FetcherWindow;
+use super::presentation::technical;
 
 #[derive(Clone)]
 pub(super) struct SharingPayload {
@@ -25,6 +26,7 @@ pub(super) struct SharingMember {
 pub(super) struct SharingTorrent {
     pub(super) key: String,
     pub(super) payload: SharingPayload,
+    pub(super) stopped_label: Option<StoppedShareLabel>,
     pub(super) snapshot: Option<SeedSnapshot>,
     pub(super) state: SharingState,
     pub(super) pending: bool,
@@ -235,15 +237,58 @@ pub(super) fn render_give_back(
     })
 }
 
-fn render_torrent(torrent: &SharingTorrent, cx: &mut Context<FetcherWindow>) -> Stateful<Div> {
+fn torrent_heading(torrent: &SharingTorrent, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
-    let heading = torrent
-        .payload
-        .members
+    let members = &torrent.payload.members;
+    let heading = v_flex().min_w_0().flex_1().gap_1();
+    if torrent.state == SharingState::Stopped {
+        let file = members
+            .first()
+            .map(|member| (&member.path, members.len()))
+            .or_else(|| {
+                torrent
+                    .stopped_label
+                    .as_ref()
+                    .map(|label| (&label.first_path, label.file_count))
+            });
+        return heading
+            .child(div().font_bold().child(torrent.state.label()))
+            .when_some(file, |view, (path, count)| {
+                let label = if count > 1 {
+                    format!("First of {count} files")
+                } else {
+                    "File".into()
+                };
+                view.child(technical("stopped-file", label, path, cx))
+            })
+            .when(file.is_none(), |view| {
+                view.child(
+                    div()
+                        .text_color(muted)
+                        .child("Saved file name unavailable."),
+                )
+            })
+            .child(technical("stopped-torrent", "Torrent ID", &torrent.key, cx));
+    }
+
+    let name = members
         .first()
         .map(|member| display_text(&member.path))
         .unwrap_or_else(|| display_text(&torrent.payload.info_hash));
-    let other_members = torrent.payload.members.len().saturating_sub(1);
+    let other_members = members.len().saturating_sub(1);
+    heading
+        .child(div().font_bold().child(name))
+        .when(other_members > 0, |view| {
+            view.child(div().text_color(muted).child(format!(
+                "+ {other_members} {}",
+                if other_members == 1 { "file" } else { "files" }
+            )))
+        })
+        .child(div().text_color(muted).child(torrent.state.label()))
+}
+
+fn render_torrent(torrent: &SharingTorrent, cx: &mut Context<FetcherWindow>) -> Stateful<Div> {
+    let muted = cx.theme().muted_foreground;
     let hold_message = torrent.snapshot.and_then(|snapshot| match snapshot.hold {
         Some(SeedHold::InterruptedUpload) => Some("An interrupted upload left bytes unconfirmed."),
         Some(SeedHold::PersistenceFailed) => Some("Upload accounting could not be saved."),
@@ -262,19 +307,7 @@ fn render_torrent(torrent: &SharingTorrent, cx: &mut Context<FetcherWindow>) -> 
             h_flex()
                 .justify_between()
                 .gap_2()
-                .child(
-                    v_flex()
-                        .min_w_0()
-                        .flex_1()
-                        .child(div().font_bold().child(heading))
-                        .when(other_members > 0, |view| {
-                            view.child(div().text_color(muted).child(format!(
-                                "+ {other_members} {}",
-                                if other_members == 1 { "file" } else { "files" }
-                            )))
-                        })
-                        .child(div().text_color(muted).child(torrent.state.label())),
-                )
+                .child(torrent_heading(torrent, cx))
                 .child(
                     h_flex()
                         .flex_shrink_0()

@@ -84,7 +84,7 @@ pub use crate::torrent::batch_download::{
 };
 pub use crate::torrent::diagnostics::TorrentFailureDiagnostics;
 pub use crate::torrent::seed::{
-    RatioLimit, SeedHold, SeedIntent, SeedOptions, SeedSnapshot, VerifiedSeed,
+    RatioLimit, SeedHold, SeedIntent, SeedOptions, SeedSnapshot, StoppedShareLabel, VerifiedSeed,
 };
 
 use crate::source_suggestions::{self, AlreadySelected};

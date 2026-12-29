@@ -103,11 +103,11 @@ Replace `PLAN_SHA256` with the exact hash printed by `preview`. Source settings 
 
 If discovery used `--sources sources.json`, the later download does not inherit that option. It reads the installation's local source preferences. Use the same configured preferences for both operations; see the [contributor workflow's source-setting explanation](contributor-workflow.md#2-find-possible-sources).
 
-The current development build's final CLI summary groups unresolved and
-needs-review rows under **skipped**. The result journal and `workspace-status`
-retain their separate outcomes. Check those rows and the current Handoff
-result before treating the catalog as complete. This summary wording is tracked
-in [#238](https://github.com/zevarix/retro-fetcher/issues/238).
+The CLI reports **skipped**, **unresolved** and **needing review** separately.
+Skipped rows were excluded by the selection or region filter. Unresolved
+rows still need a source. For rows needing review, check the reason shown
+in the plan or results. A retry reports only the rows it processes.
+Use `workspace-status` for the whole run and `handoff` to recheck current files.
 
 Per-component `bytes_downloaded` values can repeat the size of a shared prepared
 source. Do not sum those fields to measure unique network traffic.

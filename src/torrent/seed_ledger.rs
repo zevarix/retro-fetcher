@@ -355,6 +355,70 @@ struct Record {
     pending: Option<VerifiedBlock>,
 }
 
+/// Historical display metadata only. Never authorizes a sharing session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoppedShareLabel {
+    pub first_path: String,
+    pub file_count: usize,
+}
+
+pub(in crate::torrent) struct SavedHistory(Record);
+
+impl SavedHistory {
+    pub(in crate::torrent) fn snapshot(&self) -> SeedSnapshot {
+        self.0.saved_snapshot()
+    }
+
+    /// Match the exact file ranges recorded before Stop. Later registrations
+    /// can include additional files, so the current plan is not a substitute.
+    pub(in crate::torrent) fn stopped_label(&self, metainfo: &[u8]) -> Option<StoppedShareLabel> {
+        let record = &self.0;
+        let indices = record.member_indices.as_deref()?;
+        let torrent = librqbit::torrent_from_bytes(metainfo).ok()?;
+        let hash = torrent.info_hash.as_string();
+        let info = torrent.info.data;
+        if hash != record.info_hash.0
+            || !(1..=crate::torrent::MAX_PIECE_BYTES).contains(&info.piece_length)
+        {
+            return None;
+        }
+        // The decoder's geometry uses unchecked sums and a 32-bit piece count.
+        // Bound both before validating a retained, potentially damaged record.
+        let total = match (&info.files, info.length) {
+            (None, Some(bytes)) => bytes,
+            (Some(files), None) if files.len() <= crate::torrent::MAX_TORRENT_FILES => files
+                .iter()
+                .try_fold(0_u64, |sum, file| sum.checked_add(file.length))?,
+            _ => return None,
+        };
+        let pieces = usize::try_from(total.div_ceil(u64::from(info.piece_length))).ok()?;
+        if pieces.checked_mul(20)? != info.pieces.as_ref().len() {
+            return None;
+        }
+        let info = info.validate().ok()?;
+        let mut offset = 0_u64;
+        let mut first_path = None;
+        let mut ranges = Vec::with_capacity(indices.len());
+        for (index, details) in info.iter_file_details().enumerate() {
+            let end = offset.checked_add(details.len)?;
+            let id = u64::try_from(index).ok()?;
+            if indices.get(ranges.len()) == Some(&id) {
+                let file = crate::torrent::torrent_member(hash.clone(), index, details).ok()?;
+                first_path.get_or_insert(file.path);
+                ranges
+                    .push(VerifiedMemberRange::new(id, offset, NonZeroU64::new(file.size)?).ok()?);
+            }
+            offset = end;
+        }
+        let members = ApprovedMembers::new(ranges, record.minimum_request_bytes).ok()?;
+        record.validate(&record.info_hash, &members).ok()?;
+        Some(StoppedShareLabel {
+            first_path: first_path?,
+            file_count: indices.len(),
+        })
+    }
+}
+
 impl Record {
     fn serialize_member_indices<S: Serializer>(
         indices: &Option<Arc<[u64]>>,
@@ -706,9 +770,9 @@ impl SeedLedger {
 
     /// Read historical accounting without reopening the approved payload.
     /// Opening a transport still checks exact member identity and piece coverage.
-    pub(super) fn saved_snapshot(directory: &Path, hash: &str) -> io::Result<SeedSnapshot> {
+    pub(super) fn saved_history(directory: &Path, hash: &str) -> io::Result<SavedHistory> {
         let (_store, record) = Self::read_saved_record(directory, hash)?;
-        Ok(record.saved_snapshot())
+        Ok(SavedHistory(record))
     }
 
     /// Persist a manual pause while no transport owns the ledger. Any

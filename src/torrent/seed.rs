@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use ledger::{
     ApprovedMembers, Reservation, ReserveOutcome, SeedLedger, VerifiedBlock, VerifiedMemberRange,
 };
-pub use ledger::{RatioLimit, SeedHold, SeedIntent, SeedSnapshot};
+pub use ledger::{RatioLimit, SeedHold, SeedIntent, SeedSnapshot, StoppedShareLabel};
 pub(crate) use ledger::{UploadReaderLease, open_cache_reader_lock};
 
 use super::{
@@ -270,13 +270,13 @@ impl Drop for VerifiedSeed {
     }
 }
 
-pub(super) async fn saved_snapshot(
+pub(super) async fn saved_history(
     directory: &Path,
     info_hash: &str,
     readers: Option<&super::TorrentCacheLease>,
     cancelled: &CancellationToken,
-) -> io::Result<SeedSnapshot> {
-    let read = || SeedLedger::saved_snapshot(directory, info_hash);
+) -> io::Result<ledger::SavedHistory> {
+    let read = || SeedLedger::saved_history(directory, info_hash);
     match readers {
         Some(readers) => readers.admit_metadata(info_hash, cancelled, read).await,
         None => read(),
@@ -522,10 +522,7 @@ pub(crate) async fn start_with_options(
             .map_err(io::Error::other)?
             .into_handle()
             .ok_or_else(|| invalid("Torrent engine did not create a seed job"))?;
-        tokio::time::timeout(METADATA_TIMEOUT, job.wait_until_initialized())
-            .await
-            .map_err(io::Error::other)?
-            .map_err(io::Error::other)?;
+        wait_for_piece_check(&job, &cancelled).await?;
         let (have, _) = Api::new(session.clone(), None)
             .api_dump_haves(job.id().into())
             .map_err(io::Error::other)?;
@@ -568,4 +565,67 @@ pub(crate) async fn start_with_options(
             Err(error)
         }
     }
+}
+
+struct PieceCheckProgress {
+    checked: u64,
+    advanced_at: Instant,
+}
+
+impl PieceCheckProgress {
+    fn observe(&mut self, bytes: u64, now: Instant) -> io::Result<()> {
+        const IDLE_LIMIT: Duration = Duration::from_secs(60);
+        if bytes > self.checked {
+            self.checked = bytes;
+            self.advanced_at = now;
+        } else if now.duration_since(self.advanced_at) >= IDLE_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "The local piece check made no progress for 60 seconds. Check the drive and retry sharing.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The engine reads local pieces while paused. Its byte counter proves activity
+/// only. The caller still verifies the complete piece bitmap before unpausing.
+async fn wait_for_piece_check(
+    job: &ManagedTorrent,
+    cancelled: &CancellationToken,
+) -> io::Result<()> {
+    let mut ready = job.wait_until_initialized();
+    let mut progress = PieceCheckProgress {
+        checked: 0,
+        advanced_at: Instant::now(),
+    };
+    loop {
+        tokio::select! {
+            biased;
+            () = cancelled.cancelled() => {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "Sharing check cancelled"));
+            }
+            result = &mut ready => return result.map_err(io::Error::other),
+            () = tokio::time::sleep(Duration::from_secs(1)) => {
+                progress.observe(job.stats().progress_bytes, Instant::now())?;
+            }
+        }
+    }
+}
+
+#[test]
+fn piece_check_times_out_only_after_a_full_idle_interval() -> io::Result<()> {
+    let start = Instant::now();
+    let mut progress = PieceCheckProgress {
+        checked: 0,
+        advanced_at: start,
+    };
+    let at = |seconds| start + Duration::from_secs(seconds);
+    progress.observe(262_144, at(59))?;
+    progress.observe(262_144, at(60))?;
+    progress.observe(524_288, at(118))?;
+    progress.observe(262_144, at(177))?;
+    let error = progress.observe(524_288, at(178)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    Ok(())
 }

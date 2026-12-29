@@ -198,7 +198,7 @@ fn current_metadata_admission_preserves_the_saved_pause_operation() -> anyhow::R
         assert_eq!(paused.await?.intent, SeedIntent::Paused);
 
         let cleanup = manager.guard(INFO_HASH)?;
-        let mut snapshot = std::pin::pin!(super::super::saved_snapshot(
+        let mut snapshot = std::pin::pin!(super::super::saved_history(
             &path,
             INFO_HASH,
             Some(&manager),
@@ -211,7 +211,7 @@ fn current_metadata_admission_preserves_the_saved_pause_operation() -> anyhow::R
             Poll::Pending
         ));
         drop(cleanup);
-        assert_eq!(snapshot.await?.intent, SeedIntent::Paused);
+        assert_eq!(snapshot.await?.snapshot().intent, SeedIntent::Paused);
         Ok::<_, anyhow::Error>(())
     })
 }
@@ -729,7 +729,10 @@ fn legacy_expansion_remaps_contributors_across_words_and_survives_repeated_expan
     let reopen = SeedLedger::open(&path, INFO_HASH, approve(original.clone())?)?;
     assert_eq!(reopen.snapshot(), old_snapshot);
     drop(reopen);
-    assert_eq!(SeedLedger::saved_snapshot(&path, INFO_HASH)?, old_snapshot);
+    assert_eq!(
+        SeedLedger::saved_history(&path, INFO_HASH)?.snapshot(),
+        old_snapshot
+    );
     assert_eq!(fs::read(path.join(LEDGER_FILE))?, legacy_bytes);
 
     let mut expanded = original.clone();
@@ -768,7 +771,10 @@ fn legacy_expansion_remaps_contributors_across_words_and_survives_repeated_expan
             .snapshot(),
         snapshot
     );
-    assert_eq!(SeedLedger::saved_snapshot(&path, INFO_HASH)?, snapshot);
+    assert_eq!(
+        SeedLedger::saved_history(&path, INFO_HASH)?.snapshot(),
+        snapshot
+    );
 
     let before_downgrade = fs::read(path.join(LEDGER_FILE))?;
     let downgrade =

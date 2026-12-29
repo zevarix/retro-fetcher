@@ -58,6 +58,7 @@ pub enum TorrentShareState {
 pub struct TorrentShareStatus {
     pub info_hash: String,
     pub review: Option<TorrentShareReview>,
+    pub stopped_label: Option<super::seed::StoppedShareLabel>,
     pub snapshot: Option<SeedSnapshot>,
     pub state: TorrentShareState,
     pub pending: bool,
@@ -415,7 +416,7 @@ async fn run(
             }
             Err(error) => {
                 let mut status = TorrentShareStatus::checking(hash);
-                status.failed(TorrentShareState::NeedsReview, error);
+                status.restore_failed(&store, error);
                 publish(view, &status);
             }
         }
@@ -671,6 +672,7 @@ async fn run_job(
     mut commands: mpsc::Receiver<TorrentShareAction>,
     mut additions: watch::Receiver<()>,
 ) {
+    let job = Arc::new(job);
     let mut config = configurations.borrow_and_update().clone();
     let mut state = TorrentShareStatus::checking(job.info_hash.clone());
     let mut live = None;
@@ -827,7 +829,7 @@ async fn close_seed(live: &mut Option<VerifiedSeed>) -> io::Result<Option<SeedSn
 }
 
 async fn start_job(
-    job: &SavedSeedJob,
+    job: &Arc<SavedSeedJob>,
     store: &Arc<SeedJobStore>,
     config: &Configuration,
     reason: StartReason,
@@ -835,9 +837,10 @@ async fn start_job(
     live: &mut Option<VerifiedSeed>,
     view: &Mutex<DesktopSharingView>,
 ) {
+    let mut history = None;
     if state.snapshot.is_none() {
         let ledger = store.root().join(&job.info_hash);
-        match super::seed::saved_snapshot(
+        match super::seed::saved_history(
             &ledger,
             &job.info_hash,
             store.cache_readers(),
@@ -845,10 +848,13 @@ async fn start_job(
         )
         .await
         {
-            Ok(snapshot) => state.snapshot = Some(snapshot),
+            Ok(saved) => {
+                state.snapshot = Some(saved.snapshot());
+                history = Some(saved);
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
-                state.failed(TorrentShareState::NeedsReview, error);
+                state.restore_failed(store, error);
                 publish(view, state);
                 return;
             }
@@ -857,6 +863,16 @@ async fn start_job(
     match store.is_stopped(&job.info_hash) {
         Ok(true) => {
             state.stopped_in_place();
+            if let Some(saved) = history {
+                // A failed or panicking metadata decoder can only cost us the label.
+                // Never open a plan, inspect payload bytes or start a transport here.
+                let job = Arc::clone(job);
+                state.stopped_label =
+                    tokio::task::spawn_blocking(move || saved.stopped_label(&job.metainfo))
+                        .await
+                        .ok()
+                        .flatten();
+            }
             publish(view, state);
             return;
         }
@@ -1031,6 +1047,7 @@ impl TorrentShareStatus {
         Self {
             info_hash,
             review: None,
+            stopped_label: None,
             snapshot: None,
             state: TorrentShareState::Checking,
             pending: true,
@@ -1045,6 +1062,14 @@ impl TorrentShareStatus {
         let mut state = Self::checking(info_hash);
         state.stopped_in_place();
         state
+    }
+
+    fn restore_failed(&mut self, store: &SeedJobStore, error: impl std::fmt::Display) {
+        self.failed(TorrentShareState::NeedsReview, error);
+        if matches!(store.is_stopped(&self.info_hash), Ok(true)) {
+            self.state = TorrentShareState::Stopped;
+            self.resume_available = false;
+        }
     }
 
     fn stopped_in_place(&mut self) {
