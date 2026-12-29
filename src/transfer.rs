@@ -331,9 +331,7 @@ pub(crate) fn restart_partial(
         || current.marker_bytes != reviewed.marker_bytes
         || current.partial != reviewed.partial
     {
-        return Err(restart_required(
-            "The partial transfer changed. Review it again before restarting.",
-        ));
+        return Err(restart_required("The partial transfer changed"));
     }
     drop(reviewed);
     let identity = TransferIdentity::from_source(source)?;
@@ -1551,7 +1549,12 @@ mod tests {
             1,
         )?;
         assert_eq!(fs::read(&paths.partial)?, b"ab");
-        assert!(super::restart_partial(&source, &cache, review).is_err());
+        let error = super::restart_partial(&source, &cache, review).unwrap_err();
+        assert!(needs_restart(&error));
+        assert_eq!(
+            error.to_string(),
+            "The partial transfer changed. Review this row before restarting its partial download."
+        );
         assert_eq!(fs::read(&paths.partial)?, b"ab");
         Ok(())
     }
