@@ -35,6 +35,7 @@ pub(super) struct Inspection {
     scroll: ScrollHandle,
     completed: Arc<AtomicUsize>,
     showing_results: bool,
+    back: FocusHandle,
     copies: copies::Copies,
     message: Option<(Tone, String)>,
 }
@@ -109,12 +110,21 @@ impl FetcherWindow {
             search,
             _subscriptions: vec![subscription, checked, active],
             showing_results: false,
+            back: cx.focus_handle(),
             copies: copies::Copies::default(),
             scroll: ScrollHandle::default(),
             completed: Arc::default(),
             message: None,
         });
         cx.notify();
+    }
+
+    // The search and table handles outlive their panels. Move focus to a
+    // mounted control before hiding a panel so Tab still reaches the next one.
+    fn focus_inspection_header(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(review) = &self.batch_flow.inspection {
+            review.back.focus(window, cx);
+        }
     }
 
     fn inspect_selected(&mut self, cx: &mut Context<Self>) {
@@ -225,6 +235,7 @@ impl FetcherWindow {
             ))
             .child(
                 Button::new("close-inspection")
+                    .track_focus(&review.back)
                     .label("Back to Activity")
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -327,7 +338,10 @@ impl FetcherWindow {
                     .label("Recheck copies…")
                     .tooltip("Choose the parent folder used to create separate copies")
                     .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_copy_parent(true, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus_inspection_header(window, cx);
+                        this.pick_copy_parent(true, cx);
+                    })),
             );
         let count = format!(
             "{selected} selected · {hidden} hidden by filter · {matches} matching · {total} failures"
@@ -370,7 +384,10 @@ impl FetcherWindow {
                         .primary()
                         .label(format!("Inspect selected ({selected})"))
                         .disabled(busy || selected == 0)
-                        .on_click(cx.listener(|this, _, _, cx| this.inspect_selected(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus_inspection_header(window, cx);
+                            this.inspect_selected(cx);
+                        })),
                 ),
             )
             .into_any_element()
@@ -454,7 +471,8 @@ impl FetcherWindow {
         let change = Button::new("choose-archives")
             .small()
             .label("Change selection")
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.focus_inspection_header(window, cx);
                 if let Some(r) = &mut this.batch_flow.inspection {
                     r.showing_results = false;
                     r.results.update(cx, |state, cx| {
@@ -476,7 +494,10 @@ impl FetcherWindow {
                         .primary()
                         .label("Review copies")
                         .disabled(self.busy() || matches == 0)
-                        .on_click(cx.listener(|this, _, _, cx| this.choose_archive_copies(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus_inspection_header(window, cx);
+                            this.choose_archive_copies(cx);
+                        })),
                 ),
             )
             .child(div().font_semibold().text_sm().child(summary))
