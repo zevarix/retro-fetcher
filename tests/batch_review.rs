@@ -11,7 +11,7 @@ fn run(paths: &[&Path], options: &[&str]) -> io::Result<Output> {
 }
 
 #[test]
-fn selected_skipped_and_unresolved_rows_survive_on_another_installation() -> io::Result<()> {
+fn selected_skipped_and_review_rows_survive_on_another_installation() -> io::Result<()> {
     let origin = tempfile::tempdir()?;
     let recipient = tempfile::tempdir()?;
     let saved = origin.path().join("original.json");
@@ -47,7 +47,7 @@ fn selected_skipped_and_unresolved_rows_survive_on_another_installation() -> io:
     assert!(review.contains("Skipped by review"), "{review}");
     assert!(review.contains("Unresolved.bin"), "{review}");
     assert!(
-        review.contains("1 selected, 1 skipped, 1 unresolved"),
+        review.contains("1 selected, 1 skipped, 0 unresolved, 1 needing review"),
         "{review}"
     );
 
@@ -82,6 +82,13 @@ fn csv_distinguishes_unverified_dat_rows_from_rows_that_need_a_source() -> io::R
         saved.status.success(),
         "{}",
         String::from_utf8_lossy(&saved.stderr)
+    );
+    let preview = run(&[Path::new("preview"), &plan], &[])?;
+    assert!(preview.status.success());
+    let review = String::from_utf8_lossy(&preview.stdout);
+    assert!(
+        review.contains("0 selected, 0 skipped, 1 unresolved, 1 needing review"),
+        "{review}"
     );
     let exported = run(&[Path::new("export-csv"), &plan, &csv], &[])?;
     assert!(

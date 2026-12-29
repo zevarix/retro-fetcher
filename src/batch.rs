@@ -26,7 +26,7 @@ use crate::torrent::TorrentFile;
 pub struct BatchEstimate {
     pub selected: usize,
     pub skipped: usize,
-    /// All unskipped components without a selected source.
+    /// All unskipped components without a usable source.
     pub unresolved: usize,
     /// Subset of `unresolved` that needs catalog review before source selection.
     pub unresolved_needing_review: usize,
@@ -63,7 +63,7 @@ pub(crate) fn estimate_with(
         .enumerate()
         .filter(|(_, (set_index, _))| included_set(*set_index))
         .map(|(row, (_, rom))| (row, rom));
-    estimate_rows(rows, &windows, checked_piece_bytes)
+    estimate_rows(plan.kind(), rows, &windows, checked_piece_bytes)
 }
 
 /// Aggregate original components while counting complete source locators once.
@@ -75,6 +75,7 @@ pub(crate) fn estimate_run(run: &RunView<'_>) -> BatchEstimate {
         .flat_map(|catalog| catalog.plan.torrent_windows())
         .collect();
     estimate_rows(
+        run.kind(),
         run.rows().map(|row| (row.ordinal - 1, row.rom)),
         &windows,
         |_, _| None,
@@ -82,6 +83,7 @@ pub(crate) fn estimate_run(run: &RunView<'_>) -> BatchEstimate {
 }
 
 fn estimate_rows<'a>(
+    kind: PlanKind,
     rows: impl Iterator<Item = (usize, &'a Rom)>,
     windows: &HashMap<&TorrentFile, &Range<u64>>,
     checked_piece_bytes: impl Fn(usize, &TorrentFile) -> Option<u64>,
@@ -92,6 +94,10 @@ fn estimate_rows<'a>(
     for (row, rom) in rows {
         if rom.skipped {
             result.skipped += 1;
+        } else if kind.review_reason(rom).is_some() {
+            // A locator on an imported row cannot make a missing DAT digest usable.
+            result.unresolved += 1;
+            result.unresolved_needing_review += 1;
         } else if let Some(source) = &rom.source {
             result.selected += 1;
             match rom.size {
@@ -126,9 +132,6 @@ fn estimate_rows<'a>(
             }
         } else {
             result.unresolved += 1;
-            if rom.review_reason().is_some() {
-                result.unresolved_needing_review += 1;
-            }
         }
     }
     let piece_bytes = covered_bytes(ranges);
