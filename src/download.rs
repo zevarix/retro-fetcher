@@ -135,6 +135,17 @@ pub(crate) fn workspace_status_view_at(
     fingerprint: &str,
     paths: DownloadPaths<'_>,
 ) -> io::Result<WorkspaceStatus> {
+    inspect_status(run, fingerprint, paths, |_| true)
+}
+
+// Always read the current receipts and reconcile shared checkpoints across
+// catalogs. Only the publication check below affects a single row in isolation.
+fn inspect_status(
+    run: &RunView<'_>,
+    fingerprint: &str,
+    paths: DownloadPaths<'_>,
+    check_publication: impl Fn(usize) -> bool,
+) -> io::Result<WorkspaceStatus> {
     let folder = paths.workspace;
     let mut status = recovery::inspect_view(run, fingerprint, folder)?;
     if run.is_batch() {
@@ -155,6 +166,9 @@ pub(crate) fn workspace_status_view_at(
         let Some(ProviderLocator::BitTorrent(source)) = &row.rom.source else {
             continue;
         };
+        if !check_publication(row.ordinal) {
+            continue;
+        }
         let original = open_published_torrent(folder, source, false, &stopped);
         let internal = run_relative(&row).and_then(|path| {
             metadata_if_present(&folder.join("verified").join(path))
@@ -1115,6 +1129,10 @@ fn unfinished_retry_rows(
     selected: &[usize],
 ) -> io::Result<Vec<usize>> {
     let status = workspace_status_view_at(run, fingerprint, paths)?;
+    unfinished_rows(&status, selected)
+}
+
+fn unfinished_rows(status: &WorkspaceStatus, selected: &[usize]) -> io::Result<Vec<usize>> {
     let mut rows = Vec::with_capacity(selected.len());
     for &number in selected {
         let current = &status.rows[number - 1];

@@ -1158,12 +1158,23 @@ fn restarting_one_shared_component_allows_ordinary_retry_of_its_peer() -> io::Re
         status.rows[1].failure_kind,
         Some(RecoveryFailure::Retryable)
     );
+    // Row 1 is outside the retry selection but its receipt resolves row 2's
+    // shared restart. The review must still inspect both catalog histories.
+    let preferences = crate::sources::SourcePreferences::with_enabled_sources(&[]);
+    let retry = review_batch_retry(&run, fingerprint, paths, vec![2], &preferences)?;
+    assert_eq!(retry.rows(), [2]);
+    assert_eq!(retry.choice(), BatchSharingChoice::DownloadOnly);
 
     // A new checkpoint between review and apply must still block bulk retry.
     let workspace = Workspace::open(&folder, fingerprint)?;
     transfer::checkpoint_fixture(&source, &workspace.cache, b"a")?;
     let changed = review_partial_restart(&folder, fingerprint, 2, &source)?;
+    let error =
+        sharing_choice::admit_retry(&workspace, &run, fingerprint, None, &retry).unwrap_err();
+    assert!(error.to_string().contains("explicit partial restart"));
+    assert!(read_batch_sharing_choice(&folder, fingerprint)?.is_none());
     drop(workspace);
+    assert!(review_batch_retry(&run, fingerprint, paths, vec![2], &preferences).is_err());
     let error = attempt(&run, RunSelection::Rows(vec![2])).unwrap_err();
     assert!(error.to_string().contains("explicit partial restart"));
     let workspace = Workspace::open(&folder, fingerprint)?;
