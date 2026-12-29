@@ -1,5 +1,6 @@
-//! A transient, read-only view of retained failures in the frozen Activity run.
+//! Read-only inspection in a frozen Activity run. Copy review is a separate decision.
 
+mod copies;
 mod tables;
 
 use std::sync::Arc;
@@ -34,6 +35,8 @@ pub(super) struct Inspection {
     scroll: ScrollHandle,
     completed: Arc<AtomicUsize>,
     showing_results: bool,
+    back: FocusHandle,
+    copies: copies::Copies,
     message: Option<(Tone, String)>,
 }
 
@@ -107,11 +110,22 @@ impl FetcherWindow {
             search,
             _subscriptions: vec![subscription, checked, active],
             showing_results: false,
+            back: cx.focus_handle(),
+            copies: copies::Copies::default(),
             scroll: ScrollHandle::default(),
             completed: Arc::default(),
             message: None,
         });
+        self.focus_inspection_header(window, cx);
         cx.notify();
+    }
+
+    // The search and table handles outlive their panels. Move focus to a
+    // mounted control before hiding a panel so Tab still reaches the next one.
+    fn focus_inspection_header(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(review) = &self.batch_flow.inspection {
+            review.back.focus(window, cx);
+        }
     }
 
     fn inspect_selected(&mut self, cx: &mut Context<Self>) {
@@ -210,20 +224,19 @@ impl FetcherWindow {
                 [catalog] => catalog.region.map(|region| region.label()),
                 _ => None,
             });
+        let title = match &self.work {
+            Some(Work::ArchiveCopies(label, _)) => *label,
+            _ => review.copies.title(),
+        };
         let header = h_flex()
+            .flex_shrink_0()
             .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .text_xl()
-                    .font_bold()
-                    .child(region.map_or_else(
-                        || "Inspect retained ZIPs".to_owned(),
-                        |label| format!("Inspect retained ZIPs · {label}"),
-                    )),
-            )
+            .child(div().flex_1().text_xl().font_bold().child(
+                region.map_or_else(|| title.to_owned(), |label| format!("{title} · {label}")),
+            ))
             .child(
                 Button::new("close-inspection")
+                    .track_focus(&review.back)
                     .label("Back to Activity")
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -239,6 +252,9 @@ impl FetcherWindow {
             .gap_2()
             .bg(plan_background(cx))
             .child(header);
+        if let Some(view) = self.render_archive_copies(review, cx) {
+            return panel.child(view).into_any_element();
+        }
         if review.showing_results {
             return self
                 .inspection_results(panel, review, cx)
@@ -250,16 +266,21 @@ impl FetcherWindow {
         let total = data.total();
         let hidden = data.hidden;
         let checked = selected - hidden;
-        let info = if busy {
+        if matches!(self.work, Some(Work::InspectArchives(_))) {
+            // Keep the table out of the tab order while the worker can
+            // replace it with results. Stop remains available in the footer.
             let count = review.completed.load(Ordering::Relaxed);
-            if count == selected {
+            let progress = if count == selected {
                 format!("Inspected {count} of {selected} · Rechecking archives and saved run…")
             } else {
                 format!("Inspected {count} of {selected} archives · Stop discards partial results.")
-            }
-        } else {
-            "Read-only inspection checks for matching content. Files and Activity results stay unchanged.".into()
-        };
+            };
+            return panel
+                .child(Tone::Info.notice(cx, "inspection-progress", progress))
+                .child("Inspection leaves files and Activity results unchanged.")
+                .into_any_element();
+        }
+        let info = "Read-only inspection checks for matching content. Files and Activity results stay unchanged.";
         let tools = h_flex().gap_2().flex_shrink_0().child(
             div().flex_1().min_w_0().child(
                 Input::new(&review.search)
@@ -315,6 +336,18 @@ impl FetcherWindow {
                             cx.notify();
                         }
                     })),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("recheck-archive-copies")
+                    .small()
+                    .label("Recheck copies…")
+                    .tooltip("Choose the parent folder used to create separate copies")
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus_inspection_header(window, cx);
+                        this.pick_copy_parent(true, cx);
+                    })),
             );
         let count = format!(
             "{selected} selected · {hidden} hidden by filter · {matches} matching · {total} failures"
@@ -357,7 +390,10 @@ impl FetcherWindow {
                         .primary()
                         .label(format!("Inspect selected ({selected})"))
                         .disabled(busy || selected == 0)
-                        .on_click(cx.listener(|this, _, _, cx| this.inspect_selected(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus_inspection_header(window, cx);
+                            this.inspect_selected(cx);
+                        })),
                 ),
             )
             .into_any_element()
@@ -401,7 +437,7 @@ impl FetcherWindow {
             data.alternatives
         );
         let complete = format!(
-            "{matches} candidates · {} matching content. No recovery performed. Verification failures and assignments are unchanged.",
+            "{matches} candidates · {} matching content. Inspection leaves verification failures and assignments unchanged.",
             format_bytes(data.bytes)
         );
         let mut filters = h_flex().flex_shrink_0().gap_2();
@@ -441,7 +477,8 @@ impl FetcherWindow {
         let change = Button::new("choose-archives")
             .small()
             .label("Change selection")
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.focus_inspection_header(window, cx);
                 if let Some(r) = &mut this.batch_flow.inspection {
                     r.showing_results = false;
                     r.results.update(cx, |state, cx| {
@@ -456,7 +493,19 @@ impl FetcherWindow {
         let active = table.selected_row().and_then(|index| data.item(index));
         panel
             .child(review.tone().notice(cx, "inspection-complete", complete))
-            .child(filters.child(div().flex_1()).child(change))
+            .child(
+                filters.child(div().flex_1()).child(change).child(
+                    Button::new("review-archive-copies")
+                        .small()
+                        .primary()
+                        .label("Review copies")
+                        .disabled(self.busy() || matches == 0)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus_inspection_header(window, cx);
+                            this.choose_archive_copies(cx);
+                        })),
+                ),
+            )
             .child(div().font_semibold().text_sm().child(summary))
             .child(viewport(
                 &review.results,

@@ -2087,7 +2087,7 @@ mod tests {
                 "returning to Components should restore the focused Close button"
             );
         });
-        view.read_with(cx, |view, cx| {
+        let copy_values = view.read_with(cx, |view, cx| {
             assert_eq!(view.activity_selected_row, Some(ordinal));
             assert_eq!(view.activity_page, 1);
             let table = view.activity_table.read(cx);
@@ -2112,9 +2112,19 @@ mod tests {
             assert_eq!(component.origin, origin);
             assert_eq!(component.name.as_ref(), "component-0021.bin");
             assert_eq!(component.bytes, Some((2, 3)));
+            let (_, digest) = component.expected_digest.unwrap();
+            [component.name.to_string(), digest.to_owned()]
         });
 
         assert!(cx.debug_bounds("stop-current-work").is_some());
+        // Tab from Close visits the filename and digest before Stop.
+        for expected in copy_values {
+            cx.simulate_keystrokes("tab");
+            activate("enter", cx);
+            let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(copied, Some(expected));
+            assert!(!stop.load(Ordering::Relaxed));
+        }
         cx.simulate_keystrokes("tab");
         activate("enter", cx);
         assert!(stop.load(Ordering::Relaxed));

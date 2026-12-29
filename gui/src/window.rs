@@ -122,6 +122,7 @@ enum Work {
     VerifyHandoff,
     VerifyBatchHandoff(Arc<HandoffCheck>),
     InspectArchives(Arc<AtomicBool>),
+    ArchiveCopies(&'static str, Arc<AtomicBool>),
     Storage(storage::StorageAction, Arc<storage::StorageCheck>),
     Download {
         folder: PathBuf,
@@ -151,6 +152,7 @@ impl Work {
             Self::Choose => "Selecting candidate",
             Self::Download { stop, .. }
             | Self::InspectArchives(stop)
+            | Self::ArchiveCopies(_, stop)
             | Self::CheckTorrent(stop)
             | Self::SearchAndCheckTorrents(stop)
             | Self::FindRemainingSources(stop)
@@ -181,6 +183,7 @@ impl Work {
             Self::CheckBatchDestination(_) => "Checking download folder",
             Self::CheckWorkspace(_) => "Reading workspace outcomes",
             Self::InspectArchives(_) => "Inspecting retained ZIPs",
+            Self::ArchiveCopies(label, _) => label,
             Self::VerifyHandoff => "Rechecking verified files",
             Self::VerifyBatchHandoff(check) if check.stopped.load(Ordering::Relaxed) => {
                 "Stopping Handoff check"
@@ -199,6 +202,7 @@ impl Work {
             Self::Download { stop, .. }
             | Self::CheckTorrent(stop)
             | Self::InspectArchives(stop)
+            | Self::ArchiveCopies(_, stop)
             | Self::Search(stop)
             | Self::SearchAndCheckTorrents(stop)
             | Self::FindRemainingSources(stop)
@@ -1578,7 +1582,7 @@ impl FetcherWindow {
         ) {
             self.handoff = None;
         }
-        if !matches!(work, Work::InspectArchives(_)) {
+        if !matches!(work, Work::InspectArchives(_) | Work::ArchiveCopies(..)) {
             self.batch_flow.inspection = None;
         }
         let reports_activity = work.reports_activity();
@@ -1945,7 +1949,10 @@ impl FetcherWindow {
                             // on every Handoff chunk or elapsed-second update.
                             if update.queue_changed
                                 || (this.active_handoff_progress().is_none()
-                                    && !matches!(this.work, Some(Work::Storage(..))))
+                                    && !matches!(
+                                        this.work,
+                                        Some(Work::Storage(..) | Work::ArchiveCopies(..))
+                                    ))
                             {
                                 this.refresh_activity_page(cx);
                             }

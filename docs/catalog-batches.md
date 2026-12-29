@@ -207,6 +207,43 @@ Use the one-based **run row** reported by `workspace-status`, not a catalog-loca
 
 Batch result CSV prefixes the existing catalog/component columns with `run_row` and zero-based `catalog_row`. It verifies their alignment with the frozen definition before export. Keep the original plan and workspace when creating a replacement-source plan for a separate run.
 
+## Recover a separate copy from a retained ZIP
+
+A downloaded ZIP can fail verification because its only member contains extra
+bytes at the end. The complete member still fails. In the desktop app you can
+check whether the beginning of the member exactly matches an entry in the
+saved catalog. Inspection works offline and leaves the original ZIP intact.
+
+1. Open the saved download folder. In **Activity**, choose **Inspect retained
+   ZIPs…**, select the verification failures to check and choose **Inspect
+   selected**. Stop discards partial inspection results.
+2. Compare the requested entry with the match. Fetcher checks the entire
+   member, including its ZIP checksum. A proposed copy must match the exact
+   catalog length, SHA-256 and every other declared digest. Missing evidence
+   or more than one possible identity prevents a copy.
+3. Choose **Review copies**. Start with **Select original matches** to include
+   only files matching their own requests. A different revision needs its own
+   confirmation. If the matching entry was never selected, acknowledge that
+   separately. Copying a different revision leaves the requested one missing.
+4. Click **Choose destination…** and select a parent folder outside the
+   download folder. Check the proposed paths, byte counts and digests,
+   including any choices hidden by a filter. Cancel to leave the folder
+   unchanged, or choose **Create verified copies**.
+5. Wait for the new files and the original Handoff to be checked. **Combined
+   coverage** counts each catalog entry once. Original failures and Handoff
+   results stay separate. No transfer, sharing or import starts.
+
+Each reviewed set gets a new subfolder. Its `files` directory contains the
+copies. Keep the adjacent `recovery.json` receipt with them. To verify the
+copies after reopening the run, choose **Inspect retained ZIPs…** and then
+**Recheck copies…**. Select the same parent folder you chose in step 4.
+
+If you stop during creation, keep the reported folder. Incomplete work may
+remain in `staging`. If the `files` directory was already published, recheck
+it before trying again. Missing or changed files cannot count as verified.
+Fetcher never overwrites an existing set. To make a fresh set, review a
+different destination.
+
 ## Verified Handoff and sharing
 
 ```sh
