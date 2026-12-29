@@ -81,7 +81,13 @@ pub(crate) fn review_retry(
             "Choose distinct rows in the reviewed batch",
         ));
     }
-    if unfinished_retry_rows(run, fingerprint, paths, &rows)? != rows {
+    // Review only consumes the selected ordinals. Recheck their files even
+    // when a receipt says verified, since an original or Handoff file can
+    // disappear or be restored. Admission still checks full status under lock.
+    let status = super::inspect_status(run, fingerprint, paths, |number| {
+        rows.binary_search(&number).is_ok()
+    })?;
+    if super::unfinished_rows(&status, &rows)? != rows {
         return Err(changed_review());
     }
     workspace.verify_current()?;

@@ -901,16 +901,26 @@ fn native_deletion_handle_blocks_last_instant_replacement() -> io::Result<()> {
 fn completion_retires_duplicate_and_rebuilds_handoff_from_the_original() -> io::Result<()> {
     let fixture = fixture(1, true)?;
     let run = RunView::new(BorrowedPlan::Single(&fixture.plan))?;
+    let paths = DownloadPaths {
+        workspace: &fixture.workspace,
+        output: Some(&fixture.folder),
+    };
+    let review_missing = || {
+        download::review_batch_retry(
+            &run,
+            &fixture.fingerprint,
+            paths,
+            vec![1],
+            &crate::sources::SourcePreferences::with_enabled_sources(&[]),
+        )
+    };
     let stopped = AtomicBool::new(false);
     let lease = torrent::TorrentCacheLease::exclusive(&fixture.sharing)?;
     let execute = |selection, progress: &mut dyn FnMut(DownloadProgress<'_>)| {
         download::run_selection_view_at(
             &run,
             &fixture.fingerprint,
-            DownloadPaths {
-                workspace: &fixture.workspace,
-                output: Some(&fixture.folder),
-            },
+            paths,
             selection,
             &[],
             &stopped,
@@ -926,6 +936,8 @@ fn completion_retires_duplicate_and_rebuilds_handoff_from_the_original() -> io::
     assert!(!fixture.raw[0].exists());
     let original_modified = fs::metadata(&fixture.originals[0])?.modified()?;
     fs::remove_file(&fixture.verified[0])?;
+    let retry = review_missing()?;
+    assert_eq!(retry.rows(), [1]);
     let status =
         download::workspace_status(&fixture.plan, &fixture.fingerprint, &fixture.workspace)?;
     assert_eq!(status.rows[0].outcome, Outcome::Failed);
@@ -953,6 +965,21 @@ fn completion_retires_duplicate_and_rebuilds_handoff_from_the_original() -> io::
         "local reuse receives no new torrent bytes"
     );
     assert_eq!(fs::read(&fixture.verified[0])?, b"abc");
+    // The receipt may still say verified while either file is absent.
+    // Once repaired, neither fresh review nor a stale confirmation can retry it.
+    assert!(review_missing().is_err_and(|error| error.to_string().contains("already verified")));
+    {
+        let workspace = Workspace::open(&fixture.workspace, &fixture.fingerprint)?;
+        let error = download::sharing_choice::admit_retry(
+            &workspace,
+            &run,
+            &fixture.fingerprint,
+            paths.output,
+            &retry,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("already verified"));
+    }
     assert_eq!(
         fs::metadata(&fixture.originals[0])?.modified()?,
         original_modified
@@ -966,6 +993,7 @@ fn completion_retires_duplicate_and_rebuilds_handoff_from_the_original() -> io::
     )?;
     assert!(receipt.contains_key(&1));
     fs::remove_file(&fixture.originals[0])?;
+    assert_eq!(review_missing()?.rows(), [1]);
     let status =
         download::workspace_status(&fixture.plan, &fixture.fingerprint, &fixture.workspace)?;
     assert_eq!(status.rows[0].outcome, Outcome::Failed);
@@ -974,15 +1002,7 @@ fn completion_retires_duplicate_and_rebuilds_handoff_from_the_original() -> io::
         Some(super::super::RecoveryFailure::Retryable)
     );
     assert_eq!(
-        download::unfinished_retry_rows(
-            &run,
-            &fixture.fingerprint,
-            DownloadPaths {
-                workspace: &fixture.workspace,
-                output: Some(&fixture.folder)
-            },
-            &[1],
-        )?,
+        download::unfinished_retry_rows(&run, &fixture.fingerprint, paths, &[1])?,
         vec![1]
     );
     let cache = DirectoryAnchor::open(&fixture.workspace.join("downloads"))?;
