@@ -26,7 +26,10 @@ use crate::torrent::TorrentFile;
 pub struct BatchEstimate {
     pub selected: usize,
     pub skipped: usize,
+    /// All unskipped components without a selected source.
     pub unresolved: usize,
+    /// Subset of `unresolved` that needs catalog review before source selection.
+    pub unresolved_needing_review: usize,
     pub transfer_files: usize,
     pub transfer_bytes: u128,
     pub unknown_transfers: usize,
@@ -123,6 +126,9 @@ fn estimate_rows<'a>(
             }
         } else {
             result.unresolved += 1;
+            if rom.review_reason().is_some() {
+                result.unresolved_needing_review += 1;
+            }
         }
     }
     let piece_bytes = covered_bytes(ranges);

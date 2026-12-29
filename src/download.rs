@@ -752,12 +752,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
                 ),
             },
         };
-        match outcome {
-            Outcome::Verified | Outcome::AlreadyVerified => counts.verified += 1,
-            Outcome::Failed => counts.failed += 1,
-            Outcome::Stopped => counts.stopped = true,
-            _ => counts.skipped += 1,
-        }
+        counts.record(outcome);
         serde_json::to_writer(
             &mut outcomes,
             &RowResult {
@@ -1038,11 +1033,7 @@ pub(crate) fn run_selection_view_at<'plan, W: Write>(
             safe_diagnostic(&error.to_string())
         )?,
     }
-    writeln!(
-        reporter.output,
-        "{} verified, {} skipped, {} failed",
-        counts.verified, counts.skipped, counts.failed
-    )?;
+    writeln!(reporter.output, "{counts}")?;
     if counts.stopped || stopped.load(Ordering::Relaxed) {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -1883,8 +1874,35 @@ struct ActiveTransfer<'a> {
 struct RunCounts {
     verified: usize,
     skipped: usize,
+    unresolved: usize,
+    needs_review: usize,
     failed: usize,
     stopped: bool,
+}
+
+impl RunCounts {
+    fn record(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Verified | Outcome::AlreadyVerified => self.verified += 1,
+            Outcome::Skipped => self.skipped += 1,
+            Outcome::Unresolved => self.unresolved += 1,
+            Outcome::NeedsReview => self.needs_review += 1,
+            Outcome::Failed => self.failed += 1,
+            Outcome::Stopped => self.stopped = true,
+            // Pending rows have no result in this attempt.
+            Outcome::Pending => {}
+        }
+    }
+}
+
+impl std::fmt::Display for RunCounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} verified, {} skipped, {} unresolved, {} needing review, {} failed",
+            self.verified, self.skipped, self.unresolved, self.needs_review, self.failed
+        )
+    }
 }
 
 #[derive(Serialize)]
@@ -2113,6 +2131,38 @@ pub(crate) fn portable_component(name: &str, max_bytes: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_batch_summary_does_not_count_an_unresolved_row_as_skipped() {
+        let mut counts = RunCounts::default();
+        for outcome in [Outcome::Verified, Outcome::Verified, Outcome::Unresolved] {
+            counts.record(outcome);
+        }
+        assert_eq!(
+            counts.to_string(),
+            "2 verified, 0 skipped, 1 unresolved, 0 needing review, 0 failed"
+        );
+    }
+
+    #[test]
+    fn regional_download_summary_keeps_each_recorded_outcome_distinct() {
+        let mut counts = RunCounts::default();
+        for (outcome, rows) in [
+            (Outcome::Verified, 473),
+            (Outcome::Skipped, 666),
+            (Outcome::Unresolved, 7),
+            (Outcome::NeedsReview, 2),
+            (Outcome::Failed, 10),
+        ] {
+            for _ in 0..rows {
+                counts.record(outcome);
+            }
+        }
+        assert_eq!(
+            counts.to_string(),
+            "473 verified, 666 skipped, 7 unresolved, 2 needing review, 10 failed"
+        );
+    }
 
     #[test]
     fn interrupted_direct_transfers_report_the_final_subinterval_bytes() {

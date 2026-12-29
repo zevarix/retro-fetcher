@@ -818,6 +818,20 @@ fn invalid_usage() -> io::Error {
     )
 }
 
+fn preview_selection(
+    estimate: &crate::batch::BatchEstimate,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    writeln!(
+        output,
+        "{} selected, {} skipped, {} unresolved, {} needing review",
+        estimate.selected,
+        estimate.skipped,
+        estimate.unresolved - estimate.unresolved_needing_review,
+        estimate.unresolved_needing_review
+    )
+}
+
 fn preview_torrent_estimate(
     estimate: &crate::batch::BatchEstimate,
     output: &mut impl Write,
@@ -877,11 +891,7 @@ fn preview_run(run: &SavedRun, output: &mut impl Write) -> io::Result<()> {
         view.catalogs().len(),
         view.len()
     )?;
-    writeln!(
-        output,
-        "{} selected, {} skipped, {} unresolved",
-        estimate.selected, estimate.skipped, estimate.unresolved
-    )?;
+    preview_selection(&estimate, output)?;
     if estimate.torrent_members > 0 {
         preview_torrent_estimate(&estimate, output)?;
     } else {
@@ -1112,11 +1122,7 @@ pub(crate) fn preview(plan: &Plan, output: &mut impl Write) -> io::Result<()> {
         if ordinary { "files" } else { "ROMs" },
     )?;
     let estimate = crate::batch::estimate(plan);
-    writeln!(
-        output,
-        "{} selected, {} skipped, {} unresolved",
-        estimate.selected, estimate.skipped, estimate.unresolved
-    )?;
+    preview_selection(&estimate, output)?;
     if estimate.torrent_members > 0 {
         preview_torrent_estimate(&estimate, output)?;
     } else {
