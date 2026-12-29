@@ -1316,6 +1316,7 @@ impl FetcherWindow {
                         info_hash: status.info_hash.clone(),
                         members: Vec::new(),
                     }),
+                stopped_label: status.stopped_label.clone(),
                 snapshot: status.snapshot,
                 state: match status.state {
                     TorrentShareState::Checking => SharingState::Checking,
@@ -2313,6 +2314,7 @@ mod tests {
             view.sharing_view.torrents.push(TorrentShareStatus {
                 info_hash: shared_hash.clone(),
                 review: None,
+                stopped_label: None,
                 snapshot: None,
                 state: TorrentShareState::Sharing,
                 pending: false,

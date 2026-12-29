@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use ledger::{
     ApprovedMembers, Reservation, ReserveOutcome, SeedLedger, VerifiedBlock, VerifiedMemberRange,
 };
-pub use ledger::{RatioLimit, SeedHold, SeedIntent, SeedSnapshot};
+pub use ledger::{RatioLimit, SeedHold, SeedIntent, SeedSnapshot, StoppedShareLabel};
 pub(crate) use ledger::{UploadReaderLease, open_cache_reader_lock};
 
 use super::{
@@ -270,13 +270,13 @@ impl Drop for VerifiedSeed {
     }
 }
 
-pub(super) async fn saved_snapshot(
+pub(super) async fn saved_history(
     directory: &Path,
     info_hash: &str,
     readers: Option<&super::TorrentCacheLease>,
     cancelled: &CancellationToken,
-) -> io::Result<SeedSnapshot> {
-    let read = || SeedLedger::saved_snapshot(directory, info_hash);
+) -> io::Result<ledger::SavedHistory> {
+    let read = || SeedLedger::saved_history(directory, info_hash);
     match readers {
         Some(readers) => readers.admit_metadata(info_hash, cancelled, read).await,
         None => read(),

@@ -619,6 +619,14 @@ fn selected_file(listing: &ListOnlyResponse, index: usize) -> io::Result<Torrent
         .iter_file_details()
         .nth(index)
         .ok_or_else(|| invalid("The magnet file index is missing from the torrent"))?;
+    torrent_member(listing.info_hash.as_string(), index, details)
+}
+
+fn torrent_member(
+    info_hash: String,
+    index: usize,
+    details: librqbit::FileDetails<'_, impl AsRef<[u8]>>,
+) -> io::Result<TorrentFile> {
     if details.attrs().padding || details.attrs().symlink {
         return Err(invalid("Choose a regular torrent payload file"));
     }
@@ -636,7 +644,7 @@ fn selected_file(listing: &ListOnlyResponse, index: usize) -> io::Result<Torrent
         path.push_str(component);
     }
     let file = TorrentFile {
-        info_hash: listing.info_hash.as_string(),
+        info_hash,
         index,
         path,
         size: details.len,

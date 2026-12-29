@@ -1003,7 +1003,26 @@ fn torrent_queue_recovers_across_processes_using_only_loopback() -> anyhow::Resu
             piece_length
         );
         assert!(status.listen_addr.is_none());
+        assert!(!status.resume_available);
+        assert!(status.review.is_none());
+        let label = status.stopped_label.unwrap();
+        assert_eq!(label.first_path, reviewed.members[0].path);
+        assert_eq!(label.file_count, 1);
         stop_sharing_manager(&stopped).await?;
+        let saved = seed::saved_history(
+            &jobs.join(&hash),
+            &hash,
+            None,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await?;
+        assert_eq!(saved.stopped_label(&metainfo), Some(label));
+        assert!(
+            saved
+                .stopped_label(&metainfo[..metainfo.len() / 2])
+                .is_none()
+        );
+        assert_eq!(saved.snapshot(), status.snapshot.unwrap());
         fs::rename(moved_workspace, &workspace)?;
 
         let restore_root = private_seed_state(temporary.path())?;
@@ -1303,6 +1322,11 @@ fn desktop_sharing_grows_a_verified_job_across_workspaces() -> anyhow::Result<()
         let restored = wait_for_sharing(&sharing, TorrentShareState::Stopped).await?;
         assert_eq!(sharing.view().torrents.len(), 1);
         assert!(restored.listen_addr.is_none());
+        assert!(!restored.resume_available);
+        assert!(restored.review.is_none());
+        let label = restored.stopped_label.unwrap();
+        assert_eq!(label.first_path, first.path);
+        assert_eq!(label.file_count, 2, "the later approval was never shared");
         let historical = restored.snapshot.unwrap();
         assert_eq!(
             historical.confirmed_payload_bytes,

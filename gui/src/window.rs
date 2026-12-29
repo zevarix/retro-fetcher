@@ -2530,6 +2530,7 @@ impl FetcherWindow {
                         info_hash: status.info_hash.clone(),
                         members: Vec::new(),
                     }),
+                stopped_label: status.stopped_label.clone(),
                 snapshot: status.snapshot,
                 state: match status.state {
                     TorrentShareState::Checking => SharingState::Checking,

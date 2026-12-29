@@ -125,8 +125,11 @@ is a review state before any transfer starts.
 ## Control an existing sharing session
 
 Open **Activity → Sharing** and identify the job by its displayed files or
-torrent identifier. After reopening, a stopped job can show the identifier
-instead of its earlier file names.
+torrent identifier. After reopening, a **Stopped** job shows the first
+file and the torrent ID when the saved torrent metadata matches the files
+recorded at Stop. Use **Copy** beside either value to copy it in full.
+If the name cannot be confirmed, use the torrent ID. Looking up a saved name
+does not restart sharing or require you to reopen the download folder.
 This tab covers the session's approved sharing jobs, independently of the
 selected catalog or most recent download. Read its current state and confirmed
 upload total before choosing an action.
