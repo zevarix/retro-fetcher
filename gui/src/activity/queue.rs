@@ -1298,7 +1298,14 @@ impl QueueReporter {
                 self.current = self
                     .row_index(row, origin)
                     .filter(|index| !self.finished.contains(index));
-                if let Some(index) = self.current {
+                // The core also visits exclusions. Keep their original reason and
+                // leave them outside the transfer total until RowFinished arrives.
+                if let Some(index) = self.current
+                    && !matches!(
+                        self.states[index].phase,
+                        QueuePhase::Unresolved | QueuePhase::NeedsReview | QueuePhase::Skipped
+                    )
+                {
                     self.change(index, |state| {
                         state.phase = QueuePhase::Preparing;
                         state.rate = None;

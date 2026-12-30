@@ -1593,6 +1593,7 @@ impl FetcherWindow {
         self.active_activity_writer = Some(output.clone());
         if reports_activity {
             self.activity.clear();
+            self.discovery_catalog = None;
             self.activity_revision = 0;
             self.show_activity_log = false;
         }
@@ -1601,7 +1602,6 @@ impl FetcherWindow {
             Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::FindRemainingSources(_)
         ) {
             self.discovery_progress = DiscoveryProgress::LoadingSources;
-            self.discovery_catalog = None;
             self.show_download_results = false;
             self.discovery_log = None;
             self.activity_filter = None;
@@ -2455,18 +2455,24 @@ impl FetcherWindow {
             return self.render_unified_activity(cx).into_any_element();
         }
         let batch_active = self.batch_activity_visible();
+        // All keeps the last catalog editor attached. Its results and workspace
+        // belong to that catalog alone, even when the editor is still populated.
+        let all_catalogs = self.catalogs_overview_visible();
         let download = if batch_active {
             self.batch_flow.activity.as_ref()
         } else {
-            self.download_activity.as_ref()
+            self.download_activity.as_ref().filter(|_| !all_catalogs)
         };
         let folder = if batch_active {
             self.batch_flow.activity_folder.as_deref()
         } else {
             self.last_download_workspace.as_deref()
         };
-        let activity_lines = if batch_active {
+        let activity_lines: &[String] = if batch_active {
             &self.batch_flow.activity_lines
+        } else if all_catalogs && self.discovery_catalog.is_none() {
+            // Continuation searches identify each catalog in the same stream.
+            &[]
         } else {
             &self.activity
         };
@@ -2485,12 +2491,10 @@ impl FetcherWindow {
         } else {
             self.torrent_activity_selection
         };
-        let log = if batch_active {
+        let log = if all_catalogs {
+            None
+        } else if batch_active || self.show_download_results {
             download.and_then(|download| download.log.as_deref())
-        } else if self.show_download_results {
-            self.download_activity
-                .as_ref()
-                .and_then(|download| download.log.as_deref())
         } else {
             self.discovery_log.as_ref()
         };
@@ -2585,6 +2589,14 @@ impl FetcherWindow {
                     .min_h_0()
                     .gap_3()
                     .text_sm()
+                    .when(all_catalogs, |body| {
+                        let guidance = if self.batch_flow.last_run.is_some() || self.batch_flow.activity.is_some() {
+                            "Choose a catalog above for its results, or open Batch activity for the full run."
+                        } else {
+                            "Choose a catalog above to see its source searches and downloads."
+                        };
+                        body.child(div().text_color(cx.theme().muted_foreground).child(guidance))
+                    })
                     .when_some(download, |body, download| {
                         body.child(download_activity::render(download, folder, cx))
                             .when(!download.torrents.groups.is_empty(), |body| {
@@ -2598,6 +2610,7 @@ impl FetcherWindow {
                     })
                     .when(
                         !batch_active
+                            && !all_catalogs
                             && !self.busy()
                             && self.show_download_results
                             && self.last_download_workspace.as_ref()
@@ -2643,7 +2656,8 @@ impl FetcherWindow {
                         )
                     })
                     .when(
-                        log.is_none_or(|log| log.total == 0)
+                        !all_catalogs
+                            && log.is_none_or(|log| log.total == 0)
                             && activity_lines.is_empty()
                             && download.is_none()
                             && torrents.is_empty()
@@ -2658,9 +2672,7 @@ impl FetcherWindow {
                                     .items_start()
                                     .child(
                                         div().text_color(cx.theme().muted_foreground).child(
-                                            if self.catalogs_overview_visible() {
-                                                "Choose a catalog above to see its source searches and downloads."
-                                            } else if self.session.is_some() {
+                                            if self.session.is_some() {
                                                 "No activity for this catalog yet. Open Plan to review its sources."
                                             } else {
                                                 "Open a catalog in Plan to see its source searches and downloads."

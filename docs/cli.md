@@ -121,7 +121,7 @@ retro-fetcher preview collection-batch.json
 retro-fetcher download collection-batch.json --workspace collection-workspace --approve PLAN_SHA256
 ```
 
-In the desktop, **Catalogs in plan** shows source readiness for each catalog. Use **Find remaining sources** to search unchecked and deferred entries across the batch while retaining earlier choices. **Review selected download** remains available for an explicitly partial download. After a run, **Prepare remaining sources…** starts a separate reviewed plan for files that had no source; keep the original folder for its completed files and Retry actions. See the [catalog batch guide](catalog-batches.md) for the full flow.
+On the desktop, choose **Change catalog → All catalogs** from a single catalog to compare source readiness across the batch. Use **Find remaining sources** to search unchecked and deferred entries across the batch while retaining earlier choices. **Review selected download** remains available for an explicitly partial download. After a run, **Prepare remaining sources…** starts a separate reviewed plan for files that had no source; keep the original folder for its completed files and Retry actions. See the [catalog batch guide](catalog-batches.md) for the full flow.
 
 ## Download a reviewed plan
 
@@ -182,7 +182,7 @@ when every byte in it is covered by an approved, verified file. Later approvals
 can add files to the same sharing job.
 
 In **Activity**, use **Pause**, **Resume**, or **Stop sharing**. In
-**Settings → Torrent sharing**, set a **Maximum upload rate (KiB/s)** or
+**Settings → Torrent Sharing**, set a **Maximum upload rate (KiB/s)** or
 **Stop sharing at upload ratio**. A blank field leaves that limit uncapped.
 A ratio of `1.000` sets an upload target equal to the verified file size.
 Sharing state and confirmed upload totals carry over when the app reopens.

@@ -24,7 +24,7 @@ use crate::review::display_text;
 
 use super::batch::{count_label, estimated_bytes};
 use super::download_activity::format_bytes;
-use super::presentation::technical;
+use super::presentation::technical_path;
 use super::workspace_runs::{RunPurpose, run_detail, run_title};
 use super::{FetcherWindow, Work, input_path};
 
@@ -404,7 +404,10 @@ impl FetcherWindow {
             Some(Work::Storage(action, check)) => Some((*action, check)),
             _ => None,
         };
-        let current = self.current_storage_folder(cx);
+        // A review or active check belongs to the selected folder below.
+        // Keep its consequences and controls together in the compact viewport.
+        let choosing =
+            active.is_none() && !matches!(&self.storage.contents, StorageContents::Review(_));
         let card = v_flex()
             .min_w_0()
             .gap_3()
@@ -414,43 +417,46 @@ impl FetcherWindow {
             .rounded(cx.theme().radius)
             .bg(cx.theme().popover)
             .child(div().text_lg().font_semibold().child("Workspace storage"))
-            .child(div().text_sm().child(
-                "Inspect one saved run without changing your download destination or removing files. Choose a destination in Download.",
-            ))
-            .child(match &current {
-                Some((label, path)) => technical("storage-current-path", *label, &storage_path(path), cx),
-                None => div().text_sm().text_color(cx.theme().muted_foreground)
-                    .child("No download destination is set. You can still inspect a folder with a saved run."),
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        Button::new("storage-current")
-                            .label("Inspect this folder")
-                            .disabled(busy || current.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.inspect_current_storage(cx))),
-                    )
-                    .child(
-                        Button::new("storage-browse")
-                            .label("Choose folder to inspect…")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.browse_storage_folder(cx))),
-                    )
-                    .when(self.storage.folder.is_some(), |row| {
-                        row.child(
-                            Button::new("storage-reinspect")
-                                .label("Inspect again")
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.inspect_selected_storage(cx))),
+            .when(choosing, |card| {
+                let current = self.current_storage_folder(cx);
+                card.child(div().text_sm().child(
+                    "Inspect one saved run without changing your download destination or removing files. Choose a destination in Download.",
+                ))
+                .child(match &current {
+                    Some((label, path)) => technical_path("storage-current-path", *label, path, cx),
+                    None => div().text_sm().text_color(cx.theme().muted_foreground)
+                        .child("No download destination is set. You can still inspect a folder with a saved run."),
+                })
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            Button::new("storage-current")
+                                .label("Inspect this folder")
+                                .disabled(busy || current.is_none())
+                                .on_click(cx.listener(|this, _, _, cx| this.inspect_current_storage(cx))),
                         )
-                    }),
-            )
+                        .child(
+                            Button::new("storage-browse")
+                                .label("Choose folder to inspect…")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.browse_storage_folder(cx))),
+                        )
+                        .when(self.storage.folder.is_some(), |row| {
+                            row.child(
+                                Button::new("storage-reinspect")
+                                    .label("Inspect again")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, _, cx| this.inspect_selected_storage(cx))),
+                            )
+                        }),
+                )
+            })
             .when_some(self.storage.folder.as_ref(), |card, folder| {
                 let display_folder = self.storage.selection.as_ref()
                     .map_or(folder, |(destination, _)| destination);
-                card.child(technical("storage-selected-path", "Selected download folder", &storage_path(display_folder), cx))
+                card.child(technical_path("storage-selected-path", "Selected download folder", display_folder, cx))
             })
             .when_some(self.storage.selection.as_ref(), |card, (_, run)| {
                 card.child(v_flex().gap_1()
@@ -496,7 +502,7 @@ impl FetcherWindow {
         };
         let card = match &self.storage.contents {
             StorageContents::Inventory(inventory) => card
-                .child(technical("storage-workspace-path", "Inspected workspace", &storage_path(&inventory.workspace), cx))
+                .child(technical_path("storage-workspace-path", "Inspected workspace", &inventory.workspace, cx))
                 .child(div().text_sm().font_semibold().child(inventory_summary(inventory)))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
                     "Logical file sizes at inspection. Shared or compressed files can occupy a different amount on disk.",

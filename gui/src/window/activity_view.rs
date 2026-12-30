@@ -598,12 +598,20 @@ impl FetcherWindow {
                             })),
                     ),
             )
-            .child(
-                self.render_activity_summary(counts, status, cx)
-                    .max_h(px(256.))
-                    .overflow_y_scrollbar()
-                    .id("activity-summary-scroll"),
-            )
+            .child({
+                let summary = self.render_activity_summary(counts, status, cx);
+                // Reopened runs have no live graph. Let their bounded text take
+                // its natural height so that the table gets the remaining space.
+                if !running && self.batch_flow.activity.is_none() && self.work.is_none() {
+                    summary.into_any_element()
+                } else {
+                    summary
+                        .max_h(px(256.))
+                        .overflow_y_scrollbar()
+                        .id("activity-summary-scroll")
+                        .into_any_element()
+                }
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -939,7 +947,6 @@ impl FetcherWindow {
                 "activity-catalog-menu",
                 Button::new("activity-catalog-filter")
                     .max_w(px(208.))
-                    .icon(IconName::ChevronDown)
                     .when(selected_catalog.is_some(), |button| button.primary())
                     .label(catalog_label.clone())
                     .accessibility_label(format!("Filter Activity by catalog: {catalog_label}")),
@@ -971,7 +978,6 @@ impl FetcherWindow {
             .child(AccessibleMenu::new(
                 "activity-state-menu",
                 Button::new("activity-outcome-filter")
-                    .icon(IconName::ChevronDown)
                     .when(selected_state != QueueFilter::All, |button| {
                         button.primary()
                     })
@@ -1311,12 +1317,21 @@ impl FetcherWindow {
 
     fn render_activity_component(&self, row: QueueRowView<'_>, cx: &mut Context<Self>) -> Div {
         let verified = row.phase.shows_output();
+        // A direct download can use the filename as its entire source path.
+        // Give identical values one copy button and one keyboard stop.
+        let same_source =
+            row.source == Some(row.name) && !crate::activity::queue::possibly_clipped(row.name);
+        let filename_label = if same_source {
+            "Filename and approved source"
+        } else {
+            "Filename"
+        };
         v_flex().min_w_0().flex_shrink_0().p_2().gap_2().text_sm()
             .child(h_flex().min_w_0().gap_2().flex_wrap()
                 .child(phase_badge(row.phase, cx))
                 .when_some(row.provider, |view, provider| view.child(
                     div().text_xs().child(display_text(provider)))))
-            .child(component_text("activity-file","Filename",row.name,cx))
+            .child(component_text("activity-file",filename_label,row.name,cx))
             .when_some(row.bytes, |view, (received, total)| view
                 .when(!verified && total > 0, |view| view.child(
                     Progress::new("activity-component-progress").with_size(px(5.))
@@ -1340,12 +1355,12 @@ impl FetcherWindow {
                 .when_some(row.catalog_version, |view, version| view.child(div().font_family(cx.theme().mono_font_family.clone()).child(display_text(version))))
                 .child(div().child(format!("Catalog row {} · Run component {}", row.origin.row + 1, row.row))))
             .child(detail("Set", display_text(row.set), cx))
-            .when_some(row.source, |view, source| view.child(
-                component_text("activity-source", "Approved source", source, cx)))
             .when_some(row.expected_digest, |view, (algorithm, digest)| view.child(
                 compact_technical("activity-digest",if verified {
                         format!("Matched expected {algorithm}")
                     } else { format!("Expected {algorithm}") },digest,cx)))
+            .when_some(row.source.filter(|_| !same_source), |view, source| view.child(
+                component_text("activity-source", "Approved source", source, cx)))
             .when_some(row.detail, |view, message| view.child(
                 detail(if row.phase == QueuePhase::Failed { "Failure" } else { "Result" },
                     display_text(message), cx)))
@@ -1368,6 +1383,20 @@ impl FetcherWindow {
 
     fn render_activity_diagnostics(&self, cx: &mut Context<Self>) -> Div {
         let failure_groups = self.batch_flow.queue.failure_groups().len();
+        // The attempted destination can change before a run binds. Only offer
+        // the folder belonging to the queue whose results are displayed.
+        let queue = &self.batch_flow.queue;
+        let folder = queue.identity().and_then(|(folder, fingerprint)| {
+            let bound = if self.batch_flow.is_downloading() {
+                !queue.awaiting_seed()
+            } else {
+                self.batch_flow
+                    .last_run
+                    .as_ref()
+                    .is_some_and(|run| run.folder == folder && run.fingerprint == fingerprint)
+            };
+            bound.then_some(folder)
+        });
         v_flex()
             .min_w_0()
             .p_3()
@@ -1392,7 +1421,7 @@ impl FetcherWindow {
             }))
             .when(failure_groups > 12, |view| view.child(div()
                 .child(format!("{} more distinct failures. Filter State to Failed and select a component for details.", failure_groups - 12))))
-            .when_some(self.batch_flow.activity_folder.as_ref(), |view, folder| {
+            .when_some(folder, |view, folder| {
                 view.child(match folder.to_str() {
                     Some(path) => technical("diagnostics-folder", "Download folder", path, cx),
                     None => detail("Download folder", "The native path cannot be copied as text.".into(), cx),

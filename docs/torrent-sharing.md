@@ -26,7 +26,8 @@ merely because they supplied bytes needed by a selected file.
 
 In Plan, choose **Torrent files** to inspect this review independently of
 **ROM review**. Use **DAT targets** and **Companions** to inspect the two member
-groups. Compare **Transfer estimate** and **Verified output** before approval.
+groups. Compare **Transfer estimate** and **Verified files on disk** before
+approval. Both values are estimates at this stage.
 Companions supply boundary bytes; only verified DAT targets are published as
 qualified components.
 
@@ -38,11 +39,11 @@ that share a piece in one torrent count that piece once. A short final piece
 counts only its actual length. Peer retries and existing cached pieces can
 change the number of bytes received.
 
-In **Download**, the selected torrent file subtotal counts each distinct
-member once. For a compressed source this is the archive size. **Verified
-output** shows the expected size after extraction. **Boundary overhead**
-counts the extra bytes needed to complete the selected pieces. It is already
-included in a complete transfer estimate.
+In **Download**, **Before extraction** counts each distinct torrent member
+once. For a compressed source this is the archive size. **Verified files on
+disk** estimates the size after extraction. **Extra piece bytes** counts the
+additional bytes needed to complete the selected pieces. A complete transfer
+estimate already includes these bytes.
 
 Automatic selections and older plans can have known member sizes without
 the piece ranges needed to calculate overhead. In that case **Total unknown**
@@ -53,7 +54,7 @@ An unknown source file size is reported separately from missing piece ranges.
 Older plans remain readable. To check a
 manual selection again, use `plan-torrent --plan` with its original row,
 magnet and file index, and save to a new path. Review the new plan before
-starting. **Verified output** gives the requested DAT size before transfer.
+starting. **Verified files on disk** gives the requested DAT size before transfer.
 The engine checks current metadata against the reviewed members before
 downloading. Estimates grant no permission to publish or share files.
 
@@ -123,7 +124,7 @@ transfer starts. The companion is outside the sharing scope.
 
 ## Control an existing sharing session
 
-Open **Activity → Sharing** and identify the job by its displayed files or
+Open **Activity → Torrent sharing** and identify the job by its displayed files or
 torrent identifier. After reopening, a **Stopped** job shows the first
 file and the torrent ID when the saved torrent metadata matches the files
 recorded at Stop. Use **Copy** beside either value to copy it in full.
@@ -159,7 +160,7 @@ in the window title.
 ## Choose sharing limits
 
 Open **Settings → Torrent Sharing** to set limits. To pause or stop an
-existing job, use **Activity → Sharing**.
+existing job, use **Activity → Torrent sharing**.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -167,8 +168,9 @@ existing job, use **Activity → Sharing**.
 | Stop sharing at upload ratio | No ratio limit | A positive ratio with up to three decimal places stops sharing at the configured upload-to-verified-size target. |
 
 A blank field leaves that limit uncapped. Choose **Save preferences** to apply changes.
-Wait for **Preferences saved**. If saving fails, correct the indicated value or
-use the offered retry. A saved ratio is displayed with three decimal places.
+Wait for **Preferences saved**. If saving fails, correct the reported problem
+and choose **Save preferences** again. Use **Retry** if the app could not
+load preferences. A saved ratio is displayed with three decimal places.
 A ratio of 1.000 sets an upload target equal to the verified download size.
 A ratio of 0.500 sets the target to half that size.
 
@@ -179,7 +181,7 @@ do not guarantee an exact number of bytes sent over the network.
 
 Windows, dark theme, development build `424c287`: the example has an unlimited
 upload rate and a saved stop ratio of 1.200. This screen confirms the preference
-values; inspect Activity's Sharing tab for the actual session and upload totals.
+values. Check **Activity → Torrent sharing** for the current session and upload totals.
 [View full-size screenshot](screenshots/settings-sharing-limits.png) ·
 [Capture provenance](screenshots/README.md#windows-settings)
 

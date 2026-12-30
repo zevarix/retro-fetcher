@@ -86,6 +86,37 @@ pub(super) fn wrapped(raw: &str) -> String {
     value
 }
 
+/// Keep escaped native spellings readable without copying them as literal paths.
+pub(super) fn technical_path(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    path: &std::path::Path,
+    cx: &App,
+) -> Div {
+    if let Some(value) = path
+        .to_str()
+        .filter(|text| !text.chars().any(char::is_control))
+    {
+        return technical(id, label, value, cx);
+    }
+    let label = label.into();
+    let escaped = format!("{path:?}");
+    v_flex()
+        .min_w_0()
+        .text_xs()
+        .child(format!("{label} · Escaped path, unavailable to copy"))
+        .child(
+            div()
+                .id(id)
+                .role(Role::Label)
+                .aria_label(label)
+                .aria_value(escaped.clone())
+                .whitespace_normal()
+                .font_family(cx.theme().mono_font_family.clone())
+                .child(wrapped(&escaped)),
+        )
+}
+
 pub(super) fn technical(
     id: impl Into<ElementId>,
     label: impl Into<String>,

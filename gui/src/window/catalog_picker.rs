@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::DiscoveryScope;
 use gpui_base::StyledExt;
@@ -246,6 +247,7 @@ pub(super) struct CatalogReviewState {
     activity: Vec<String>,
     activity_revision: u64,
     discovery_progress: DiscoveryProgress,
+    discovery_catalog: Option<Arc<str>>,
     download_activity: Option<DownloadActivity>,
     torrent_activity_selection: torrent_activity::Selection,
     show_activity_log: bool,
@@ -817,6 +819,7 @@ impl FetcherWindow {
             activity: std::mem::take(&mut self.activity),
             activity_revision: self.activity_revision,
             discovery_progress: self.discovery_progress,
+            discovery_catalog: self.discovery_catalog.take(),
             download_activity: self.download_activity.take(),
             torrent_activity_selection: std::mem::take(&mut self.torrent_activity_selection),
             show_activity_log: self.show_activity_log,
@@ -875,6 +878,7 @@ impl FetcherWindow {
         self.activity = view.activity;
         self.activity_revision = view.activity_revision;
         self.discovery_progress = view.discovery_progress;
+        self.discovery_catalog = view.discovery_catalog;
         self.download_activity = view.download_activity;
         self.torrent_activity_selection = view.torrent_activity_selection;
         self.show_activity_log = view.show_activity_log;
@@ -933,6 +937,7 @@ impl FetcherWindow {
         self.activity.clear();
         self.activity_revision = 0;
         self.discovery_progress = DiscoveryProgress::LoadingSources;
+        self.discovery_catalog = None;
         self.download_activity = None;
         self.torrent_activity_selection = torrent_activity::Selection::default();
         self.show_activity_log = false;

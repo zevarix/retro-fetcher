@@ -85,7 +85,7 @@ impl FetcherWindow {
             .pb_4()
             .child(div().text_lg().font_semibold().child("Sharing limits"))
             .child(div().text_sm().child(
-                "Choose whether to share when reviewing a download. Manage existing jobs in Activity → Sharing.",
+                "Choose whether to share when reviewing a download. Manage existing jobs in Activity → Torrent sharing.",
             ))
             .child(div().text_sm().child(
                 "BitTorrent uses DHT to find peers even for Download only. These limits control uploads of verified data.",

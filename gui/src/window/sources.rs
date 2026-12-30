@@ -22,8 +22,7 @@ use retro_fetcher::sources::{
 
 use crate::review::display_text;
 
-use super::document::path_text;
-use super::presentation::technical;
+use super::presentation::{technical, technical_path};
 use super::{FetcherWindow, Section};
 
 mod sharing;
@@ -968,7 +967,7 @@ impl FetcherWindow {
         };
         section
             .child("Save your changes and quit Retro Fetcher. Add the manifest ID, absolute path and approved hosts to the preferences file, then reopen the app.")
-            .child(technical("manifest-preferences-path", "Preferences file", &path_text(path), cx))
+            .child(technical_path("manifest-preferences-path", "Preferences file", path, cx))
     }
 
     fn render_minerva_scope(&self, cx: &Context<Self>) -> impl IntoElement {

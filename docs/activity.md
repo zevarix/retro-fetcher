@@ -4,7 +4,7 @@ Activity explains what an approved run is doing and what happened to each
 catalog component. A completed transfer, a recorded outcome, and a currently
 verified Handoff are related but different results.
 
-The redesigned Activity view has Components, Diagnostics, and Sharing tabs.
+Batch activity has **Components**, **Diagnostics**, and **Torrent sharing** tabs.
 These responsibilities are independent of the exact size and arrangement of
 the native window.
 
@@ -89,7 +89,7 @@ for multi-catalog identity and row numbering.
 
 Sharing reports the session's approved torrent uploads, not just the selected
 catalog or most recent download. Download Stop does not stop existing sharing
-jobs. Open Sharing to inspect its current state and use its own controls.
+jobs. Open **Torrent sharing** to check each job and use its own controls.
 See [Torrent sharing](torrent-sharing.md).
 
 Implementation references: [Activity view](../gui/src/window/activity_view.rs),

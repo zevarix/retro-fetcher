@@ -17,9 +17,10 @@ This guide covers DAT/FixDAT batches. A direct Internet Archive URL review has a
    **Open saved plan…** to start
    from a saved review, or choose catalogs in **Browse catalogs** and add them
    to the plan. Confirm each catalog's identity and intended region scope.
-2. Open **Catalogs in plan** to inspect the whole batch. Use **Find remaining
-   sources**, or check an individual catalog, then review the resulting
-   candidates and any required checks.
+2. If you are viewing one catalog, choose **Change catalog → All catalogs**
+   to inspect the whole batch. Use **Find remaining sources**, or check an
+   individual catalog, then review the resulting candidates and any required
+   checks.
 3. Choose **Review selected download**. Confirm the catalog identities, selected
    files, transfer and output estimates, and separate counts for components
    without a selected usable source and components skipped or outside the
@@ -57,7 +58,7 @@ source asset, so the transfer estimate is 32.0 KiB while component output totals
 
 ## Discover sources in the desktop
 
-Adding a catalog supplies the expected files and their verification metadata. Source discovery then finds files that can enter Download review. Open **Catalogs in plan** to compare readiness across every catalog, including catalogs that have no selected sources.
+Adding a catalog supplies the expected files and their verification metadata. Source discovery then finds files that can enter Download review. The **Catalogs in your plan** overview compares readiness across every catalog, including catalogs that have no selected sources.
 
 | State | Meaning and next action |
 | --- | --- |
