@@ -90,10 +90,20 @@ impl FetcherWindow {
         if let Some(review) = self.current_batch_handoff()
             && let BatchHandoffStatus::Checked(result) = &review.state
         {
-            let (_, message) = checked_status(self.batch_flow.last_run.as_ref(), result);
-            self.status = message;
+            let (tone, message) = checked_status(self.batch_flow.last_run.as_ref(), result);
+            self.automatic_handoff_notice(tone, message);
         } else {
             self.qualify_batch_handoff(HandoffPurpose::AfterTransfer, cx);
+        }
+    }
+
+    fn automatic_handoff_notice(&mut self, tone: Tone, message: String) {
+        // A background check must not replace a transfer error or a newer user action.
+        if self.error.is_none()
+            && self.section_notice.is_none()
+            && !matches!(self.idle_footer().0, Tone::Error)
+        {
+            self.show_section_notice(Section::Handoff, tone, message);
         }
     }
 
@@ -434,8 +444,7 @@ impl FetcherWindow {
                     (None, BatchHandoffStatus::Checking) => return,
                 };
                 if matches!(purpose, HandoffPurpose::AfterTransfer) {
-                    // An automatic refresh must not displace a transfer or recovery error.
-                    this.status = message;
+                    this.automatic_handoff_notice(tone, message);
                 } else {
                     this.show_section_notice(Section::Handoff, tone, message);
                 }

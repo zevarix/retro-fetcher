@@ -517,6 +517,46 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "requires FETCHER_INSPECTION_FOLDER with one partially verified saved run"]
+    fn automatic_handoff_matches_the_explicit_check(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let destination = PathBuf::from(
+            std::env::var_os("FETCHER_INSPECTION_FOLDER").expect("Missing saved run"),
+        );
+        let (view, ref mut cx) =
+            offline_settings_window(&owned.path().join("preferences.json"), cx);
+        show_picker(&view, destination, cx);
+        view.read_with(cx, |view, _| assert!(view.batch_flow.last_run.is_some()));
+        view.update(cx, |view, cx| view.show_current_batch_handoff(cx));
+        cx.run_until_parked();
+
+        // Both automatic paths must agree with the explicit check for the same run.
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        let expected = view.update(cx, |view, cx| {
+            let (tone, message) = view.idle_footer();
+            assert!(matches!(tone, super::Tone::Warning), "{message}");
+            let message = message.to_owned();
+            view.section_notice = None;
+            let completed = view.batch_handoff.take().unwrap();
+            view.complete_batch_handoff(Some(completed), &stopped, cx);
+            assert!(view.work.is_none());
+            assert!(
+                matches!(view.idle_footer(), (super::Tone::Warning, current) if current == message)
+            );
+            view.complete_batch_handoff(None, &stopped, cx);
+            message
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(
+                matches!(view.idle_footer(), (super::Tone::Warning, current) if current == expected)
+            );
+        });
+
+        close_settings_window(&view, cx);
+    }
+
+    #[gpui::test]
     fn restored_activity_does_not_claim_a_full_folder_or_handoff_check(cx: &mut TestAppContext) {
         let owned = tempfile::tempdir().unwrap();
         let (destination, _) = shared_runs_fixture(owned.path());
@@ -579,6 +619,16 @@ pub(super) mod tests {
         view.read_with(cx, |view, _| {
             assert!(view.current_batch_handoff().is_some());
             assert!(view.work.is_none());
+        });
+
+        // Without a transfer error, automatic qualification must report the check failure.
+        view.update(cx, |view, cx| {
+            view.complete_batch_handoff(None, &std::sync::atomic::AtomicBool::new(false), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(matches!(view.idle_footer(), (super::Tone::Error, message)
+                if message.contains("Handoff") && message.contains("recheck")));
         });
 
         // A later error supersedes the explicit result and survives automatic qualification.
