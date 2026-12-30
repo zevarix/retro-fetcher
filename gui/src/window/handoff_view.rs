@@ -677,15 +677,18 @@ pub(super) fn progress_title(progress: &HandoffProgress) -> &'static str {
     }
 }
 
-pub(super) fn progress_detail(progress: &HandoffProgress) -> String {
+pub(super) fn progress_files(progress: &HandoffProgress) -> Option<String> {
     if progress.total_files.is_none() && progress.completed_files == 0 && progress.bytes_read == 0 {
-        return "Reading the approved run and current file list".into();
+        return None;
     }
-    let files = progress.total_files.map_or_else(
+    Some(progress.total_files.map_or_else(
         || format!("{} files checked", progress.completed_files),
         |total| format!("{} / {total} files checked", progress.completed_files),
-    );
-    let bytes = progress.total_bytes.map_or_else(
+    ))
+}
+
+pub(super) fn progress_bytes(progress: &HandoffProgress) -> String {
+    progress.total_bytes.map_or_else(
         || format_bytes(progress.bytes_read),
         |total| {
             format!(
@@ -694,7 +697,14 @@ pub(super) fn progress_detail(progress: &HandoffProgress) -> String {
                 format_bytes(total)
             )
         },
-    );
+    )
+}
+
+pub(super) fn progress_detail(progress: &HandoffProgress) -> String {
+    let Some(files) = progress_files(progress) else {
+        return "Reading the approved run and current file list".into();
+    };
+    let bytes = progress_bytes(progress);
     format!("{files} · {bytes} read for verification")
 }
 
@@ -742,21 +752,8 @@ pub(super) fn render_handoff_progress(progress: &HandoffProgress, cx: &App) -> D
                     .value(percent),
             )
         })
-        .when_some(progress.current_path.as_ref(), |view, path| {
-            let path = display_text(&path.display().to_string());
-            view.child(
-                div()
-                    .id("handoff-check-path")
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .tooltip({
-                        let path = path.clone();
-                        move |window, cx| Tooltip::new(path.clone()).build(window, cx)
-                    })
-                    .child(path),
-            )
+        .when_some(progress.current_path.as_deref(), |view, path| {
+            view.child(super::presentation::current_file(path, cx))
         })
 }
 
@@ -844,6 +841,73 @@ mod tests {
             total_bytes: Some(6),
             current_path: Some("owned/second.bin".into()),
         }
+    }
+
+    #[gpui::test]
+    fn current_file_layout_wraps_without_moving_copy_or_changing_clipboard_text(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::*;
+        use std::path::PathBuf;
+
+        struct CurrentFile(PathBuf);
+        impl Render for CurrentFile {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let mut check = progress();
+                check.current_path = Some(self.0.clone());
+                super::render_handoff_progress(&check, cx)
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let paths = [
+            "Cargo.toml",
+            "docs/superpowers/specs/2026-12-02-retro-fetcher-design.md",
+        ]
+        .map(PathBuf::from);
+        let window = cx.open_window(size(px(360.), px(240.)), |window, cx| {
+            let view = cx.new(|_| CurrentFile(paths[0].clone()));
+            gpui_base::Root::new(view, window, cx)
+        });
+        let view = window.root(cx).unwrap().read_with(cx, |root, _| {
+            root.view().clone().downcast::<CurrentFile>().ok().unwrap()
+        });
+        let mut cx = VisualTestContext::from_window(*window, cx);
+        let mut first = None;
+        for (index, path) in paths.into_iter().enumerate() {
+            view.update(&mut cx, |view, cx| {
+                view.0 = path.clone();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let copy = cx
+                .debug_bounds("handoff-copy-current-file")
+                .expect("current file copy");
+            let area = cx
+                .debug_bounds("handoff-current-file")
+                .expect("current file area");
+            let value = cx
+                .debug_bounds("handoff-current-file-value")
+                .expect("current file value");
+            assert!(
+                value.right() <= copy.left(),
+                "the filename needs its own space"
+            );
+            if index == 1 {
+                assert!(
+                    value.size.height > area.size.height / 4.0,
+                    "the longer path should use more than one line"
+                );
+            }
+            let layout = (area, copy);
+            assert_eq!(*first.get_or_insert(layout), layout);
+            cx.simulate_click(copy.center(), Default::default());
+            cx.run_until_parked();
+            let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(copied.as_deref(), path.to_str());
+        }
+        cx.update(|window, _| window.remove_window());
     }
 
     #[test]
