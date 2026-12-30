@@ -579,6 +579,7 @@ impl TableDelegate for ReviewTable {
                         div()
                             .id(("plan-review-hint", row))
                             .truncate()
+                            .text_ellipsis_middle()
                             .h(px(16.))
                             .line_height(px(16.))
                             .tooltip(move |window, cx| {

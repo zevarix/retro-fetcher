@@ -477,19 +477,23 @@ impl FetcherWindow {
             }
         });
         let activity_table = cx.new(|cx| TableState::new(ActivityTable::default(), window, cx));
-        let activity_table_subscription = cx.subscribe(&activity_table, |this, _, event, cx| {
-            let selected = match event {
-                TableEvent::SelectRow(row) => {
-                    this.activity_table.read(cx).delegate().global_row(*row)
+        let activity_table_subscription =
+            cx.subscribe(&activity_table, |this, table, event, cx| {
+                if !matches!(event, TableEvent::SelectRow(_) | TableEvent::ClearSelection) {
+                    return;
                 }
-                // A page/filter refresh may clear the table's local selection. The
-                // selected component remains identified by its global run ordinal.
-                TableEvent::ClearSelection => return,
-                _ => return,
-            };
-            this.select_activity_row(selected);
-            cx.notify();
-        });
+                // A page refresh can emit multiple events. Project the current
+                // selection into the row marker and accessible name together.
+                let displayed = table.read(cx).selected_row();
+                table.update(cx, |table, _| {
+                    table.delegate_mut().selected_display_row = displayed
+                });
+                // Clearing a filtered page must preserve the global run ordinal.
+                if let Some(row) = displayed {
+                    this.select_activity_row(table.read(cx).delegate().global_row(row));
+                }
+                cx.notify();
+            });
         let activity_sort_subscription = cx.observe(&activity_table, |this, table, cx| {
             let sort = table.read(cx).delegate().sort;
             if this.batch_flow.queue.sort() != sort {

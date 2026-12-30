@@ -13,6 +13,7 @@ use gpui_base::StyledExt;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub(crate) const ACTIVITY_PAGE_SIZE: usize = 200;
@@ -20,6 +21,8 @@ pub(crate) const ACTIVITY_PAGE_SIZE: usize = 200;
 #[derive(Default)]
 pub(crate) struct ActivityTable {
     rows: Vec<ActivityCell>,
+    // Local to the visible page. Only the window owns the run-wide selection.
+    pub(crate) selected_display_row: Option<usize>,
     viewport_width: Pixels,
     page_key: Option<PageKey>,
     scope_ordinals: Vec<usize>,
@@ -242,24 +245,20 @@ impl TableDelegate for ActivityTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        // The delegate borrows the table during render. Read its native selection
-        // at paint time so the marker follows the same row as aria-selected.
-        let table = cx.entity();
-        div().id(("row", row)).relative().child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, cx| {
-                    if table.read(cx).selected_row() == Some(row) {
-                        window.paint_quad(fill(bounds, cx.theme().table_active_border));
-                    }
-                },
-            )
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .right_0()
-            .h(px(2.)),
-        )
+        div()
+            .id(("row", row))
+            .relative()
+            .when(self.selected_display_row == Some(row), |line| {
+                line.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.))
+                        .bg(cx.theme().table_active_border),
+                )
+            })
     }
 
     fn render_td(
@@ -343,6 +342,11 @@ impl TableDelegate for ActivityTable {
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
         let cell = self.rows.get(row)?;
         Some(match column {
+            // Some native bridges expose row focus but omit the grid selection.
+            // The default accessible row name includes this first cell.
+            0 if self.selected_display_row == Some(row) => {
+                format!("Selected · {} · {}", cell.name_label, cell.catalog_label).into()
+            }
             0 => format!("{} · {}", cell.name_label, cell.catalog_label).into(),
             1 if cell.phase == QueuePhase::NeedsReview => {
                 let reason = cell
