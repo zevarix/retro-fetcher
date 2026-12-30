@@ -422,7 +422,20 @@ impl CatalogBrowser {
                         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(digest.clone())))))
                 .child(div().text_xs().font_family(cx.theme().mono_font_family.clone()).whitespace_normal()
                     .child(Text::new("catalog-full-sha256".into(), hash_lines.into()))))
-            .child(metadata("Upstream provenance", offer.upstream().unwrap_or("Not provided by this publisher").into(), cx))
+            .child(match offer.upstream() {
+                Some(upstream) => div()
+                    .min_w_0()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_2()
+                    .child(crate::window::compact_technical(
+                        "catalog-copy-upstream",
+                        "Upstream provenance",
+                        upstream,
+                        cx,
+                    )),
+                None => metadata("Upstream provenance", "Not provided by this publisher".into(), cx),
+            })
             .child(div().text_xs().text_color(cx.theme().muted_foreground)
                 .child("Catalog publishers describe sets. They are separate from the sources used to download game files."));
         div()
