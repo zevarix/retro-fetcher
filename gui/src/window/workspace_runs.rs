@@ -621,18 +621,25 @@ pub(super) mod tests {
             assert!(view.work.is_none());
         });
 
-        // Without a transfer error, automatic qualification must report the check failure.
+        // A Sources error belongs to that section. Keep the automatic check for Handoff.
+        let error = fs::metadata(unavailable).unwrap_err().to_string();
         view.update(cx, |view, cx| {
+            view.section = Section::Sources;
+            view.preference_io_error = Some(error.clone());
             view.complete_batch_handoff(None, &std::sync::atomic::AtomicBool::new(false), cx);
         });
         cx.run_until_parked();
-        view.read_with(cx, |view, _| {
+        view.update(cx, |view, _| {
+            assert!(
+                matches!(view.idle_footer(), (super::Tone::Error, message) if message == error)
+            );
+            view.section = Section::Handoff;
             assert!(matches!(view.idle_footer(), (super::Tone::Error, message)
                 if message.contains("Handoff") && message.contains("recheck")));
+            view.preference_io_error = None;
         });
 
-        // A later error supersedes the explicit result and survives automatic qualification.
-        let error = fs::metadata(unavailable).unwrap_err().to_string();
+        // A later error supersedes the check result and survives automatic qualification.
         view.update(cx, |view, cx| {
             view.set_workflow_error(error.clone());
             assert!(

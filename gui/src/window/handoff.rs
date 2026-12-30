@@ -16,7 +16,7 @@ use crate::review::display_text;
 use super::handoff_state::{BatchHandoffReview, BatchHandoffStatus, HandoffKey};
 use super::handoff_view::checked_status;
 use super::presentation::Tone;
-use super::{FetcherWindow, Section, Work, input_path};
+use super::{FetcherWindow, Section, SectionNotice, Work, input_path};
 
 const HANDOFF_PAGE_SIZE: usize = 40;
 const RECEIVER_PREFERENCE: &str = "retro-distro-desktop-path";
@@ -99,12 +99,20 @@ impl FetcherWindow {
 
     fn automatic_handoff_notice(&mut self, tone: Tone, message: String) {
         // A background check must not replace a transfer error or a newer user action.
-        if self.error.is_none()
-            && self.section_notice.is_none()
-            && !matches!(self.idle_footer().0, Tone::Error)
-        {
-            self.show_section_notice(Section::Handoff, tone, message);
+        if self.error.is_some() || self.section_notice.is_some() {
+            return;
         }
+        // A local error (for example in Sources) can keep its footer while
+        // the completed result remains available on return to Handoff.
+        let also_visible_in = (self.section != Section::Handoff
+            && !matches!(self.idle_footer().0, Tone::Error))
+        .then_some(self.section);
+        self.section_notice = Some(SectionNotice {
+            section: Section::Handoff,
+            also_visible_in,
+            tone,
+            message,
+        });
     }
 
     pub(super) fn current_batch_handoff(&self) -> Option<&BatchHandoffReview> {
