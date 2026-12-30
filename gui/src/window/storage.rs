@@ -24,9 +24,9 @@ use crate::review::display_text;
 
 use super::batch::{count_label, estimated_bytes};
 use super::download_activity::format_bytes;
-use super::presentation::technical_path;
+use super::presentation::{Tone, technical_path};
 use super::workspace_runs::{RunPurpose, run_detail, run_title};
-use super::{FetcherWindow, Work, input_path};
+use super::{FetcherWindow, Section, Work, input_path};
 
 const DETAIL_PAGE_SIZE: usize = 20;
 
@@ -126,47 +126,52 @@ impl StorageState {
         action: StorageAction,
         stopped: bool,
         result: io::Result<StorageContents>,
-    ) {
+    ) -> Tone {
         self.page = 0;
         // A late Stop must not expose a new deletion review. An apply result is
         // different: it records effects that may already have happened.
         if action != StorageAction::Apply && stopped {
-            self.message = "Storage check stopped. Inspect again when you are ready.".into();
-            return;
+            self.message =
+                "Storage check stopped. No files were removed. Inspect again to retry.".into();
+            return Tone::Stopped;
         }
         match result {
             Ok(contents) => {
-                self.message = match &contents {
+                let (tone, message) = match &contents {
                     StorageContents::Inventory(inventory) => {
                         self.folder = Some(inventory.folder.clone());
-                        "Storage measured. Review cache cleanup to see exactly what can be removed."
-                            .into()
+                        (Tone::Success, "Storage measured. Review cache cleanup to see exactly what can be removed.".into())
                     }
                     StorageContents::Review(review) => {
                         self.folder = Some(review.folder().to_owned());
                         if review.entries().is_empty() {
-                            "No cache files can be removed under this review. See retained reasons below."
-                                .into()
+                            (Tone::Info, "No cache files can be removed under this review. See retained reasons below.".into())
                         } else {
-                            format!(
-                                "{} · {} selected for removal. Review the paths and consequences below.",
-                                count_label(review.entries().len(), "file", "files"),
-                                format_bytes(review.bytes())
+                            (
+                                Tone::Warning,
+                                format!(
+                                    "{} · {} selected for removal. Review the paths and consequences below.",
+                                    count_label(review.entries().len(), "file", "files"),
+                                    format_bytes(review.bytes())
+                                ),
                             )
                         }
                     }
                     StorageContents::Result(result) => cleanup_summary(result),
-                    StorageContents::Empty => String::new(),
+                    StorageContents::Empty => (Tone::Info, String::new()),
                 };
+                self.message = message;
                 self.contents = contents;
+                tone
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                 self.message = if action == StorageAction::Apply {
                     "Cleanup was interrupted. Inspect this folder again before another cleanup attempt."
                 } else {
-                    "Storage check stopped. Inspect again when you are ready."
+                    "Storage check stopped. No files were removed. Inspect again to retry."
                 }
                 .into();
+                Tone::Stopped
             }
             Err(error) => {
                 self.message = if action == StorageAction::Apply {
@@ -176,6 +181,7 @@ impl StorageState {
                 }
                 .into();
                 self.error = Some(error.to_string());
+                Tone::Error
             }
         }
     }
@@ -234,9 +240,15 @@ impl FetcherWindow {
                 this.picker_open = false;
                 match selection {
                     Ok(Some(folder)) => this.request_download_runs(folder, RunPurpose::Storage, cx),
-                    Ok(None) => {}
+                    Ok(None) => this.show_section_notice(
+                        Section::Sources,
+                        Tone::Stopped,
+                        "Folder selection cancelled. Storage is unchanged.",
+                    ),
                     Err(error) => {
-                        this.storage.error = Some(format!("Could not choose a folder: {error}"));
+                        let message = format!("Could not choose a folder: {error}");
+                        this.storage.error = Some(message.clone());
+                        this.show_section_notice(Section::Sources, Tone::Error, message);
                     }
                 }
                 this.sync_catalog_browser(cx);
@@ -354,9 +366,10 @@ impl FetcherWindow {
                 ) {
                     return;
                 }
-                this.storage
-                    .settle(action, check.stopped.load(Ordering::Relaxed), result);
-                this.status = this.storage.message.clone();
+                let tone =
+                    this.storage
+                        .settle(action, check.stopped.load(Ordering::Relaxed), result);
+                this.show_section_notice(Section::Sources, tone, this.storage.message.clone());
                 this.sync_catalog_browser(cx);
                 cx.notify();
             });
@@ -395,14 +408,14 @@ impl FetcherWindow {
                 ) {
                     return;
                 }
-                this.storage.settle(
+                let tone = this.storage.settle(
                     StorageAction::Apply,
                     check.stopped.load(Ordering::Relaxed),
                     result,
                 );
                 // The review is consumed even after a partial or failed apply.
                 // A new attempt always starts with a fresh core inspection.
-                this.status = this.storage.message.clone();
+                this.show_section_notice(Section::Sources, tone, this.storage.message.clone());
                 this.sync_catalog_browser(cx);
                 cx.notify();
             });
@@ -731,7 +744,7 @@ fn detail_row(label: &'static str, detail: &str, bytes: Option<u64>, color: Hsla
         .child(div().text_xs().whitespace_normal().child(detail.to_owned()))
 }
 
-fn cleanup_summary(result: &CacheCleanupResult) -> String {
+fn cleanup_summary(result: &CacheCleanupResult) -> (Tone, String) {
     let mut removed = 0usize;
     let mut retained = 0usize;
     let mut failed = 0usize;
@@ -746,17 +759,18 @@ fn cleanup_summary(result: &CacheCleanupResult) -> String {
             CacheCleanupDisposition::Failed => failed += 1,
         }
     }
-    let outcome = if result.stopped {
-        "Cleanup stopped"
+    let (tone, outcome) = if result.stopped {
+        (Tone::Stopped, "Cleanup stopped")
     } else if failed > 0 {
-        "Cleanup finished with errors"
+        (Tone::Error, "Cleanup finished with errors")
     } else {
-        "Cleanup finished"
+        (Tone::Success, "Cleanup finished")
     };
-    format!(
+    let message = format!(
         "{outcome}: {removed} removed ({}), {retained} retained, {failed} failed.",
         format_bytes(bytes)
-    )
+    );
+    (tone, message)
 }
 
 pub(super) fn progress_detail(progress: &StorageProgress) -> String {
@@ -837,7 +851,7 @@ pub(super) fn render_storage_progress(progress: &StorageProgress, cx: &App) -> D
 #[cfg(test)]
 pub(super) mod tests {
     use super::{
-        FetcherWindow, StorageAction, StorageContents, StorageState, Work, progress_detail,
+        FetcherWindow, StorageAction, StorageContents, StorageState, Tone, Work, progress_detail,
         storage_path,
     };
     use crate::window::sources::SettingsTab;
@@ -903,7 +917,9 @@ pub(super) mod tests {
             view.request_download_runs(owned.path().to_owned(), RunPurpose::Storage, cx);
         });
         cx.run_until_parked();
-        view.read_with(cx, |view, _| assert!(view.footer_error().is_some()));
+        view.read_with(cx, |view, _| {
+            assert!(matches!(view.idle_footer().0, Tone::Error))
+        });
         view.update(cx, |view, cx| {
             view.request_download_runs(destination.clone(), RunPurpose::Storage, cx);
         });
@@ -911,7 +927,10 @@ pub(super) mod tests {
         settings_frame(cx);
         click_settings("saved-run-cancel", cx);
         view.read_with(cx, |view, _| {
-            assert_eq!(view.footer_error(), None);
+            assert!(matches!(
+                view.idle_footer(),
+                (Tone::Stopped, "Saved run selection cancelled")
+            ));
             assert_eq!(view.storage.folder.as_ref(), Some(&destination));
             assert!(matches!(
                 view.storage.contents,
@@ -934,6 +953,7 @@ pub(super) mod tests {
                 );
             };
             assert_eq!(inventory.workspace, runs[1].workspace);
+            assert!(matches!(view.idle_footer().0, Tone::Success));
             assert_eq!(view.storage.selection.as_ref().unwrap().0, destination);
             assert_eq!(view.document_path.as_ref(), Some(&draft));
         });
@@ -1175,6 +1195,7 @@ pub(super) mod tests {
             assert_eq!(view.settings_scroll.offset(), source_offset);
             assert_eq!(view.storage_scroll.offset(), Point::default());
             assert_eq!(review.folder(), folder);
+            assert!(matches!(view.idle_footer().0, Tone::Warning));
             assert_eq!(review.entries().len(), 22);
             assert!(!review.retained().is_empty());
             (review.entries().to_vec(), review.retained().to_vec())
@@ -1240,6 +1261,10 @@ pub(super) mod tests {
             assert_eq!(review.folder(), folder);
             assert_eq!(review.entries(), entries.as_slice());
             assert_eq!(review.retained(), retained_entries.as_slice());
+            assert!(matches!(
+                view.idle_footer(),
+                (Tone::Success, "Preferences saved")
+            ));
             assert_eq!(view.storage.page, page);
         });
         for (file, bytes) in &reviewed_files {
@@ -1255,6 +1280,7 @@ pub(super) mod tests {
             let StorageContents::Result(result) = &view.storage.contents else {
                 panic!("expected a recorded Apply result: {:?}", view.storage.error);
             };
+            assert!(matches!(view.idle_footer().0, Tone::Success));
             assert_eq!(result.items.len(), entries.len());
             assert!(
                 result
@@ -1292,6 +1318,8 @@ pub(super) mod tests {
         assert!(cx.debug_bounds("storage-stop").is_none());
         assert_eq!(cx.debug_bounds("stop-current-work"), Some(stop));
         assert_eq!(cx.debug_bounds("storage-stop-guidance"), Some(guidance));
+        click_before_worker_settles("nav-activity", cx);
+        assert!(view.read_with(cx, |view, _| view.section == super::Section::Activity));
         click_before_worker_settles("stop-current-work", cx);
         assert!(check.stopped.load(Ordering::Relaxed));
         cx.run_until_parked();
@@ -1302,8 +1330,15 @@ pub(super) mod tests {
             assert!(!view.busy());
             assert!(matches!(view.storage.contents, StorageContents::Empty));
             assert!(view.storage.message.contains("Storage check stopped"));
+            assert!(
+                matches!(view.idle_footer(), (Tone::Stopped, text) if text == view.storage.message)
+            );
             assert_eq!(view.settings_scroll.offset(), source_offset);
         });
+        click_settings("nav-settings", cx);
+        assert!(view.read_with(cx, |view, _| matches!(view.idle_footer().0, Tone::Stopped)));
+        click_settings("nav-activity", cx);
+        assert!(view.read_with(cx, |view, _| !matches!(view.idle_footer().0, Tone::Stopped)));
         assert_eq!(fs::read(&sentinel).unwrap(), b"separate user file");
         assert_eq!(fs::read(&retained).unwrap(), b"unowned");
         close_settings_window(&view, cx);
@@ -1501,11 +1536,12 @@ pub(super) mod tests {
             stopped: true,
         };
         state.start(PathBuf::from("owned-download"), StorageAction::Apply);
-        state.settle(
+        let tone = state.settle(
             StorageAction::Apply,
             true,
             Ok(StorageContents::Result(result)),
         );
+        assert!(matches!(tone, Tone::Stopped));
         assert!(matches!(state.contents, StorageContents::Result(_)));
         assert_eq!(
             state.message,
@@ -1524,7 +1560,7 @@ pub(super) mod tests {
         );
         assert!(matches!(state.contents, StorageContents::Inventory(_)));
         state.start(PathBuf::from("different-download"), StorageAction::Inspect);
-        state.settle(
+        let tone = state.settle(
             StorageAction::Inspect,
             false,
             Err(io::Error::new(
@@ -1533,6 +1569,7 @@ pub(super) mod tests {
             )),
         );
         assert!(matches!(state.contents, StorageContents::Empty));
+        assert!(matches!(tone, Tone::Error));
         assert_eq!(state.folder, Some(PathBuf::from("different-download")));
         assert!(
             state

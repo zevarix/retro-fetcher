@@ -278,6 +278,7 @@ impl FetcherWindow {
                         .small()
                         .label("Back to plan")
                         .on_click(cx.listener(|this, _, window, cx| {
+                            this.section_notice = None;
                             this.plan_stage = PlanStage::Review;
                             this.request_plan_panel_focus(window, cx);
                             this.refresh_catalog_readiness(cx);
@@ -851,6 +852,7 @@ impl FetcherWindow {
                     .disabled(self.busy() || !loaded || !self.preferences_ready())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.uses_single_download(cx) {
+                            this.section_notice = None;
                             this.plan_stage = PlanStage::Download;
                             cx.notify();
                         } else if !this.catalog_context.can_start_download {

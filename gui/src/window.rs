@@ -83,6 +83,17 @@ enum Section {
     Activity,
 }
 
+// A folder check can finish without replacing the plan or its validation.
+// Keep its text and severity together, local to the section that owns it.
+struct SectionNotice {
+    section: Section,
+    // Stop is available outside the owning section. Show the outcome where
+    // work finished too, until the user navigates away.
+    also_visible_in: Option<Section>,
+    tone: presentation::Tone,
+    message: String,
+}
+
 #[derive(Clone, Copy)]
 enum InputKind {
     Dat,
@@ -112,7 +123,7 @@ enum Work {
     CheckTorrent(Arc<AtomicBool>),
     Skip(bool),
     SetRegion,
-    SelectCatalog,
+    UpdateCatalogContext(catalog_picker::ContextChange),
     CheckSources,
     ExportPlan,
     ExportCsv,
@@ -175,7 +186,12 @@ impl Work {
             Self::Skip(true) => "Skipping row",
             Self::Skip(false) => "Restoring row",
             Self::SetRegion => "Updating plan region",
-            Self::SelectCatalog => "Selecting catalog",
+            Self::UpdateCatalogContext(catalog_picker::ContextChange::Selection) => {
+                "Selecting catalog"
+            }
+            Self::UpdateCatalogContext(catalog_picker::ContextChange::Readiness) => {
+                "Refreshing source readiness"
+            }
             Self::CheckSources => "Checking saved sources",
             Self::ExportPlan => "Exporting plan",
             Self::ExportCsv => "Exporting review CSV",
@@ -387,7 +403,7 @@ pub(crate) struct FetcherWindow {
     workspace_error: Option<(Option<PathBuf>, String)>,
     picker_open: bool,
     run_picker: Option<workspace_runs::RunPicker>,
-    run_listing_error: Option<String>,
+    section_notice: Option<SectionNotice>,
     _table_subscription: Subscription,
     _table_sort_subscription: Subscription,
     _activity_sort_subscription: Subscription,
@@ -705,7 +721,7 @@ impl FetcherWindow {
             workspace_error: None,
             picker_open: false,
             run_picker: None,
-            run_listing_error: None,
+            section_notice: None,
             _table_subscription: table_subscription,
             _table_sort_subscription: table_sort_subscription,
             _activity_sort_subscription: activity_sort_subscription,
@@ -752,6 +768,11 @@ impl FetcherWindow {
     fn cancel_picker(&mut self, cx: &mut Context<Self>) {
         drop(self._picker_task.take());
         self.picker_open = false;
+        self.show_section_notice(
+            self.section,
+            presentation::Tone::Stopped,
+            "Selection cancelled.",
+        );
         self.sync_catalog_browser(cx);
         cx.notify();
     }
@@ -1376,6 +1397,7 @@ impl FetcherWindow {
     }
 
     fn open_source_settings(&mut self, cx: &mut Context<Self>) {
+        self.section_notice = None;
         self.section = Section::Sources;
         self.settings_tab = sources::SettingsTab::Sources;
         cx.notify();
@@ -1625,7 +1647,7 @@ impl FetcherWindow {
         }
         if !matches!(
             work,
-            Work::SelectCatalog
+            Work::UpdateCatalogContext(_)
                 | Work::ReadSavedRuns(_)
                 | Work::VerifyBatchHandoff(_)
                 | Work::Storage(..)
@@ -1634,9 +1656,13 @@ impl FetcherWindow {
             self.workspace_error = None;
             self.restart_review = None;
         }
-        // Listing a folder is transient. A new operation supersedes its result
-        // even when it must preserve the current plan's error and restart review.
-        self.run_listing_error = None;
+        // Background readiness follows a preferences save and must keep its result.
+        if !matches!(
+            work,
+            Work::UpdateCatalogContext(catalog_picker::ContextChange::Readiness)
+        ) {
+            self.section_notice = None;
+        }
         self.work = Some(work);
         self.started = Some(Instant::now());
         self.elapsed = 0;
@@ -2317,6 +2343,9 @@ impl FetcherWindow {
                             .when(section == Section::Sources, |button| {
                                 button.debug_selector(|| "nav-settings".into())
                             })
+                            .when(section == Section::Activity, |button| {
+                                button.debug_selector(|| "nav-activity".into())
+                            })
                             .w_full()
                             .h(px(40.))
                             .text_sm()
@@ -2357,6 +2386,11 @@ impl FetcherWindow {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if this.run_picker.is_some() {
                                     this.cancel_run_picker(cx);
+                                }
+                                if this.section != section
+                                    && let Some(notice) = &mut this.section_notice
+                                {
+                                    notice.also_visible_in = None;
                                 }
                                 if section == Section::BrowseCatalogs {
                                     this.open_catalog_browser(cx);
@@ -2729,15 +2763,55 @@ impl FetcherWindow {
 
     // Picker and input validation can fail before a new worker starts.
     fn set_workflow_error(&mut self, message: String) {
-        self.run_listing_error = None;
+        self.section_notice = None;
         self.error = Some(message);
     }
 
-    fn footer_error(&self) -> Option<&str> {
-        if self.run_picker.is_some() {
-            return None;
+    fn show_section_notice(
+        &mut self,
+        section: Section,
+        tone: presentation::Tone,
+        message: impl Into<String>,
+    ) {
+        self.section_notice = Some(SectionNotice {
+            section,
+            also_visible_in: (self.section != section).then_some(self.section),
+            tone,
+            message: message.into(),
+        });
+    }
+
+    fn idle_footer(&self) -> (presentation::Tone, &str) {
+        use presentation::Tone;
+
+        if cfg!(target_os = "macos") && self.picker_open {
+            return (Tone::Info, "Waiting for macOS file picker…");
         }
-        self.run_listing_error.as_deref().or(self.error.as_deref())
+        if self.run_picker.is_some() {
+            return (Tone::Info, "Choose the saved run to continue");
+        }
+        if let Some(notice) = &self.section_notice
+            && (notice.section == self.section || notice.also_visible_in == Some(self.section))
+        {
+            return (notice.tone, &notice.message);
+        }
+        if self.section == Section::Sources
+            && let Some(error) = self
+                .preference_validation_error
+                .as_deref()
+                .or(self.preference_io_error.as_deref())
+        {
+            return (Tone::Error, error);
+        }
+        if let Some(error) = &self.error {
+            return (Tone::Error, error);
+        }
+        let tone = self
+            .batch_flow
+            .inspection
+            .as_ref()
+            .map_or(Tone::Info, archive_inspection::Inspection::tone);
+        (tone, &self.status)
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2748,14 +2822,10 @@ impl FetcherWindow {
             Some(Work::Storage(action, _)) => Some(*action),
             _ => None,
         };
-        let error = self.footer_error();
-        let status = active.map_or_else(
+        let (tone, status) = active.map_or_else(
             || {
-                if cfg!(target_os = "macos") && self.picker_open {
-                    "Waiting for macOS file picker…".into()
-                } else {
-                    error.unwrap_or(&self.status).to_owned()
-                }
+                let (tone, message) = self.idle_footer();
+                (tone, message.to_owned())
             },
             |work| {
                 let elapsed = download_activity::clock(self.elapsed);
@@ -2763,7 +2833,7 @@ impl FetcherWindow {
                     .stop_flag()
                     .is_some_and(|stop| stop.load(Ordering::Relaxed));
                 let work_label = work.label(self.is_archive_review(cx));
-                if let Some(progress) = &handoff_progress {
+                let message = if let Some(progress) = &handoff_progress {
                     let phase = if stopping {
                         work_label
                     } else {
@@ -2794,19 +2864,10 @@ impl FetcherWindow {
                     format!("Checking run outcomes · {elapsed}")
                 } else {
                     format!("{work_label} · {elapsed}")
-                }
+                };
+                (presentation::Tone::Info, message)
             },
         );
-        let tone = if active.is_some() || (cfg!(target_os = "macos") && self.picker_open) {
-            presentation::Tone::Info
-        } else if error.is_some() {
-            presentation::Tone::Error
-        } else {
-            self.batch_flow.inspection.as_ref().map_or(
-                presentation::Tone::Info,
-                archive_inspection::Inspection::tone,
-            )
-        };
         v_flex()
             .px_5()
             .py_3()
