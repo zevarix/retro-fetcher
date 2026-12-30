@@ -9,7 +9,7 @@ use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::table::{TableEvent, TableState};
+use gpui_kit::component::table::{TableEvent, TableSelection, TableState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
@@ -477,19 +477,29 @@ impl FetcherWindow {
             }
         });
         let activity_table = cx.new(|cx| TableState::new(ActivityTable::default(), window, cx));
-        let activity_table_subscription = cx.subscribe(&activity_table, |this, _, event, cx| {
-            let selected = match event {
-                TableEvent::SelectRow(row) => {
-                    this.activity_table.read(cx).delegate().global_row(*row)
+        let activity_table_subscription =
+            cx.subscribe(&activity_table, |this, table, event, cx| {
+                if !matches!(
+                    event,
+                    TableEvent::SelectRow(_)
+                        | TableEvent::SelectColumn(_)
+                        | TableEvent::SelectCell(_, _)
+                        | TableEvent::ClearSelection
+                ) {
+                    return;
                 }
-                // A page/filter refresh may clear the table's local selection. The
-                // selected component remains identified by its global run ordinal.
-                TableEvent::ClearSelection => return,
-                _ => return,
-            };
-            this.select_activity_row(selected);
-            cx.notify();
-        });
+                // A page refresh can emit multiple events. Project the current
+                // selection into the visual markers and accessible name together.
+                let displayed = table.read(cx).selection();
+                table.update(cx, |table, _| {
+                    table.delegate_mut().displayed_selection = displayed
+                });
+                // Clearing a filtered page must preserve the global run ordinal.
+                if let TableSelection::Row(row) = displayed {
+                    this.select_activity_row(table.read(cx).delegate().global_row(row));
+                }
+                cx.notify();
+            });
         let activity_sort_subscription = cx.observe(&activity_table, |this, table, cx| {
             let sort = table.read(cx).delegate().sort;
             if this.batch_flow.queue.sort() != sort {
@@ -2316,7 +2326,13 @@ impl FetcherWindow {
                                     .child(
                                         h_flex()
                                             .gap_2()
-                                            .child(Icon::new(icon).with_size(px(14.)))
+                                            .child(if active {
+                                                Icon::new(IconName::Check)
+                                                    .with_size(px(14.))
+                                                    .text_color(cx.theme().sidebar_primary)
+                                            } else {
+                                                Icon::new(icon).with_size(px(14.))
+                                            })
                                             .child(label),
                                     )
                                     .when_some(badge, |row, (count, _)| {

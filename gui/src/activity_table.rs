@@ -10,9 +10,12 @@ use crate::activity::{ActivityQueue, QueueFilter, QueuePhase, QueueRowView};
 use crate::review::display_text;
 use crate::table_controls::{TableSort, sort_header};
 use gpui_base::StyledExt;
-use gpui_kit::component::table::{Column, TableDelegate, TableState};
+use gpui_kit::component::table::{Column, TableDelegate, TableSelection, TableState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, button::ButtonVariants as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub(crate) const ACTIVITY_PAGE_SIZE: usize = 200;
@@ -20,6 +23,8 @@ pub(crate) const ACTIVITY_PAGE_SIZE: usize = 200;
 #[derive(Default)]
 pub(crate) struct ActivityTable {
     rows: Vec<ActivityCell>,
+    // Local to the visible page. Only the window owns the run-wide selection.
+    pub(crate) displayed_selection: TableSelection,
     viewport_width: Pixels,
     page_key: Option<PageKey>,
     scope_ordinals: Vec<usize>,
@@ -204,7 +209,7 @@ impl TableDelegate for ActivityTable {
                 px(196.).max(self.viewport_width - state_width - progress_width - px(16.)),
             ),
             1 => ("state", "State", state_width),
-            _ => ("progress", "File bytes", progress_width),
+            _ => ("progress", "Bytes", progress_width),
         };
         Column::new(id, name)
             .width(width)
@@ -229,11 +234,37 @@ impl TableDelegate for ActivityTable {
             column,
             self.sort,
         )
+        .when(
+            self.displayed_selection == TableSelection::Column(column),
+            |button| button.primary().icon(IconName::Check).toggled(true),
+        )
         .on_click(cx.listener(move |table, _, _, cx| {
             let sort = TableSort::next(table.delegate().sort, column);
             table.delegate_mut().sort = sort;
             cx.notify();
         }))
+    }
+
+    fn render_tr(
+        &mut self,
+        row: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        div().id(("row", row)).relative().when(
+            self.displayed_selection == TableSelection::Row(row),
+            |line| {
+                line.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.))
+                        .bg(cx.theme().table_active_border),
+                )
+            },
+        )
     }
 
     fn render_td(
@@ -317,6 +348,11 @@ impl TableDelegate for ActivityTable {
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
         let cell = self.rows.get(row)?;
         Some(match column {
+            // Some native bridges expose row focus but omit the grid selection.
+            // The default accessible row name includes this first cell.
+            0 if self.displayed_selection == TableSelection::Row(row) => {
+                format!("Selected · {} · {}", cell.name_label, cell.catalog_label).into()
+            }
             0 => format!("{} · {}", cell.name_label, cell.catalog_label).into(),
             1 if cell.phase == QueuePhase::NeedsReview => {
                 let reason = cell
