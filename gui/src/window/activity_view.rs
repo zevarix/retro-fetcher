@@ -233,7 +233,12 @@ impl FetcherWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(request) = self.activity_focus.pending.take() else {
+        // A filter can disable Details after Close returned focus to it.
+        let Some(request) = self.activity_focus.pending.take().or_else(|| {
+            (self.activity_focus.details.is_focused(window)
+                && self.activity_component(cx).is_none())
+            .then_some(DetailFocus::Removed)
+        }) else {
             return;
         };
         let Some(origin) = window.focused(cx) else {
@@ -2436,6 +2441,28 @@ mod tests {
         assert!(cx.debug_bounds("activity-details-close").is_none());
         cx.update(|window, cx| {
             assert!(view.read(cx).activity_focus.empty_table.is_focused(window));
+        });
+
+        // Filtering after closing the panel can disable the focused Details button.
+        view.update(cx, |view, cx| {
+            view.set_activity_queue_filter(QueueFilter::Remaining, cx);
+            view.activity_table
+                .update(cx, |table, cx| table.set_selected_row(0, cx));
+        });
+        frame(cx);
+        cx.update(|window, cx| {
+            assert!(view.read(cx).activity_component(cx).is_some());
+            details.focus(window, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.set_activity_queue_filter(QueueFilter::Failed, cx)
+        });
+        frame(cx);
+        cx.update(|window, cx| {
+            assert!(
+                view.read(cx).activity_focus.empty_table.is_focused(window),
+                "focus must leave Details when the selected component disappears"
+            );
         });
     }
 
