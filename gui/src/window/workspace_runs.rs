@@ -14,7 +14,8 @@ use retro_fetcher::application::{DownloadRun, list_download_runs_with_stop};
 use crate::review::display_text;
 
 use super::batch::count_label;
-use super::{FetcherWindow, Work};
+use super::presentation::Tone;
+use super::{FetcherWindow, Section, Work};
 
 const RUNS_PER_PAGE: usize = 8;
 
@@ -25,6 +26,7 @@ pub(super) enum RunPurpose {
 }
 
 pub(super) struct RunPicker {
+    section: Section,
     folder: PathBuf,
     runs: Vec<DownloadRun>,
     purpose: RunPurpose,
@@ -62,6 +64,7 @@ impl FetcherWindow {
         if self.busy() {
             return;
         }
+        let section = self.section;
         let stop = Arc::new(AtomicBool::new(false));
         let output = self.begin(Work::ReadSavedRuns(Arc::clone(&stop)), cx);
         let job = cx.background_spawn(async move {
@@ -81,6 +84,7 @@ impl FetcherWindow {
                     }
                     Ok(runs) if !runs.is_empty() => {
                         this.run_picker = Some(RunPicker {
+                            section,
                             folder,
                             runs,
                             purpose,
@@ -89,16 +93,20 @@ impl FetcherWindow {
                             cancel_focus: cx.focus_handle(),
                             focus_pending: true,
                         });
-                        this.status = "Choose the saved run to continue".into();
                     }
-                    Ok(_) => {
-                        this.run_listing_error =
-                            Some("This folder has no saved download runs.".into());
-                    }
+                    Ok(_) => this.show_section_notice(
+                        section,
+                        Tone::Error,
+                        "This folder has no saved download runs.",
+                    ),
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                        this.status = "Saved run selection stopped".into();
+                        this.show_section_notice(
+                            section,
+                            Tone::Stopped,
+                            "Saved run selection stopped",
+                        );
                     }
-                    Err(error) => this.run_listing_error = Some(error.to_string()),
+                    Err(error) => this.show_section_notice(section, Tone::Error, error.to_string()),
                 }
                 this.sync_catalog_browser(cx);
                 cx.notify();
@@ -135,8 +143,14 @@ impl FetcherWindow {
     }
 
     pub(super) fn cancel_run_picker(&mut self, cx: &mut Context<Self>) {
-        self.run_picker = None;
-        self.status = "Saved run selection cancelled".into();
+        let Some(picker) = self.run_picker.take() else {
+            return;
+        };
+        self.show_section_notice(
+            picker.section,
+            Tone::Stopped,
+            "Saved run selection cancelled",
+        );
         self.sync_catalog_browser(cx);
         cx.notify();
     }
@@ -353,23 +367,30 @@ pub(super) mod tests {
         });
         show_picker(&view, owned.path().to_owned(), cx);
         view.read_with(cx, |view, _| {
-            assert_eq!(
-                view.footer_error(),
-                Some("This folder has no saved download runs.")
-            );
+            assert!(matches!(
+                view.idle_footer(),
+                (
+                    super::Tone::Error,
+                    "This folder has no saved download runs."
+                )
+            ));
         });
         show_picker(&view, destination.clone(), cx);
         view.read_with(cx, |view, _| {
-            assert_eq!(view.footer_error(), None);
-            assert_eq!(view.status, "Choose the saved run to continue");
+            assert!(matches!(
+                view.idle_footer(),
+                (super::Tone::Info, "Choose the saved run to continue")
+            ));
             assert_eq!(view.run_picker.as_ref().unwrap().runs.len(), 2);
             assert_eq!(view.document_path, original.0);
         });
         click_settings("saved-run-cancel", cx);
         view.read_with(cx, |view, _| {
             assert!(view.run_picker.is_none());
-            assert_eq!(view.footer_error(), None);
-            assert_eq!(view.status, "Saved run selection cancelled");
+            assert!(matches!(
+                view.idle_footer(),
+                (super::Tone::Stopped, "Saved run selection cancelled")
+            ));
             assert_eq!(view.document_path, original.0);
             assert_eq!(
                 view.session.as_ref().unwrap().saved_plan_sha256(),
@@ -397,17 +418,19 @@ pub(super) mod tests {
         let (view, ref mut cx) =
             offline_settings_window(&owned.path().join("preferences.json"), cx);
         show_picker(&view, owned.path().join("preferences.json"), cx);
-        view.read_with(cx, |view, _| assert!(view.footer_error().is_some()));
+        view.read_with(cx, |view, _| {
+            assert!(matches!(view.idle_footer().0, super::Tone::Error))
+        });
         view.update(cx, |view, cx| {
             view.open_typed_document(crate::window::InputKind::Plan, cx);
-            assert_eq!(
-                view.footer_error(),
-                Some("Enter a file path or choose Browse.")
-            );
+            assert!(matches!(
+                view.idle_footer(),
+                (super::Tone::Error, "Enter a file path or choose Browse.")
+            ));
         });
         show_picker(&view, destination.clone(), cx);
         let chosen = view.read_with(cx, |view, _| {
-            assert_eq!(view.footer_error(), None);
+            assert!(matches!(view.idle_footer().0, super::Tone::Info));
             view.run_picker.as_ref().unwrap().runs[1].clone()
         });
         click_settings("saved-run-select-1", cx);

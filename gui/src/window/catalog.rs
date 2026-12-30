@@ -54,7 +54,7 @@ impl FetcherWindow {
             }
             Err(_) if input.contains("://") => self.review_archive_download(input, cx),
             Err(error) => {
-                self.error = Some(error.to_string());
+                self.set_workflow_error(error.to_string());
                 cx.notify();
             }
         }

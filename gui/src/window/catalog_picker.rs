@@ -44,7 +44,7 @@ pub(super) struct CatalogContext {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum ContextChange {
+pub(super) enum ContextChange {
     Selection,
     Readiness,
 }
@@ -307,7 +307,7 @@ impl FetcherWindow {
         if !self.catalogs_overview_visible() {
             return true;
         }
-        self.error = Some("Select a catalog in Plan before running this action.".into());
+        self.set_workflow_error("Select a catalog in Plan before running this action.".into());
         self.section = Section::Plan;
         cx.notify();
         false
@@ -493,7 +493,7 @@ impl FetcherWindow {
         let previous = self.catalog_document.active_id();
         let mut document = std::mem::take(&mut self.catalog_document);
         let mut session = self.session.take();
-        let output = self.begin(Work::SelectCatalog, cx);
+        let output = self.begin(Work::UpdateCatalogContext(change), cx);
         let preferences = self.preferences.clone();
         let job = cx.background_spawn(async move {
             let result = match selection {
@@ -550,7 +550,7 @@ impl FetcherWindow {
                         }
                     }
                     Err(error) => {
-                        this.error = Some(error.to_string());
+                        this.set_workflow_error(error.to_string());
                         this.estimate = this.session.as_ref().map(Session::estimate);
                         this.update_review_rows(cx);
                     }

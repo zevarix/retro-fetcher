@@ -22,7 +22,7 @@ use retro_fetcher::sources::{
 
 use crate::review::display_text;
 
-use super::presentation::{technical, technical_path};
+use super::presentation::{Tone, technical, technical_path};
 use super::{FetcherWindow, Section};
 
 mod sharing;
@@ -275,6 +275,7 @@ impl FetcherWindow {
     }
 
     fn show_preference_validation(&mut self, field: PreferenceField, error: String) {
+        self.section_notice = None;
         self.preference_validation_field = Some(field);
         self.preference_validation_error = Some(error);
     }
@@ -314,6 +315,7 @@ impl FetcherWindow {
                     }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => {
+                        this.section_notice = None;
                         this.preferences_read_failed = true;
                         this.preference_io_error = Some(error.to_string());
                     }
@@ -331,6 +333,7 @@ impl FetcherWindow {
 
     fn save_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.preferences_path.clone() else {
+            self.section_notice = None;
             self.preference_io_error =
                 Some("A local application data folder is unavailable.".into());
             cx.notify();
@@ -385,11 +388,18 @@ impl FetcherWindow {
                         this.saved_preferences = Some(saved);
                         this.preferences_dirty = false;
                         this.preference_io_error = None;
-                        this.status = "Preferences saved".into();
+                        this.show_section_notice(
+                            Section::Sources,
+                            Tone::Success,
+                            "Preferences saved",
+                        );
                         this.apply_sharing_settings(cx);
                         this.refresh_catalog_readiness(cx);
                     }
-                    Err(error) => this.preference_io_error = Some(error.to_string()),
+                    Err(error) => {
+                        this.section_notice = None;
+                        this.preference_io_error = Some(error.to_string());
+                    }
                 }
                 cx.notify();
             });
@@ -1318,7 +1328,7 @@ mod reorder_tests {
 pub(super) mod preference_tests {
     use super::super::catalog_picker::CatalogContext;
     use super::super::{FetcherWindow, Section};
-    use super::SettingsTab;
+    use super::{SettingsTab, Tone};
     use crate::batch_workflow::BatchApproval;
     use crate::catalog_browser::CatalogBrowser;
     use crate::catalog_document::CatalogDocument;
@@ -1496,7 +1506,9 @@ pub(super) mod preference_tests {
         press_tab_key("tab", cx);
         cx.update(|window, _| assert!(ratio_focus.is_focused(window)));
         view.read_with(cx, |view, cx| {
-            assert!(view.status.starts_with("Storage measured."));
+            let (tone, message) = view.idle_footer();
+            assert!(matches!(tone, Tone::Success));
+            assert!(message.starts_with("Storage measured."));
             assert_eq!(view.error.as_deref(), Some("An unrelated workflow failed."));
             assert!(view.preferences_dirty);
             assert!(!view.preferences.is_enabled(SourceId::InternetArchiveItems));
@@ -1513,6 +1525,10 @@ pub(super) mod preference_tests {
 
         view.update(cx, |view, cx| {
             view.section = Section::Plan;
+            assert!(matches!(
+                view.idle_footer(),
+                (Tone::Error, "An unrelated workflow failed.")
+            ));
             cx.notify();
         });
         settings_frame(cx);
@@ -1540,6 +1556,10 @@ pub(super) mod preference_tests {
             assert!(!view.preferences_dirty);
             assert!(!view.sharing.changed(view.saved_sharing_settings(), cx));
             assert!(view.preference_validation_error.is_none());
+            assert!(matches!(
+                view.idle_footer(),
+                (Tone::Success, "Preferences saved")
+            ));
             assert_eq!(
                 view.batch_flow
                     .approval
@@ -1595,7 +1615,9 @@ pub(super) mod preference_tests {
         super::super::storage::tests::inspect_owned_storage(&view, folder, cx);
         click_settings("settings-sharing-tab", cx);
         view.read_with(cx, |view, cx| {
-            assert!(view.status.starts_with("Storage measured."));
+            let (tone, message) = view.idle_footer();
+            assert!(matches!(tone, Tone::Success));
+            assert!(message.starts_with("Storage measured."));
             assert_eq!(
                 view.sharing.ratio_input().read(cx).value().as_ref(),
                 "1.2345"
@@ -1920,7 +1942,7 @@ pub(super) mod preference_tests {
                                 .saved_plan_sha256()
                                 .unwrap()
                                 .to_owned(),
-                            view.status.clone(),
+                            view.idle_footer().1.to_owned(),
                         )
                     })
                     .unwrap(),
