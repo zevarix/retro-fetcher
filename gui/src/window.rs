@@ -2817,10 +2817,18 @@ impl FetcherWindow {
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.work.as_ref();
         let handoff_progress = self.active_handoff_progress();
-        // Catalog scopes and the run picker replace the batch progress card.
+        // Catalog scopes, the run picker and partial restart review replace the batch card.
         let has_progress_card = self.run_picker.is_none()
             && match self.section {
-                Section::Activity => self.batch_activity_visible(),
+                Section::Activity => {
+                    self.batch_activity_visible()
+                        && self
+                            .batch_flow
+                            .recovery
+                            .as_ref()
+                            .and_then(|review| review.restart.as_ref())
+                            .is_none()
+                }
                 Section::Handoff => self.batch_handoff_visible(),
                 _ => false,
             };
@@ -2847,6 +2855,10 @@ impl FetcherWindow {
                         handoff_view::progress_title(progress)
                     };
                     match handoff_view::progress_files(progress) {
+                        Some(files) if !has_progress_card => format!(
+                            "{phase} · {files} · {elapsed} · {} read",
+                            handoff_view::progress_bytes(progress)
+                        ),
                         Some(files) => format!("{phase} · {files} · {elapsed}"),
                         None => format!("{phase} · {elapsed}"),
                     }

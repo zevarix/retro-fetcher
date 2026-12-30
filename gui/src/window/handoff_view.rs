@@ -687,11 +687,8 @@ pub(super) fn progress_files(progress: &HandoffProgress) -> Option<String> {
     ))
 }
 
-pub(super) fn progress_detail(progress: &HandoffProgress) -> String {
-    let Some(files) = progress_files(progress) else {
-        return "Reading the approved run and current file list".into();
-    };
-    let bytes = progress.total_bytes.map_or_else(
+pub(super) fn progress_bytes(progress: &HandoffProgress) -> String {
+    progress.total_bytes.map_or_else(
         || format_bytes(progress.bytes_read),
         |total| {
             format!(
@@ -700,7 +697,14 @@ pub(super) fn progress_detail(progress: &HandoffProgress) -> String {
                 format_bytes(total)
             )
         },
-    );
+    )
+}
+
+pub(super) fn progress_detail(progress: &HandoffProgress) -> String {
+    let Some(files) = progress_files(progress) else {
+        return "Reading the approved run and current file list".into();
+    };
+    let bytes = progress_bytes(progress);
     format!("{files} · {bytes} read for verification")
 }
 
