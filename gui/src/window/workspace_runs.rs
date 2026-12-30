@@ -555,8 +555,26 @@ pub(super) mod tests {
             assert!(view.batch_start_reason(cx).is_some());
             assert!(view.current_batch_handoff().is_none());
         });
-        // Handoff remains a separate, user-requested current-byte check.
+        // An unavailable workspace must not be reported as ordinary context.
+        let unavailable = owned.path().join("temporarily-unavailable");
+        fs::rename(&destination, &unavailable).unwrap();
         view.update(cx, |view, cx| view.show_current_batch_handoff(cx));
+        cx.run_until_parked();
+        fs::rename(unavailable, &destination).unwrap();
+        view.read_with(cx, |view, _| {
+            assert!(matches!(view.idle_footer(), (super::Tone::Error, message)
+                if message.contains("Handoff") && message.contains("recheck")));
+            assert!(
+                view.current_batch_handoff()
+                    .unwrap()
+                    .ready_folder()
+                    .is_none()
+            );
+            assert!(view.batch_flow.last_run.as_ref().unwrap().status.is_ok());
+        });
+
+        // Handoff remains a separate, user-requested current-byte check.
+        view.update(cx, |view, cx| view.check_batch_handoff(cx));
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
             assert!(view.current_batch_handoff().is_some());

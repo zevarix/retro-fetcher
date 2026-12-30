@@ -20,6 +20,7 @@ use super::download_activity::format_bytes;
 use super::handoff::HandoffAction;
 use super::handoff_state::{BatchHandoffReview, BatchHandoffStatus};
 use super::plan_overview::{plan_background, plan_card};
+use super::presentation::Tone;
 use super::{FetcherWindow, Section};
 
 const CATALOG_PAGE_SIZE: usize = 40;
@@ -117,13 +118,19 @@ fn remaining_detail(scope: Option<RunScope>, full_remaining: usize) -> String {
 pub(super) fn checked_status(
     run: Option<&BatchRunResult>,
     result: &BatchVerifiedHandoff,
-) -> String {
+) -> (Tone, String) {
     let scope = run.and_then(|run| checked_run_scope(run, result));
+    let tone = if result.verified_rows > 0 && scope.as_ref().is_some_and(|scope| scope.complete) {
+        Tone::Success
+    } else {
+        Tone::Warning
+    };
     let detail = remaining_detail(scope, result.remaining_rows);
-    format!(
+    let message = format!(
         "Handoff checked: {} verified · {detail}",
         result.verified_rows
-    )
+    );
+    (tone, message)
 }
 
 fn selected_detail(

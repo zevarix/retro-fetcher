@@ -15,6 +15,7 @@ use crate::review::display_text;
 
 use super::handoff_state::{BatchHandoffReview, BatchHandoffStatus, HandoffKey};
 use super::handoff_view::checked_status;
+use super::presentation::Tone;
 use super::{FetcherWindow, Section, Work, input_path};
 
 const HANDOFF_PAGE_SIZE: usize = 40;
@@ -82,7 +83,8 @@ impl FetcherWindow {
         if let Some(review) = self.current_batch_handoff()
             && let BatchHandoffStatus::Checked(result) = &review.state
         {
-            self.status = checked_status(self.batch_flow.last_run.as_ref(), result);
+            let (_, message) = checked_status(self.batch_flow.last_run.as_ref(), result);
+            self.status = message;
         } else {
             self.qualify_batch_handoff(None, cx);
         }
@@ -390,30 +392,39 @@ impl FetcherWindow {
                 {
                     return;
                 }
-                this.status = match &review.state {
-                    BatchHandoffStatus::Checked(result) => checked_status(Some(current), result),
-                    BatchHandoffStatus::Failed(_) => {
-                        "Handoff needs attention. View Handoff for details.".into()
+                let (tone, message) = match (action.zip(review.ready_folder()), &review.state) {
+                    (Some((HandoffAction::Copy, folder)), _) => match folder.to_str() {
+                        Some(path) => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
+                            (Tone::Success, "Verified folder path copied".into())
+                        }
+                        None => (
+                            Tone::Error,
+                            "Cannot copy the exact path. Use Open folder instead.".into(),
+                        ),
+                    },
+                    (Some((HandoffAction::Open, folder)), _) => {
+                        cx.open_with_system(folder);
+                        (
+                            Tone::Success,
+                            "Verified folder sent to the system file manager".into(),
+                        )
                     }
-                    BatchHandoffStatus::Stopped => {
-                        "Handoff check stopped. Recheck to qualify the current files.".into()
+                    (None, BatchHandoffStatus::Checked(result)) => {
+                        checked_status(Some(current), result)
                     }
-                    BatchHandoffStatus::Checking => return,
+                    (None, BatchHandoffStatus::Failed(_)) => (
+                        Tone::Error,
+                        "Handoff check failed. Resolve the folder error and recheck.".into(),
+                    ),
+                    (None, BatchHandoffStatus::Stopped) => (
+                        Tone::Stopped,
+                        "Handoff check stopped. Saved outcomes are unchanged. Recheck to retry."
+                            .into(),
+                    ),
+                    (None, BatchHandoffStatus::Checking) => return,
                 };
-                if let Some((action, folder)) = action.zip(review.ready_folder()) {
-                    match action {
-                        HandoffAction::Copy => {
-                            if let Some(path) = folder.to_str() {
-                                cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
-                                this.status = "Verified folder path copied".into();
-                            }
-                        }
-                        HandoffAction::Open => {
-                            cx.open_with_system(folder);
-                            this.status = "Verified folder sent to the system file manager".into();
-                        }
-                    }
-                }
+                this.show_section_notice(Section::Handoff, tone, message);
                 cx.notify();
             });
         }));
