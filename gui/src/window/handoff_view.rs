@@ -677,14 +677,20 @@ pub(super) fn progress_title(progress: &HandoffProgress) -> &'static str {
     }
 }
 
-pub(super) fn progress_detail(progress: &HandoffProgress) -> String {
+pub(super) fn progress_files(progress: &HandoffProgress) -> Option<String> {
     if progress.total_files.is_none() && progress.completed_files == 0 && progress.bytes_read == 0 {
-        return "Reading the approved run and current file list".into();
+        return None;
     }
-    let files = progress.total_files.map_or_else(
+    Some(progress.total_files.map_or_else(
         || format!("{} files checked", progress.completed_files),
         |total| format!("{} / {total} files checked", progress.completed_files),
-    );
+    ))
+}
+
+pub(super) fn progress_detail(progress: &HandoffProgress) -> String {
+    let Some(files) = progress_files(progress) else {
+        return "Reading the approved run and current file list".into();
+    };
     let bytes = progress.total_bytes.map_or_else(
         || format_bytes(progress.bytes_read),
         |total| {
@@ -850,8 +856,13 @@ mod tests {
         }
 
         cx.update(gpui_kit::init);
-        let window = cx.open_window(size(px(520.), px(240.)), |window, cx| {
-            let view = cx.new(|_| CurrentFile(PathBuf::from(file!())));
+        let paths = [
+            "Cargo.toml",
+            "docs/superpowers/specs/2026-12-02-retro-fetcher-design.md",
+        ]
+        .map(PathBuf::from);
+        let window = cx.open_window(size(px(360.), px(240.)), |window, cx| {
+            let view = cx.new(|_| CurrentFile(paths[0].clone()));
             gpui_base::Root::new(view, window, cx)
         });
         let view = window.root(cx).unwrap().read_with(cx, |root, _| {
@@ -859,8 +870,7 @@ mod tests {
         });
         let mut cx = VisualTestContext::from_window(*window, cx);
         let mut first = None;
-        let mut wrapped = false;
-        for path in [PathBuf::from(file!()), std::env::current_exe().unwrap()] {
+        for (index, path) in paths.into_iter().enumerate() {
             view.update(&mut cx, |view, cx| {
                 view.0 = path.clone();
                 cx.notify();
@@ -880,7 +890,12 @@ mod tests {
                 value.right() <= copy.left(),
                 "the filename needs its own space"
             );
-            wrapped |= value.size.height > area.size.height / 4.0;
+            if index == 1 {
+                assert!(
+                    value.size.height > area.size.height / 4.0,
+                    "the longer path should use more than one line"
+                );
+            }
             let layout = (area, copy);
             assert_eq!(*first.get_or_insert(layout), layout);
             cx.simulate_click(copy.center(), Default::default());
@@ -888,7 +903,6 @@ mod tests {
             let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
             assert_eq!(copied.as_deref(), path.to_str());
         }
-        assert!(wrapped, "the longer path should use more than one line");
         cx.update(|window, _| window.remove_window());
     }
 

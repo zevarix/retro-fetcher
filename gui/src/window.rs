@@ -2817,6 +2817,13 @@ impl FetcherWindow {
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.work.as_ref();
         let handoff_progress = self.active_handoff_progress();
+        // Catalog scopes and the run picker replace the batch progress card.
+        let has_progress_card = self.run_picker.is_none()
+            && match self.section {
+                Section::Activity => self.batch_activity_visible(),
+                Section::Handoff => self.batch_handoff_visible(),
+                _ => false,
+            };
         let storage_progress = self.active_storage_progress();
         let storage_action = match active {
             Some(Work::Storage(action, _)) => Some(*action),
@@ -2839,10 +2846,10 @@ impl FetcherWindow {
                     } else {
                         handoff_view::progress_title(progress)
                     };
-                    format!(
-                        "{phase} · {} · {elapsed}",
-                        handoff_view::progress_detail(progress)
-                    )
+                    match handoff_view::progress_files(progress) {
+                        Some(files) => format!("{phase} · {files} · {elapsed}"),
+                        None => format!("{phase} · {elapsed}"),
+                    }
                 } else if let Some(progress) = &storage_progress {
                     let phase = if stopping {
                         work_label
@@ -2875,6 +2882,13 @@ impl FetcherWindow {
             .border_t_1()
             .border_color(cx.theme().status_bar_border)
             .bg(cx.theme().status_bar)
+            .when_some(
+                handoff_progress
+                    .as_ref()
+                    .filter(|_| !has_progress_card)
+                    .and_then(|progress| progress.current_path.as_deref()),
+                |footer, path| footer.child(presentation::current_file(path, cx)),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -2938,14 +2952,6 @@ impl FetcherWindow {
                         .child(action.stop_guidance()),
                 )
             })
-            .when_some(
-                // Activity and Handoff already show the path in the progress card.
-                handoff_progress
-                    .as_ref()
-                    .filter(|_| !matches!(self.section, Section::Activity | Section::Handoff))
-                    .and_then(|progress| progress.current_path.as_ref()),
-                |footer, path| footer.child(presentation::current_file(path, cx)),
-            )
             .when(
                 active.is_some_and(|work| {
                     work.reports_activity() && !matches!(work, Work::Download { .. })
