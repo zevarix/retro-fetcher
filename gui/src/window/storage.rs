@@ -47,6 +47,17 @@ impl StorageAction {
             Self::Apply => "Removing reviewed cache files",
         }
     }
+
+    pub(super) fn stop_guidance(self) -> &'static str {
+        match self {
+            Self::Inspect | Self::ReviewCompleted | Self::ReviewIncomplete => {
+                "This check only reads files. Nothing is removed."
+            }
+            Self::Apply => {
+                "Stop prevents further removals. The result lists any files already removed."
+            }
+        }
+    }
 }
 
 pub(super) struct StorageCheck {
@@ -471,35 +482,10 @@ impl FetcherWindow {
                     div().text_sm().text_color(cx.theme().danger)
                         .whitespace_normal().child(display_text(error)),
                 )
+            })
+            .when_some(active, |card, (action, check)| {
+                card.child(render_storage_status(action, check.snapshot().as_ref(), cx))
             });
-        let card = if let Some((action, check)) = active {
-            let stopping = check.stopped.load(Ordering::Relaxed);
-            card.child(
-                v_flex()
-                    .gap_2()
-                    .child(render_storage_status(action, check.snapshot().as_ref(), cx))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("storage-stop")
-                                    .debug_selector(|| "storage-stop".into())
-                                    .label(if stopping { "Stopping…" } else { "Stop" })
-                                    .disabled(stopping)
-                                    .on_click(cx.listener(|this, _, _, cx| this.request_stop(cx))),
-                            )
-                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
-                                if action == StorageAction::Apply {
-                                    "Stop prevents further removals. The result lists any files already removed."
-                                } else {
-                                    "This check only reads files. Nothing is removed."
-                                },
-                            )),
-                    ),
-            )
-        } else {
-            card
-        };
         let card = match &self.storage.contents {
             StorageContents::Inventory(inventory) => card
                 .child(technical_path("storage-workspace-path", "Inspected workspace", &inventory.workspace, cx))
@@ -1292,6 +1278,9 @@ pub(super) mod tests {
             }
         });
         settings_frame(cx);
+        assert!(cx.debug_bounds("storage-stop").is_none());
+        let stop = cx.debug_bounds("stop-current-work").unwrap();
+        let guidance = cx.debug_bounds("storage-stop-guidance").unwrap();
         click_before_worker_settles("settings-sharing-tab", cx);
         view.read_with(cx, |view, _| {
             assert_eq!(view.settings_tab, SettingsTab::TorrentSharing);
@@ -1301,10 +1290,14 @@ pub(super) mod tests {
             ));
         });
         assert!(cx.debug_bounds("storage-stop").is_none());
+        assert_eq!(cx.debug_bounds("stop-current-work"), Some(stop));
+        assert_eq!(cx.debug_bounds("storage-stop-guidance"), Some(guidance));
         click_before_worker_settles("stop-current-work", cx);
         assert!(check.stopped.load(Ordering::Relaxed));
         cx.run_until_parked();
         settings_frame(cx);
+        assert!(cx.debug_bounds("stop-current-work").is_none());
+        assert!(cx.debug_bounds("storage-stop-guidance").is_none());
         view.read_with(cx, |view, _| {
             assert!(!view.busy());
             assert!(matches!(view.storage.contents, StorageContents::Empty));
@@ -1462,6 +1455,20 @@ pub(super) mod tests {
         assert_ne!(storage_path(&first), storage_path(&second));
         assert!(storage_path(&first).ends_with("-first.bin"));
         assert!(!storage_path(Path::new("owned/line\nname.bin")).contains('\n'));
+    }
+
+    #[test]
+    fn storage_stop_explains_what_happens_to_files() {
+        for action in [
+            StorageAction::Inspect,
+            StorageAction::ReviewCompleted,
+            StorageAction::ReviewIncomplete,
+        ] {
+            assert!(action.stop_guidance().contains("Nothing is removed"));
+        }
+        let apply = StorageAction::Apply.stop_guidance();
+        assert!(apply.contains("prevents further removals"));
+        assert!(apply.contains("already removed"));
     }
 
     #[test]
