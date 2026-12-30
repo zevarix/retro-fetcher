@@ -322,7 +322,7 @@ impl FetcherWindow {
             Ok(operation) => operation,
             Err(error) => {
                 self.batch_flow.approval = Some(approval);
-                self.error = Some(error.to_string());
+                self.set_workflow_error(error.to_string());
                 cx.notify();
                 return;
             }
@@ -392,11 +392,12 @@ impl FetcherWindow {
                                 this.check_batch_destination(cx);
                             }
                         } else {
-                            this.error =
-                                Some("Choose a location with a path the app can display.".into());
+                            this.set_workflow_error(
+                                "Choose a location with a path the app can display.".into(),
+                            );
                         }
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_workflow_error(error.to_string()),
                     Ok(None) => {}
                 }
                 this.sync_catalog_browser(cx);
@@ -533,7 +534,7 @@ impl FetcherWindow {
             return;
         }
         if let Some(reason) = self.batch_start_reason(cx) {
-            self.error = Some(reason);
+            self.set_workflow_error(reason);
             cx.notify();
             return;
         }
@@ -550,7 +551,7 @@ impl FetcherWindow {
                 bytes_per_second: settings.bytes_per_second,
                 ratio_limit: settings.ratio_limit,
             }) {
-                self.error = Some(format!("Torrent sharing could not start. {error}"));
+                self.set_workflow_error(format!("Torrent sharing could not start. {error}"));
                 cx.notify();
                 return;
             }
@@ -567,7 +568,7 @@ impl FetcherWindow {
             Ok(operation) => operation,
             Err(error) => {
                 self.batch_flow.approval = Some(approval);
-                self.error = Some(error.to_string());
+                self.set_workflow_error(error.to_string());
                 cx.notify();
                 return;
             }

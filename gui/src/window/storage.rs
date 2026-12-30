@@ -1318,6 +1318,8 @@ pub(super) mod tests {
         assert!(cx.debug_bounds("storage-stop").is_none());
         assert_eq!(cx.debug_bounds("stop-current-work"), Some(stop));
         assert_eq!(cx.debug_bounds("storage-stop-guidance"), Some(guidance));
+        click_before_worker_settles("nav-activity", cx);
+        assert!(view.read_with(cx, |view, _| view.section == super::Section::Activity));
         click_before_worker_settles("stop-current-work", cx);
         assert!(check.stopped.load(Ordering::Relaxed));
         cx.run_until_parked();
@@ -1333,6 +1335,10 @@ pub(super) mod tests {
             );
             assert_eq!(view.settings_scroll.offset(), source_offset);
         });
+        click_settings("nav-settings", cx);
+        assert!(view.read_with(cx, |view, _| matches!(view.idle_footer().0, Tone::Stopped)));
+        click_settings("nav-activity", cx);
+        assert!(view.read_with(cx, |view, _| !matches!(view.idle_footer().0, Tone::Stopped)));
         assert_eq!(fs::read(&sentinel).unwrap(), b"separate user file");
         assert_eq!(fs::read(&retained).unwrap(), b"unowned");
         close_settings_window(&view, cx);

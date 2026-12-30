@@ -87,6 +87,9 @@ enum Section {
 // Keep its text and severity together, local to the section that owns it.
 struct SectionNotice {
     section: Section,
+    // Stop is available outside the owning section. Show the outcome where
+    // work finished too, until the user navigates away.
+    also_visible_in: Option<Section>,
     tone: presentation::Tone,
     message: String,
 }
@@ -2340,6 +2343,9 @@ impl FetcherWindow {
                             .when(section == Section::Sources, |button| {
                                 button.debug_selector(|| "nav-settings".into())
                             })
+                            .when(section == Section::Activity, |button| {
+                                button.debug_selector(|| "nav-activity".into())
+                            })
                             .w_full()
                             .h(px(40.))
                             .text_sm()
@@ -2380,6 +2386,11 @@ impl FetcherWindow {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if this.run_picker.is_some() {
                                     this.cancel_run_picker(cx);
+                                }
+                                if this.section != section
+                                    && let Some(notice) = &mut this.section_notice
+                                {
+                                    notice.also_visible_in = None;
                                 }
                                 if section == Section::BrowseCatalogs {
                                     this.open_catalog_browser(cx);
@@ -2764,6 +2775,7 @@ impl FetcherWindow {
     ) {
         self.section_notice = Some(SectionNotice {
             section,
+            also_visible_in: (self.section != section).then_some(self.section),
             tone,
             message: message.into(),
         });
@@ -2779,7 +2791,7 @@ impl FetcherWindow {
             return (Tone::Info, "Choose the saved run to continue");
         }
         if let Some(notice) = &self.section_notice
-            && notice.section == self.section
+            && (notice.section == self.section || notice.also_visible_in == Some(self.section))
         {
             return (notice.tone, &notice.message);
         }
