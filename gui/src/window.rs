@@ -2310,9 +2310,24 @@ impl FetcherWindow {
                             .accessibility_label(accessible_name)
                             .child(
                                 h_flex()
+                                    .relative()
                                     .w_full()
                                     .gap_1()
                                     .justify_between()
+                                    .when(active, |row| {
+                                        // Mark the current section inside the button padding.
+                                        // Hover uses the same surface but has no marker.
+                                        row.child(
+                                            div()
+                                                .absolute()
+                                                .left(px(-8.))
+                                                .top_0()
+                                                .bottom_0()
+                                                .w(px(3.))
+                                                .rounded_full()
+                                                .bg(cx.theme().sidebar_primary),
+                                        )
+                                    })
                                     .child(
                                         h_flex()
                                             .gap_2()

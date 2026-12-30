@@ -236,6 +236,32 @@ impl TableDelegate for ActivityTable {
         }))
     }
 
+    fn render_tr(
+        &mut self,
+        row: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        // The delegate borrows the table during render. Read its native selection
+        // at paint time so the marker follows the same row as aria-selected.
+        let table = cx.entity();
+        div().id(("row", row)).relative().child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    if table.read(cx).selected_row() == Some(row) {
+                        window.paint_quad(fill(bounds, cx.theme().table_active_border));
+                    }
+                },
+            )
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .h(px(2.)),
+        )
+    }
+
     fn render_td(
         &mut self,
         row: usize,
