@@ -2,11 +2,12 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::DiscoveryScope;
 use gpui_base::StyledExt;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -29,6 +30,7 @@ use crate::activity::{DownloadActivity, RunLog};
 use crate::catalog_browser::BrowserEvent;
 use crate::catalog_document::CatalogDocument;
 use crate::review::{CoverageFilter, display_text};
+use crate::table_controls::AccessibleMenu;
 
 /// A cheap presentation snapshot. The authoritative draft may be on a worker;
 /// repainting never scans its potentially 500,000 metadata records.
@@ -113,6 +115,13 @@ impl CatalogContext {
             .iter()
             .filter(|catalog| catalog.remaining_discovery)
             .count()
+    }
+
+    pub(super) fn remaining_search_count(&self) -> usize {
+        self.catalogs
+            .iter()
+            .map(|catalog| catalog.readiness.remaining_discovery())
+            .sum()
     }
 
     pub(super) fn sidebar_plan_context(
@@ -238,6 +247,7 @@ pub(super) struct CatalogReviewState {
     activity: Vec<String>,
     activity_revision: u64,
     discovery_progress: DiscoveryProgress,
+    discovery_catalog: Option<Arc<str>>,
     download_activity: Option<DownloadActivity>,
     torrent_activity_selection: torrent_activity::Selection,
     show_activity_log: bool,
@@ -555,15 +565,16 @@ impl FetcherWindow {
         let catalogs = &self.catalog_context.catalogs;
         let count = catalogs.len();
         let all = self.catalogs_overview_visible();
+        let selection = self.catalog_context.selection;
         let label = if all {
-            format!("All catalogs · {count}")
+            format!("Choose catalog · All ({count})")
         } else {
-            format!("Catalogs in plan · {count}")
+            "Change catalog".to_owned()
         };
-        let choices: Vec<_> = catalogs
+        let selected = catalogs
             .iter()
-            .map(|catalog| (catalog.id, display_text(&catalog.title)))
-            .collect();
+            .find(|catalog| selection == BatchSelection::Catalog(catalog.id))
+            .map(|catalog| display_text(&catalog.title));
         let owner = cx.weak_entity();
         v_flex()
             .flex_shrink_0()
@@ -577,37 +588,49 @@ impl FetcherWindow {
                         h_flex()
                             .gap_2()
                             .justify_between()
-                            .child(
+                            .child(AccessibleMenu::new(
+                                "catalog-review-menu",
                                 Button::new("catalog-review-choice")
                                     .label(label)
                                     .small()
                                     .disabled(self.busy())
-                                    .accessibility_label(
-                                        "Choose a catalog or the complete catalog overview",
-                                    )
-                                    .dropdown_menu(move |menu, _, _| {
-                                        let all_owner = owner.clone();
-                                        let menu =
-                                            menu.item(PopupMenuItem::new("All catalogs").on_click(
-                                                move |_, _, cx| {
-                                                    let _ = all_owner.update(cx, |view, cx| {
-                                                        view.select_all_catalogs(cx)
-                                                    });
-                                                },
-                                            ));
-                                        choices.iter().fold(menu, |menu, (id, label)| {
-                                            let owner = owner.clone();
-                                            let id = *id;
-                                            menu.item(PopupMenuItem::new(label.clone()).on_click(
-                                                move |_, _, cx| {
-                                                    let _ = owner.update(cx, |view, cx| {
-                                                        view.select_review_catalog(id, cx)
-                                                    });
-                                                },
-                                            ))
-                                        })
-                                    }),
-                            )
+                                    .accessibility_label(format!(
+                                        "Choose catalog. Current scope is {}",
+                                        selected.as_deref().unwrap_or("all catalogs"),
+                                    )),
+                                move |menu, _, cx| {
+                                    let Some(view) = owner.upgrade() else { return menu; };
+                                    let catalogs = &view.read(cx).catalog_context.catalogs;
+                                    let all_owner = owner.clone();
+                                    let menu = menu.scrollable(true).item(
+                                        PopupMenuItem::new("All catalogs")
+                                            .checked(all)
+                                            .on_click(move |_, _, cx| {
+                                                let _ = all_owner.update(cx, |view, cx| {
+                                                    view.select_all_catalogs(cx)
+                                                });
+                                            }),
+                                    );
+                                    catalogs.iter().fold(menu, |menu, catalog| {
+                                        let owner = owner.clone();
+                                        let id = catalog.id;
+                                        let label = format!("{} · {}", display_text(&catalog.title), display_text(&catalog.origin));
+                                        menu.item(PopupMenuItem::new(label)
+                                            .checked(selection == BatchSelection::Catalog(id))
+                                            .on_click(move |_, _, cx| {
+                                                let _ = owner.update(cx, |view, cx| {
+                                                    view.select_review_catalog(id, cx)
+                                                });
+                                            }))
+                                    })
+                                },
+                            ))
+                            .when_some(selected, |row, title| {
+                                row.child(div().id("catalog-scope-title").min_w_0().flex_1()
+                                    .text_sm().truncate().text_ellipsis_middle()
+                                    .tooltip(super::document::full_text_tooltip(title.clone()))
+                                    .child(title))
+                            })
                             .child(
                                 Button::new("plan-add-mirror-catalogs")
                                     .label("Browse catalogs")
@@ -622,7 +645,7 @@ impl FetcherWindow {
                 .child("Discovery applies to the selected catalog. Download reviews every catalog in the plan."))
                     })
             })
-            .when(count > 0 && all, |area| {
+            .when(count > 0 && all && !matches!(self.section, Section::Activity | Section::Catalog), |area| {
                 area.child(
                     div()
                         .px_4()
@@ -655,24 +678,27 @@ impl FetcherWindow {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(format!(
-                            "{} · {} of {} included components ready · {} skipped",
+                            "{} · {} of {} included files ready with sources · {} skipped",
                             count_label(summary.catalogs, "catalog", "catalogs"), self.catalog_context.ready_sources(), summary.components.saturating_sub(summary.skipped), summary.skipped,
                     )),
             )
             .child(
                 div()
                     .text_sm()
-                    .child("Review each catalog's coverage. A selected download can leave components that still need sources or review."),
+                    .child("Source selections belong to the plan. Verification applies to a specific download folder."),
             )
             .when(self.catalog_context.remaining_catalogs() > 0, |view| {
                 view.child(h_flex().gap_2().flex_wrap()
                     .child(div().text_sm().flex_1().min_w_0().child(format!(
                         "{}.", self.catalog_context.remaining_catalogs_status(),
                     )))
-                    .child(Button::new("find-remaining-catalog-sources")
-                        .label("Find remaining sources")
-                        .disabled(self.busy() || !self.preferences_ready())
-                        .on_click(cx.listener(|this, _, _, cx| this.find_remaining_sources(None, cx)))))
+                    // Without a ready selection the sticky action offers this search.
+                    .when(self.catalog_context.can_start_download || !self.preferences.has_configured_discovery(), |row| {
+                        row.child(Button::new("find-remaining-catalog-sources")
+                            .label("Find remaining sources")
+                            .disabled(self.busy() || !self.preferences_ready())
+                            .on_click(cx.listener(|this, _, _, cx| this.find_remaining_sources(None, cx))))
+                    }))
             })
             .children(self.catalog_context.catalogs.iter().map(|catalog| {
                 let id = catalog.id;
@@ -793,6 +819,7 @@ impl FetcherWindow {
             activity: std::mem::take(&mut self.activity),
             activity_revision: self.activity_revision,
             discovery_progress: self.discovery_progress,
+            discovery_catalog: self.discovery_catalog.take(),
             download_activity: self.download_activity.take(),
             torrent_activity_selection: std::mem::take(&mut self.torrent_activity_selection),
             show_activity_log: self.show_activity_log,
@@ -851,6 +878,7 @@ impl FetcherWindow {
         self.activity = view.activity;
         self.activity_revision = view.activity_revision;
         self.discovery_progress = view.discovery_progress;
+        self.discovery_catalog = view.discovery_catalog;
         self.download_activity = view.download_activity;
         self.torrent_activity_selection = view.torrent_activity_selection;
         self.show_activity_log = view.show_activity_log;
@@ -909,6 +937,7 @@ impl FetcherWindow {
         self.activity.clear();
         self.activity_revision = 0;
         self.discovery_progress = DiscoveryProgress::LoadingSources;
+        self.discovery_catalog = None;
         self.download_activity = None;
         self.torrent_activity_selection = torrent_activity::Selection::default();
         self.show_activity_log = false;

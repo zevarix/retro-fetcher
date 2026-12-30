@@ -22,8 +22,9 @@ use retro_fetcher::application::{
 use crate::picker::{self, OpenKind};
 use crate::review::display_text;
 
-use super::batch::count_label;
+use super::batch::{count_label, estimated_bytes};
 use super::download_activity::format_bytes;
+use super::presentation::technical_path;
 use super::workspace_runs::{RunPurpose, run_detail, run_title};
 use super::{FetcherWindow, Work, input_path};
 
@@ -196,17 +197,18 @@ impl FetcherWindow {
         }
     }
 
-    fn current_storage_folder(&self, cx: &App) -> Option<PathBuf> {
-        if self.uses_single_download(cx) {
-            input_path(&self.workspace, cx).or_else(|| self.last_download_workspace.clone())
+    fn current_storage_folder(&self, cx: &App) -> Option<(&'static str, PathBuf)> {
+        let (input, last) = if self.uses_single_download(cx) {
+            (&self.workspace, self.last_download_workspace.as_ref())
         } else {
-            input_path(&self.batch_destination, cx).or_else(|| {
-                self.batch_flow
-                    .last_run
-                    .as_ref()
-                    .map(|run| run.folder.clone())
-            })
-        }
+            (
+                &self.batch_destination,
+                self.batch_flow.last_run.as_ref().map(|run| &run.folder),
+            )
+        };
+        input_path(input, cx)
+            .map(|path| ("Current download folder", path))
+            .or_else(|| last.map(|path| ("Last download folder", path.clone())))
     }
 
     fn browse_storage_folder(&mut self, cx: &mut Context<Self>) {
@@ -235,7 +237,7 @@ impl FetcherWindow {
     }
 
     fn inspect_current_storage(&mut self, cx: &mut Context<Self>) {
-        if let Some(folder) = self.current_storage_folder(cx) {
+        if let Some((_, folder)) = self.current_storage_folder(cx) {
             self.request_download_runs(folder, RunPurpose::Storage, cx);
         }
     }
@@ -402,7 +404,10 @@ impl FetcherWindow {
             Some(Work::Storage(action, check)) => Some((*action, check)),
             _ => None,
         };
-        let current = self.current_storage_folder(cx);
+        // A review or active check belongs to the selected folder below.
+        // Keep its consequences and controls together in the compact viewport.
+        let choosing =
+            active.is_none() && !matches!(&self.storage.contents, StorageContents::Review(_));
         let card = v_flex()
             .min_w_0()
             .gap_3()
@@ -412,40 +417,46 @@ impl FetcherWindow {
             .rounded(cx.theme().radius)
             .bg(cx.theme().popover)
             .child(div().text_lg().font_semibold().child("Workspace storage"))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
-                "Inspect a download folder, then review the exact cache files before removing them.",
-            ))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        Button::new("storage-current")
-                            .label("Inspect current download folder")
-                            .disabled(busy || current.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.inspect_current_storage(cx))),
-                    )
-                    .child(
-                        Button::new("storage-browse")
-                            .label("Choose another folder…")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.browse_storage_folder(cx))),
-                    )
-                    .when(self.storage.folder.is_some(), |row| {
-                        row.child(
-                            Button::new("storage-reinspect")
-                                .label("Inspect again")
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.inspect_selected_storage(cx))),
+            .when(choosing, |card| {
+                let current = self.current_storage_folder(cx);
+                card.child(div().text_sm().child(
+                    "Inspect one saved run without changing your download destination or removing files. Choose a destination in Download.",
+                ))
+                .child(match &current {
+                    Some((label, path)) => technical_path("storage-current-path", *label, path, cx),
+                    None => div().text_sm().text_color(cx.theme().muted_foreground)
+                        .child("No download destination is set. You can still inspect a folder with a saved run."),
+                })
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            Button::new("storage-current")
+                                .label("Inspect this folder")
+                                .disabled(busy || current.is_none())
+                                .on_click(cx.listener(|this, _, _, cx| this.inspect_current_storage(cx))),
                         )
-                    }),
-            )
+                        .child(
+                            Button::new("storage-browse")
+                                .label("Choose folder to inspect…")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.browse_storage_folder(cx))),
+                        )
+                        .when(self.storage.folder.is_some(), |row| {
+                            row.child(
+                                Button::new("storage-reinspect")
+                                    .label("Inspect again")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, _, cx| this.inspect_selected_storage(cx))),
+                            )
+                        }),
+                )
+            })
             .when_some(self.storage.folder.as_ref(), |card, folder| {
                 let display_folder = self.storage.selection.as_ref()
                     .map_or(folder, |(destination, _)| destination);
-                card.child(v_flex().gap_1()
-                    .child(div().text_xs().font_semibold().child("Selected download folder"))
-                    .child(path_label(display_folder, cx)))
+                card.child(technical_path("storage-selected-path", "Selected download folder", display_folder, cx))
             })
             .when_some(self.storage.selection.as_ref(), |card, (_, run)| {
                 card.child(v_flex().gap_1()
@@ -491,8 +502,10 @@ impl FetcherWindow {
         };
         let card = match &self.storage.contents {
             StorageContents::Inventory(inventory) => card
+                .child(technical_path("storage-workspace-path", "Inspected workspace", &inventory.workspace, cx))
+                .child(div().text_sm().font_semibold().child(inventory_summary(inventory)))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
-                    "Logical file sizes at this check. Shared or compressed storage can use a different amount on disk.",
+                    "Logical file sizes at inspection. Shared or compressed files can occupy a different amount on disk.",
                 ))
                 .child(v_flex().gap_1().children(inventory.usage.iter().map(|usage| {
                     h_flex().gap_2()
@@ -503,6 +516,8 @@ impl FetcherWindow {
                             format_bytes(usage.bytes)
                         )))
                 })))
+                .child(div().border_t_1().border_color(cx.theme().border).pt_2().text_sm().font_semibold()
+                    .child("Review cache removal"))
                 .when(inventory.active, |card| {
                     card.child(div().text_sm().text_color(cx.theme().warning)
                         .child("This workspace is active. Finish or stop its work before reviewing cleanup."))
@@ -691,13 +706,18 @@ fn storage_path(path: &Path) -> String {
     }
 }
 
-fn path_label(path: &Path, cx: &App) -> Div {
-    div()
-        .min_w_0()
-        .text_xs()
-        .whitespace_normal()
-        .font_family(cx.theme().mono_font_family.clone())
-        .child(storage_path(path))
+fn inventory_summary(inventory: &WorkspaceStorage) -> String {
+    let files = inventory.usage.iter().map(|usage| usage.files).sum();
+    let bytes = inventory
+        .usage
+        .iter()
+        .map(|usage| u128::from(usage.bytes))
+        .sum();
+    format!(
+        "{} in this run · {} total",
+        count_label(files, "file", "files"),
+        estimated_bytes(bytes, 0)
+    )
 }
 
 fn detail_row(label: &'static str, detail: &str, bytes: Option<u64>, color: Hsla, cx: &App) -> Div {

@@ -1,7 +1,7 @@
 use gpui_base::{Scrollbar, ScrollbarMode, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::table::DataTable;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -13,8 +13,11 @@ use retro_fetcher::catalog_feed::{
     CatalogCompatibility, CatalogFeedProgress, CatalogIndexVersion, CatalogSelectionStatus,
 };
 
-use super::model::{PickState, bytes_label, matches_offer, offer_title, same_selection};
+use super::model::{
+    PickState, bytes_label, matches_offer, offer_title, publisher_name, same_selection,
+};
 use super::{BrowserEvent, CatalogBrowser};
+use crate::table_controls::{AccessibleMenu, TableSort, sort_header};
 
 impl CatalogBrowser {
     fn render_heading(&self, cx: &mut Context<Self>) -> Div {
@@ -124,8 +127,8 @@ impl CatalogBrowser {
         let label = self
             .provider
             .as_deref()
-            .unwrap_or("All publishers")
-            .to_owned();
+            .map(publisher_name)
+            .unwrap_or_else(|| "All publishers".to_owned());
         h_flex()
             .gap_2()
             .flex_shrink_0()
@@ -150,52 +153,57 @@ impl CatalogBrowser {
                         ),
                 ),
             )
-            .child(
+            .child(AccessibleMenu::new(
+                "catalog-publisher-menu",
                 Button::new("catalog-publisher-filter")
                     .w(px(190.))
                     .label(label.clone())
-                    .icon(IconName::ChevronDown)
                     .accessibility_label(format!("Filter by publisher: {label}"))
-                    .tooltip(label)
-                    .dropdown_menu(move |menu, _, cx| {
-                        let Some(browser) = owner.upgrade() else {
-                            return menu;
-                        };
-                        let browser = browser.read(cx);
-                        let all_owner = owner.clone();
-                        let total = browser
-                            .index
-                            .as_ref()
-                            .map_or(0, |index| index.offers().len());
-                        let menu = menu.scrollable(true).item(
-                            PopupMenuItem::new(format!("All publishers ({total})"))
-                                .checked(browser.provider.is_none())
-                                .on_click(move |_, _, cx| {
-                                    let _ = all_owner.update(cx, |browser, cx| {
-                                        browser.provider = None;
+                    .tooltip(self.provider.clone().unwrap_or(label)),
+                move |menu, _, cx| {
+                    let Some(browser) = owner.upgrade() else {
+                        return menu;
+                    };
+                    let browser = browser.read(cx);
+                    let all_owner = owner.clone();
+                    let total = browser
+                        .index
+                        .as_ref()
+                        .map_or(0, |index| index.offers().len());
+                    let menu = menu.scrollable(true).item(
+                        PopupMenuItem::new(format!("All publishers ({total})"))
+                            .checked(browser.provider.is_none())
+                            .on_click(move |_, _, cx| {
+                                let _ = all_owner.update(cx, |browser, cx| {
+                                    browser.provider = None;
+                                    browser.update_filter(cx);
+                                });
+                            }),
+                    );
+                    browser
+                        .providers
+                        .iter()
+                        .fold(menu, |menu, (provider, count)| {
+                            let selected = browser.provider.as_ref() == Some(provider);
+                            let name = publisher_name(provider);
+                            let label = if name == *provider {
+                                format!("{provider} ({count})")
+                            } else {
+                                format!("{name} · {provider} ({count})")
+                            };
+                            let provider = provider.clone();
+                            let owner = owner.clone();
+                            menu.item(PopupMenuItem::new(label).checked(selected).on_click(
+                                move |_, _, cx| {
+                                    let _ = owner.update(cx, |browser, cx| {
+                                        browser.provider = Some(provider.clone());
                                         browser.update_filter(cx);
                                     });
-                                }),
-                        );
-                        browser
-                            .providers
-                            .iter()
-                            .fold(menu, |menu, (provider, count)| {
-                                let selected = browser.provider.as_ref() == Some(provider);
-                                let label = format!("{provider} ({count})");
-                                let provider = provider.clone();
-                                let owner = owner.clone();
-                                menu.item(PopupMenuItem::new(label).checked(selected).on_click(
-                                    move |_, _, cx| {
-                                        let _ = owner.update(cx, |browser, cx| {
-                                            browser.provider = Some(provider.clone());
-                                            browser.update_filter(cx);
-                                        });
-                                    },
-                                ))
-                            })
-                    }),
-            )
+                                },
+                            ))
+                        })
+                },
+            ))
     }
 
     fn render_results(&self, cx: &mut Context<Self>) -> Div {
@@ -206,10 +214,33 @@ impl CatalogBrowser {
             .flex_shrink_0()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child(div().flex_1().child(format!(
-                "{visible} of {total} catalogs · {} picked",
-                self.picks.len()
-            )))
+            .flex_wrap()
+            .child(
+                div()
+                    .flex_1()
+                    .child(format!("{visible} of {total} catalogs")),
+            )
+            .when(total > 1, |row| {
+                row.children(
+                    [
+                        ("Catalog", 76.),
+                        ("Publisher", 92.),
+                        ("Version", 76.),
+                        ("Size", 58.),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(column, (name, width))| {
+                        div().w(px(width)).child(
+                            sort_header(("catalog-sort", column), name.into(), column, self.sort)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.sort = TableSort::next(this.sort, column);
+                                    this.update_filter(cx);
+                                })),
+                        )
+                    }),
+                )
+            })
             .when(!self.query.is_empty() || self.provider.is_some(), |row| {
                 row.child(
                     Button::new("catalog-clear-filters")
@@ -238,10 +269,7 @@ impl CatalogBrowser {
                 .child(div().text_sm().text_color(cx.theme().muted_foreground).text_center()
                     .child(if self.index.is_none() { "Refresh to try the mirror again. Local DATs and saved plans remain available in Plan." }
                         else if total_empty(self) { "The mirror returned an empty index. Your existing plan and retained picks are unchanged." }
-                        else { "Try another system name or clear the publisher filter." }))
-                .when(self.index.is_some() && !total_empty(self), |empty| empty.child(
-                    Button::new("catalog-empty-clear").label("Clear filters")
-                        .on_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx)))))))
+                        else { "Try another system name or use Clear filters above. Your picks are kept." }))))
     }
 
     fn render_inspector(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
@@ -346,21 +374,12 @@ impl CatalogBrowser {
             );
         }
         if !matches_offer(offer, &self.query, self.provider.as_deref()) {
-            content = content
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().warning)
-                        .child("This selected catalog is outside the current filter."),
-                )
-                .child(
-                    Button::new("catalog-inspector-clear-filter")
-                        .small()
-                        .label("Clear filters")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.clear_filters(window, cx)),
-                        ),
-                );
+            content = content.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().warning)
+                    .child("This selected catalog is outside the current filter."),
+            );
         }
         if let Some(index) = &self.index {
             match index.selection_status(offer) {
@@ -444,12 +463,22 @@ impl CatalogBrowser {
             .border_color(cx.theme().input)
             .rounded(cx.theme().radius)
             .bg(cx.theme().popover);
-        let add_label = if self
+        let add_label = if self.picks.is_empty() {
+            "Pick a catalog first".to_owned()
+        } else if self
             .picks
             .iter()
             .any(|pick| matches!(pick.state, PickState::Failed(_) | PickState::Cancelled))
         {
-            format!("Retry {} picks", self.picks.len())
+            format!(
+                "Retry {} {}",
+                self.picks.len(),
+                if self.picks.len() == 1 {
+                    "pick"
+                } else {
+                    "picks"
+                }
+            )
         } else {
             format!("Add {} to plan", self.picks.len())
         };
@@ -638,10 +667,11 @@ impl CatalogBrowser {
     pub(super) fn render_tray_disclosure(&self, cx: &mut Context<Self>) -> Button {
         let button = Button::new("catalog-tray-disclosure")
             .debug_selector(|| "catalog-tray-disclosure".into())
-            .label(if self.tray_expanded {
-                "Collapse picks"
-            } else {
-                "Show picks"
+            .label(match (self.picks.is_empty(), self.tray_expanded) {
+                (true, true) => "Hide pick tips",
+                (true, false) => "Show pick tips",
+                (false, true) => "Collapse picks",
+                (false, false) => "Show picks",
             })
             .icon(if self.tray_expanded {
                 IconName::ChevronUp
@@ -746,7 +776,7 @@ fn metadata(label: &'static str, value: String, cx: &App) -> Div {
         )
 }
 
-fn tooltip(value: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
+pub(super) fn tooltip(value: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |window, cx| {
         Tooltip::new(value.clone())
             .max_w(px(540.))

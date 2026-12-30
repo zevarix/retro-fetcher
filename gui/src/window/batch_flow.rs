@@ -422,7 +422,11 @@ impl FetcherWindow {
                 .review
                 .as_ref()
                 .is_some_and(|review| !review.sharing.is_empty())
-            && self.preferences.is_enabled(SourceId::BitTorrentMagnet)
+            && self.torrent_sharing_available()
+    }
+
+    pub(super) fn torrent_sharing_available(&self) -> bool {
+        self.preferences.is_enabled(SourceId::BitTorrentMagnet)
             && self
                 .sharing_runtime
                 .as_ref()

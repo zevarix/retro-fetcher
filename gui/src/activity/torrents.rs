@@ -20,6 +20,8 @@ pub(crate) struct TorrentGroup {
     pub(crate) name: Option<Arc<str>>,
     pub(crate) total: u64,
     pub(crate) stats: Option<TorrentBatchStats>,
+    // Only a measured increase in selected file bytes can end a recorded wait.
+    pub(crate) resumed_at: Option<Instant>,
     pub(crate) files: Arc<BTreeMap<usize, TorrentMember>>,
     pub(crate) failed: usize,
 }
@@ -39,6 +41,12 @@ impl TorrentGroup {
 
     pub(crate) fn has_current_stats(&self, now: Instant) -> bool {
         self.observation_age(now).is_some_and(|age| age < FRESH_FOR)
+    }
+
+    pub(crate) fn recently_resumed(&self, now: Instant) -> bool {
+        self.resumed_at
+            .and_then(|at| now.checked_duration_since(at))
+            .is_some_and(|age| age < FRESH_FOR)
     }
 }
 
@@ -110,6 +118,15 @@ impl TorrentActivity {
                     self.active_groups.retain(|active| *active != id);
                 } else if !self.active_groups.contains(&id) {
                     self.active_groups.push(id);
+                }
+                if stats.state != TorrentBatchState::Downloading {
+                    group.resumed_at = None;
+                } else if let Some(previous) = group.stats
+                    && previous.state == TorrentBatchState::WaitingForPieces
+                    && previous.observed_at.is_some()
+                    && stats.received > previous.received
+                {
+                    group.resumed_at = stats.observed_at;
                 }
                 history.observe_torrent(id, group.stats, stats);
                 group.stats = Some(stats);

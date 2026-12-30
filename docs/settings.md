@@ -25,6 +25,12 @@ new discovery; they do not replace the reviewed source in a saved approval.
 Unsupported, deferred and reference entries do not become working adapters
 merely because they appear in the list.
 
+Use **Up** and **Down** to change search priority. Moving the MiNERVA group
+moves all its catalogs together. Its individual rows reorder within the group.
+You can configure a disabled source while leaving its switch off. **Custom
+HTTPS manifests** shows the local preferences file to edit after quitting the
+app. Reopen Retro Fetcher to load the file.
+
 Use **Save preferences** after changes. Existing saved settings, including
 legacy compatibility behavior, take precedence over clean-install defaults.
 The [source configuration guide](sources.md) describes scope fields,
@@ -32,11 +38,11 @@ local JSON and CLI configuration.
 
 ## Torrent Sharing
 
-**Maximum upload rate (KiB/s)** (a whole number) and **Automatically stop at
-ratio** (a positive ratio, up to three decimal places) are both off by default.
-Blank fields disable their corresponding limits. Choose **Save preferences**
-for the intended local settings. Sharing participation is reviewed for the
-download; choose **Download only** for that run if you do not intend to upload.
+**Maximum upload rate (KiB/s)** accepts a positive whole number. **Stop
+sharing at upload ratio** accepts a positive ratio with up to three decimal
+places. Both limits are uncapped by default. A blank field leaves that limit
+uncapped. Choose **Save preferences** to apply the limits. Select **Download
+only** during review to grant no new sharing approval for that run.
 
 See [Torrent sharing](torrent-sharing.md#choose-sharing-limits) for how
 the settings relate to upload behavior and the separate sharing controls.
@@ -44,9 +50,10 @@ the settings relate to upload behavior and the separate sharing controls.
 ## Storage
 
 Storage inspects one saved run and lets you review its eligible cache before
-removal. Use **Inspect current download folder** for the open run or
-**Choose another folder…** for a different destination, then select the intended
-saved run if several share it. Check the selected folder and run summary.
+removal. Use **Inspect this folder** for the current or last download folder,
+or **Choose folder to inspect…** for another folder. Inspection leaves your
+download destination unchanged. Select the intended saved run if several
+share a folder. Check the selected folder, workspace path and run summary.
 Inspection and removal review apply to that run's workspace, preserving
 neighboring runs and unrelated files. Canceling the run chooser retains the
 previous review. Storage distinguishes completed-cache candidates, incomplete

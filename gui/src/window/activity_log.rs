@@ -6,6 +6,7 @@ use gpui_kit::*;
 
 use super::FetcherWindow;
 use super::plan_overview::plan_card;
+use super::presentation::selected_filter;
 use crate::activity::RunLog;
 use crate::review::display_text;
 
@@ -49,6 +50,8 @@ pub(super) fn render(
                         .map(|group| filter_button(Some(group.label), filter, group.count, cx)),
                 ),
         )
+        .child(div().text_xs().text_color(cx.theme().muted_foreground)
+            .child("Times are elapsed from start. Discovery results share the search completion time."))
         .when(count < total, |card| {
             card.child(
                 div()
@@ -64,7 +67,14 @@ pub(super) fn render(
             )
         })
         .children(entries.into_iter().map(|(outcome, entry)| {
-            let elapsed = entry.elapsed.as_secs();
+            let elapsed = if entry.elapsed.is_zero() {
+                "time unavailable".to_owned()
+            } else if entry.elapsed.as_secs() == 0 {
+                format!("{} ms", entry.elapsed.as_millis())
+            } else {
+                let seconds = entry.elapsed.as_secs();
+                format!("{}m {:02}s", seconds / 60, seconds % 60)
+            };
             let name = display_text(&entry.name);
             let source = entry.source.as_deref().map(display_text);
             v_flex()
@@ -82,10 +92,8 @@ pub(super) fn render(
                         .child(div().font_medium().child(name))
                         .child(div().child(outcome))
                         .child(div().text_color(cx.theme().muted_foreground).child(format!(
-                            "Row {} · +{}:{:02}",
-                            entry.row,
-                            elapsed / 60,
-                            elapsed % 60
+                            "Row {} · {elapsed}",
+                            entry.row
                         ))),
                 )
                 .children(
@@ -96,7 +104,8 @@ pub(super) fn render(
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(detail)
+                                .whitespace_normal()
+                                .child(super::presentation::wrapped(&detail))
                         }),
                 )
         }))
@@ -109,12 +118,14 @@ fn filter_button(
     cx: &mut Context<FetcherWindow>,
 ) -> Button {
     let title = label.unwrap_or("All outcomes");
-    Button::new(SharedString::from(format!("activity-outcome-{title}")))
-        .small()
-        .label(format!("{title} {count}"))
-        .toggled(label == selected)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.set_activity_filter(label);
-            cx.notify();
-        }))
+    selected_filter(
+        SharedString::from(format!("activity-outcome-{title}")),
+        label == selected,
+    )
+    .small()
+    .label(format!("{title} {count}"))
+    .on_click(cx.listener(move |this, _, _, cx| {
+        this.set_activity_filter(label);
+        cx.notify();
+    }))
 }

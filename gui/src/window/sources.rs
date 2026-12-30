@@ -16,11 +16,13 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::internet_archive_item_id;
 use retro_fetcher::sources::{
-    GithubReleaseScope, ProviderId, SharingSettings, SourceDefinition, SourceId, SourcePreferences,
+    GithubReleaseScope, ProviderId, SharingSettings, SourceAvailability, SourceDefinition,
+    SourceId, SourcePreferences,
 };
 
 use crate::review::display_text;
 
+use super::presentation::{technical, technical_path};
 use super::{FetcherWindow, Section};
 
 mod sharing;
@@ -647,14 +649,22 @@ impl FetcherWindow {
     }
 
     fn render_source_inventory(&self, cx: &Context<Self>) -> impl IntoElement {
-        let (editable, reference): (Vec<_>, Vec<_>) = self
+        let (editable, mut reference): (Vec<_>, Vec<_>) = self
             .preferences
             .ordered_sources()
             .partition(|(source, _)| source.availability.is_available());
+        // Only the reference list can be grouped without changing search priority.
+        reference.sort_by_key(|(source, _)| {
+            let has_route = matches!(
+                source.availability,
+                SourceAvailability::ItemSuggestions(_) | SourceAvailability::TransferOnly(_)
+            );
+            (!has_route, source.availability.label())
+        });
         v_flex()
             .gap_4()
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
-                "Searches check enabled, compatible sources in priority order. Drag a row or use its arrows to move it.",
+            .child(div().text_sm().child(
+                "Search checks compatible enabled sources in order. Drag a row or use Up and Down to change priority. Editing a disabled source leaves it disabled.",
             ))
             .child(self.render_editable_sources(&editable, cx))
             .child(render_reference_sources(&reference, cx))
@@ -678,7 +688,7 @@ impl FetcherWindow {
                     .py_2()
                     .text_sm()
                     .font_semibold()
-                    .child("Editable sources"),
+                    .child("Editable sources · search priority"),
             );
 
         let mut index = 0;
@@ -721,8 +731,16 @@ impl FetcherWindow {
                     .gap_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
+                    .bg(cx.theme().muted)
                     .when(!busy, |header| draggable(header, id, index, "MiNERVA"))
-                    .child(div().flex_1().text_sm().font_semibold().child("MiNERVA"))
+                    .child(div().text_sm().font_semibold().child("MiNERVA"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Move this group together or reorder its catalogs below."),
+                    )
                     .child(self.render_catalog_arrows(id, "MiNERVA", previous, next, cx)),
             )
             .children(range.map(|member| self.render_available_source(editable, member, cx)))
@@ -740,7 +758,7 @@ impl FetcherWindow {
         h_flex()
             .gap_2()
             .child(
-                reorder_button("catalog-up", IconName::ArrowUp, name, "up")
+                reorder_button("catalog-up", name, InsertionEdge::Before)
                     .disabled(busy || previous.is_none())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(target) = previous {
@@ -749,7 +767,7 @@ impl FetcherWindow {
                     })),
             )
             .child(
-                reorder_button("catalog-down", IconName::ArrowDown, name, "down")
+                reorder_button("catalog-down", name, InsertionEdge::After)
                     .disabled(busy || next.is_none())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(target) = next {
@@ -826,6 +844,9 @@ impl FetcherWindow {
             })
             .when(id == SourceId::MinervaCustom, |row| {
                 row.child(self.render_minerva_scope(cx))
+            })
+            .when(id == SourceId::CustomHttps, |row| {
+                row.child(self.render_manifest_setup(cx))
             });
         div()
             .id(SharedString::from(format!("drop-source-{}", source.name)))
@@ -864,6 +885,22 @@ impl FetcherWindow {
             theme.tokens.switch
         };
         let focus = theme.ring;
+        let status = match id {
+            _ if !enabled => "Disabled",
+            SourceId::BitTorrentMagnet => "Enabled · transfer only",
+            SourceId::MinervaCustom if self.preferences.minerva_custom_scope().is_none() => {
+                "Enabled · set a directory"
+            }
+            SourceId::InternetArchiveItems
+                if self.preferences.internet_archive_items().is_empty() =>
+            {
+                "Enabled · add an item"
+            }
+            SourceId::GithubReleases if self.preferences.github_releases().is_empty() => {
+                "Enabled · add a release"
+            }
+            _ => "Enabled",
+        };
         Switch::new(key.clone())
             .accessibility_label(source.name)
             .checked(enabled)
@@ -910,6 +947,27 @@ impl FetcherWindow {
                     ),
             )
             .child(div().text_sm().font_semibold().child(name))
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(if enabled {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(status),
+            )
+    }
+
+    fn render_manifest_setup(&self, cx: &App) -> Div {
+        let section = v_flex().pl_10().gap_1().text_xs();
+        let Some(path) = self.preferences_path.as_deref() else {
+            return section.child("The local preferences file is unavailable. Manifest setup requires a local configuration folder.");
+        };
+        section
+            .child("Save your changes and quit Retro Fetcher. Add the manifest ID, absolute path and approved hosts to the preferences file, then reopen the app.")
+            .child(technical_path("manifest-preferences-path", "Preferences file", path, cx))
     }
 
     fn render_minerva_scope(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -944,7 +1002,12 @@ impl FetcherWindow {
                         .px_3()
                         .py_1()
                         .gap_2()
-                        .child(div().flex_1().min_w_0().line_clamp(2).child(label.clone()))
+                        .child(div().flex_1().min_w_0().child(technical(
+                            "minerva-configured-path",
+                            "Configured directory",
+                            scope,
+                            cx,
+                        )))
                         .child(
                             Button::new("edit-minerva-directory")
                                 .label("Edit")
@@ -985,14 +1048,14 @@ impl FetcherWindow {
                 .child(div().flex_1().min_w_0().line_clamp(2).child(label.clone()))
                 .when(releases.len() > 1, |row| {
                     row.child(
-                        reorder_button("github-release-up", IconName::ArrowUp, &label, "up")
+                        reorder_button("github-release-up", &label, InsertionEdge::Before)
                             .disabled(busy || index == 0)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.move_github_release(&up, index.saturating_sub(1), cx);
                             })),
                     )
                     .child(
-                        reorder_button("github-release-down", IconName::ArrowDown, &label, "down")
+                        reorder_button("github-release-down", &label, InsertionEdge::After)
                             .disabled(busy || index + 1 == releases.len())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.move_github_release(&down, index + 1, cx);
@@ -1067,14 +1130,14 @@ impl FetcherWindow {
                 })
                 .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                 .child(
-                    reorder_button("item-up", IconName::ArrowUp, &label, "up")
+                    reorder_button("item-up", &label, InsertionEdge::Before)
                         .disabled(index == 0 || busy)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.move_item(&up, index.saturating_sub(1), cx)
                         })),
                 )
                 .child(
-                    reorder_button("item-down", IconName::ArrowDown, &label, "down")
+                    reorder_button("item-down", &label, InsertionEdge::After)
                         .disabled(index + 1 == items.len() || busy)
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.move_item(&down, index + 1, cx)),
@@ -1156,10 +1219,14 @@ fn catalog_reorder_target(
     )
 }
 
-fn reorder_button(id: &'static str, icon: IconName, name: &str, direction: &str) -> Button {
-    let label = format!("Move {name} {direction}");
+fn reorder_button(id: &'static str, name: &str, edge: InsertionEdge) -> Button {
+    let (icon, direction, label) = match edge {
+        InsertionEdge::Before => (IconName::ArrowUp, "Up", format!("Move {name} up")),
+        InsertionEdge::After => (IconName::ArrowDown, "Down", format!("Move {name} down")),
+    };
     Button::new(id)
         .icon(icon)
+        .label(direction)
         .small()
         .accessibility_label(label.clone())
         .tooltip(label)
@@ -1177,9 +1244,9 @@ fn render_reference_sources(reference: &[(&SourceDefinition, bool)], cx: &App) -
                 .px_3()
                 .py_2()
                 .gap_1()
-                .child(div().font_semibold().child("Reference sources"))
+                .child(div().font_semibold().child("Reference sources · read only"))
                 .child(div().text_sm().text_color(theme.muted_foreground).child(
-                    "These entries document adapter status outside the editable priority list.",
+                    "These entries are grouped by capability. They cannot be enabled or reordered here.",
                 )),
         )
         .children(reference.iter().map(|(source, _)| {

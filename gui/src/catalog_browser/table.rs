@@ -11,14 +11,16 @@ use retro_fetcher::catalog_feed::{
 };
 
 use super::CatalogBrowser;
-use super::model::{PickState, PickedCatalog, bytes_label, offer_title};
+use super::model::{
+    PickState, PickedCatalog, bytes_label, offer_title, publisher_name, same_selection,
+};
+use super::view::tooltip;
 
 pub(super) struct CatalogTable {
     pub(super) index: Option<Arc<CatalogIndex>>,
     pub(super) visible: Vec<usize>,
     pub(super) name_width: Pixels,
-    picked: HashMap<String, (&'static str, bool)>,
-    identities: HashSet<CatalogIdentity>,
+    picked: HashMap<CatalogIdentity, (CatalogOffer, bool)>,
     loaded: HashSet<String>,
     owner: WeakEntity<CatalogBrowser>,
 }
@@ -30,7 +32,6 @@ impl CatalogTable {
             visible: Vec::new(),
             name_width: px(330.),
             picked: HashMap::new(),
-            identities: HashSet::new(),
             loaded: HashSet::new(),
             owner,
         }
@@ -45,17 +46,13 @@ impl CatalogTable {
             .iter()
             .map(|pick| {
                 (
-                    pick.offer.sha256().to_owned(),
+                    pick.offer.identity().clone(),
                     (
-                        pick.state.label(),
+                        pick.offer.clone(),
                         matches!(pick.state, PickState::Admitting),
                     ),
                 )
             })
-            .collect();
-        self.identities = picks
-            .iter()
-            .map(|pick| pick.offer.identity().clone())
             .collect();
         self.loaded.clone_from(loaded);
     }
@@ -65,10 +62,14 @@ impl CatalogTable {
             ("In plan", true, true)
         } else if matches!(offer.compatibility(), CatalogCompatibility::TooLarge { .. }) {
             ("Too large", true, false)
-        } else if let Some((_, admitting)) = self.picked.get(offer.sha256()) {
-            ("Picked", *admitting, true)
-        } else if self.identities.contains(offer.identity()) {
-            ("Review pick", false, false)
+        } else if let Some((pick, admitting)) = self.picked.get(offer.identity()) {
+            if !same_selection(pick, offer) {
+                ("Review pick", *admitting, false)
+            } else if *admitting {
+                ("Adding…", true, true)
+            } else {
+                ("Remove", false, true)
+            }
         } else {
             ("Pick", false, false)
         }
@@ -128,19 +129,29 @@ impl TableDelegate for CatalogTable {
             cell.gap(px(2.))
                 .child(
                     div()
+                        .id(("catalog-result-title", row))
                         .truncate()
+                        .text_ellipsis_middle()
+                        .tooltip(tooltip(offer_title(offer)))
                         .text_sm()
                         .font_semibold()
                         .child(offer_title(offer)),
                 )
                 .child(
                     div()
+                        .id(("catalog-result-publisher", row))
                         .truncate()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
+                        .tooltip(tooltip(format!(
+                            "Publisher {} · Version {} · {} bytes",
+                            offer.identity().provider(),
+                            offer.version(),
+                            offer.bytes()
+                        )))
                         .child(format!(
                             "{} · {} · {}",
-                            offer.identity().provider(),
+                            publisher_name(offer.identity().provider()),
                             offer.version(),
                             bytes_label(offer.bytes())
                         )),
@@ -184,10 +195,7 @@ impl TableDelegate for CatalogTable {
             )
             .into()
         } else {
-            self.picked
-                .get(offer.sha256())
-                .map_or_else(|| self.action(offer).0, |(state, _)| *state)
-                .into()
+            self.action(offer).0.into()
         })
     }
 }

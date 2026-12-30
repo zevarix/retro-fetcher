@@ -204,8 +204,9 @@ Storage works on one saved run at a time. Have its complete download folder
 available, then finish or stop active work and wait for it to settle. Inspection
 reads current files; choosing an inspection or a removal review removes nothing.
 
-1. Open **Settings → Storage**. Choose **Inspect current download folder** for the
-   open run, or **Choose another folder…** to select a different destination.
+1. Open **Settings → Storage**. Choose **Inspect this folder** for the current
+   or last download folder, or **Choose folder to inspect…** for another folder.
+   Inspection leaves your download destination unchanged.
 2. If **Choose a saved run** appears, select the intended run. Check the
    **Selected download folder** and run summary before proceeding. **Cancel**
    retains the previous Storage review.

@@ -11,13 +11,17 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::DataTable;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::{
-    BatchSharingChoice, CatalogId, RecoveryFailure, TorrentFailureDiagnostics, TorrentShareState,
+    BatchSharingChoice, CatalogId, RecoveryFailure, StoragePhase, TorrentFailureDiagnostics,
+    TorrentShareState,
 };
 
 use crate::activity::queue::QueueCounts;
@@ -30,10 +34,12 @@ use super::batch::count_label;
 use super::batch_recovery::{BatchRecoveryKind, BatchRecoveryReview, PartialRestart};
 use super::document::full_text_tooltip;
 use super::download_activity::{self, clock, format_bytes};
-use super::plan_overview::{plan_action, plan_background, plan_card};
-use super::presentation::technical;
+use super::plan_overview::{plan_background, plan_card};
+use super::presentation::{compact_technical, selected_filter, technical};
 use super::sharing::{SharingPayload, SharingState, SharingTorrent};
-use super::{FetcherWindow, Section, has_more_below, sharing, sharing_payload, torrent_activity};
+use super::{
+    FetcherWindow, Section, Work, has_more_below, sharing, sharing_payload, torrent_activity,
+};
 
 ::gpui::actions!(activity, [EnterActivityPanel]);
 
@@ -62,7 +68,7 @@ impl ActivityTab {
         match self {
             Self::Components => "Components",
             Self::Diagnostics => "Diagnostics",
-            Self::Sharing => "Sharing",
+            Self::Sharing => "Torrent sharing",
         }
     }
 
@@ -447,10 +453,78 @@ impl FetcherWindow {
         cx.notify();
     }
 
+    pub(super) fn activity_badge(&self) -> Option<(String, String)> {
+        let (processed, total) = match self.work.as_ref()? {
+            Work::Download { .. } if self.batch_flow.is_downloading() => {
+                let queue = &self.batch_flow.queue;
+                if queue.awaiting_seed() {
+                    return Some(("Preparing".into(), "Activity, preparing download".into()));
+                }
+                if let Some(activity) = &self.batch_flow.activity
+                    && activity.phase == DownloadPhase::Finalizing
+                {
+                    let phase = match activity.storage_progress {
+                        Some(progress) if progress.phase == StoragePhase::Removing => "Cleaning up",
+                        Some(_) => "Checking cache",
+                        None if activity.handoff_progress.is_some() => "Checking files",
+                        None => "Finalizing",
+                    };
+                    return Some((phase.into(), format!("Activity, {phase}")));
+                }
+                let (finished, selected) = queue.counts().transfer_progress();
+                return (selected > 0).then(|| {
+                    (
+                        format!("{finished}/{selected}"),
+                        format!("Activity, {finished} of {selected} selected files finished"),
+                    )
+                });
+            }
+            Work::VerifyBatchHandoff(_) => {
+                return Some((
+                    "Checking files".into(),
+                    "Activity, checking files for Handoff".into(),
+                ));
+            }
+            Work::Download { .. } => {
+                let download = self.download_activity.as_ref()?;
+                (download.processed(), download.rows)
+            }
+            Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::FindRemainingSources(_) => {
+                let rows = self.discovery_progress.rows()?;
+                (rows.completed, rows.total)
+            }
+            _ => return None,
+        };
+        (total > 0).then(|| {
+            (
+                format!("{processed}/{total}"),
+                format!("Activity, {processed} of {total} rows processed"),
+            )
+        })
+    }
+
     pub(super) fn render_unified_activity(&self, cx: &mut Context<Self>) -> AnyElement {
         let queue = &self.batch_flow.queue;
         let counts = queue.counts();
         let running = self.batch_flow.is_downloading();
+        if running && queue.awaiting_seed() {
+            return v_flex()
+                .size_full()
+                .p_4()
+                .gap_2()
+                .bg(plan_background(cx))
+                .child(div().text_xl().font_bold().child("Activity"))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(crate::busy::spinner(
+                            "activity-preparing",
+                            Some(cx.theme().primary),
+                        ))
+                        .child("Preparing selected files"),
+                )
+                .into_any_element();
+        }
         if let Some(review) = &self.batch_flow.inspection {
             return self.render_archive_inspection(review, cx);
         }
@@ -507,6 +581,12 @@ impl FetcherWindow {
                         },
                     )
                     .child(
+                        selected_filter("activity-batch-scope", true)
+                            .small()
+                            .label("Batch activity")
+                            .accessibility_label("Batch activity selected"),
+                    )
+                    .child(
                         Button::new("activity-catalog-scope")
                             .debug_selector(|| "activity-catalog-scope".into())
                             .small()
@@ -518,7 +598,20 @@ impl FetcherWindow {
                             })),
                     ),
             )
-            .child(self.render_activity_summary(counts, status, cx))
+            .child({
+                let summary = self.render_activity_summary(counts, status, cx);
+                // Reopened runs have no live graph. Let their bounded text take
+                // its natural height so that the table gets the remaining space.
+                if !running && self.batch_flow.activity.is_none() && self.work.is_none() {
+                    summary.into_any_element()
+                } else {
+                    summary
+                        .max_h(px(256.))
+                        .overflow_y_scrollbar()
+                        .id("activity-summary-scroll")
+                        .into_any_element()
+                }
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -602,6 +695,20 @@ impl FetcherWindow {
             .child(self.render_activity_actions(self.batch_flow.queue.counts(), false, cx))
     }
 
+    fn current_workspace_error(&self) -> Option<&std::io::Error> {
+        // A failed attempt can leave a previous run open while another
+        // workspace is in flight. Its status belongs only to its own queue.
+        if self.batch_flow.is_downloading() {
+            return None;
+        }
+        let (folder, fingerprint) = self.batch_flow.queue.identity()?;
+        let run = self.batch_flow.last_run.as_ref()?;
+        if run.folder != folder || run.fingerprint != fingerprint {
+            return None;
+        }
+        run.status.as_ref().err()
+    }
+
     fn render_activity_summary(
         &self,
         counts: QueueCounts,
@@ -616,19 +723,13 @@ impl FetcherWindow {
             .as_ref()
             .filter(|_| self.batch_flow.is_downloading())
             .and_then(|activity| activity.storage_progress.as_ref());
-        let status = storage_progress.map_or(status, |progress| progress.phase.label());
-        let remaining = counts.queued + counts.active + counts.verifying + counts.not_attempted;
+        let local_progress = handoff_progress.is_some() || storage_progress.is_some();
         let error = self
             .batch_flow
             .recovery_error
             .as_deref()
             .map(str::to_owned)
-            .or_else(|| {
-                self.batch_flow
-                    .last_run
-                    .as_ref()
-                    .and_then(|run| run.status.as_ref().err().map(ToString::to_string))
-            });
+            .or_else(|| self.current_workspace_error().map(ToString::to_string));
         v_flex()
             .flex_shrink_0()
             .min_w_0()
@@ -643,7 +744,7 @@ impl FetcherWindow {
                 h_flex()
                     .min_w_0()
                     .gap_2()
-                    .when(self.batch_flow.is_downloading(), |view| view.child(
+                    .when(self.batch_flow.is_downloading() && !local_progress, |view| view.child(
                         crate::busy::spinner("activity-run-spinner", Some(cx.theme().primary))))
                     .child(
                         div()
@@ -651,7 +752,7 @@ impl FetcherWindow {
                             .child(Text::new("activity-run-state".into(), status.into())),
                     )
                     .child(div().flex_1())
-                    .child(
+                    .when(transfer_count > 0, |line| line.child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
@@ -659,46 +760,33 @@ impl FetcherWindow {
                                 "{transfer_finished} / {transfer_count} selected files finished · {} verified",
                                 counts.verified
                             )),
-                    ),
+                    )),
             )
-            .child(
+            .when(transfer_count > 0, |view| view.child(
                 Progress::new("activity-run-progress")
                     .with_size(px(5.))
                     .accessibility_label("Selected files with a recorded transfer outcome")
                     .value(percent(transfer_finished as u64, transfer_count as u64)),
-            )
+            ))
             .child(
                 h_flex()
                     .flex_wrap()
                     .gap_3()
                     .text_xs()
-                    .child(total("Verified", counts.verified, cx.theme().success))
-                    .child(total("Failed", counts.failed, cx.theme().danger))
-                    .child(total(
-                        "Unresolved",
-                        counts.unresolved,
-                        cx.theme().muted_foreground,
-                    ))
-                    .child(total(
-                        "Needs review",
-                        counts.needs_review,
-                        cx.theme().muted_foreground,
-                    ))
-                    .child(total(
-                        "Skipped",
-                        counts.skipped,
-                        cx.theme().muted_foreground,
-                    ))
-                    .child(total("Pending", remaining, cx.theme().foreground))
-                    .child(total(
-                        "Stopped",
-                        counts.stopped,
-                        cx.theme().muted_foreground,
-                    )),
+                    .child(total("Verified", counts.verified, cx.theme().success, None, cx))
+                    .child(total("Failed", counts.failed, cx.theme().danger, Some(IconName::CircleX), cx))
+                    .child(total("Unresolved", counts.unresolved, cx.theme().warning, Some(IconName::TriangleAlert), cx))
+                    .child(total("Needs review", counts.needs_review, cx.theme().warning, Some(IconName::TriangleAlert), cx))
+                    .child(total("Skipped", counts.skipped, cx.theme().muted_foreground, None, cx))
+                    .child(total("Queued", counts.queued, cx.theme().foreground, None, cx))
+                    .child(total("Active", counts.active + counts.verifying, cx.theme().foreground, None, cx))
+                    .child(total("Not attempted", counts.not_attempted, cx.theme().foreground, None, cx))
+                    .child(total("Stopped", counts.stopped, cx.theme().muted_foreground, None, cx)),
             )
             .when(counts.unresolved + counts.needs_review + counts.skipped > 0, |view| {
                 view.child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child("Unresolved, review-needed and skipped components are outside transfer progress."))
+                    .whitespace_normal()
+                    .child("Active includes waits and verification. Unresolved, review-needed and skipped files are outside transfer progress."))
             })
             .when_some(handoff_progress.as_ref(), |view, progress| {
                 view.child(super::handoff_view::render_handoff_progress(progress, cx))
@@ -755,7 +843,7 @@ impl FetcherWindow {
                                             .flex_shrink_0()
                                             .text_color(cx.theme().muted_foreground)
                                             .child(match activity.phase {
-                                                DownloadPhase::Verifying => "Verifying",
+                                                DownloadPhase::Verifying => "Verifying locally",
                                                 DownloadPhase::Finalizing => "Finalizing",
                                                 _ => download_activity::transfer_status(
                                                     row,
@@ -770,6 +858,7 @@ impl FetcherWindow {
                 .when(
                     self.batch_flow.is_downloading()
                         && handoff_progress.is_none() && storage_progress.is_none()
+                        && matches!(activity.phase, DownloadPhase::Preparing | DownloadPhase::Transferring | DownloadPhase::Verifying)
                         && activity
                             .current
                             .as_ref()
@@ -781,7 +870,7 @@ impl FetcherWindow {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(if counts.active + counts.verifying > 0 {
                                     format!(
-                                        "Shared transfers · {} · {} verifying",
+                                        "Grouped downloads · {} · {} verifying",
                                         count_label(counts.active, "active component", "active components"), counts.verifying
                                     )
                                 } else {
@@ -793,17 +882,17 @@ impl FetcherWindow {
                 .when(self.batch_flow.is_downloading() && handoff_progress.is_none() && storage_progress.is_none(), |view| {
                     view.child(download_activity::render_batch_progress(activity, cx))
                 })
-                .child(download_activity::render_compact(activity, cx))
+                .child(download_activity::render_compact(activity, local_progress, cx))
             })
             .when(
-                self.batch_flow.activity.is_none() && counts.total > 0,
+                !self.batch_flow.is_downloading() && self.batch_flow.activity.is_none() && counts.total > 0,
                 |view| {
                     view.child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(
-                            "Recorded outcomes. View Handoff to verify current files.",
+                            "Saved outcomes · Speed, peak rate and network totals are session-only. View Handoff to check current files.",
                         ),
                 )
                 },
@@ -825,6 +914,8 @@ impl FetcherWindow {
         }
         let queue = &self.batch_flow.queue;
         let selected_catalog = queue.catalog_filter();
+        let selected_state = queue.filter();
+        let counts = queue.counts();
         let catalog_label = queue
             .catalogs()
             .iter()
@@ -836,7 +927,16 @@ impl FetcherWindow {
         let catalogs: Vec<_> = queue
             .catalogs()
             .iter()
-            .map(|catalog| (catalog.id, display_text(&catalog.name)))
+            .map(|catalog| {
+                (
+                    catalog.id,
+                    format!(
+                        "{} · {} in run",
+                        display_text(&catalog.name),
+                        catalog.components
+                    ),
+                )
+            })
             .collect();
         let owner = cx.weak_entity();
         let outcome_owner = owner.clone();
@@ -857,46 +957,74 @@ impl FetcherWindow {
                 "activity-catalog-menu",
                 Button::new("activity-catalog-filter")
                     .max_w(px(208.))
-                    .tooltip(catalog_label.clone())
+                    .when(selected_catalog.is_some(), |button| button.primary())
                     .label(catalog_label.clone())
                     .accessibility_label(format!("Filter Activity by catalog: {catalog_label}")),
                 move |menu, _, _| {
                     let all_owner = owner.clone();
-                    let menu = menu.item(PopupMenuItem::new("All catalogs").on_click(
-                        move |_, _, cx| {
-                            let _ = all_owner
-                                .update(cx, |this, cx| this.select_activity_catalog(None, cx));
-                        },
-                    ));
+                    let menu = menu.scrollable(true).item(
+                        PopupMenuItem::new("All catalogs")
+                            .checked(selected_catalog.is_none())
+                            .on_click(move |_, _, cx| {
+                                let _ = all_owner
+                                    .update(cx, |this, cx| this.select_activity_catalog(None, cx));
+                            }),
+                    );
                     catalogs.iter().fold(menu, |menu, (id, name)| {
                         let owner = owner.clone();
                         let id = *id;
-                        menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
-                            let _ = owner
-                                .update(cx, |this, cx| this.select_activity_catalog(Some(id), cx));
-                        }))
+                        menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(selected_catalog == Some(id))
+                                .on_click(move |_, _, cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.select_activity_catalog(Some(id), cx)
+                                    });
+                                }),
+                        )
                     })
                 },
             ))
             .child(AccessibleMenu::new(
                 "activity-state-menu",
                 Button::new("activity-outcome-filter")
-                    .label(format!("State: {}", queue.filter().label()))
+                    .when(selected_state != QueueFilter::All, |button| {
+                        button.primary()
+                    })
+                    .label(format!(
+                        "{} · {} shown",
+                        selected_state.label(),
+                        queue.visible_len()
+                    ))
                     .accessibility_label(format!(
-                        "Filter Activity by state: {}",
-                        queue.filter().label()
+                        "Filter Activity by state, {} selected, {} shown",
+                        selected_state.label(),
+                        queue.visible_len()
                     )),
                 move |menu, _, _| {
-                    QueueFilter::ALL.iter().copied().fold(menu, |menu, filter| {
-                        let owner = outcome_owner.clone();
-                        menu.item(
-                            PopupMenuItem::new(filter.label()).on_click(move |_, _, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.set_activity_queue_filter(filter, cx)
-                                });
-                            }),
-                        )
-                    })
+                    QueueFilter::ALL
+                        .iter()
+                        .copied()
+                        .fold(menu.scrollable(true), |menu, filter| {
+                            let owner = outcome_owner.clone();
+                            let label = match filter {
+                                QueueFilter::Active => "Active (including waits and verification)",
+                                QueueFilter::Remaining => {
+                                    "Remaining (unverified, excluding skipped)"
+                                }
+                                _ => filter.label(),
+                            };
+                            let count = run_state_count(counts, filter);
+                            menu.item(
+                                PopupMenuItem::new(format!("{label} · {count} in run"))
+                                    .checked(filter == selected_state)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            this.set_activity_queue_filter(filter, cx)
+                                        });
+                                    }),
+                            )
+                        })
                 },
             ))
             .when(filtered, |bar| {
@@ -1081,12 +1209,14 @@ impl FetcherWindow {
         let table = self.activity_table.clone();
         let displayed = table.read(cx).delegate().len();
         let component = self.activity_component(cx);
-        v_flex()
+        // Keep the full list height while inspecting a file. At the 1000px
+        // minimum window width the inspector leaves room for all three columns.
+        let panes = h_flex()
+            .items_stretch()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .gap_2()
-            .child(self.render_activity_filters(cx))
             .child(
                 v_flex()
                     .id("activity-component-table")
@@ -1132,7 +1262,7 @@ impl FetcherWindow {
                                     .accessibility_label("Approved batch component activity")
                                     .stripe(true)
                                     .header_row_height(px(30.))
-                                    .with_size(px(46.))
+                                    .with_size(px(42.))
                                     .scrollbar_mode(ScrollbarMode::Always)
                                     .into_any_element()
                             }),
@@ -1144,10 +1274,11 @@ impl FetcherWindow {
                 |panel, row| {
                     panel.child(
                         v_flex()
-                            .flex_1()
+                            .w(relative(0.35))
+                            .min_w(px(264.))
+                            .max_w(px(416.))
+                            .flex_shrink_0()
                             .min_h_0()
-                            .min_w_0()
-                            .max_h(px(200.))
                             .bg(plan_card(cx))
                             .border_1()
                             .border_color(cx.theme().border)
@@ -1184,39 +1315,62 @@ impl FetcherWindow {
                             )),
                     )
                 },
-            )
+            );
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .gap_2()
+            .child(self.render_activity_filters(cx))
+            .child(panes)
     }
 
     fn render_activity_component(&self, row: QueueRowView<'_>, cx: &mut Context<Self>) -> Div {
-        let verified = matches!(
-            row.phase,
-            QueuePhase::Verified | QueuePhase::AlreadyVerified
-        );
-        v_flex().min_w_0().p_3().gap_3().text_sm()
-            .child(technical("activity-file","Filename",row.name,cx))
-            .child(phase_badge(row.phase, cx))
+        let verified = row.phase.shows_output();
+        // A direct download can use the filename as its entire source path.
+        // Give identical values one copy button and one keyboard stop.
+        let same_source =
+            row.source == Some(row.name) && !crate::activity::queue::possibly_clipped(row.name);
+        let filename_label = if same_source {
+            "Filename and approved source"
+        } else {
+            "Filename"
+        };
+        v_flex().min_w_0().flex_shrink_0().p_2().gap_2().text_sm()
+            .child(h_flex().min_w_0().gap_2().flex_wrap()
+                .child(phase_badge(row.phase, cx))
+                .when_some(row.provider, |view, provider| view.child(
+                    div().text_xs().child(display_text(provider)))))
+            .child(component_text("activity-file",filename_label,row.name,cx))
+            .when_some(row.bytes, |view, (received, total)| view
+                .when(!verified && total > 0, |view| view.child(
+                    Progress::new("activity-component-progress").with_size(px(5.))
+                        .accessibility_label("Source file progress").value(percent(received, total))))
+                .child(div().text_xs().child(if verified {
+                    format!("Verified output · {}", format_bytes(received))
+                } else if total > 0 {
+                    format!("{} · {} / {}", row.size_label(), format_bytes(received), format_bytes(total))
+                } else { format!("{} · {} · total unknown", row.size_label(), format_bytes(received)) })))
+            .when(row.has_zip_source(), |view| {
+                view.when_some(row.transfer_size.filter(|_| verified), |view, size| {
+                    view.child(div().text_xs().child(format!("ZIP source · {}", format_bytes(size))))
+                })
+                .child(div().text_xs().whitespace_normal().text_color(cx.theme().muted_foreground)
+                    .child("ZIP size covers the whole archive. Compressed files can change size after extraction."))
+            })
+            .when_some(current_eta(row), |view, eta| view.child(
+                div().text_xs().child(format!("File ETA {}", clock(eta)))))
             .child(v_flex().gap_1().text_xs()
                 .child(div().text_color(cx.theme().muted_foreground).child(display_text(row.catalog)))
                 .when_some(row.catalog_version, |view, version| view.child(div().font_family(cx.theme().mono_font_family.clone()).child(display_text(version))))
                 .child(div().child(format!("Catalog row {} · Run component {}", row.origin.row + 1, row.row))))
             .child(detail("Set", display_text(row.set), cx))
-            .when_some(row.bytes, |view, (received, total)| view
-                .when(total > 0, |view| view.child(
-                    Progress::new("activity-component-progress").with_size(px(5.))
-                        .accessibility_label("Selected component file progress").value(percent(received, total))))
-                .child(div().text_xs().child(if total > 0 {
-                    format!("{} / {}", format_bytes(received), format_bytes(total))
-                } else { format!("{} received · total unknown", format_bytes(received)) })))
-            .when_some(current_eta(row), |view, eta| view.child(
-                div().text_xs().child(format!("File ETA {}", clock(eta)))))
-            .when_some(row.provider, |view, provider| view.child(
-                detail("Provider", display_text(provider), cx)))
-            .when_some(row.source, |view, source| view.child(
-                detail("Approved source", display_text(source), cx)))
             .when_some(row.expected_digest, |view, (algorithm, digest)| view.child(
-                technical("activity-digest",if verified {
+                compact_technical("activity-digest",if verified {
                         format!("Matched expected {algorithm}")
                     } else { format!("Expected {algorithm}") },digest,cx)))
+            .when_some(row.source.filter(|_| !same_source), |view, source| view.child(
+                component_text("activity-source", "Approved source", source, cx)))
             .when_some(row.detail, |view, message| view.child(
                 detail(if row.phase == QueuePhase::Failed { "Failure" } else { "Result" },
                     display_text(message), cx)))
@@ -1225,6 +1379,9 @@ impl FetcherWindow {
             .when_some(row.failure_kind.filter(|_| matches!(row.phase,
                 QueuePhase::Failed | QueuePhase::Stopped | QueuePhase::NotAttempted)), |view, failure|
                     view.child(detail("Recovery", recovery_reason(failure).into(), cx)))
+            .when(row.phase == QueuePhase::NeedsReview, |view| view.child(
+                div().text_xs().whitespace_normal().text_color(cx.theme().muted_foreground)
+                    .child("Review this component in Plan. It stays out of transfers until its issue is resolved.")))
             .when(row.phase == QueuePhase::Unresolved, |view| view.child(
                 div().text_xs().text_color(cx.theme().muted_foreground)
                     .child("No approved source is selected for this component. Failed-only retry excludes it.")))
@@ -1236,6 +1393,20 @@ impl FetcherWindow {
 
     fn render_activity_diagnostics(&self, cx: &mut Context<Self>) -> Div {
         let failure_groups = self.batch_flow.queue.failure_groups().len();
+        // The attempted destination can change before a run binds. Only offer
+        // the folder belonging to the queue whose results are displayed.
+        let queue = &self.batch_flow.queue;
+        let folder = queue.identity().and_then(|(folder, fingerprint)| {
+            let bound = if self.batch_flow.is_downloading() {
+                !queue.awaiting_seed()
+            } else {
+                self.batch_flow
+                    .last_run
+                    .as_ref()
+                    .is_some_and(|run| run.folder == folder && run.fingerprint == fingerprint)
+            };
+            bound.then_some(folder)
+        });
         v_flex()
             .min_w_0()
             .p_3()
@@ -1246,7 +1417,7 @@ impl FetcherWindow {
                 v_flex().min_w_0().gap_2().p_2().border_1()
                     .border_color(cx.theme().border).rounded(cx.theme().radius)
                     .child(div().font_semibold().child(if group.diagnostics.is_some() {
-                        format!("Shared torrent · {}", count_label(group.count, "failed component", "failed components"))
+                        format!("Torrent group · {}", count_label(group.count, "failed component", "failed components"))
                     } else {
                         format!("{} reported this failure", count_label(group.count, "component", "components"))
                     }))
@@ -1256,25 +1427,21 @@ impl FetcherWindow {
                             view.child(torrent_failure_details(diagnostic, cx))
                         })
                     }, |view| view.child(div().text_color(cx.theme().muted_foreground)
-                        .child("This receipt has no shared-transfer snapshot. Select a component for its recorded source and result; peer and traffic history cannot be reconstructed.")))
+                        .child("This receipt has no torrent snapshot. Select a component for its recorded source and result. Peer and traffic history is unavailable.")))
             }))
             .when(failure_groups > 12, |view| view.child(div()
                 .child(format!("{} more distinct failures. Filter State to Failed and select a component for details.", failure_groups - 12))))
-            .when_some(self.batch_flow.activity_folder.as_ref(), |view, folder| {
-                view.child(detail(
-                    "Download folder",
-                    display_text(&folder.to_string_lossy()),
-                    cx,
-                ))
+            .when_some(folder, |view, folder| {
+                view.child(match folder.to_str() {
+                    Some(path) => technical("diagnostics-folder", "Download folder", path, cx),
+                    None => detail("Download folder", "The native path cannot be copied as text.".into(), cx),
+                })
             })
             .when_some(self.batch_flow.recovery_error.as_ref(), |view, error| {
                 view.child(detail("Recovery needs attention", display_text(error), cx))
             })
             .when_some(
-                self.batch_flow
-                    .last_run
-                    .as_ref()
-                    .and_then(|run| run.status.as_ref().err()),
+                self.current_workspace_error(),
                 |view, error| {
                     view.child(detail(
                         "Workspace check",
@@ -1287,17 +1454,24 @@ impl FetcherWindow {
                 view.child(
                     div()
                         .text_color(cx.theme().muted_foreground)
-                        .child("No diagnostics recorded for this run."),
+                        .child("No current component failures or recent run messages to show."),
                 )
             })
             .when(!self.batch_flow.activity_lines.is_empty(), |view| view.child(
-                div().font_semibold().child("Recent run messages")))
+                div().font_semibold().child("Recent messages · This session · Up to 8 lines, no event timestamps")))
             .children(
                 self.batch_flow
                     .activity_lines
                     .iter()
                     .skip(self.batch_flow.activity_lines.len().saturating_sub(8))
-                    .map(|line| div().whitespace_normal().child(line.clone())),
+                    .map(|line| div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .pt_1()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(super::presentation::wrapped(line))),
             )
     }
 
@@ -1337,6 +1511,8 @@ impl FetcherWindow {
             .p_3()
             .gap_2()
             .text_xs()
+            .child(div().whitespace_normal()
+                .child("Manage continued uploads for this session. Grouped downloads in Components describe files using the same torrent."))
             .when_some(self.sharing_view.error.as_ref(), |view, error| {
                 view.child(display_text(error))
             })
@@ -1527,7 +1703,7 @@ impl FetcherWindow {
                         Button::new("activity-apply-recovery")
                             .debug_selector(|| "activity-apply-recovery".into())
                             .label(review.kind.label())
-                            .custom(plan_action(cx))
+                            .primary()
                             .disabled(
                                 self.busy()
                                     || review.runnable.is_empty()
@@ -1619,6 +1795,26 @@ impl FetcherWindow {
     }
 }
 
+/// Match QueueFilter against the existing run counters, independently of
+/// the catalog and search filters that determine the visible row count.
+fn run_state_count(counts: QueueCounts, filter: QueueFilter) -> usize {
+    match filter {
+        QueueFilter::All => counts.total,
+        QueueFilter::Queued => counts.queued,
+        QueueFilter::Active => counts.active + counts.verifying,
+        QueueFilter::Verified => counts.verified,
+        QueueFilter::Failed => counts.failed,
+        QueueFilter::Unresolved => counts.unresolved,
+        QueueFilter::NeedsReview => counts.needs_review,
+        QueueFilter::Skipped => counts.skipped,
+        QueueFilter::NotAttempted => counts.not_attempted,
+        QueueFilter::Stopped => counts.stopped,
+        QueueFilter::Remaining => counts
+            .total
+            .saturating_sub(counts.verified + counts.skipped),
+    }
+}
+
 fn run_label(counts: QueueCounts, phase: Option<DownloadPhase>, running: bool) -> &'static str {
     if running {
         return match phase {
@@ -1647,12 +1843,38 @@ fn run_label(counts: QueueCounts, phase: Option<DownloadPhase>, running: bool) -
     }
 }
 
-fn total(label: &'static str, count: usize, color: Hsla) -> Div {
+fn total(label: &'static str, count: usize, color: Hsla, icon: Option<IconName>, cx: &App) -> Div {
     h_flex()
         .gap_1()
-        .text_color(color)
-        .child(div().font_semibold().child(count.to_string()))
+        .text_color(if count == 0 {
+            cx.theme().muted_foreground
+        } else {
+            color
+        })
+        .when_some(icon.filter(|_| count > 0), |line, icon| {
+            line.child(Icon::new(icon).with_size(px(12.)))
+        })
+        .child(
+            div()
+                .when(count > 0, |number| number.font_semibold())
+                .child(count.to_string()),
+        )
         .child(label)
+}
+
+fn component_text(id: &'static str, label: &'static str, text: &str, cx: &App) -> Div {
+    if crate::activity::queue::possibly_clipped(text) {
+        return detail(
+            label,
+            format!(
+                "{}\nFull value unavailable for copying.",
+                super::presentation::wrapped(text)
+            )
+            .into(),
+            cx,
+        );
+    }
+    compact_technical(id, label, text, cx)
 }
 
 fn detail(label: &'static str, text: SharedString, cx: &App) -> Div {
@@ -1671,7 +1893,7 @@ fn detail(label: &'static str, text: SharedString, cx: &App) -> Div {
 
 fn torrent_failure_details(diagnostic: &TorrentFailureDiagnostics, cx: &App) -> Div {
     v_flex().min_w_0().gap_2().text_xs()
-        .child(detail("Shared transfer at failure", format!("{} · {} elapsed",
+        .child(detail("Torrent group at failure", format!("{} · {} elapsed",
             diagnostic.phase.label(), clock(diagnostic.elapsed_ms / 1000)).into(), cx))
         .when_some(diagnostic.no_progress_ms, |view, idle| view.child(detail(
             "Time without new verified file progress", clock(idle / 1000).into(), cx)))
@@ -1799,6 +2021,8 @@ mod tests {
             ..Default::default()
         };
         let phase = Some(DownloadPhase::Verifying);
+        assert_eq!(super::run_state_count(counts, QueueFilter::Active), 2);
+        assert_eq!(super::run_state_count(counts, QueueFilter::Remaining), 2);
         assert_eq!(
             super::run_label(counts, phase, true),
             "Verifying components"
@@ -1814,6 +2038,8 @@ mod tests {
 
         counts.active = 0;
         counts.verified = 2;
+        assert_eq!(super::run_state_count(counts, QueueFilter::Active), 0);
+        assert_eq!(super::run_state_count(counts, QueueFilter::Remaining), 0);
         assert_eq!(
             super::run_label(counts, Some(DownloadPhase::Finalizing), true),
             "Checking run outcomes"
@@ -2031,7 +2257,13 @@ mod tests {
         cx.update(|window, cx| details.focus(window, cx));
         activate("enter", cx);
         cx.update(|window, _| assert!(close.is_focused(window)));
-        assert!(cx.debug_bounds("activity-details-close").is_some());
+        let close_button = cx.debug_bounds("activity-details-close").unwrap();
+        let details_button = cx.debug_bounds("activity-details").unwrap();
+        assert!(
+            close_button.origin.x > details_button.origin.x
+                && close_button.origin.y < details_button.origin.y,
+            "the inspector stays beside the list at minimum window size"
+        );
         let table_offset = view.update(cx, |view, cx| {
             let table = view.activity_table.read(cx);
             let scroll = table.vertical_scroll_handle.0.borrow();

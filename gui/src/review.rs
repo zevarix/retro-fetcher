@@ -6,7 +6,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
-#[cfg(test)]
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, Div, Edges, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -166,9 +165,9 @@ impl RowStatus {
 
     fn badge(self, dark: bool) -> Div {
         let (icon, light, dark_colors) = match self {
-            Self::Selected => (IconName::Check, (0x252321, 0xffffff), (0xe4ddd4, 0x272322)),
+            Self::Selected => (IconName::Check, (0xe4eef8, 0x164b83), (0x223d59, 0xaad5ff)),
             Self::Ambiguous | Self::Minerva | Self::EdgeEmu | Self::NeedsReview => (
-                IconName::Diamond,
+                IconName::TriangleAlert,
                 (0xfff2dc, 0x805109),
                 (0x46321c, 0xffd797),
             ),
@@ -189,7 +188,7 @@ impl RowStatus {
             .text_color(rgb(foreground))
             .text_xs()
             .font_semibold()
-            .child(Icon::new(icon).size(px(11.)))
+            .child(Icon::new(icon).size(px(13.)).text_color(rgb(foreground)))
             .child(self.label())
     }
 }
@@ -283,6 +282,42 @@ pub(crate) fn display_text(value: &str) -> SharedString {
 }
 
 impl ReviewEntry {
+    /// The compact line and the full accessible description share the same
+    /// review evidence. Neither implies that a candidate has been accepted.
+    fn review_hint(&self) -> Option<(&str, String)> {
+        let (short, action) = match self.status {
+            RowStatus::Skipped => ("No download", "Open ROM details to restore this row."),
+            RowStatus::Ambiguous => ("Equal matches", "Open ROM details to compare candidates."),
+            RowStatus::Minerva | RowStatus::EdgeEmu => (
+                self.reason.as_deref().unwrap_or("Candidate choices"),
+                "Open ROM details to compare candidates before choosing a source.",
+            ),
+            RowStatus::NeedsReview => {
+                let reason = match self.source_review {
+                    Some(SourceReview::Disabled) => "Source disabled",
+                    Some(SourceReview::Unavailable) => "File unavailable",
+                    Some(SourceReview::NeedsAccess) => "Access required",
+                    Some(SourceReview::Changed) => "Listing changed",
+                    Some(SourceReview::MissingManifest) => "Manifest needed",
+                    Some(SourceReview::CouldNotCheck) => "Check failed",
+                    Some(SourceReview::CheckPending) => "Check pending",
+                    None => self.reason.as_deref().unwrap_or("Check source details"),
+                };
+                (
+                    reason,
+                    "Open ROM details to inspect the evidence before selecting a source.",
+                )
+            }
+            _ => return None,
+        };
+        let reason = self
+            .source_review
+            .map(SourceReview::reason)
+            .or(self.reason.as_deref())
+            .unwrap_or(short);
+        Some((short, format!("{reason} {action}")))
+    }
+
     fn cell(&self, column: usize, archive_download: bool) -> SharedString {
         if archive_download {
             return match column {
@@ -298,7 +333,10 @@ impl ReviewEntry {
         match column {
             0 => format!("{}\n{}", self.set, self.rom).into(),
             1 => self.size.map_or_else(|| "Unknown".into(), compact_bytes),
-            _ => self.status.label().into(),
+            _ => match self.review_hint() {
+                Some((_, detail)) => format!("{}. {detail}", self.status.label()).into(),
+                None => self.status.label().into(),
+            },
         }
     }
 }
@@ -477,6 +515,7 @@ impl TableDelegate for ReviewTable {
             column,
             self.sort,
         );
+        let header = header.when(column == 1, |header| header.justify_end());
         #[cfg(test)]
         let header = header.when(column == 1, |header| {
             header.debug_selector(|| "plan-size-header".into())
@@ -497,7 +536,9 @@ impl TableDelegate for ReviewTable {
     ) -> impl IntoElement {
         if self.archive_download {
             return div()
+                .w_full()
                 .truncate()
+                .when(column == 1, |cell| cell.text_right())
                 .child(self.cell(row, column).unwrap_or_default());
         }
         let Some(entry) = self.rows.get(row) else {
@@ -524,12 +565,30 @@ impl TableDelegate for ReviewTable {
                 cell.child(
                     div()
                         .id(("plan-rom-size", row))
+                        .w_full()
+                        .text_right()
                         .truncate()
                         .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
                         .child(entry.cell(column, false)),
                 )
             }
-            2 => cell.child(entry.status.badge(cx.theme().is_dark())),
+            2 => cell
+                .child(entry.status.badge(cx.theme().is_dark()))
+                .when_some(entry.review_hint(), |cell, (reason, detail)| {
+                    cell.child(
+                        div()
+                            .id(("plan-review-hint", row))
+                            .truncate()
+                            .h(px(16.))
+                            .line_height(px(16.))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(detail.clone())
+                                    .max_w(px(420.))
+                                    .build(window, cx)
+                            })
+                            .child(reason.to_owned()),
+                    )
+                }),
             _ => cell.child(
                 div()
                     .truncate()
@@ -581,7 +640,7 @@ impl ReviewTable {
             &[
                 ("set-rom", "Set / ROM", 220.),
                 ("size", "Size", 84.),
-                ("status", "Status", 134.),
+                ("status", "Status", 160.),
             ]
         }
     }

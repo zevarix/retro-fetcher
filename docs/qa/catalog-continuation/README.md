@@ -61,9 +61,9 @@ These checks qualify the implementation and local continuation behavior. They do
 Regression scenario for [#182](https://github.com/zevarix/retro-fetcher/issues/182):
 
 1. Complete a partial approved run and prepare its remaining sources.
-2. Confirm the notice labels the immutable count as **Earlier run · N components needed sources**. This is provenance from the earlier run, not the current plan total or remaining-search count.
+2. Confirm **Earlier run** identifies the original count without a usable source and distinguishes searchable entries from those needing review. The current draft has its own counts.
 3. Discover a source and add another catalog through Browse catalogs.
-4. Inspect the full overview, selected-catalog review, and frozen download review. The origin notice retains its past-tense label and original number; current catalog, included-component, and selected-download counts describe the edited draft separately.
+4. Inspect the full overview, selected-catalog review, and frozen download review. The origin notice retains the original breakdown. Current catalog, included-component and selected-download counts describe the edited draft separately.
 5. Repeat in a compact dark window. Confirm the notice wraps without hiding the table or primary action.
 6. Compare the earlier approved workspace before and after the exercise; its approval, result records and payloads must remain unchanged.
 

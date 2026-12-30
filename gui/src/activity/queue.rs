@@ -42,6 +42,7 @@ struct QueueDescriptor {
     provider: Option<Arc<str>>,
     expected_digest: Option<(&'static str, Arc<str>)>,
     expected_size: Option<u64>,
+    transfer_size: Option<u64>,
     search: String,
 }
 
@@ -91,6 +92,10 @@ impl QueuePhase {
             Self::NotAttempted => "Not attempted",
             Self::Stopped => "Stopped",
         }
+    }
+
+    pub(crate) fn shows_output(self) -> bool {
+        matches!(self, Self::Verified | Self::AlreadyVerified)
     }
 
     pub(crate) fn from_torrent(status: TorrentDownloadStatus) -> Self {
@@ -300,6 +305,7 @@ pub(crate) struct QueueRowView<'a> {
     pub(crate) catalog: &'a Arc<str>,
     pub(crate) catalog_version: Option<&'a Arc<str>>,
     pub(crate) source: Option<&'a Arc<str>>,
+    pub(crate) transfer_size: Option<u64>,
     pub(crate) provider: Option<&'a Arc<str>>,
     pub(crate) expected_digest: Option<(&'static str, &'a str)>,
     pub(crate) phase: QueuePhase,
@@ -309,6 +315,24 @@ pub(crate) struct QueueRowView<'a> {
     pub(crate) failure_kind: Option<RecoveryFailure>,
     pub(crate) torrent_diagnostics: Option<&'a TorrentFailureDiagnostics>,
     pub(crate) transfer: Option<TransferKey>,
+}
+
+impl QueueRowView<'_> {
+    pub(crate) fn has_zip_source(self) -> bool {
+        self.source
+            .and_then(|source| Path::new(source.as_ref()).extension())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+    }
+
+    pub(crate) fn size_label(self) -> &'static str {
+        if self.phase.shows_output() {
+            "Verified output"
+        } else if self.has_zip_source() {
+            "ZIP source"
+        } else {
+            "Source file"
+        }
+    }
 }
 
 /// Constructed on the worker from the exact bound run, not the current editor.
@@ -379,6 +403,7 @@ impl QueueSeed {
                 provider: row.provider.map(Arc::from),
                 expected_digest,
                 expected_size: row.size,
+                transfer_size: row.transfer_size,
                 search,
             });
             states.push(QueueRowState {
@@ -431,8 +456,16 @@ impl QueueSeed {
     }
 }
 
+const MAX_DISPLAY_BYTES: usize = 2048;
+
+/// Rounding down to a UTF-8 boundary removes at most three bytes. An
+/// ellipsis adds three, so a shortened value always reaches this limit.
+/// A literal ellipsis at the boundary is ambiguous and gets the same guard.
+pub(crate) fn possibly_clipped(text: &str) -> bool {
+    text.len() >= MAX_DISPLAY_BYTES && text.ends_with('…')
+}
+
 fn display(text: &str) -> Arc<str> {
-    const MAX_DISPLAY_BYTES: usize = 2048;
     if text.len() > MAX_DISPLAY_BYTES {
         format!("{}…", &text[..text.floor_char_boundary(MAX_DISPLAY_BYTES)]).into()
     } else {
@@ -585,6 +618,11 @@ impl ActivityQueue {
     /// including a delayed seed from another run or a workspace reopened later.
     pub(crate) fn begin_attempt(&mut self, attempt: u64) {
         self.expected_attempt = Some(attempt);
+    }
+
+    /// Until this worker's seed arrives, the rows can belong to an earlier run.
+    pub(crate) fn awaiting_seed(&self) -> bool {
+        self.expected_attempt.is_some_and(|id| id != self.attempt)
     }
 
     pub(crate) fn replace(&mut self, seed: QueueSeed) {
@@ -827,10 +865,7 @@ impl ActivityQueue {
         let descriptor = metadata.rows.get(index)?;
         let state = self.states.get(index)?;
         let catalog = &metadata.catalogs[descriptor.catalog];
-        let bytes = if matches!(
-            state.phase,
-            QueuePhase::Verified | QueuePhase::AlreadyVerified
-        ) {
+        let bytes = if state.phase.shows_output() {
             // Reusing a cached container may emit no component byte events.
             // Completed component size is distinct from measured network bytes.
             descriptor.expected_size.map(|size| (size, size))
@@ -849,6 +884,7 @@ impl ActivityQueue {
             catalog: &catalog.name,
             catalog_version: catalog.version.as_ref(),
             source: descriptor.source.as_ref(),
+            transfer_size: descriptor.transfer_size,
             provider: descriptor.provider.as_ref(),
             expected_digest: descriptor
                 .expected_digest
@@ -1262,7 +1298,14 @@ impl QueueReporter {
                 self.current = self
                     .row_index(row, origin)
                     .filter(|index| !self.finished.contains(index));
-                if let Some(index) = self.current {
+                // The core also visits exclusions. Keep their original reason and
+                // leave them outside the transfer total until RowFinished arrives.
+                if let Some(index) = self.current
+                    && !matches!(
+                        self.states[index].phase,
+                        QueuePhase::Unresolved | QueuePhase::NeedsReview | QueuePhase::Skipped
+                    )
+                {
                     self.change(index, |state| {
                         state.phase = QueuePhase::Preparing;
                         state.rate = None;
@@ -1478,6 +1521,7 @@ mod tests {
                     provider: Some("BitTorrent".into()),
                     expected_digest: Some(("MD5", "900150983cd24fb0d6963f7d28e17f72".into())),
                     expected_size: Some(3),
+                    transfer_size: None,
                     search: format!("component-{index:06}.bin owned set same catalog shared.zip"),
                 }
             })
@@ -1975,7 +2019,9 @@ mod tests {
         assert_eq!(queue.row(1).unwrap().phase, QueuePhase::Verified);
         assert_eq!(queue.row(2).unwrap().phase, QueuePhase::Failed);
         assert_eq!(queue.row(1).unwrap().bytes, Some((3, 3)));
+        assert_eq!(queue.row(1).unwrap().size_label(), "Verified output");
         assert_eq!(queue.row(2).unwrap().bytes, Some((40, 100)));
+        assert_eq!(queue.row(2).unwrap().size_label(), "ZIP source");
         assert_eq!(queue.counts().verified, 1);
         assert_eq!(queue.counts().failed, 1);
     }

@@ -85,13 +85,25 @@ impl FetcherWindow {
     pub(super) fn render_catalog(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_session = self.session.is_some();
         let archive_download = self.is_archive_review(cx);
-        let ready = has_session
-            && !self.busy()
-            && !self.catalogs_overview_visible()
-            && self.preferences_ready();
+        let all = self.catalogs_overview_visible();
+        let ready = has_session && !self.busy() && !all && self.preferences_ready();
+        let guidance = if self.busy() {
+            "Wait for the current operation to finish before reviewing items."
+        } else if !self.preferences_ready() {
+            "Load source settings before requesting suggestions or reviewing an item."
+        } else if all {
+            "Choose a catalog above to enable suggestions and item review. Each search applies to one DAT."
+        } else if !self.preferences.internet_archive_enabled() {
+            "Enable Internet Archive in Sources before reviewing items or requesting suggestions."
+        } else if !has_session || archive_download {
+            "Open a DAT or FixDAT in Plan for suggestions. You can review an item or file directly here."
+        } else {
+            "Review an item against this catalog, or enter a file URL for direct download review."
+        };
         let suggestions = self
             .session
             .as_ref()
+            .filter(|_| !all)
             .and_then(|session| session.item_suggestions());
         let visible_items = suggestions
             .into_iter()
@@ -123,17 +135,15 @@ impl FetcherWindow {
                     .child(
                         Button::new("catalog-scope")
                             .label("Review")
-                            .disabled(self.busy() || self.catalogs_overview_visible() || !self.preferences_ready())
+                            .disabled(self.busy() || all || !self.preferences_ready())
                             .on_click(cx.listener(|this, _, _, cx| this.review_typed_item(cx))),
                     ),
             )
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
-                if has_session && !archive_download {
-                    "Review an item against the DAT, or enter a file URL for direct download review."
-                } else {
-                    "Enter an item ID or URL to review files. Open a DAT or FixDAT to use suggestions."
-                },
-            ))
+            .child(v_flex().gap_1()
+                .child(div().text_sm().child(guidance))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child("Item ID  ·  https://archive.org/details/ID  ·  https://archive.org/download/ID/file")))
             .when_some(suggestions, |view, suggestions| {
                 view.when(!suggestions.catalog_terms.is_empty(), |view| {
                     view.child(div().text_sm().child(Text::new(

@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering;
 
 use gpui_base::{ElementExt as _, InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::DataTable;
@@ -22,7 +22,7 @@ use super::batch::{
     ReviewExport, count_label, estimated_bytes, transfer_estimate, workspace_breakdown,
 };
 use super::document::full_text_tooltip;
-use super::plan_overview::{self, plan_action, plan_background, plan_card};
+use super::plan_overview::{self, plan_background, plan_card};
 use super::{
     FetcherWindow, InputKind, Section, Work, has_more_below, input_path, sharing, torrent_review,
 };
@@ -318,12 +318,12 @@ impl FetcherWindow {
 
     fn render_empty_plan(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex().p_4().gap_4().min_w_0()
-            .child(div().text_lg().font_semibold().child("Choose catalogs for your plan"))
+            .child(div().text_lg().font_semibold().child("Start a plan or reopen a run"))
             .child(div().text_sm().text_color(cx.theme().muted_foreground)
-                .child("Browse the catalog mirror, add a local catalog or collection request, or continue from a saved plan."))
+                .child("Browse catalogs, add a local catalog or request, or open a saved plan. To review or resume a run, open its download folder."))
             .child(h_flex().flex_wrap().gap_2()
                 .child(Button::new("empty-browse-catalogs").label("Browse catalogs")
-                    .custom(plan_action(cx))
+                    .primary()
                     .on_click(cx.listener(|this, _, _, cx| this.open_catalog_browser(cx))))
                 .child(Button::new("empty-local-dat").label("Open catalog or request…")
                     .disabled(self.busy())
@@ -426,7 +426,7 @@ impl FetcherWindow {
                                         "Find candidates"
                                     },
                                 )
-                                .custom(plan_action(cx))
+                                .primary()
                                 .disabled(busy || !self.preferences_ready())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if this
@@ -658,28 +658,29 @@ impl FetcherWindow {
                     })),
             )
             .when(displayed > PAGE_SIZE, |bar| {
-                bar.child(
-                    Button::new("previous-rows")
-                        .small()
-                        .label("Previous")
-                        .accessibility_label("Previous plan rows")
-                        .disabled(self.busy() || self.page == 0)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.page = this.page.saturating_sub(1);
-                            this.refresh_page(cx);
-                        })),
-                )
-                .child(
-                    Button::new("next-rows")
-                        .small()
-                        .label("Next")
-                        .accessibility_label("Next plan rows")
-                        .disabled(self.busy() || end == displayed)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.page += 1;
-                            this.refresh_page(cx);
-                        })),
-                )
+                bar.child(div().mx_1().w(px(1.)).h(px(20.)).bg(cx.theme().border))
+                    .child(
+                        Button::new("previous-rows")
+                            .small()
+                            .label("Previous")
+                            .accessibility_label("Previous plan rows")
+                            .disabled(self.busy() || self.page == 0)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.page = this.page.saturating_sub(1);
+                                this.refresh_page(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("next-rows")
+                            .small()
+                            .label("Next")
+                            .accessibility_label("Next plan rows")
+                            .disabled(self.busy() || end == displayed)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.page += 1;
+                                this.refresh_page(cx);
+                            })),
+                    )
             })
             .child(
                 Button::new("export-review-csv")
@@ -827,7 +828,7 @@ impl FetcherWindow {
         let reason = if self.busy() {
             "Finish or stop the current operation before reviewing the download.".to_owned()
         } else if !loaded {
-            "Add a catalog or open a saved plan to continue.".to_owned()
+            "Add a catalog, open a saved plan or reopen a download folder.".to_owned()
         } else if !self.preferences_ready() {
             "Review and save Source settings before continuing.".to_owned()
         } else if self.is_archive_review(cx) {
@@ -837,7 +838,8 @@ impl FetcherWindow {
         } else if needs_sources {
             "Find or review catalog sources before reviewing the download.".to_owned()
         } else {
-            self.catalog_context.review_download_guidance()
+            self.checked_batch_summary(cx)
+                .unwrap_or_else(|| self.catalog_context.review_download_guidance())
         };
         action_bar(cx)
             .child(div().flex_1().min_w_0().text_sm().child(reason))
@@ -845,7 +847,7 @@ impl FetcherWindow {
                 Button::new("review-download")
                     .debug_selector(|| "plan-review-download".into())
                     .label(label)
-                    .custom(plan_action(cx))
+                    .primary()
                     .disabled(self.busy() || !loaded || !self.preferences_ready())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.uses_single_download(cx) {
@@ -928,10 +930,10 @@ impl FetcherWindow {
             )
             .when_some(self.batch_flow.review.as_deref(), |view, review|
                 view.child(self.render_frozen_batch(review, cx)))
-            .when_some(self.batch_flow.review.as_deref(), |view, review|
+            .when_some(self.batch_flow.review.as_deref().filter(|review| !review.sharing.is_empty()), |view, review|
                 view.child(self.render_batch_sharing(review, cx)))
             .child(div().text_sm().text_color(cx.theme().muted_foreground)
-                .child("Every downloaded file is checked against its catalog before publication. Unmatched and skipped rows remain visible in the plan. Exporting a plan is optional."))
+                .child("Only files that pass their catalog checks go into the verified folder. Unmatched and skipped rows remain visible in the plan. Exporting a plan is optional."))
             .into_any_element()
     }
 
@@ -942,8 +944,11 @@ impl FetcherWindow {
                 "Reviewed batch · {}",
                 count_label(review.summary.catalogs, "catalog", "catalogs")
             )))
+            .when_some(self.checked_batch_summary(cx), |card, summary| {
+                card.child(div().text_sm().font_semibold().child(summary))
+            })
             .child(div().text_sm().child(format!(
-                "{} for this download · {} outside its transfer scope",
+                "{} in the plan · {} outside transfer scope",
                 count_label(estimate.selected, "selected file", "selected files"),
                 count_label(estimate.unresolved.saturating_add(estimate.skipped), "component", "components")
             )))
@@ -1013,13 +1018,11 @@ impl FetcherWindow {
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(format!(
-                                        "{} · {} · {} ready · {} skipped",
+                                        "{} · {}",
                                         catalog
                                             .region
                                             .map_or("All regions", |region| region.label()),
                                         count_label(catalog.readiness.components, "component", "components"),
-                                        catalog.readiness.ready,
-                                        catalog.readiness.skipped
                                     )),
                             )
                             .child(div().text_xs().child(plan_overview::readiness_summary(catalog.readiness)))
@@ -1042,27 +1045,15 @@ impl FetcherWindow {
         review: &BatchReview,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let sharing = self.batch_sharing_enabled(cx);
-        let requested = !self.batch_flow.download_only;
-        let recovery = self.batch_resume_available(cx);
         setup_card(cx)
-            .child(h_flex().gap_2().justify_between()
-                .child(div().font_semibold().child("BitTorrent sharing"))
-                .child(Checkbox::new("batch-download-only").label("Download only")
-                    .checked(self.batch_flow.download_only).disabled(self.busy() || recovery)
-                    .on_click(cx.listener(|this, value, _, cx| this.set_batch_download_only(*value, cx)))))
-            .child(div().text_sm().child(if review.sharing.is_empty() {
-                "This batch has no torrent payload to share.".to_owned()
-            } else if sharing {
-                format!("Sharing On · {} reviewed torrents. Verified approved payload may be shared after download.",
-                    review.sharing.len())
-            } else if requested {
-                "Sharing is unavailable with the current settings. Review Sources or choose Download only.".to_owned()
-            } else {
-                format!("Sharing Off · {} reviewed torrents will be downloaded without sharing.", review.sharing.len())
-            }))
-            .when(recovery, |view| view.child(div().text_xs().child("Change sharing in the retry review before confirming.")))
-            .when(!review.sharing.is_empty(), |view| view.child(
+            .child(div().font_semibold().child(format!(
+                "BitTorrent sharing · {}",
+                count_label(review.sharing.len(), "reviewed torrent", "reviewed torrents")
+            )))
+            .child(div().text_sm().child(
+                "Only whole pieces covered by approved, verified files can be shared. Download only leaves existing sharing jobs unchanged.",
+            ))
+            .child(
                 h_flex().gap_2()
                     .child(Button::new("batch-sharing-details").small()
                         .label(if self.batch_sharing_page.is_some() { "Hide approved files" } else { "Review approved files" })
@@ -1072,8 +1063,8 @@ impl FetcherWindow {
                             cx.notify();
                         })))
                     .child(Button::new("batch-sharing-settings").small().label("Sources")
-                        .on_click(cx.listener(|this, _, _, cx| this.open_source_settings(cx))))))
-            .when_some(self.batch_sharing_page.filter(|_| !review.sharing.is_empty()), |view, page|
+                        .on_click(cx.listener(|this, _, _, cx| this.open_source_settings(cx)))))
+            .when_some(self.batch_sharing_page, |view, page|
                 view.child(self.render_batch_sharing_files(review, page, cx)))
     }
 
@@ -1239,8 +1230,7 @@ impl FetcherWindow {
                 .when(checked, |view| view.child(div().text_sm()
                     .child("Last recorded outcomes are available. Existing files are rechecked before reuse."))))
             .when(self.preferences.is_enabled(SourceId::BitTorrentMagnet), |view| view.child(
-                sharing::render_sharing_review(&self.reviewed_sharing, !self.sharing_enabled(),
-                    self.busy(), cx)))
+                sharing::render_sharing_review(&self.reviewed_sharing, cx)))
     }
 
     fn single_start_reason(&self, cx: &App) -> Option<String> {
@@ -1265,6 +1255,65 @@ impl FetcherWindow {
         input_path(&self.workspace, cx)
             .is_none()
             .then(|| "Choose a download folder to continue.".into())
+    }
+
+    /// Keep consent beside Start even when the list of eligible files scrolls out of view.
+    fn render_download_sharing(&self, single: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let download_only = if single {
+            if self.reviewed_sharing.is_empty()
+                || !self.preferences.is_enabled(SourceId::BitTorrentMagnet)
+            {
+                return None;
+            }
+            !self.sharing_enabled()
+        } else {
+            if self.batch_flow.review.as_ref()?.sharing.is_empty()
+                || self.batch_flow.review_error.is_some()
+            {
+                return None;
+            }
+            self.batch_flow.download_only
+        };
+        let recovery = !single && self.batch_resume_available(cx);
+        let available = self.torrent_sharing_available();
+        let consequence = if recovery {
+            "Saved choice. Review sharing before confirming a retry."
+        } else if !available {
+            "Sharing unavailable. Choose Download only or review your sources."
+        } else if download_only {
+            "No new sharing for this run. Existing sharing jobs are unchanged."
+        } else {
+            "Peers can receive verified pieces, even after the download finishes."
+        };
+        Some(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(div().font_semibold().child("BitTorrent"))
+                        .child(
+                            RadioGroup::horizontal("download-sharing-choice")
+                                .child("Download only")
+                                .child(
+                                    Radio::new("share-verified")
+                                        .label("Download and share")
+                                        .disabled(!available),
+                                )
+                                .selected_index(Some(usize::from(!download_only)))
+                                .disabled(self.busy() || recovery)
+                                .on_change(cx.listener(move |this, selected, _, cx| {
+                                    let download_only = *selected != 1;
+                                    if single {
+                                        this.set_download_only(download_only, cx);
+                                    } else {
+                                        this.set_batch_download_only(download_only, cx);
+                                    }
+                                })),
+                        ),
+                )
+                .child(div().child(consequence)),
+        )
     }
 
     fn render_download_action(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1292,18 +1341,24 @@ impl FetcherWindow {
         } else {
             self.batch_start_guidance(cx)
         };
+        let sharing = self.render_download_sharing(single, cx);
+        let show_guidance = sharing.is_none() || (!single && self.batch_resume_available(cx));
         action_bar(cx)
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
+                    .gap_1()
                     .text_sm()
-                    .child(reason.clone().unwrap_or_else(|| guidance.into())),
+                    .children(sharing)
+                    .when(reason.is_some() || show_guidance, |view| {
+                        view.child(div().child(reason.clone().unwrap_or_else(|| guidance.into())))
+                    }),
             )
             .child(
                 Button::new("start-download")
                     .label(label)
-                    .custom(plan_action(cx))
+                    .primary()
                     .disabled(reason.is_some())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if single {
