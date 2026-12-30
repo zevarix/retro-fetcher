@@ -233,7 +233,6 @@ impl TableDelegate for ActivityTable {
             column,
             self.sort,
         )
-        .when(column == 2, |header| header.justify_end())
         .when(
             self.sort.is_some_and(|sort| sort.column == column),
             |header| header.primary(),
