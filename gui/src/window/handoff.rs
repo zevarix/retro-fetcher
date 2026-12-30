@@ -98,8 +98,14 @@ impl FetcherWindow {
     }
 
     fn automatic_handoff_notice(&mut self, tone: Tone, message: String) {
-        // A background check must not replace a transfer error or a newer user action.
-        if self.error.is_some() || self.section_notice.is_some() {
+        // A successful preference save can finish during a download. It must not
+        // suppress the later check, but transfer and recovery errors take priority.
+        if self.error.is_some()
+            || self
+                .section_notice
+                .as_ref()
+                .is_some_and(|notice| !matches!(notice.tone, Tone::Success))
+        {
             return;
         }
         // A local error (for example in Sources) can keep its footer while

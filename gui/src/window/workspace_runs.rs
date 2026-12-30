@@ -536,7 +536,7 @@ pub(super) mod tests {
             let (tone, message) = view.idle_footer();
             assert!(matches!(tone, super::Tone::Warning), "{message}");
             let message = message.to_owned();
-            view.section_notice = None;
+            view.show_section_notice(Section::Sources, super::Tone::Success, "Preferences saved");
             let completed = view.batch_handoff.take().unwrap();
             view.complete_batch_handoff(Some(completed), &stopped, cx);
             assert!(view.work.is_none());
