@@ -218,12 +218,16 @@ pub(super) fn current_file(path: &std::path::Path, cx: &App) -> Div {
         None => format!("Escaped path, unavailable to copy · {path:?}"),
     };
     let display = wrapped(&value);
+    let accessible = SharedString::from(value);
     let text = div()
         .id("handoff-current-file-value")
         .debug_selector(|| "handoff-current-file-value".into())
         .role(Role::Label)
-        .aria_label(label)
-        .aria_value(value)
+        // macOS exposes a static text label as its value. Keep the exact path
+        // in both fields so the display-only line breaks never reach readers.
+        .aria_label(accessible.clone())
+        .aria_description(label)
+        .aria_value(accessible)
         .font_family(cx.theme().mono_font_family.clone())
         .line_height(rems(1.))
         .whitespace_normal()
