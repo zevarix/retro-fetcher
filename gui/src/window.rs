@@ -9,7 +9,7 @@ use gpui_base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::table::{TableEvent, TableState};
+use gpui_kit::component::table::{TableEvent, TableSelection, TableState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
@@ -489,13 +489,13 @@ impl FetcherWindow {
                     return;
                 }
                 // A page refresh can emit multiple events. Project the current
-                // selection into the row marker and accessible name together.
-                let displayed = table.read(cx).selected_row();
+                // selection into the visual markers and accessible name together.
+                let displayed = table.read(cx).selection();
                 table.update(cx, |table, _| {
-                    table.delegate_mut().selected_display_row = displayed
+                    table.delegate_mut().displayed_selection = displayed
                 });
                 // Clearing a filtered page must preserve the global run ordinal.
-                if let Some(row) = displayed {
+                if let TableSelection::Row(row) = displayed {
                     this.select_activity_row(table.read(cx).delegate().global_row(row));
                 }
                 cx.notify();

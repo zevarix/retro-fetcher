@@ -578,8 +578,9 @@ impl TableDelegate for ReviewTable {
                     cell.child(
                         div()
                             .id(("plan-review-hint", row))
+                            // DAT descriptions put the specific problem at the end.
                             .truncate()
-                            .text_ellipsis_middle()
+                            .text_ellipsis_start()
                             .h(px(16.))
                             .line_height(px(16.))
                             .tooltip(move |window, cx| {

@@ -10,9 +10,11 @@ use crate::activity::{ActivityQueue, QueueFilter, QueuePhase, QueueRowView};
 use crate::review::display_text;
 use crate::table_controls::{TableSort, sort_header};
 use gpui_base::StyledExt;
-use gpui_kit::component::table::{Column, TableDelegate, TableState};
+use gpui_kit::component::table::{Column, TableDelegate, TableSelection, TableState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, button::ButtonVariants as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -22,7 +24,7 @@ pub(crate) const ACTIVITY_PAGE_SIZE: usize = 200;
 pub(crate) struct ActivityTable {
     rows: Vec<ActivityCell>,
     // Local to the visible page. Only the window owns the run-wide selection.
-    pub(crate) selected_display_row: Option<usize>,
+    pub(crate) displayed_selection: TableSelection,
     viewport_width: Pixels,
     page_key: Option<PageKey>,
     scope_ordinals: Vec<usize>,
@@ -232,6 +234,10 @@ impl TableDelegate for ActivityTable {
             column,
             self.sort,
         )
+        .when(
+            self.displayed_selection == TableSelection::Column(column),
+            |button| button.primary().icon(IconName::Check).toggled(true),
+        )
         .on_click(cx.listener(move |table, _, _, cx| {
             let sort = TableSort::next(table.delegate().sort, column);
             table.delegate_mut().sort = sort;
@@ -245,10 +251,9 @@ impl TableDelegate for ActivityTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        div()
-            .id(("row", row))
-            .relative()
-            .when(self.selected_display_row == Some(row), |line| {
+        div().id(("row", row)).relative().when(
+            self.displayed_selection == TableSelection::Row(row),
+            |line| {
                 line.child(
                     div()
                         .absolute()
@@ -258,7 +263,8 @@ impl TableDelegate for ActivityTable {
                         .h(px(2.))
                         .bg(cx.theme().table_active_border),
                 )
-            })
+            },
+        )
     }
 
     fn render_td(
@@ -344,7 +350,7 @@ impl TableDelegate for ActivityTable {
         Some(match column {
             // Some native bridges expose row focus but omit the grid selection.
             // The default accessible row name includes this first cell.
-            0 if self.selected_display_row == Some(row) => {
+            0 if self.displayed_selection == TableSelection::Row(row) => {
                 format!("Selected · {} · {}", cell.name_label, cell.catalog_label).into()
             }
             0 => format!("{} · {}", cell.name_label, cell.catalog_label).into(),
