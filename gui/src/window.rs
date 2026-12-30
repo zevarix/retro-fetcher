@@ -68,6 +68,7 @@ use document::{full_text_tooltip, remember_recent_dat};
 use handoff::HandoffReview;
 use handoff_state::{BatchHandoffReview, HandoffCheck};
 use plan_overview::{PlanOverview, plan_background};
+pub(crate) use presentation::compact_technical;
 use recovery::{DownloadAction, WorkspaceReview};
 use sharing::{SharingControl, SharingMember, SharingPayload, SharingState, SharingTorrent};
 use torrent_review::TorrentReviewPage;

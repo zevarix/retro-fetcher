@@ -127,7 +127,7 @@ pub(super) fn technical(
 }
 
 /// Side inspectors put the unabridged value below the label and copy button.
-pub(super) fn compact_technical(
+pub(crate) fn compact_technical(
     id: impl Into<ElementId>,
     label: impl Into<String>,
     raw: &str,
