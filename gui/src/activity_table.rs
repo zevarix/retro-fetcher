@@ -209,7 +209,7 @@ impl TableDelegate for ActivityTable {
                 px(196.).max(self.viewport_width - state_width - progress_width - px(16.)),
             ),
             1 => ("state", "State", state_width),
-            _ => ("progress", "File bytes", progress_width),
+            _ => ("progress", "Bytes", progress_width),
         };
         Column::new(id, name)
             .width(width)
