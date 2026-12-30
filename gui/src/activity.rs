@@ -302,6 +302,22 @@ impl DownloadActivity {
         self.verified + self.skipped + self.review + self.failed
     }
 
+    /// The last row can be visible before the worker emits Finalizing.
+    /// Count outcomes for this attempt only. The queue may include earlier runs.
+    pub(crate) fn batch_phase(&self) -> DownloadPhase {
+        if matches!(
+            self.phase,
+            DownloadPhase::Preparing | DownloadPhase::Transferring | DownloadPhase::Verifying
+        ) && self.storage_progress.is_none()
+            && self.rows > 0
+            && self.processed() == self.rows
+        {
+            DownloadPhase::Finalizing
+        } else {
+            self.phase
+        }
+    }
+
     fn report(&mut self, progress: DownloadProgress<'_>, observed_at: Instant) {
         if !matches!(progress, DownloadProgress::Storage(_)) {
             self.storage_progress = None;
@@ -440,6 +456,35 @@ impl DownloadActivity {
 mod tests {
     use super::*;
     use retro_fetcher::application::{BatchVerifiedHandoff, HandoffPhase};
+
+    #[test]
+    fn batch_shows_finalization_between_last_outcome_and_handoff() {
+        // Counts on either side of the final verified row in the #319 live run.
+        let mut run = DownloadActivity::default();
+        assert!(run.batch_phase() == DownloadPhase::Preparing);
+        run.rows = 4_050;
+        run.review = 2_105;
+        run.verified = 1_944;
+        run.phase = DownloadPhase::Verifying;
+        assert!(run.batch_phase() == DownloadPhase::Verifying);
+        run.report(
+            DownloadProgress::RowFinished {
+                outcome: RowOutcome::Verified,
+                detail: None,
+            },
+            Instant::now(),
+        );
+        assert!(run.batch_phase() == DownloadPhase::Finalizing);
+        assert!(run.phase == DownloadPhase::Verifying);
+        for phase in [
+            DownloadPhase::Stopped,
+            DownloadPhase::Failed,
+            DownloadPhase::Finished,
+        ] {
+            run.phase = phase;
+            assert!(run.batch_phase() == phase);
+        }
+    }
 
     #[test]
     fn catalog_progress_changes_are_observable_without_transfer_events() {
