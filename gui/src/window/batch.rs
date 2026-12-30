@@ -519,7 +519,7 @@ pub(super) fn workspace_breakdown(estimate: &BatchEstimate, cx: &App) -> impl In
             staging,
         ),
         (
-            "Verified files on disk",
+            "Expected output after verification",
             output,
             estimate.unknown_outputs,
             plan_accent(cx),

@@ -26,7 +26,7 @@ merely because they supplied bytes needed by a selected file.
 
 In Plan, choose **Torrent files** to inspect this review independently of
 **ROM review**. Use **DAT targets** and **Companions** to inspect the two member
-groups. Compare **Transfer estimate** and **Verified files on disk** before
+groups. Compare **Transfer estimate** and **Expected output after verification** before
 approval. Both values are estimates at this stage.
 Companions supply boundary bytes; only verified DAT targets are published as
 qualified components.
@@ -40,8 +40,8 @@ counts only its actual length. Peer retries and existing cached pieces can
 change the number of bytes received.
 
 In **Download**, **Before extraction** counts each distinct torrent member
-once. For a compressed source this is the archive size. **Verified files on
-disk** estimates the size after extraction. **Extra piece bytes** counts the
+once. For a compressed source this is the archive size. **Expected output after
+verification** estimates the size after extraction. **Extra piece bytes** counts the
 additional bytes needed to complete the selected pieces. A complete transfer
 estimate already includes these bytes.
 
@@ -54,7 +54,7 @@ An unknown source file size is reported separately from missing piece ranges.
 Older plans remain readable. To check a
 manual selection again, use `plan-torrent --plan` with its original row,
 magnet and file index, and save to a new path. Review the new plan before
-starting. **Verified files on disk** gives the requested DAT size before transfer.
+starting. **Expected output after verification** gives the requested DAT size before transfer.
 The engine checks current metadata against the reviewed members before
 downloading. Estimates grant no permission to publish or share files.
 

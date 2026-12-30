@@ -140,7 +140,7 @@ pub(super) fn render_summary(review: &TorrentBatchReview<'_>, cx: &App) -> impl 
             div()
                 .text_color(cx.theme().muted_foreground)
                 .child(estimate_label(
-                    "Verified files on disk",
+                    "Expected output after verification",
                     review.output_bytes,
                 )),
         )

@@ -695,6 +695,20 @@ impl FetcherWindow {
             .child(self.render_activity_actions(self.batch_flow.queue.counts(), false, cx))
     }
 
+    fn current_workspace_error(&self) -> Option<&std::io::Error> {
+        // A failed attempt can leave a previous run open while another
+        // workspace is in flight. Its status belongs only to its own queue.
+        if self.batch_flow.is_downloading() {
+            return None;
+        }
+        let (folder, fingerprint) = self.batch_flow.queue.identity()?;
+        let run = self.batch_flow.last_run.as_ref()?;
+        if run.folder != folder || run.fingerprint != fingerprint {
+            return None;
+        }
+        run.status.as_ref().err()
+    }
+
     fn render_activity_summary(
         &self,
         counts: QueueCounts,
@@ -715,12 +729,7 @@ impl FetcherWindow {
             .recovery_error
             .as_deref()
             .map(str::to_owned)
-            .or_else(|| {
-                self.batch_flow
-                    .last_run
-                    .as_ref()
-                    .and_then(|run| run.status.as_ref().err().map(ToString::to_string))
-            });
+            .or_else(|| self.current_workspace_error().map(ToString::to_string));
         v_flex()
             .flex_shrink_0()
             .min_w_0()
@@ -849,6 +858,7 @@ impl FetcherWindow {
                 .when(
                     self.batch_flow.is_downloading()
                         && handoff_progress.is_none() && storage_progress.is_none()
+                        && matches!(activity.phase, DownloadPhase::Preparing | DownloadPhase::Transferring | DownloadPhase::Verifying)
                         && activity
                             .current
                             .as_ref()
@@ -1431,10 +1441,7 @@ impl FetcherWindow {
                 view.child(detail("Recovery needs attention", display_text(error), cx))
             })
             .when_some(
-                self.batch_flow
-                    .last_run
-                    .as_ref()
-                    .and_then(|run| run.status.as_ref().err()),
+                self.current_workspace_error(),
                 |view, error| {
                     view.child(detail(
                         "Workspace check",
