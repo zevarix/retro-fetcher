@@ -2744,6 +2744,10 @@ impl FetcherWindow {
         let active = self.work.as_ref();
         let handoff_progress = self.active_handoff_progress();
         let storage_progress = self.active_storage_progress();
+        let storage_action = match active {
+            Some(Work::Storage(action, _)) => Some(*action),
+            _ => None,
+        };
         let error = self.footer_error();
         let status = active.map_or_else(
             || {
@@ -2862,6 +2866,17 @@ impl FetcherWindow {
                         },
                     ),
             )
+            .when_some(storage_action, |footer, action| {
+                footer.child(
+                    div()
+                        .debug_selector(|| "storage-stop-guidance".into())
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .whitespace_normal()
+                        .child(action.stop_guidance()),
+                )
+            })
             .when_some(
                 // Activity and Handoff already show the path in the progress card.
                 handoff_progress
