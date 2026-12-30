@@ -1995,7 +1995,8 @@ impl FetcherWindow {
             let queue_changed = snapshot
                 .queue
                 .is_some_and(|update| self.batch_flow.queue.apply(update));
-            if let Some(download) = snapshot.download {
+            if let Some(mut download) = snapshot.download {
+                download.phase = download.batch_phase();
                 if self.batch_flow.activity.is_none() {
                     self.section = Section::Activity;
                 }
@@ -2758,6 +2759,15 @@ impl FetcherWindow {
                         "{phase} · {} · {elapsed}",
                         storage::progress_detail(progress)
                     )
+                } else if !stopping
+                    && self.batch_flow.is_downloading()
+                    && self
+                        .batch_flow
+                        .activity
+                        .as_ref()
+                        .is_some_and(|run| run.phase == DownloadPhase::Finalizing)
+                {
+                    format!("Checking run outcomes · {elapsed}")
                 } else {
                     format!("{work_label} · {elapsed}")
                 }

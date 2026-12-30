@@ -598,20 +598,7 @@ impl FetcherWindow {
                             })),
                     ),
             )
-            .child({
-                let summary = self.render_activity_summary(counts, status, cx);
-                // Reopened runs have no live graph. Let their bounded text take
-                // its natural height so that the table gets the remaining space.
-                if !running && self.batch_flow.activity.is_none() && self.work.is_none() {
-                    summary.into_any_element()
-                } else {
-                    summary
-                        .max_h(px(256.))
-                        .overflow_y_scrollbar()
-                        .id("activity-summary-scroll")
-                        .into_any_element()
-                }
-            })
+            .child(self.render_activity_summary(counts, status, cx))
             .child(
                 div()
                     .flex_shrink_0()
@@ -730,10 +717,10 @@ impl FetcherWindow {
             .as_deref()
             .map(str::to_owned)
             .or_else(|| self.current_workspace_error().map(ToString::to_string));
-        v_flex()
+        let summary = v_flex()
             .flex_shrink_0()
             .min_w_0()
-            .gap_2()
+            .gap_1()
             .px_3()
             .py_2()
             .border_1()
@@ -742,6 +729,7 @@ impl FetcherWindow {
             .bg(plan_card(cx))
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .min_w_0()
                     .gap_2()
                     .when(self.batch_flow.is_downloading() && !local_progress, |view| view.child(
@@ -768,10 +756,17 @@ impl FetcherWindow {
                     .accessibility_label("Selected files with a recorded transfer outcome")
                     .value(percent(transfer_finished as u64, transfer_count as u64)),
             ))
+            .when_some(self.batch_flow.activity.as_ref(), |view, activity| {
+                view.child(download_activity::render_compact(activity, local_progress, cx).flex_shrink_0())
+            });
+        let details = v_flex()
+            .min_w_0()
+            .gap_1()
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap_3()
+                    .gap_x_2()
+                    .gap_y_1()
                     .text_xs()
                     .child(total("Verified", counts.verified, cx.theme().success, None, cx))
                     .child(total("Failed", counts.failed, cx.theme().danger, Some(IconName::CircleX), cx))
@@ -879,10 +874,9 @@ impl FetcherWindow {
                         )
                     },
                 )
-                .when(self.batch_flow.is_downloading() && handoff_progress.is_none() && storage_progress.is_none(), |view| {
+                .when(running && show_transfer && activity.phase != DownloadPhase::Finalizing, |view| {
                     view.child(download_activity::render_batch_progress(activity, cx))
                 })
-                .child(download_activity::render_compact(activity, local_progress, cx))
             })
             .when(
                 !self.batch_flow.is_downloading() && self.batch_flow.activity.is_none() && counts.total > 0,
@@ -905,7 +899,25 @@ impl FetcherWindow {
                         .text_color(cx.theme().danger)
                         .child(display_text(&error)),
                 )
-            })
+            });
+
+        // Keep the headline and plot together when counters wrap or groups expand.
+        // Saved outcomes have no live graph and can use their natural height.
+        if !self.batch_flow.is_downloading()
+            && self.batch_flow.activity.is_none()
+            && self.work.is_none()
+        {
+            summary.child(details)
+        } else {
+            summary.max_h(px(256.)).child(
+                div()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_y_scrollbar()
+                    .id("activity-summary-scroll")
+                    .child(details),
+            )
+        }
     }
 
     fn render_activity_filters(&self, cx: &mut Context<Self>) -> Div {
