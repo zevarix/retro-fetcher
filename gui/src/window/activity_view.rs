@@ -1135,6 +1135,7 @@ impl FetcherWindow {
             .when(visible > ACTIVITY_PAGE_SIZE, |bar| {
                 bar.child(
                     Button::new("activity-page-previous")
+                        .debug_selector(|| "activity-page-previous".into())
                         .small()
                         .label("Previous")
                         .disabled(self.activity_page == 0)
@@ -1142,6 +1143,7 @@ impl FetcherWindow {
                 )
                 .child(
                     Button::new("activity-page-next")
+                        .debug_selector(|| "activity-page-next".into())
                         .small()
                         .label("Next")
                         .disabled(end >= visible)
@@ -1165,10 +1167,20 @@ impl FetcherWindow {
             )
             .child(
                 Button::new("activity-details")
+                    .ml_2()
+                    .icon(if self.activity_details_open {
+                        IconName::PanelRightClose
+                    } else {
+                        IconName::PanelRightOpen
+                    })
                     .debug_selector(|| "activity-details".into())
                     .small()
                     .label("Details")
-                    .accessibility_label("Details for the selected component")
+                    .accessibility_label(if self.activity_details_open {
+                        "Hide details for the selected component"
+                    } else {
+                        "Show details for the selected component"
+                    })
                     .aria_expanded(self.activity_details_open)
                     .track_focus(&self.activity_focus.details)
                     .disabled(!has_component)
@@ -1358,14 +1370,14 @@ impl FetcherWindow {
                 .when(!verified && total > 0, |view| view.child(
                     Progress::new("activity-component-progress").with_size(px(5.))
                         .accessibility_label("Source file progress").value(percent(received, total))))
-                .child(div().text_xs().child(if verified {
-                    format!("Verified output · {}", format_bytes(received))
+                .child(div().text_xs().whitespace_normal().child(if verified {
+                    format!("Verified output · {}", component_size(received))
                 } else if total > 0 {
-                    format!("{} · {} / {}", row.size_label(), format_bytes(received), format_bytes(total))
-                } else { format!("{} · {} · total unknown", row.size_label(), format_bytes(received)) })))
+                    format!("{} · {} / {}", row.size_label(), component_size(received), component_size(total))
+                } else { format!("{} · {} · total unknown", row.size_label(), component_size(received)) })))
             .when(row.has_zip_source(), |view| {
                 view.when_some(row.transfer_size.filter(|_| verified), |view, size| {
-                    view.child(div().text_xs().child(format!("ZIP source · {}", format_bytes(size))))
+                    view.child(div().text_xs().whitespace_normal().child(format!("ZIP source · {}", component_size(size))))
                 })
                 .child(div().text_xs().whitespace_normal().text_color(cx.theme().muted_foreground)
                     .child("ZIP size covers the whole archive. Compressed files can change size after extraction."))
@@ -1807,6 +1819,24 @@ impl FetcherWindow {
     }
 }
 
+/// Details keep the exact byte count available without covering adjacent rows.
+fn component_size(bytes: u64) -> String {
+    let compact = format_bytes(bytes);
+    if bytes < 1024 {
+        return compact;
+    }
+    let digits = bytes.to_string();
+    let mut size = format!("{compact} (");
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            size.push(',');
+        }
+        size.push(digit);
+    }
+    size.push_str(" bytes)");
+    size
+}
+
 /// Match QueueFilter against the existing run counters, independently of
 /// the catalog and search filters that determine the visible row count.
 fn run_state_count(counts: QueueCounts, filter: QueueFilter) -> usize {
@@ -2023,6 +2053,16 @@ mod tests {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
+
+    #[test]
+    fn component_sizes_preserve_exact_counts_without_repeating_byte_units() {
+        assert_eq!(super::component_size(256), "256 B");
+        assert_eq!(super::component_size(131_072), "128.0 KiB (131,072 bytes)");
+        assert_eq!(
+            super::component_size(456_729_600),
+            "435.6 MiB (456,729,600 bytes)"
+        );
+    }
 
     #[test]
     fn batch_heading_tracks_current_verification_after_a_row_finishes() {
@@ -2271,6 +2311,12 @@ mod tests {
         cx.update(|window, _| assert!(close.is_focused(window)));
         let close_button = cx.debug_bounds("activity-details-close").unwrap();
         let details_button = cx.debug_bounds("activity-details").unwrap();
+        let previous = cx.debug_bounds("activity-page-previous").unwrap();
+        let next = cx.debug_bounds("activity-page-next").unwrap();
+        assert!(
+            details_button.left() - next.right() > next.left() - previous.right(),
+            "Details must be visually separate from the page controls"
+        );
         assert!(
             close_button.origin.x > details_button.origin.x
                 && close_button.origin.y < details_button.origin.y,
