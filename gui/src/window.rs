@@ -387,6 +387,7 @@ pub(crate) struct FetcherWindow {
     workspace_error: Option<(Option<PathBuf>, String)>,
     picker_open: bool,
     run_picker: Option<workspace_runs::RunPicker>,
+    run_listing_error: Option<String>,
     _table_subscription: Subscription,
     _table_sort_subscription: Subscription,
     _activity_sort_subscription: Subscription,
@@ -704,6 +705,7 @@ impl FetcherWindow {
             workspace_error: None,
             picker_open: false,
             run_picker: None,
+            run_listing_error: None,
             _table_subscription: table_subscription,
             _table_sort_subscription: table_sort_subscription,
             _activity_sort_subscription: activity_sort_subscription,
@@ -758,7 +760,7 @@ impl FetcherWindow {
         if let Some(path) = self.document_input_path(cx) {
             self.open_file(path, kind, cx);
         } else {
-            self.error = Some("Enter a file path or choose Browse.".into());
+            self.set_workflow_error("Enter a file path or choose Browse.".into());
             cx.notify();
         }
     }
@@ -794,7 +796,7 @@ impl FetcherWindow {
                 match selected {
                     Ok(Some(folder)) => this.open_download_workspace_path(folder, cx),
                     Ok(None) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_workflow_error(error.to_string()),
                 }
                 this.sync_catalog_browser(cx);
                 cx.notify();
@@ -824,7 +826,7 @@ impl FetcherWindow {
             return;
         }
         let Some(display_path) = folder.to_str().map(str::to_owned) else {
-            self.error = Some("Choose a location with a path the app can display.".into());
+            self.set_workflow_error("Choose a location with a path the app can display.".into());
             cx.notify();
             return;
         };
@@ -951,7 +953,7 @@ impl FetcherWindow {
                 match selection {
                     Ok(Some(path)) => this.open_file(path, kind, cx),
                     Ok(None) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_workflow_error(error.to_string()),
                 }
                 this.sync_catalog_browser(cx);
                 cx.notify();
@@ -1142,7 +1144,7 @@ impl FetcherWindow {
                 match selection {
                     Ok(Some(path)) => this.export_batch_to(path, cx),
                     Ok(None) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_workflow_error(error.to_string()),
                 }
                 this.sync_catalog_browser(cx);
                 cx.notify();
@@ -1191,12 +1193,12 @@ impl FetcherWindow {
             return;
         }
         if url.is_empty() {
-            self.error = Some("Paste an Internet Archive item or file URL.".into());
+            self.set_workflow_error("Paste an Internet Archive item or file URL.".into());
             cx.notify();
             return;
         }
         if !self.preferences.internet_archive_enabled() {
-            self.error = Some("Enable Internet Archive in Sources to open a URL.".into());
+            self.set_workflow_error("Enable Internet Archive in Sources to open a URL.".into());
             self.open_source_settings(cx);
             return;
         }
@@ -1281,7 +1283,7 @@ impl FetcherWindow {
             return;
         }
         if !self.preferences.has_configured_discovery() {
-            self.error = Some("Enable a source and choose where to search.".into());
+            self.set_workflow_error("Enable a source and choose where to search.".into());
             self.open_source_settings(cx);
             return;
         }
@@ -1632,6 +1634,9 @@ impl FetcherWindow {
             self.workspace_error = None;
             self.restart_review = None;
         }
+        // Listing a folder is transient. A new operation supersedes its result
+        // even when it must preserve the current plan's error and restart review.
+        self.run_listing_error = None;
         self.work = Some(work);
         self.started = Some(Instant::now());
         self.elapsed = 0;
@@ -2722,16 +2727,30 @@ impl FetcherWindow {
             .into_any_element()
     }
 
+    // Picker and input validation can fail before a new worker starts.
+    fn set_workflow_error(&mut self, message: String) {
+        self.run_listing_error = None;
+        self.error = Some(message);
+    }
+
+    fn footer_error(&self) -> Option<&str> {
+        if self.run_picker.is_some() {
+            return None;
+        }
+        self.run_listing_error.as_deref().or(self.error.as_deref())
+    }
+
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.work.as_ref();
         let handoff_progress = self.active_handoff_progress();
         let storage_progress = self.active_storage_progress();
+        let error = self.footer_error();
         let status = active.map_or_else(
             || {
                 if cfg!(target_os = "macos") && self.picker_open {
                     "Waiting for macOS file picker…".into()
                 } else {
-                    self.error.clone().unwrap_or_else(|| self.status.clone())
+                    error.unwrap_or(&self.status).to_owned()
                 }
             },
             |work| {
@@ -2776,7 +2795,7 @@ impl FetcherWindow {
         );
         let tone = if active.is_some() || (cfg!(target_os = "macos") && self.picker_open) {
             presentation::Tone::Info
-        } else if self.error.is_some() {
+        } else if error.is_some() {
             presentation::Tone::Error
         } else {
             self.batch_flow.inspection.as_ref().map_or(

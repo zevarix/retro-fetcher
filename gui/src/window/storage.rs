@@ -914,12 +914,18 @@ pub(super) mod tests {
             assert_eq!(inventory.workspace, runs[0].workspace);
         });
         view.update(cx, |view, cx| {
+            view.request_download_runs(owned.path().to_owned(), RunPurpose::Storage, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(view.footer_error().is_some()));
+        view.update(cx, |view, cx| {
             view.request_download_runs(destination.clone(), RunPurpose::Storage, cx);
         });
         cx.run_until_parked();
         settings_frame(cx);
         click_settings("saved-run-cancel", cx);
         view.read_with(cx, |view, _| {
+            assert_eq!(view.footer_error(), None);
             assert_eq!(view.storage.folder.as_ref(), Some(&destination));
             assert!(matches!(
                 view.storage.contents,

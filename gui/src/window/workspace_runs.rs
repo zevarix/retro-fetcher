@@ -92,12 +92,13 @@ impl FetcherWindow {
                         this.status = "Choose the saved run to continue".into();
                     }
                     Ok(_) => {
-                        this.error = Some("This folder has no saved download runs.".into());
+                        this.run_listing_error =
+                            Some("This folder has no saved download runs.".into());
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
                         this.status = "Saved run selection stopped".into();
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.run_listing_error = Some(error.to_string()),
                 }
                 this.sync_catalog_browser(cx);
                 cx.notify();
@@ -350,14 +351,25 @@ pub(super) mod tests {
         view.update(cx, |view, _| {
             view.workspace_error = Some((None, "Retain the current folder review".into()));
         });
+        show_picker(&view, owned.path().to_owned(), cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.footer_error(),
+                Some("This folder has no saved download runs.")
+            );
+        });
         show_picker(&view, destination.clone(), cx);
         view.read_with(cx, |view, _| {
+            assert_eq!(view.footer_error(), None);
+            assert_eq!(view.status, "Choose the saved run to continue");
             assert_eq!(view.run_picker.as_ref().unwrap().runs.len(), 2);
             assert_eq!(view.document_path, original.0);
         });
         click_settings("saved-run-cancel", cx);
         view.read_with(cx, |view, _| {
             assert!(view.run_picker.is_none());
+            assert_eq!(view.footer_error(), None);
+            assert_eq!(view.status, "Saved run selection cancelled");
             assert_eq!(view.document_path, original.0);
             assert_eq!(
                 view.session.as_ref().unwrap().saved_plan_sha256(),
@@ -384,8 +396,18 @@ pub(super) mod tests {
         let (destination, _) = shared_runs_fixture(owned.path());
         let (view, ref mut cx) =
             offline_settings_window(&owned.path().join("preferences.json"), cx);
+        show_picker(&view, owned.path().join("preferences.json"), cx);
+        view.read_with(cx, |view, _| assert!(view.footer_error().is_some()));
+        view.update(cx, |view, cx| {
+            view.open_typed_document(crate::window::InputKind::Plan, cx);
+            assert_eq!(
+                view.footer_error(),
+                Some("Enter a file path or choose Browse.")
+            );
+        });
         show_picker(&view, destination.clone(), cx);
         let chosen = view.read_with(cx, |view, _| {
+            assert_eq!(view.footer_error(), None);
             view.run_picker.as_ref().unwrap().runs[1].clone()
         });
         click_settings("saved-run-select-1", cx);
