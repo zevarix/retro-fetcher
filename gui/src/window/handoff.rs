@@ -40,6 +40,13 @@ pub(super) enum HandoffAction {
     Open,
 }
 
+#[derive(Clone, Copy)]
+enum HandoffPurpose {
+    AfterTransfer,
+    Recheck,
+    Folder(HandoffAction),
+}
+
 impl FetcherWindow {
     pub(super) fn batch_handoff_visible(&self) -> bool {
         self.show_batch_handoff
@@ -86,7 +93,7 @@ impl FetcherWindow {
             let (_, message) = checked_status(self.batch_flow.last_run.as_ref(), result);
             self.status = message;
         } else {
-            self.qualify_batch_handoff(None, cx);
+            self.qualify_batch_handoff(HandoffPurpose::AfterTransfer, cx);
         }
     }
 
@@ -142,7 +149,7 @@ impl FetcherWindow {
                 match selected {
                     Ok(Some(program)) => this.launch_distro(program, saved, preference, cx),
                     Ok(None) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_workflow_error(error.to_string()),
                 }
                 this.sync_catalog_browser(cx);
                 cx.notify();
@@ -202,13 +209,13 @@ impl FetcherWindow {
         self.show_batch_handoff = true;
         self.section = Section::Handoff;
         if self.current_batch_handoff().is_none() && !self.busy() {
-            self.qualify_batch_handoff(None, cx);
+            self.qualify_batch_handoff(HandoffPurpose::Recheck, cx);
         }
         cx.notify();
     }
 
     pub(super) fn check_batch_handoff(&mut self, cx: &mut Context<Self>) {
-        self.qualify_batch_handoff(None, cx);
+        self.qualify_batch_handoff(HandoffPurpose::Recheck, cx);
     }
 
     pub(super) fn choose_collection_return(&mut self, cx: &mut Context<Self>) {
@@ -229,7 +236,7 @@ impl FetcherWindow {
                 match request {
                     Ok(Some(request)) => this.choose_return_destination(request, cx),
                     Ok(None) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_workflow_error(error.to_string()),
                 }
                 this.sync_catalog_browser(cx);
                 cx.notify();
@@ -248,7 +255,7 @@ impl FetcherWindow {
                 match destination {
                     Ok(Some(destination)) => this.save_collection_return(request, destination, cx),
                     Ok(None) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_workflow_error(error.to_string()),
                 }
                 this.sync_catalog_browser(cx);
                 cx.notify();
@@ -342,14 +349,10 @@ impl FetcherWindow {
         }
         // Files can change after the displayed check. Repeat current-file
         // qualification before supplying a folder to the clipboard or OS.
-        self.qualify_batch_handoff(Some(action), cx);
+        self.qualify_batch_handoff(HandoffPurpose::Folder(action), cx);
     }
 
-    pub(super) fn qualify_batch_handoff(
-        &mut self,
-        action: Option<HandoffAction>,
-        cx: &mut Context<Self>,
-    ) {
+    fn qualify_batch_handoff(&mut self, purpose: HandoffPurpose, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
@@ -392,7 +395,13 @@ impl FetcherWindow {
                 {
                     return;
                 }
-                let (tone, message) = match (action.zip(review.ready_folder()), &review.state) {
+                let action = match purpose {
+                    HandoffPurpose::Folder(action) => {
+                        review.ready_folder().map(|folder| (action, folder))
+                    }
+                    _ => None,
+                };
+                let (tone, message) = match (action, &review.state) {
                     (Some((HandoffAction::Copy, folder)), _) => match folder.to_str() {
                         Some(path) => {
                             cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
@@ -424,7 +433,12 @@ impl FetcherWindow {
                     ),
                     (None, BatchHandoffStatus::Checking) => return,
                 };
-                this.show_section_notice(Section::Handoff, tone, message);
+                if matches!(purpose, HandoffPurpose::AfterTransfer) {
+                    // An automatic refresh must not displace a transfer or recovery error.
+                    this.status = message;
+                } else {
+                    this.show_section_notice(Section::Handoff, tone, message);
+                }
                 cx.notify();
             });
         }));

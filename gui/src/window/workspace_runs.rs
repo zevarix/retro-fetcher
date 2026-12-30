@@ -560,7 +560,7 @@ pub(super) mod tests {
         fs::rename(&destination, &unavailable).unwrap();
         view.update(cx, |view, cx| view.show_current_batch_handoff(cx));
         cx.run_until_parked();
-        fs::rename(unavailable, &destination).unwrap();
+        fs::rename(&unavailable, &destination).unwrap();
         view.read_with(cx, |view, _| {
             assert!(matches!(view.idle_footer(), (super::Tone::Error, message)
                 if message.contains("Handoff") && message.contains("recheck")));
@@ -579,6 +579,23 @@ pub(super) mod tests {
         view.read_with(cx, |view, _| {
             assert!(view.current_batch_handoff().is_some());
             assert!(view.work.is_none());
+        });
+
+        // A later error supersedes the explicit result and survives automatic qualification.
+        let error = fs::metadata(unavailable).unwrap_err().to_string();
+        view.update(cx, |view, cx| {
+            view.set_workflow_error(error.clone());
+            assert!(
+                matches!(view.idle_footer(), (super::Tone::Error, message) if message == error)
+            );
+            view.complete_batch_handoff(None, &std::sync::atomic::AtomicBool::new(false), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.work.is_none());
+            assert!(
+                matches!(view.idle_footer(), (super::Tone::Error, message) if message == error)
+            );
         });
         for name in ["First.bin", "Second.bin"] {
             assert_eq!(fs::read(destination.join(name)).unwrap(), b"bad");
