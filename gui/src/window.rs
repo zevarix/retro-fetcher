@@ -479,7 +479,13 @@ impl FetcherWindow {
         let activity_table = cx.new(|cx| TableState::new(ActivityTable::default(), window, cx));
         let activity_table_subscription =
             cx.subscribe(&activity_table, |this, table, event, cx| {
-                if !matches!(event, TableEvent::SelectRow(_) | TableEvent::ClearSelection) {
+                if !matches!(
+                    event,
+                    TableEvent::SelectRow(_)
+                        | TableEvent::SelectColumn(_)
+                        | TableEvent::SelectCell(_, _)
+                        | TableEvent::ClearSelection
+                ) {
                     return;
                 }
                 // A page refresh can emit multiple events. Project the current
