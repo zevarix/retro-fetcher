@@ -15,6 +15,7 @@ use crate::review::display_text;
 
 use super::batch::count_label;
 use super::batch_flow::BatchRunResult;
+use super::continuation::source_gap_summary;
 use super::download_activity::format_bytes;
 use super::handoff::HandoffAction;
 use super::handoff_state::{BatchHandoffReview, BatchHandoffStatus};
@@ -81,13 +82,28 @@ fn checked_run_scope(run: &BatchRunResult, result: &BatchVerifiedHandoff) -> Opt
         [catalog] => catalog.region.map(|region| region.label()),
         _ => None,
     };
+    let without_source = summary
+        .components
+        .checked_sub(summary.skipped)?
+        .checked_sub(selected)?;
+    let mut detail = scope.detail(region);
+    if result.verified_rows < selected {
+        detail.push_str(&format!(
+            " · {} selected but unverified",
+            selected - result.verified_rows
+        ));
+    }
+    if without_source > 0 {
+        detail.push_str(" · ");
+        detail.push_str(&source_gap_summary(
+            without_source,
+            run.review.remaining_sources,
+        ));
+    }
     Some(RunScope {
         complete: scope.remaining == 0,
-        without_source: summary
-            .components
-            .checked_sub(summary.skipped)?
-            .checked_sub(selected)?,
-        detail: scope.detail(region),
+        without_source,
+        detail,
     })
 }
 
@@ -127,6 +143,33 @@ fn selected_detail(
 }
 
 impl FetcherWindow {
+    /// A historical check belongs only to this approved draft and destination.
+    /// It never authorizes a new download, copy or folder open.
+    pub(super) fn checked_batch_summary(&self, cx: &App) -> Option<String> {
+        if self.busy() || self.batch_flow.review_error.is_some() || !self.batch_resume_available(cx)
+        {
+            return None;
+        }
+        let run = self.batch_flow.last_run.as_ref()?;
+        if self
+            .batch_flow
+            .destination_check
+            .as_ref()
+            .is_some_and(|check| check.folder == run.folder && check.error.is_some())
+        {
+            return None;
+        }
+        let BatchHandoffStatus::Checked(result) = &self.current_batch_handoff()?.state else {
+            return None;
+        };
+        let selected = run.review.estimate.selected;
+        let unverified = selected.checked_sub(result.verified_rows)?;
+        Some(format!(
+            "Last folder check · {selected} selected · {} verified · {unverified} still unverified",
+            result.verified_rows
+        ))
+    }
+
     pub(super) fn render_batch_handoff(&self, cx: &mut Context<Self>) -> AnyElement {
         let review = self.current_batch_handoff();
         let saved_return = self.saved_return_path();
@@ -153,10 +196,11 @@ impl FetcherWindow {
                     .flex_shrink_0()
                     .min_w_0()
                     .gap_2()
+                    .flex_wrap()
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(170.))
                             .text_xl()
                             .font_bold()
                             .child("Retro Distro handoff"),
@@ -176,12 +220,11 @@ impl FetcherWindow {
                             .disabled(self.busy())
                             .on_click(cx.listener(|this, _, _, cx| this.check_batch_handoff(cx))),
                     )
-                    .when(review.and_then(BatchHandoffReview::ready_folder).is_some(), |controls| {
-                        controls.child(Button::new("batch-handoff-save-collection-return")
-                            .label("Save collection return…")
-                            .disabled(self.busy())
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_collection_return(cx))))
-                    }),
+                    .child(Button::new("batch-handoff-save-collection-return")
+                        .label("Save collection return…")
+                        .tooltip("Choose the original Retro Distro request and a folder for its verified file list.")
+                        .disabled(self.busy() || review.and_then(BatchHandoffReview::ready_folder).is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.choose_collection_return(cx)))),
             )
             .when_some(context, |view, (run_folder, run_review)| {
                 let folder = display_text(&run_folder.display().to_string());
@@ -732,8 +775,9 @@ fn handoff_import_guidance(cx: &App) -> Div {
         .gap_1()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .child("Retro Distro: open the original archive; add this folder in Setup. Library → Scan source → Queue hashing.")
-        .child("Plans → review an Archive Draft and copy; Catalogs → refresh Completeness. Keep the source files.")
+        .child("A collection return lists verified files for the original Retro Distro request. Save it outside the verified folder.")
+        .child("For manual import, open the original archive in Retro Distro. Add the folder in Setup, then use Library → Scan source → Queue hashing.")
+        .child("In Plans, review an Archive Draft and copy. Refresh Completeness in Catalogs. Keep the source files.")
 }
 
 #[cfg(test)]

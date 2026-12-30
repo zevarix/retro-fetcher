@@ -1,5 +1,5 @@
 use gpui_base::StyledExt;
-use gpui_kit::component::button::{Button, ButtonCustomVariant};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::chart::BarChart;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
@@ -13,6 +13,7 @@ use retro_fetcher::application::{
 
 use super::FetcherWindow;
 use super::batch::{count_label, estimated_bytes};
+use super::presentation::selected_filter;
 use crate::review::{CoverageFilter, ReviewCoverage, display_text};
 
 pub(super) struct PlanOverview {
@@ -295,7 +296,7 @@ impl PlanOverview {
                     .child(
                         Button::new("plan-size-distribution")
                             .small()
-                            .label("Catalog info")
+                            .label(if show_size_distribution { "Hide catalog info" } else { "Catalog info" })
                             .selected(show_size_distribution)
                             .aria_expanded(show_size_distribution)
                             .track_focus(info_focus)
@@ -329,23 +330,19 @@ impl PlanOverview {
                     .flex_wrap()
                     .child(div().text_xs().font_semibold().child("State:"))
                     .child(
-                        Button::new("clear-plan-filter")
+                        selected_filter("clear-plan-filter", filter.is_none())
                             .small()
                             .label("All states")
                             .accessibility_label("Show all plan states")
-                            .selected(filter.is_none())
-                            .toggled(filter.is_none())
                             .disabled(retry_disabled)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.set_plan_filter(None, cx);
                             })),
                     )
                     .children(segments.into_iter().map(|(status, count, _)| {
-                        Button::new(status.label())
+                        selected_filter(status.label(), filter == Some(status))
                             .small()
                             .label(format!("{} {count}", status.label()))
-                            .selected(filter == Some(status))
-                            .toggled(filter == Some(status))
                             .disabled(count == 0 || retry_disabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let filter = (this.plan_filter != Some(status)).then_some(status);
@@ -397,9 +394,8 @@ impl PlanOverview {
             .gap_3()
             .p_3()
             .text_sm()
-            .child(div().font_semibold().child("Catalog information"))
             .child(
-                div().child(
+                div().font_semibold().child(
                     self.name
                         .clone()
                         .unwrap_or_else(|| "Unnamed catalog".into()),
@@ -482,7 +478,7 @@ impl PlanOverview {
 
 pub(super) fn readiness_summary(readiness: SourceReadiness) -> String {
     format!(
-        "{} ready · {} source checks · {} unchecked · {} deferred · {} no match · {} need review · {} skipped",
+        "{} ready with sources · {} source checks · {} unchecked · {} deferred · {} no match · {} need review · {} skipped",
         readiness.ready,
         readiness.source_review,
         readiness.unchecked,
@@ -503,13 +499,4 @@ pub(super) fn plan_card(cx: &App) -> Hsla {
 
 pub(super) fn plan_accent(cx: &App) -> Hsla {
     cx.theme().primary
-}
-
-pub(super) fn plan_action(cx: &App) -> ButtonCustomVariant {
-    let accent = plan_accent(cx);
-    ButtonCustomVariant::new(cx)
-        .color(accent)
-        .foreground(cx.theme().link)
-        .hover(accent.opacity(0.26))
-        .active(accent.opacity(0.32))
 }

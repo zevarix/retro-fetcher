@@ -488,7 +488,7 @@ fn torrent_detail(estimate: &BatchEstimate) -> Option<String> {
         ),
     };
     Some(format!(
-        "Selected · {members} · {size} · Boundary overhead · {overhead}"
+        "Before extraction · {members} · {size} · Extra piece bytes · {overhead}"
     ))
 }
 
@@ -497,6 +497,10 @@ pub(super) fn workspace_breakdown(estimate: &BatchEstimate, cx: &App) -> impl In
     let output = estimate.output_bytes;
     let incomplete = missing_coverage(estimate);
     let total = transfer as f64 + output as f64;
+    let show_chart = !incomplete
+        && total > 0.
+        && estimate.unknown_transfers == 0
+        && estimate.unknown_outputs == 0;
     let staging = rgb(if cx.theme().is_dark() {
         0xb3a99f
     } else {
@@ -515,7 +519,7 @@ pub(super) fn workspace_breakdown(estimate: &BatchEstimate, cx: &App) -> impl In
             staging,
         ),
         (
-            "Verified output",
+            "Verified files on disk",
             output,
             estimate.unknown_outputs,
             plan_accent(cx),
@@ -526,29 +530,23 @@ pub(super) fn workspace_breakdown(estimate: &BatchEstimate, cx: &App) -> impl In
         .when_some(torrent_detail(estimate), |view, detail| {
             view.child(div().text_sm().child(detail))
         })
-        .when(
-            !incomplete
-                && total > 0.
-                && estimate.unknown_transfers == 0
-                && estimate.unknown_outputs == 0,
-            |chart| {
-                chart.child(
-                    h_flex()
-                        .h(px(6.))
-                        .w_full()
-                        .max_w(px(420.))
-                        .rounded_full()
-                        .overflow_hidden()
-                        .children(parts.map(|(_, bytes, _, color)| {
-                            div()
-                                .h_full()
-                                .flex_shrink_0()
-                                .w(relative((bytes as f64 / total) as f32))
-                                .bg(color)
-                        })),
-                )
-            },
-        )
+        .when(show_chart, |chart| {
+            chart.child(
+                h_flex()
+                    .h(px(6.))
+                    .w_full()
+                    .max_w(px(420.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .children(parts.map(|(_, bytes, _, color)| {
+                        div()
+                            .h_full()
+                            .flex_shrink_0()
+                            .w(relative((bytes as f64 / total) as f32))
+                            .bg(color)
+                    })),
+            )
+        })
         .child(
             h_flex()
                 .flex_wrap()
@@ -564,7 +562,9 @@ pub(super) fn workspace_breakdown(estimate: &BatchEstimate, cx: &App) -> impl In
                         .map(|(label, bytes, unknown, color)| {
                             h_flex()
                                 .gap_1()
-                                .child(div().size(px(7.)).rounded_full().bg(color))
+                                .when(show_chart, |row| {
+                                    row.child(div().size(px(7.)).rounded_full().bg(color))
+                                })
                                 .child(format!("{label} · {}", estimated_bytes(bytes, unknown)))
                         }),
                 ),
@@ -593,7 +593,7 @@ mod tests {
         assert_eq!(
             torrent_detail(&estimate).as_deref(),
             Some(
-                "Selected · 483 torrent files · 6.1 GiB · Boundary overhead · unknown (483 piece ranges missing)"
+                "Before extraction · 483 torrent files · 6.1 GiB · Extra piece bytes · unknown (483 piece ranges missing)"
             )
         );
     }
@@ -614,7 +614,7 @@ mod tests {
         );
         assert_eq!(
             torrent_detail(&estimate).as_deref(),
-            Some("Selected · 1 torrent file · 2.9 KiB · Boundary overhead · 30.0 KiB")
+            Some("Before extraction · 1 torrent file · 2.9 KiB · Extra piece bytes · 30.0 KiB")
         );
     }
 

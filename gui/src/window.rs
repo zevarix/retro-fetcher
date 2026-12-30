@@ -67,7 +67,7 @@ use batch::{ReviewExport, count_label};
 use document::{full_text_tooltip, remember_recent_dat};
 use handoff::HandoffReview;
 use handoff_state::{BatchHandoffReview, HandoffCheck};
-use plan_overview::{PlanOverview, plan_action, plan_background};
+use plan_overview::{PlanOverview, plan_background};
 use recovery::{DownloadAction, WorkspaceReview};
 use sharing::{SharingControl, SharingMember, SharingPayload, SharingState, SharingTorrent};
 use torrent_review::TorrentReviewPage;
@@ -2204,23 +2204,6 @@ impl FetcherWindow {
         let (plan_ready, document_title) = self
             .catalog_context
             .sidebar_plan_context(active_plan_ready, self.document_title.clone());
-        let activity_progress = match self.work.as_ref() {
-            Some(Work::Download { .. }) => (if self.batch_flow.is_downloading() {
-                self.batch_flow.activity.as_ref()
-            } else {
-                self.download_activity.as_ref()
-            })
-            .filter(|download| download.rows > 0)
-            .map(|download| (download.processed(), download.rows)),
-            Some(
-                Work::Search(_) | Work::SearchAndCheckTorrents(_) | Work::FindRemainingSources(_),
-            ) => self
-                .discovery_progress
-                .rows()
-                .filter(|rows| rows.total > 0)
-                .map(|rows| (rows.completed, rows.total)),
-            _ => None,
-        };
         let charcoal = cx.theme().sidebar;
         let selected_surface = cx.theme().sidebar_accent;
         let secondary_text = cx.theme().sidebar_foreground;
@@ -2302,12 +2285,7 @@ impl FetcherWindow {
                                     count_label(plan_ready, "row", "rows")
                                 ),
                             )),
-                            Section::Activity => activity_progress.map(|(processed, total)| {
-                                (
-                                    format!("{processed}/{total}"),
-                                    format!("Activity, {processed} of {total} rows processed"),
-                                )
-                            }),
+                            Section::Activity => self.activity_badge(),
                             _ => None,
                         };
                         let active = self.section == section;
@@ -2560,21 +2538,19 @@ impl FetcherWindow {
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new("activity-batch-scope")
+                                presentation::selected_filter("activity-batch-scope", batch_active)
                                     .small()
                                     .label("Batch activity")
-                                    .toggled(batch_active)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.show_batch_activity = true;
                                         cx.notify();
                                     })),
                             )
                             .child(
-                                Button::new("activity-catalog-scope")
+                                presentation::selected_filter("activity-catalog-scope", !batch_active)
                                     .small()
                                     .label("Catalog activity")
                                     .disabled(self.batch_flow.is_downloading())
-                                    .toggled(!batch_active)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.show_batch_activity = false;
                                         cx.notify();
@@ -2682,13 +2658,22 @@ impl FetcherWindow {
                                     .items_start()
                                     .child(
                                         div().text_color(cx.theme().muted_foreground).child(
-                                            "Discovery and download progress will appear here.",
+                                            if self.catalogs_overview_visible() {
+                                                "Choose a catalog above to see its source searches and downloads."
+                                            } else if self.session.is_some() {
+                                                "No activity for this catalog yet. Open Plan to review its sources."
+                                            } else {
+                                                "Open a catalog in Plan to see its source searches and downloads."
+                                            },
                                         ),
                                     )
+                                    .when(self.batch_flow.last_run.is_some() || self.batch_flow.activity.is_some(), |empty| {
+                                        empty.child(div().child("Open Batch activity above for the full run and file results."))
+                                    })
                                     .child(
                                         Button::new("activity-go-to-plan")
                                             .label("Go to Plan")
-                                            .custom(plan_action(cx))
+                                            .primary()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.section = Section::Plan;
                                                 this.restart_review = None;
@@ -2720,40 +2705,33 @@ impl FetcherWindow {
                 }
             },
             |work| {
+                let elapsed = download_activity::clock(self.elapsed);
+                let stopping = work
+                    .stop_flag()
+                    .is_some_and(|stop| stop.load(Ordering::Relaxed));
+                let work_label = work.label(self.is_archive_review(cx));
                 if let Some(progress) = &handoff_progress {
-                    let stopping = work
-                        .stop_flag()
-                        .is_some_and(|stop| stop.load(Ordering::Relaxed));
+                    let phase = if stopping {
+                        work_label
+                    } else {
+                        handoff_view::progress_title(progress)
+                    };
                     format!(
-                        "{} · {} · {}s",
-                        if stopping {
-                            work.label(self.is_archive_review(cx))
-                        } else {
-                            handoff_view::progress_title(progress)
-                        },
-                        handoff_view::progress_detail(progress),
-                        self.elapsed,
+                        "{phase} · {} · {elapsed}",
+                        handoff_view::progress_detail(progress)
                     )
                 } else if let Some(progress) = &storage_progress {
-                    let stopping = work
-                        .stop_flag()
-                        .is_some_and(|stop| stop.load(Ordering::Relaxed));
+                    let phase = if stopping {
+                        work_label
+                    } else {
+                        progress.phase.label()
+                    };
                     format!(
-                        "{} · {} · {}s",
-                        if stopping {
-                            work.label(self.is_archive_review(cx))
-                        } else {
-                            progress.phase.label()
-                        },
-                        storage::progress_detail(progress),
-                        self.elapsed,
+                        "{phase} · {} · {elapsed}",
+                        storage::progress_detail(progress)
                     )
                 } else {
-                    format!(
-                        "{} · {}s",
-                        work.label(self.is_archive_review(cx)),
-                        self.elapsed
-                    )
+                    format!("{work_label} · {elapsed}")
                 }
             },
         );
@@ -2791,6 +2769,7 @@ impl FetcherWindow {
                     .when(
                         self.section == Section::Plan
                             && self.plan_stage == plan_flow::PlanStage::Review
+                            && self.plan_review_tab != plan_flow::PlanReviewTab::TorrentFiles
                             && !self.catalogs_overview_visible()
                             && active.is_none()
                             && self
@@ -2803,15 +2782,7 @@ impl FetcherWindow {
                                 Button::new("show-torrent-review-from-status")
                                     .debug_selector(|| "plan-footer-torrent-files".into())
                                     .small()
-                                    .label(
-                                        if self.plan_review_tab
-                                            == plan_flow::PlanReviewTab::TorrentFiles
-                                        {
-                                            "Go to torrent files"
-                                        } else {
-                                            "Review torrent files"
-                                        },
-                                    )
+                                    .label("Review torrent files")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         torrent_review::reveal_files(this, window, cx);
                                     })),
@@ -2834,8 +2805,10 @@ impl FetcherWindow {
                     ),
             )
             .when_some(
+                // Activity and Handoff already show the path in the progress card.
                 handoff_progress
                     .as_ref()
+                    .filter(|_| !matches!(self.section, Section::Activity | Section::Handoff))
                     .and_then(|progress| progress.current_path.as_ref()),
                 |footer, path| {
                     footer.child(

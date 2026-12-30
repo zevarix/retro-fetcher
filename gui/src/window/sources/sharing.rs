@@ -20,8 +20,8 @@ pub(in crate::window) struct SharingInputs {
 
 impl SharingInputs {
     pub(in crate::window) fn new(window: &mut Window, cx: &mut Context<FetcherWindow>) -> Self {
-        let rate = cx.new(|cx| InputState::new(window, cx).placeholder("Unlimited"));
-        let ratio = cx.new(|cx| InputState::new(window, cx).placeholder("Off"));
+        let rate = cx.new(|cx| InputState::new(window, cx).placeholder("No rate limit"));
+        let ratio = cx.new(|cx| InputState::new(window, cx).placeholder("No ratio limit"));
         let subscriptions = [
             cx.observe(&rate, |_, _, cx| cx.notify()),
             cx.observe(&ratio, |_, _, cx| cx.notify()),
@@ -84,6 +84,12 @@ impl FetcherWindow {
             .gap_2()
             .pb_4()
             .child(div().text_lg().font_semibold().child("Sharing limits"))
+            .child(div().text_sm().child(
+                "Choose whether to share when reviewing a download. Manage existing jobs in Activity → Sharing.",
+            ))
+            .child(div().text_sm().child(
+                "BitTorrent uses DHT to find peers even for Download only. These limits control uploads of verified data.",
+            ))
             .child(
                 h_flex()
                     .items_start()
@@ -105,10 +111,10 @@ impl FetcherWindow {
                             .flex_1()
                             .min_w_0()
                             .gap_1()
-                            .child(div().text_sm().child("Automatically stop at ratio"))
+                            .child(div().text_sm().child("Stop sharing at upload ratio"))
                             .child(
                                 Input::new(&self.sharing.ratio)
-                                    .aria_label("Automatically stop at ratio")
+                                    .aria_label("Stop sharing at upload ratio")
                                     .disabled(busy),
                             ),
                     ),
@@ -117,7 +123,7 @@ impl FetcherWindow {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Leave either field blank to turn off that limit. A ratio of 1.000 allows up to the verified download size."),
+                    .child("A blank field leaves that limit uncapped. A ratio of 1.000 stops sharing when uploaded data reaches the verified download size."),
             )
     }
 }

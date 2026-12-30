@@ -26,7 +26,7 @@ use super::plan_overview::{self, plan_card};
 use super::{FetcherWindow, Section, Work};
 
 pub(super) struct SourceContinuation {
-    pub(super) components: usize,
+    origin: String,
     folder: PathBuf,
     fingerprint: String,
 }
@@ -37,12 +37,22 @@ pub(super) struct ContinuationConflict {
     fingerprint: String,
 }
 
+/// Only source-less rows eligible for discovery count toward a new search.
+/// Selected files that failed or stopped stay with the original run.
+pub(super) fn source_gap_summary(without_source: usize, searchable: usize) -> String {
+    match without_source.checked_sub(searchable) {
+        Some(0) => format!("{searchable} to search"),
+        Some(review) => format!(
+            "{searchable} to search · {}",
+            count_label(review, "needs review", "need review")
+        ),
+        None => format!("{without_source} without a usable source"),
+    }
+}
+
 impl SourceContinuation {
-    pub(super) fn origin_summary(&self) -> String {
-        format!(
-            "Earlier run · {} needed sources",
-            count_label(self.components, "component", "components"),
-        )
+    pub(super) fn origin_summary(&self) -> &str {
+        &self.origin
     }
 
     fn matches(&self, folder: &std::path::Path, fingerprint: &str) -> bool {
@@ -251,6 +261,11 @@ impl FetcherWindow {
             cx.notify();
             return;
         }
+        let without_source = last.review.estimate.unresolved;
+        let origin = format!(
+            "Earlier run · {without_source} without a usable source · {}",
+            source_gap_summary(without_source, last.review.remaining_sources)
+        );
         let operation = match self
             .batch_flow
             .begin_operation(BatchOperation::PrepareRemainingSources)
@@ -273,7 +288,6 @@ impl FetcherWindow {
             let prepared = (|| {
                 document.sync_active(&mut active)?;
                 let run = open_activity_run(&origin_folder, &origin_fingerprint)?;
-                let components = run.remaining_source_count()?;
                 let draft = if replace_current {
                     run.remaining_sources_draft()?
                 } else {
@@ -288,7 +302,6 @@ impl FetcherWindow {
                     document,
                     active,
                     context,
-                    components,
                 })))
             })();
             (document, active, prepared)
@@ -309,7 +322,8 @@ impl FetcherWindow {
                 this.session = active;
                 match prepared {
                     Ok(Preparation::Ready(prepared)) => {
-                        let PreparedSources { document, active, context, components } = *prepared;
+                        let PreparedSources { document, active, context } = *prepared;
+                        let components = context.remaining_search_count();
                         this.catalog_document = document;
                         this.session = active;
                         this.catalog_context = context;
@@ -318,7 +332,7 @@ impl FetcherWindow {
                         this.legacy_workspace = false;
                         this.batch_flow.clear_prepared_download();
                         this.batch_flow.continuation = Some(SourceContinuation {
-                            components, folder, fingerprint,
+                            origin, folder, fingerprint,
                         });
                         this.batch_sharing_page = None;
                         let window = this.window;
@@ -330,7 +344,7 @@ impl FetcherWindow {
                         this.section = Section::Plan;
                         this.plan_stage = PlanStage::Review;
                         this.refresh_page(cx);
-                        this.status = format!("Plan prepared with {components} components to search. Find sources, then review the download destination.");
+                        this.status = format!("Plan prepared · {components} to search. Review sources before choosing a download folder.");
                     }
                     Ok(Preparation::DifferentDraft(reason)) => {
                         this.batch_flow.continuation_conflict = Some(ContinuationConflict {
@@ -355,8 +369,8 @@ impl FetcherWindow {
         let continuation = self.batch_flow.continuation.as_ref()?;
         Some(v_flex().p_3().gap_1().border_1().border_color(cx.theme().border)
             .rounded(cx.theme().radius).bg(plan_card(cx))
-            .child(div().text_sm().font_semibold().child(continuation.origin_summary()))
-            .child(div().text_xs().child("This new plan searches files without a previous source. Earlier selections stay in the original run and are skipped here. Failed or stopped files still use Retry in Activity."))
+            .child(div().text_sm().font_semibold().child(continuation.origin_summary().to_owned()))
+            .child(div().text_xs().child("This plan skips earlier selections. Use Retry in Activity for failed or stopped files. Review flagged files separately."))
             .child(div().text_xs().child("Review the new source choices and choose a download folder. You can reuse the earlier folder when output paths do not conflict. The earlier approval, results and output are preserved.")))
     }
 
@@ -391,7 +405,6 @@ struct PreparedSources {
     document: CatalogDocument,
     active: Option<Session>,
     context: CatalogContext,
-    components: usize,
 }
 
 /// One ordinary worker walks the unfinished catalogs. Return every completed
@@ -476,7 +489,7 @@ fn discover_remaining(
 
 #[cfg(test)]
 mod tests {
-    use super::discover_remaining;
+    use super::{discover_remaining, source_gap_summary};
     use crate::activity::ActivityWriter;
     use crate::catalog_document::CatalogDocument;
     use retro_fetcher::application::{BatchSelection, Session};
@@ -484,6 +497,15 @@ mod tests {
     use std::io;
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn source_gaps_distinguish_searchable_files_from_review_in_the_recorded_batch() {
+        // #167's two catalogs left six rows outside the next discovery pass.
+        assert_eq!(
+            source_gap_summary(2_105, 2_099),
+            "2099 to search · 6 need review"
+        );
+    }
 
     fn catalog(folder: &Path, identity: char, selected: bool) -> io::Result<Session> {
         let path = folder.join(format!("{identity}.json"));

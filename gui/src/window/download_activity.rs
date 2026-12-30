@@ -321,9 +321,11 @@ fn render_history(activity: &DownloadActivity, done: bool, cx: &App) -> Div {
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(if done {
-                            "The run ended before a trend could be measured."
+                            "No transfer trend was measured."
+                        } else if current_rate.is_some() {
+                            "Collecting speed samples…"
                         } else {
-                            "Waiting for current transfer observations."
+                            "Recent speed unavailable"
                         }),
                 )
             },
@@ -362,7 +364,12 @@ fn pct(value: u64, total: u64) -> f32 {
 }
 
 pub(super) fn format_bytes(bytes: u64) -> String {
-    const UNITS: [(u64, &str); 3] = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
+    const UNITS: [(u64, &str); 4] = [
+        (1 << 40, "TiB"),
+        (1 << 30, "GiB"),
+        (1 << 20, "MiB"),
+        (1 << 10, "KiB"),
+    ];
     if let Some((unit, label)) = UNITS.into_iter().find(|(unit, _)| bytes >= *unit) {
         format!("{:.1} {label}", bytes as f64 / unit as f64)
     } else {
@@ -405,14 +412,14 @@ pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Di
                         .child(div().font_semibold().text_color(color).child(label))
                         .child(div().flex_1().min_w_0().truncate().child(
                             group.name.as_ref().map_or_else(
-                                || format!("Shared transfer {}", index + 1).into(),
+                                || format!("Torrent group {}", index + 1).into(),
                                 |name| display_text(name),
                             ),
                         )),
                 )
                 .child(crate::busy::progress(
                     ("activity-parent-progress", index),
-                    format!("Shared transfer {}: {label}", index + 1),
+                    format!("Torrent group {}: {label}", index + 1),
                     (!preparing && stats.total > 0).then(|| pct(stats.received, stats.total)),
                     px(7.),
                     Some(color),
@@ -422,16 +429,21 @@ pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Di
                     div()
                         .text_color(cx.theme().muted_foreground)
                         .whitespace_normal()
-                        .child(if preparing {
-                            "Preparing the shared transfer; file progress begins after checks."
-                                .to_owned()
-                        } else {
-                            format!(
-                                "{} / {} observed verified file bytes · {}",
-                                format_bytes(stats.received),
-                                format_bytes(stats.total),
+                        .child(match stats.state {
+                            TorrentBatchState::CheckingFiles => {
+                                "Checking files on disk for reusable data.".to_owned()
+                            }
+                            TorrentBatchState::FindingMetadata => {
+                                "Finding torrent metadata before checking local files.".to_owned()
+                            }
+                            _ => format!(
+                                "{} · {}",
+                                super::torrent_activity::checked_source_bytes(
+                                    stats.received,
+                                    stats.total
+                                ),
                                 super::torrent_activity::network_status(group, now)
-                            )
+                            ),
                         }),
                 )
         }))
@@ -439,9 +451,9 @@ pub(super) fn render_batch_progress(activity: &DownloadActivity, cx: &App) -> Di
 
 /// Compact telemetry for the bounded unified queue. Samples are the existing
 /// physical-transfer history, not a sum of logical component rows.
-pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
+pub(super) fn render_compact(activity: &DownloadActivity, local_progress: bool, cx: &App) -> Div {
     let history = &activity.history;
-    let done = activity.storage_progress.is_some()
+    let done = local_progress
         || matches!(
             activity.phase,
             DownloadPhase::Finalizing
@@ -457,13 +469,16 @@ pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
     let current_rate = history.current_rate(Instant::now());
     let rate = if done {
         history.peak_bytes_per_second.map_or_else(
-            || "No rate samples".to_owned(),
-            |rate| format!("Peak observed speed {}/s", format_bytes(rate)),
+            || "No speed samples".to_owned(),
+            |rate| format!("Peak speed {}/s", format_bytes(rate)),
         )
     } else {
         current_rate.map_or_else(
-            || "Current speed unavailable".to_owned(),
-            |rate| format!("{}/s", format_bytes(rate)),
+            || "Combined speed unavailable".to_owned(),
+            |rate| match rate {
+                0 => "Combined speed 0 B/s (measured)".to_owned(),
+                _ => format!("Combined speed {}/s", format_bytes(rate)),
+            },
         )
     };
     let eta = activity
@@ -493,39 +508,67 @@ pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .child(div().font_semibold().child(Text::new(
-                    "activity-transfer-summary".into(),
-                    format!("{rate} · {} received", format_bytes(history.bytes_received)).into(),
-                )))
                 .child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if done {
-                            "Recorded outcomes. Handoff checks the files currently present."
-                                .to_owned()
-                        } else {
-                            eta.map_or_else(
-                                || "File ETA unknown".to_owned(),
-                                |eta| format!("File ETA {}", clock(eta.as_secs())),
-                            )
-                        }),
-                ),
+                    div().font_semibold().whitespace_normal().child(Text::new(
+                        "activity-transfer-summary".into(),
+                        format!(
+                            "This run · {rate} · {} received",
+                            format_bytes(history.bytes_received)
+                        )
+                        .into(),
+                    )),
+                )
+                .when(!local_progress, |column| {
+                    column.child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .whitespace_normal()
+                            .child(if done {
+                                "Recorded outcomes. Handoff checks the files currently present."
+                                    .to_owned()
+                            } else if activity.phase == DownloadPhase::Verifying
+                                && activity.torrents.active_groups.is_empty()
+                            {
+                                "Checking output on disk.".to_owned()
+                            } else if let Some(eta) = eta {
+                                format!("File ETA {}", clock(eta.as_secs()))
+                            } else if !activity.torrents.groups.is_empty() {
+                                "Each torrent counts once, including extra piece bytes.".to_owned()
+                            } else {
+                                "File ETA unknown".to_owned()
+                            }),
+                    )
+                }),
         )
         .when_else(
             history.samples.len() >= 2 && (done || current_rate.is_some()),
             |line| {
                 let samples: Vec<_> = history.samples.iter().copied().collect();
+                // Samples may be irregular or restart after a stale interval.
+                // Show the actual elapsed range instead of assuming a fixed window.
+                let start = clock(samples[0].elapsed.as_secs());
+                let end = clock(samples[samples.len() - 1].elapsed.as_secs());
                 line.child(
-                    div().w(px(192.)).h(px(44.)).flex_shrink_0().child(
-                        LineChart::new(samples)
-                            .x(|sample| format!("{} ms", sample.elapsed.as_millis()))
-                            .y(move |sample| sample.bytes_per_second as f64 / divisor)
-                            .y_domain(0., (scale as f64 / divisor).max(1.))
-                            .x_axis(false)
-                            .stroke(cx.theme().primary)
-                            .appear(false)
-                            .interactive(false),
-                    ),
+                    v_flex()
+                        .w(px(192.))
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("Recent speed · {start}–{end}")),
+                        )
+                        .child(
+                            div().h(px(28.)).child(
+                                LineChart::new(samples)
+                                    .x(|sample| format!("{} ms", sample.elapsed.as_millis()))
+                                    .y(move |sample| sample.bytes_per_second as f64 / divisor)
+                                    .y_domain(0., (scale as f64 / divisor).max(1.))
+                                    .x_axis(false)
+                                    .stroke(cx.theme().primary)
+                                    .appear(false)
+                                    .interactive(false),
+                            ),
+                        ),
                 )
             },
             |line| {
@@ -536,8 +579,10 @@ pub(super) fn render_compact(activity: &DownloadActivity, cx: &App) -> Div {
                         .text_color(cx.theme().muted_foreground)
                         .child(if done {
                             "No transfer trend was measured."
+                        } else if current_rate.is_some() {
+                            "Collecting speed samples…"
                         } else {
-                            "Waiting for current transfer observations."
+                            "Recent speed unavailable"
                         }),
                 )
             },

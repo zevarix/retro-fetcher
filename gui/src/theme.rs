@@ -144,14 +144,14 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         let card = color(0xfdfdfb, 0x242428);
         let panel = color(0xf2f2ed, 0x2b2b30);
         let ink = color(0x232327, 0xecece8);
-        let secondary_ink = color(0x55554f, 0xa9a9a1);
+        let secondary_ink = color(0x55554f, 0xc4c4bd);
         let line = color(0xd3d3cb, 0x3a3a40);
         let strong_line = color(0xbcbcb2, 0x4a4a52);
+        // In dark mode Kit also blends the input border into the field itself.
+        let control_edge = color(0x74746e, 0xa2a2aa);
         let action = color(0x2467ad, 0x76b5f3);
         let action_hover = color(0x19558f, 0x9bcaff);
         let action_soft = color(0xe4eef8, 0x20354a);
-        let button_action = color(0x2467ad, 0x3078bd);
-        let button_action_hover = color(0x19558f, 0x2467ad);
         let red = color(0xbc2322, 0xff7b72);
         let red_hover = color(0xa61b1b, 0xff9a92);
         let red_soft = color(0xfbeae9, 0x3d2322);
@@ -165,7 +165,7 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.background = ground;
         theme.foreground = ink;
         theme.border = line;
-        theme.input = strong_line;
+        theme.input = control_edge;
         theme.caret = ink;
         theme.accent = panel;
         theme.accent_foreground = ink;
@@ -183,17 +183,19 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.button_foreground = ink;
         theme.button_hover = panel;
         theme.button_active = ground;
-        // Normal actions and progress are blue; reserve red for errors and
-        // destructive actions. Dark text accents stay distinct from button fills
-        // so both small labels and the controls retain their contrast.
+        // Keep the same opaque, contrasting pair for primary controls and buttons.
         theme.primary = action;
         theme.primary_foreground = if dark { ground } else { white };
         theme.primary_hover = action_hover;
         theme.primary_active = action_hover;
-        theme.button_primary = button_action;
-        theme.button_primary_foreground = white;
-        theme.button_primary_hover = button_action_hover;
-        theme.button_primary_active = button_action_hover;
+        theme.button_primary = action;
+        theme.button_primary_foreground = theme.primary_foreground;
+        theme.button_primary_hover = action_hover;
+        theme.button_primary_active = action_hover;
+        theme.info = action;
+        theme.info_foreground = theme.primary_foreground;
+        theme.info_hover = action_hover;
+        theme.info_active = action_hover;
         theme.secondary = panel;
         theme.secondary_foreground = ink;
         theme.secondary_hover = ground;
@@ -229,7 +231,8 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.link = action;
         theme.link_hover = action_hover;
         theme.link_active = action_hover;
-        theme.ring = action;
+        // Kit draws the outside focus band at half opacity.
+        theme.ring = color(0x001339, 0xd7efff);
         theme.focus_ring = true;
         theme.selection = action_soft;
         theme.drag_border = action;
@@ -237,7 +240,7 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.progress_bar = action;
         theme.slider_bar = action;
         theme.slider_thumb = card;
-        theme.switch = strong_line;
+        theme.switch = control_edge;
         theme.switch_thumb = card;
         theme.skeleton = line;
 
@@ -278,7 +281,7 @@ pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
         theme.sidebar_primary = rgb(0x76b5f3).into();
         theme.sidebar_primary_foreground = theme.sidebar;
         theme.scrollbar = ground;
-        theme.scrollbar_thumb = strong_line;
+        theme.scrollbar_thumb = control_edge;
         theme.scrollbar_thumb_hover = secondary_ink;
         theme.chart_1 = action;
         theme.chart_2 = green;

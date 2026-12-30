@@ -162,6 +162,16 @@ pub(super) fn offer_title(offer: &CatalogOffer) -> String {
     }
 }
 
+/// Keep the original publisher ID for filtering, provenance and exact selection.
+pub(super) fn publisher_name(provider: &str) -> String {
+    match provider {
+        "no_intro" | "no-intro" | "nointro" => "No-Intro".into(),
+        "redump" => "Redump".into(),
+        "tosec" => "TOSEC".into(),
+        _ => provider.replace('_', " "),
+    }
+}
+
 pub(super) fn matches_offer(offer: &CatalogOffer, query: &str, provider: Option<&str>) -> bool {
     if provider.is_some_and(|provider| provider != offer.identity().provider()) {
         return false;
@@ -170,8 +180,9 @@ pub(super) fn matches_offer(offer: &CatalogOffer, query: &str, provider: Option<
         return true;
     }
     let searchable = format!(
-        "{} {} {} {}",
+        "{} {} {} {} {}",
         offer.identity().provider(),
+        publisher_name(offer.identity().provider()),
         offer.identity().system(),
         offer.identity().series().unwrap_or_default(),
         offer.version(),

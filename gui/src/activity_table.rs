@@ -39,7 +39,9 @@ struct ActivityCell {
     catalog: Arc<str>,
     name_label: SharedString,
     catalog_label: SharedString,
+    review_reason: Option<Arc<str>>,
     phase: QueuePhase,
+    size_label: &'static str,
     bytes: Option<(u64, u64)>,
 }
 
@@ -51,8 +53,27 @@ impl ActivityCell {
             catalog: Arc::clone(row.catalog),
             name_label: display_text(row.name),
             catalog_label: display_text(row.catalog),
+            review_reason: row
+                .detail
+                .filter(|_| row.phase == QueuePhase::NeedsReview)
+                .cloned(),
             phase: row.phase,
+            size_label: row.size_label(),
             bytes: row.bytes,
+        }
+    }
+
+    fn size_detail(&self) -> SharedString {
+        let label = self.size_label;
+        match self.bytes {
+            Some((size, _)) if self.phase.shows_output() => {
+                format!("{label} · {size} bytes").into()
+            }
+            Some((received, total)) if total > 0 => {
+                format!("{label} · {received} of {total} bytes").into()
+            }
+            Some((received, _)) => format!("{label} · {received} bytes · total unknown").into(),
+            None => "Size unavailable".into(),
         }
     }
 
@@ -123,8 +144,14 @@ impl ActivityTable {
         }
         let mut changed = false;
         for (cell, row) in self.rows.iter_mut().zip(visible) {
-            if cell.phase != row.phase || cell.bytes != row.bytes {
+            let reason = row.detail.filter(|_| row.phase == QueuePhase::NeedsReview);
+            if cell.phase != row.phase
+                || cell.bytes != row.bytes
+                || cell.review_reason.as_ref() != reason
+            {
+                cell.review_reason = reason.cloned();
                 cell.phase = row.phase;
+                cell.size_label = row.size_label();
                 cell.bytes = row.bytes;
                 changed = true;
             }
@@ -177,7 +204,7 @@ impl TableDelegate for ActivityTable {
                 px(196.).max(self.viewport_width - state_width - progress_width - px(16.)),
             ),
             1 => ("state", "State", state_width),
-            _ => ("progress", "File bytes", progress_width),
+            _ => ("progress", "File size", progress_width),
         };
         Column::new(id, name)
             .width(width)
@@ -222,8 +249,10 @@ impl TableDelegate for ActivityTable {
         let body = v_flex().min_w_0().h_full().justify_center().text_xs();
         match column {
             0 => {
-                let name = cell.name_label.clone();
-                let catalog = cell.catalog_label.clone();
+                let context = cell.review_reason.as_deref().map_or_else(
+                    || cell.catalog_label.clone(),
+                    |reason| format!("{reason} · {}", cell.catalog_label).into(),
+                );
                 body.child(
                     div()
                         .id(("activity-component-name", cell.row))
@@ -233,7 +262,6 @@ impl TableDelegate for ActivityTable {
                         .line_height(px(16.))
                         .truncate()
                         .font_semibold()
-                        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                         .child(cell.name_label.clone()),
                 )
                 .child(
@@ -244,31 +272,43 @@ impl TableDelegate for ActivityTable {
                         .line_height(px(16.))
                         .truncate()
                         .text_color(cx.theme().muted_foreground)
-                        .tooltip(move |window, cx| Tooltip::new(catalog.clone()).build(window, cx))
-                        .child(cell.catalog_label.clone()),
+                        .child(context),
                 )
             }
+            1 if cell.phase == QueuePhase::NeedsReview => body
+                .child(phase_badge(cell.phase, cx))
+                .child(div().line_height(px(16.)).child("Review in Plan")),
             1 => body.child(phase_badge(cell.phase, cx)),
             _ => {
-                let detail: SharedString = match cell.bytes {
-                    Some((received, total)) if total > 0 => {
-                        format!("{received} of {total} file bytes").into()
+                let detail = cell.size_detail();
+                let Some((received, total)) = cell.bytes else {
+                    return body.child("—");
+                };
+                let (value, unit) = compact_bytes(received);
+                let progress = if cell.phase.shows_output() {
+                    format!("{value} {unit}")
+                } else if total == 0 {
+                    format!("{value} {unit} / ?")
+                } else {
+                    let (limit, scale) = compact_bytes(total);
+                    if unit == scale || received == 0 {
+                        format!("{value}/{limit} {scale}")
+                    } else {
+                        format!("{value} {unit}/{limit} {scale}")
                     }
-                    Some((received, _)) => format!("{received} file bytes; total unknown").into(),
-                    None => "No measured file bytes".into(),
                 };
                 body.child(
-                    div()
+                    v_flex()
                         .id(("activity-component-bytes", cell.row))
-                        .truncate()
+                        .line_height(px(16.))
                         .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
-                        .child(match cell.bytes {
-                            Some((received, total)) if total > 0 => {
-                                format!("{} / {}", compact_bytes(received), compact_bytes(total))
-                            }
-                            Some((received, _)) => compact_bytes(received),
-                            None => "—".to_owned(),
-                        }),
+                        .child(div().truncate().child(progress))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(cell.size_label),
+                        ),
                 )
             }
         }
@@ -278,20 +318,23 @@ impl TableDelegate for ActivityTable {
         let cell = self.rows.get(row)?;
         Some(match column {
             0 => format!("{} · {}", cell.name_label, cell.catalog_label).into(),
+            1 if cell.phase == QueuePhase::NeedsReview => {
+                let reason = cell
+                    .review_reason
+                    .as_deref()
+                    .unwrap_or("Reason unavailable");
+                format!("Needs review · {reason} · Review in Plan").into()
+            }
             1 => cell.phase.label().into(),
-            _ => match cell.bytes {
-                Some((received, total)) if total > 0 => {
-                    format!("{received} of {total} file bytes").into()
-                }
-                Some((received, _)) => format!("{received} file bytes; total unknown").into(),
-                None => "No measured file bytes".into(),
-            },
+            _ => cell.size_detail(),
         })
     }
 }
 
 pub(crate) fn phase_badge(phase: QueuePhase, cx: &App) -> Div {
     let (background, foreground) = match phase {
+        QueuePhase::Active | QueuePhase::Verifying if cx.theme().is_dark() => (0x223d59, 0xaad5ff),
+        QueuePhase::Active | QueuePhase::Verifying => (0xe4eef8, 0x164b83),
         QueuePhase::Verified | QueuePhase::AlreadyVerified if cx.theme().is_dark() => {
             (0x253c2e, 0xbcebc9)
         }
@@ -326,14 +369,16 @@ pub(crate) fn phase_badge(phase: QueuePhase, cx: &App) -> Div {
         .child(phase.label())
 }
 
-fn compact_bytes(bytes: u64) -> String {
-    if bytes >= 1 << 30 {
-        format!("{:.1}G", bytes as f64 / (1u64 << 30) as f64)
-    } else if bytes >= 1 << 20 {
-        format!("{:.1}M", bytes as f64 / (1u64 << 20) as f64)
-    } else if bytes >= 1 << 10 {
-        format!("{:.1}K", bytes as f64 / (1u64 << 10) as f64)
-    } else {
-        format!("{bytes}B")
+fn compact_bytes(bytes: u64) -> (String, &'static str) {
+    for (unit, label) in [
+        (1_u64 << 40, "TiB"),
+        (1 << 30, "GiB"),
+        (1 << 20, "MiB"),
+        (1 << 10, "KiB"),
+    ] {
+        if bytes >= unit {
+            return (format!("{:.1}", bytes as f64 / unit as f64), label);
+        }
     }
+    (bytes.to_string(), "B")
 }

@@ -1,8 +1,6 @@
 use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode, StyledExt};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use retro_fetcher::application::TorrentBatchReview;
@@ -11,6 +9,7 @@ use super::FetcherWindow;
 use super::batch::estimated_bytes;
 use super::document::full_text_tooltip;
 use super::plan_flow::PlanReviewTab;
+use super::presentation::selected_filter;
 use crate::review::display_text;
 
 const FILES_PER_PAGE: usize = 12;
@@ -140,7 +139,10 @@ pub(super) fn render_summary(review: &TorrentBatchReview<'_>, cx: &App) -> impl 
         .child(
             div()
                 .text_color(cx.theme().muted_foreground)
-                .child(estimate_label("Verified output", review.output_bytes)),
+                .child(estimate_label(
+                    "Verified files on disk",
+                    review.output_bytes,
+                )),
         )
 }
 
@@ -174,17 +176,19 @@ pub(super) fn render_files(
     v_flex().flex_1().min_h_0().min_w_0()
         .child(h_flex().flex_shrink_0().gap_1().p_2().flex_wrap()
             .children([FileGroup::Targets, FileGroup::Companions].into_iter().map(|kind| {
-                Button::new(kind.label()).small()
+                selected_filter(kind.label(), group == kind).small()
                     .track_focus(group_focus.for_group(kind))
                     .debug_selector(move || match kind { FileGroup::Targets => "plan-target-files".into(), FileGroup::Companions => "plan-companion-files".into() })
                     .label(match kind { FileGroup::Targets => "DAT targets", FileGroup::Companions => "Companions" })
                     .accessibility_label(kind.label())
-                    .selected(group == kind).toggled(group == kind)
                     .disabled(kind == FileGroup::Companions && review.companions.is_empty())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         set_page(this, TorrentReviewPage { group: kind, index: 0 }, cx);
                     }))
             })))
+        .when(group == FileGroup::Companions, |panel| panel.child(
+            div().px_2().pb_1().text_xs().text_color(cx.theme().muted_foreground)
+                .child("These files supply extra bytes for shared pieces. Only verified DAT targets go to the output folder.")))
         .child(v_flex().relative().flex_1().min_h_0().min_w_0()
             .child(v_flex().id((group.label(), index)).role(Role::Group)
                 .aria_label(group.label()).w_full().flex_1().min_h_0()
@@ -202,9 +206,9 @@ pub(super) fn render_files(
                                 .tooltip(full_text_tooltip(display_text(&file.path)))
                                 .child(display_text(&file.path)))
                             .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                                .child(format!("{} · {} · index {} · {short_hash}…", group.member_label(),
+                                .child(format!("{} · {} · torrent index {} · {short_hash}…", group.member_label(),
                                     estimated_bytes(u128::from(file.size), 0), file.index))))
-                        .child(Button::new(("copy-torrent-hash", row)).small().label("Copy hash")
+                        .child(Button::new(("copy-torrent-hash", row)).small().label("Copy info hash")
                             .when(row == 0, |button| button.debug_selector(|| "plan-copy-first-hash".into()))
                             .accessibility_label(format!("Copy full torrent hash for {}", display_text(&file.path)))
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(hash.clone()))))
@@ -228,9 +232,7 @@ pub(super) fn render_files(
                     .on_click(cx.listener(move |this, _, _, cx| {
                         set_page(this, TorrentReviewPage { group, index: index + 1 }, cx);
                     })))))
-            .when(group == FileGroup::Companions, |bar| bar.child(
-                div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child("Companions supply boundary bytes. Only verified DAT targets are published."))))
+        )
 }
 
 fn set_page(window: &mut FetcherWindow, page: TorrentReviewPage, cx: &mut Context<FetcherWindow>) {

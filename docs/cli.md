@@ -183,8 +183,8 @@ can add files to the same sharing job.
 
 In **Activity**, use **Pause**, **Resume**, or **Stop sharing**. In
 **Settings → Torrent sharing**, set a **Maximum upload rate (KiB/s)** or
-**Automatically stop at ratio**. Leave either field blank to disable that
-limit. A ratio of `1.000` caps uploads at the size of the verified files.
+**Stop sharing at upload ratio**. A blank field leaves that limit uncapped.
+A ratio of `1.000` sets an upload target equal to the verified file size.
 Sharing state and confirmed upload totals carry over when the app reopens.
 
 ### Search MiNERVA

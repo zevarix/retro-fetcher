@@ -20,6 +20,7 @@ mod model;
 mod table;
 mod view;
 
+use crate::table_controls::TableSort;
 pub(crate) use model::PickToken;
 use model::{
     ImportQueue, MAX_PICKS, PickState, PickTokens, PickedCatalog, matches_offer, same_selection,
@@ -61,6 +62,7 @@ pub(crate) struct CatalogBrowser {
     search: Entity<InputState>,
     query: String,
     provider: Option<String>,
+    sort: Option<TableSort>,
     providers: BTreeMap<String, usize>,
     table: Entity<TableState<CatalogTable>>,
     inspected: Option<CatalogOffer>,
@@ -132,6 +134,7 @@ impl CatalogBrowser {
             search,
             query: String::new(),
             provider: None,
+            sort: None,
             providers: BTreeMap::new(),
             table,
             inspected: None,
@@ -548,14 +551,31 @@ impl CatalogBrowser {
 
     fn update_filter(&mut self, cx: &mut Context<Self>) {
         let visible = self.index.as_ref().map_or_else(Vec::new, |index| {
-            index
-                .offers()
+            let offers = index.offers();
+            let mut visible = offers
                 .iter()
                 .enumerate()
                 .filter_map(|(index, offer)| {
                     matches_offer(offer, &self.query, self.provider.as_deref()).then_some(index)
                 })
-                .collect()
+                .collect::<Vec<_>>();
+            // Only reorder indices. Picks and the inspector retain the exact feed identity.
+            if let Some(sort) = self.sort {
+                visible.sort_by(|&a, &b| {
+                    let (a, b) = (&offers[a], &offers[b]);
+                    sort.order(match sort.column {
+                        0 => a
+                            .identity()
+                            .system()
+                            .cmp(b.identity().system())
+                            .then_with(|| a.identity().series().cmp(&b.identity().series())),
+                        1 => a.identity().provider().cmp(b.identity().provider()),
+                        2 => a.version().cmp(b.version()),
+                        _ => a.bytes().cmp(&b.bytes()),
+                    })
+                });
+            }
+            visible
         });
         self.table.update(cx, |table, cx| {
             table.delegate_mut().index = self.index.clone();

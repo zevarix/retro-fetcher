@@ -132,9 +132,8 @@ fn parent_row(
             String::new()
         };
         format!(
-            "{status} · {} / {} observed file bytes · {}{eta}",
-            format_bytes(received),
-            format_bytes(group.total),
+            "{status} · {} · {}{eta}",
+            checked_source_bytes(received, group.total),
             network_status(group, now)
         )
     } else {
@@ -324,12 +323,32 @@ pub(super) fn state_label(group: &TorrentGroup, stopped: bool, now: Instant) -> 
     }
 }
 
+pub(super) fn checked_source_bytes(received: u64, total: u64) -> String {
+    if total == 0 {
+        format!(
+            "Checked source bytes · {} · total unknown",
+            format_bytes(received)
+        )
+    } else {
+        format!(
+            "Checked source bytes · {} / {}",
+            format_bytes(received),
+            format_bytes(total)
+        )
+    }
+}
+
 /// Expired observations cannot supply a current rate, peer count or ETA.
 pub(super) fn network_status(group: &TorrentGroup, now: Instant) -> String {
     if group.has_current_stats(now) {
         let stats = group.stats.expect("a current observation has statistics");
+        let resumed = if group.recently_resumed(now) {
+            "File progress resumed · "
+        } else {
+            ""
+        };
         format!(
-            "Download {}/s · Upload {}/s · {} peers · {} seeders",
+            "{resumed}Torrent download {}/s · Upload {}/s · {} peers · {} seeders",
             format_bytes(stats.down_bytes_per_second),
             format_bytes(stats.up_bytes_per_second),
             stats.connected,
@@ -386,19 +405,15 @@ pub(super) fn render_component_transfer(
                     .text_color(cx.theme().muted_foreground)
                     .child(state_label(group, stopped, now)),
             )
-            .child(
+            .when(stats.is_some() && group.total > 0, |view| view.child(
                 Progress::new("activity-selected-torrent-progress")
                     .with_size(px(5.))
-                    .accessibility_label("Selected torrent payload progress")
+                    .accessibility_label("Selected torrent source file progress")
                     .value(percent(received, group.total)),
-            )
-            .child(div().child(format!(
-                "{} / {} observed verified file bytes",
-                format_bytes(received),
-                format_bytes(group.total)
-            )))
+            ))
             .when_some(stats, |view, stats| {
-                view.child(div().whitespace_normal().child(network_status(group, now)))
+                view.child(div().child(checked_source_bytes(received, group.total)))
+                    .child(div().whitespace_normal().child(network_status(group, now)))
                     .when(!done, |view| {
                         view.child(div().text_color(cx.theme().muted_foreground).child(
                             if group.has_current_stats(now)
@@ -421,7 +436,7 @@ pub(super) fn render_component_transfer(
             })
             .when_some(member, |view, member| {
                 view.child(div().text_color(cx.theme().muted_foreground).child(format!(
-                    "Selected file: {} / {}",
+                    "Selected source · {} / {}",
                     format_bytes(member.received),
                     format_bytes(member.size)
                 )))
@@ -430,7 +445,8 @@ pub(super) fn render_component_transfer(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Run transfer totals count this torrent once."),
+                    .whitespace_normal()
+                    .child("Checked source bytes include reused data. The run counts each torrent once, including extra piece bytes."),
             ),
     )
 }
@@ -460,6 +476,7 @@ mod tests {
             ..TorrentGroup::default()
         };
         assert_eq!(state_label(&group, false, at), "Waiting for peers");
+        assert!(network_status(&group, at).contains("Torrent download 0 B/s"));
         let stale = at + Duration::from_secs(3);
         assert_eq!(state_label(&group, false, stale), "Transfer update delayed");
         group.stats.as_mut().unwrap().connected = 1;

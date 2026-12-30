@@ -1,6 +1,5 @@
 use gpui_base::StyledExt;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -76,12 +75,7 @@ impl SharingControl {
     }
 }
 
-pub(super) fn render_sharing_review(
-    torrents: &[SharingPayload],
-    download_only: bool,
-    disabled: bool,
-    cx: &mut Context<FetcherWindow>,
-) -> Div {
+pub(super) fn render_sharing_review(torrents: &[SharingPayload], cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     v_flex().when(!torrents.is_empty(), |view| {
         view.gap_1()
@@ -91,26 +85,10 @@ pub(super) fn render_sharing_review(
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius)
             .text_sm()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .child(div().font_bold().child("BitTorrent sharing review"))
-                    .child(
-                        Checkbox::new("download-only")
-                            .label("Download only")
-                            .checked(download_only)
-                            .disabled(disabled)
-                            .on_click(cx.listener(|this, checked, _, cx| {
-                                this.set_download_only(*checked, cx);
-                            })),
-                    ),
-            )
-            .child(div().text_color(muted).child(if download_only {
-                "Retro Fetcher will skip sharing files from this download."
-            } else {
-                "After verification, peers can receive whole torrent pieces covered by the approved files below."
-            }))
+            .child(div().font_bold().child("BitTorrent sharing review"))
+            .child(div().text_color(muted).child(
+                "Only whole pieces covered by the approved, verified files below can be shared.",
+            ))
             .child(
                 v_flex()
                     .id("approved-sharing-payload")
@@ -134,7 +112,9 @@ pub(super) fn render_sharing_review(
                                     .items_start()
                                     .justify_between()
                                     .gap_2()
-                                    .child(div().min_w_0().flex_1().child(display_text(&member.path)))
+                                    .child(
+                                        div().min_w_0().flex_1().child(display_text(&member.path)),
+                                    )
                                     .child(
                                         div()
                                             .flex_shrink_0()
