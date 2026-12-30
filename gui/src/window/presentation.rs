@@ -7,8 +7,10 @@ use gpui_kit::component::{
     h_flex,
     live_region::LiveRegion,
     notification::{Notification, NotificationDelivery, NotificationType},
+    scroll::ScrollableElement as _,
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 /// Keep the visible check and the toggle exposed to assistive technology in sync.
@@ -86,6 +88,11 @@ pub(super) fn wrapped(raw: &str) -> String {
     value
 }
 
+fn copyable_path(path: &std::path::Path) -> Option<&str> {
+    path.to_str()
+        .filter(|text| !text.chars().any(char::is_control))
+}
+
 /// Keep escaped native spellings readable without copying them as literal paths.
 pub(super) fn technical_path(
     id: impl Into<ElementId>,
@@ -93,10 +100,7 @@ pub(super) fn technical_path(
     path: &std::path::Path,
     cx: &App,
 ) -> Div {
-    if let Some(value) = path
-        .to_str()
-        .filter(|text| !text.chars().any(char::is_control))
-    {
+    if let Some(value) = copyable_path(path) {
         return technical(id, label, value, cx);
     }
     let label = label.into();
@@ -138,18 +142,41 @@ pub(crate) fn compact_technical(
 
 fn technical_field(id: ElementId, label: String, raw: &str, compact: bool, cx: &App) -> Div {
     let exact = raw.to_owned();
-    let copy_label = format!("Copy {label}");
+    let copy = technical_copy(id.clone(), &label, exact.clone());
     let title = div().font_medium().child(label.clone());
     let value = div()
         .min_w_0()
         .whitespace_normal()
         .font_family(cx.theme().mono_font_family.clone())
-        .id(ElementId::NamedChild(id.clone().into(), "value".into()))
+        .id(ElementId::NamedChild(id.into(), "value".into()))
         .role(Role::Label)
         .aria_label(label)
-        .aria_value(exact.clone())
+        .aria_value(exact)
         .child(wrapped(raw));
-    let copy = Button::new(id)
+    if compact {
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_1()
+            .text_xs()
+            .child(h_flex().gap_1().justify_between().child(title).child(copy))
+            .child(value.w_full())
+    } else {
+        h_flex()
+            .w_full()
+            .items_start()
+            .min_w_0()
+            .gap_2()
+            .text_xs()
+            .child(title.w(px(168.)).flex_shrink_0())
+            .child(value.flex_1())
+            .child(copy)
+    }
+}
+
+fn technical_copy(id: ElementId, label: &str, exact: String) -> Button {
+    let copy_label = format!("Copy {label}");
+    Button::new(id)
         .small()
         .label("Copy")
         .accessibility_label(copy_label.clone())
@@ -178,24 +205,52 @@ fn technical_field(id: ElementId, label: String, raw: &str, compact: bool, cx: &
                     .placement(Anchor::TopCenter),
                 cx,
             );
-        });
-    if compact {
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .gap_1()
-            .text_xs()
-            .child(h_flex().gap_1().justify_between().child(title).child(copy))
-            .child(value.w_full())
-    } else {
-        h_flex()
-            .w_full()
-            .items_start()
-            .min_w_0()
-            .gap_2()
-            .text_xs()
-            .child(title.w(px(168.)).flex_shrink_0())
-            .child(value.flex_1())
-            .child(copy)
-    }
+        })
+}
+
+/// Keep the action and surrounding rows still while the verifier changes files.
+/// Only the value scrolls. A different path starts at the top, with no stale hover.
+pub(super) fn current_file(path: &std::path::Path, cx: &App) -> Div {
+    let raw = copyable_path(path);
+    let label = "Current file";
+    let value = match raw {
+        Some(text) => text.to_owned(),
+        None => format!("Escaped path, unavailable to copy · {path:?}"),
+    };
+    let display = wrapped(&value);
+    let text = div()
+        .id("handoff-current-file-value")
+        .debug_selector(|| "handoff-current-file-value".into())
+        .role(Role::Label)
+        .aria_label(label)
+        .aria_value(value)
+        .font_family(cx.theme().mono_font_family.clone())
+        .line_height(rems(1.))
+        .whitespace_normal()
+        .child(display);
+    h_flex()
+        .debug_selector(|| "handoff-current-file".into())
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .items_start()
+        .gap_2()
+        .text_xs()
+        .child(div().flex_shrink_0().font_medium().child(label))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(rems(4.))
+                .pr_2()
+                .child(text)
+                .overflow_y_scrollbar()
+                .id(ElementId::Path(path.into())),
+        )
+        .when_some(raw, |row, exact| {
+            row.child(
+                technical_copy("handoff-copy-current-file".into(), label, exact.to_owned())
+                    .debug_selector(|| "handoff-copy-current-file".into()),
+            )
+        })
 }

@@ -2944,18 +2944,7 @@ impl FetcherWindow {
                     .as_ref()
                     .filter(|_| !matches!(self.section, Section::Activity | Section::Handoff))
                     .and_then(|progress| progress.current_path.as_ref()),
-                |footer, path| {
-                    footer.child(
-                        div()
-                            .id("handoff-footer-current-file")
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(display_text(&path.display().to_string())),
-                    )
-                },
+                |footer, path| footer.child(presentation::current_file(path, cx)),
             )
             .when(
                 active.is_some_and(|work| {
