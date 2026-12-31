@@ -185,8 +185,8 @@ Choose recovery for the saved run whose transfers you want to continue. A new or
 
 | What remains | Action |
 | --- | --- |
-| Selected transfers were stopped or have not run yet | Reopen the download folder, choose the saved run if needed, and review **Resume** or **Retry remaining**. |
-| A selected transfer failed | Inspect the component's details, resolve the relevant source or local prerequisite, then review **Retry failed**. |
+| Selected transfers were stopped or have not run yet | Reopen the download folder, select the saved run if needed, and choose **Resume**. For other unfinished transfers, use **Retry remaining…**. Either review includes eligible failures. |
+| A selected transfer failed | Inspect the component's details and resolve the source or local prerequisite. Choose **Retry failed…** to review failures alone. If only failed transfers remain, this is the only bulk retry. |
 | A partial transfer requires a restart | Select the failed component in Activity and choose **Review partial restart…**. Check the saved bytes and any other components using them. Bulk retry skips this row. See the [desktop and CLI restart procedure](troubleshooting.md#when-a-partial-transfer-must-start-again). |
 | A component never had a selected source | Use **Prepare remaining sources…** to make a new review. The same destination can be used when output paths do not conflict. |
 | A selected file needs a different source | Create a replacement review. It gets separate recovery state and can share a compatible destination. Keep the original run intact. |

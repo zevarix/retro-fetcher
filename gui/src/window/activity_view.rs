@@ -572,13 +572,15 @@ impl FetcherWindow {
                             )),
                     )
                     .when(
-                        !running && counts.failed > 0 && self.batch_flow.recovery.is_none(),
+                        counts.failed > 0
+                            && self.batch_flow.recovery.is_none()
+                            && self.activity_saved_run().is_some(),
                         |bar| {
                             bar.child(
                                 Button::new("activity-review-archives")
                                     .small()
                                     .label("Inspect retained ZIPs…")
-                                    .disabled(self.busy() || self.batch_flow.last_run.is_none())
+                                    .disabled(self.busy())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_archive_inspection(window, cx)
                                     })),
@@ -687,7 +689,7 @@ impl FetcherWindow {
             .child(self.render_activity_actions(self.batch_flow.queue.counts(), false, cx))
     }
 
-    fn current_workspace_error(&self) -> Option<&std::io::Error> {
+    fn activity_saved_run(&self) -> Option<&super::batch_flow::BatchRunResult> {
         // A failed attempt can leave a previous run open while another
         // workspace is in flight. Its status belongs only to its own queue.
         if self.batch_flow.is_downloading() {
@@ -695,10 +697,11 @@ impl FetcherWindow {
         }
         let (folder, fingerprint) = self.batch_flow.queue.identity()?;
         let run = self.batch_flow.last_run.as_ref()?;
-        if run.folder != folder || run.fingerprint != fingerprint {
-            return None;
-        }
-        run.status.as_ref().err()
+        (run.folder == folder && run.fingerprint == fingerprint).then_some(run)
+    }
+
+    fn current_workspace_error(&self) -> Option<&std::io::Error> {
+        self.activity_saved_run()?.status.as_ref().err()
     }
 
     fn render_activity_summary(
@@ -884,7 +887,7 @@ impl FetcherWindow {
                 })
             })
             .when(
-                !self.batch_flow.is_downloading() && self.batch_flow.activity.is_none() && counts.total > 0,
+                self.activity_saved_run().is_some() && self.batch_flow.activity.is_none() && counts.total > 0,
                 |view| {
                     view.child(
                     div()
@@ -1044,16 +1047,21 @@ impl FetcherWindow {
                         })
                 },
             ))
-            .when(filtered, |bar| {
-                bar.child(
-                    Button::new("activity-clear-filters")
-                        .label("Clear")
-                        .accessibility_label("Clear all Activity filters")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.clear_activity_filters(window, cx)
-                        })),
-                )
-            })
+            // A filtered run with no matches has its own keyboard-reachable reset.
+            .when(
+                filtered && (queue.is_empty() || queue.visible_len() > 0),
+                |bar| {
+                    bar.child(
+                        Button::new("activity-clear-filters")
+                            .debug_selector(|| "activity-clear-filters".into())
+                            .label("Clear")
+                            .accessibility_label("Clear all Activity filters")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.clear_activity_filters(window, cx)
+                            })),
+                    )
+                },
+            )
     }
 
     fn render_activity_empty(&self, cx: &mut Context<Self>) -> Div {
@@ -1092,6 +1100,7 @@ impl FetcherWindow {
             .when(has_run, |view| {
                 view.child(
                     Button::new("activity-empty-clear")
+                        .debug_selector(|| "activity-empty-clear".into())
                         .small()
                         .label("Clear filters")
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1158,7 +1167,7 @@ impl FetcherWindow {
             .when_some(
                 self.activity_component(cx).filter(|row| {
                     self.batch_flow.recovery.is_none()
-                        && !self.batch_flow.is_downloading()
+                        && self.activity_saved_run().is_some()
                         && row.phase == QueuePhase::Failed
                         && row.failure_kind == Some(RecoveryFailure::RestartPartial)
                 }),
@@ -1425,17 +1434,14 @@ impl FetcherWindow {
         // The attempted destination can change before a run binds. Only offer
         // the folder belonging to the queue whose results are displayed.
         let queue = &self.batch_flow.queue;
-        let folder = queue.identity().and_then(|(folder, fingerprint)| {
-            let bound = if self.batch_flow.is_downloading() {
-                !queue.awaiting_seed()
-            } else {
-                self.batch_flow
-                    .last_run
-                    .as_ref()
-                    .is_some_and(|run| run.folder == folder && run.fingerprint == fingerprint)
-            };
-            bound.then_some(folder)
-        });
+        let folder = if self.batch_flow.is_downloading() {
+            queue
+                .identity()
+                .filter(|_| !queue.awaiting_seed())
+                .map(|(folder, _)| folder)
+        } else {
+            self.activity_saved_run().map(|run| run.folder.as_path())
+        };
         v_flex()
             .min_w_0()
             .p_3()
@@ -1685,12 +1691,13 @@ impl FetcherWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let review = self.batch_flow.recovery.as_ref();
-        let remaining = counts.queued
-            + counts.active
-            + counts.verifying
-            + counts.not_attempted
-            + counts.stopped
-            + counts.failed;
+        let saved = self.activity_saved_run().is_some();
+        // Use the whole selection, independent of the table filters. When only
+        // failures remain, both reviews would offer the same transfers.
+        let (finished, selected) = counts.transfer_progress();
+        let unfinished = saved && finished < selected;
+        let failed = saved && counts.failed > 0;
+        let prepare = saved && self.can_prepare_remaining_sources();
         h_flex()
             .flex_shrink_0()
             .min_w_0()
@@ -1754,53 +1761,61 @@ impl FetcherWindow {
                                 "Review a download in Plan to start a run."
                             } else if running {
                                 "Stop keeps this approved run and its verified output."
-                            } else if counts.unresolved + counts.needs_review > 0 {
-                                "Finished work may still need source or verification review."
+                            } else if !saved {
+                                "Reopen the download folder in Plan to review this run."
+                            } else if (unfinished || failed) && !self.preferences_ready() {
+                                if self.loading_preferences {
+                                    "Loading source settings before retry."
+                                } else {
+                                    "Choose Retry in Settings to reload preferences."
+                                }
+                            } else if unfinished && failed {
+                                "Review all unfinished transfers or just the failures."
+                            } else if unfinished {
+                                "Review unfinished transfers before continuing."
+                            } else if failed {
+                                "Review failed transfers before retrying."
+                            } else if prepare {
+                                "Create a draft for components without a selected source."
                             } else {
-                                "This run retains its recorded component outcomes."
+                                "Check the current files in Handoff."
                             }),
                     )
-                    .when(
-                        !running && counts.stopped + counts.not_attempted > 0,
-                        |bar| {
-                            bar.child(
-                                Button::new("activity-resume-run")
-                                    .debug_selector(|| "activity-resume-run".into())
-                                    .label("Resume")
-                                    .disabled(self.busy())
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.resume_batch_download(cx)
-                                        }),
-                                    ),
-                            )
-                        },
-                    )
-                    .when(!running && counts.failed > 0, |bar| {
+                    .when(unfinished, |bar| {
+                        let (id, label) = if counts.stopped > 0 || counts.not_attempted > 0 {
+                            ("activity-resume-run", "Resume")
+                        } else {
+                            ("activity-retry-remaining", "Retry remaining…")
+                        };
+                        bar.child(
+                            Button::new(id)
+                                .debug_selector(move || id.into())
+                                .label(label)
+                                .primary()
+                                .disabled(self.busy() || !self.preferences_ready())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.resume_batch_download(cx)),
+                                ),
+                        )
+                    })
+                    .when(failed, |bar| {
                         bar.child(
                             Button::new("activity-retry-failed")
                                 .debug_selector(|| "activity-retry-failed".into())
                                 .label("Retry failed…")
-                                .disabled(self.busy())
+                                .when(!unfinished, |button| button.primary())
+                                .disabled(self.busy() || !self.preferences_ready())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.begin_batch_recovery(BatchRecoveryKind::Failed, cx)
                                 })),
                         )
                     })
-                    .when(!running && remaining > 0, |bar| {
-                        bar.child(
-                            Button::new("activity-retry-remaining")
-                                .label("Retry remaining…")
-                                .disabled(self.busy())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.begin_batch_recovery(BatchRecoveryKind::Remaining, cx)
-                                })),
-                        )
-                    })
-                    .when(!running && self.can_prepare_remaining_sources(), |bar| {
+                    .when(prepare, |bar| {
                         bar.child(
                             Button::new("activity-prepare-remaining-sources")
+                                .debug_selector(|| "activity-prepare-remaining-sources".into())
                                 .label("Prepare remaining sources…")
+                                .when(!unfinished && !failed, |button| button.primary())
                                 .disabled(self.busy())
                                 .on_click(
                                     cx.listener(|this, _, _, cx| {
@@ -1809,11 +1824,14 @@ impl FetcherWindow {
                                 ),
                         )
                     })
-                    .when(!running, |bar| {
+                    .when(saved, |bar| {
                         bar.child(
                             Button::new("activity-view-handoff")
+                                .debug_selector(|| "activity-view-handoff".into())
                                 .label("View Handoff")
-                                .disabled(self.batch_flow.last_run.is_none())
+                                .when(!unfinished && !failed && !prepare, |button| {
+                                    button.primary()
+                                })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_current_batch_handoff(cx)
                                 })),
@@ -2252,6 +2270,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn activity_filters_can_be_cleared_before_opening_a_run(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let (view, ref mut cx) = offline_window(owned.path(), cx);
+        view.update(cx, |view, cx| {
+            view.section = Section::Activity;
+            view.set_activity_queue_filter(QueueFilter::Failed, cx);
+        });
+        frame(cx);
+        assert!(cx.debug_bounds("activity-empty-clear").is_none());
+        assert!(cx.debug_bounds("activity-clear-filters").is_some());
+        click("activity-clear-filters", cx);
+        assert!(cx.debug_bounds("activity-clear-filters").is_none());
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.batch_flow.queue.filter(), QueueFilter::All);
+        });
+    }
+
+    #[gpui::test]
     fn activity_tabs_retain_component_identity_and_detail_focus(cx: &mut TestAppContext) {
         let owned = tempfile::tempdir().unwrap();
         let (approval, folder) = approved_run(owned.path(), "component", 235);
@@ -2296,6 +2332,8 @@ mod tests {
                 .update(cx, |table, cx| table.set_selected_row(14, cx));
         });
         frame(cx);
+        assert!(cx.debug_bounds("activity-clear-filters").is_some());
+        assert!(cx.debug_bounds("activity-empty-clear").is_none());
         let (ordinal, origin) = view.read_with(cx, |view, _| {
             let ordinal = view.activity_selected_row.unwrap();
             assert_eq!(ordinal, 21);
@@ -2442,6 +2480,9 @@ mod tests {
         cx.update(|window, cx| {
             assert!(view.read(cx).activity_focus.empty_table.is_focused(window));
         });
+
+        assert!(cx.debug_bounds("activity-empty-clear").is_some());
+        assert!(cx.debug_bounds("activity-clear-filters").is_none());
 
         // Filtering after closing the panel can disable the focused Details button.
         view.update(cx, |view, cx| {
@@ -2594,7 +2635,7 @@ mod tests {
     #[gpui::test]
     fn activity_run_change_invalidates_detail_and_keeps_session_sharing(cx: &mut TestAppContext) {
         let owned = tempfile::tempdir().unwrap();
-        let (first, first_folder) = approved_run(owned.path(), "first", 2);
+        let (first, first_folder) = approved_run(owned.path(), "first", 1);
         let (second, second_folder) = approved_run(owned.path(), "second", 3);
         let (view, ref mut cx) = offline_window(owned.path(), cx);
         let install = |view: &mut FetcherWindow,
@@ -2641,6 +2682,11 @@ mod tests {
             install(view, &first, &first_folder, "First run evidence", cx);
         });
         frame(cx);
+        // The only selected transfer failed. A broader retry would duplicate it.
+        assert!(cx.debug_bounds("activity-retry-failed").is_some());
+        assert!(cx.debug_bounds("activity-retry-remaining").is_none());
+        assert!(cx.debug_bounds("activity-resume-run").is_none());
+        assert!(cx.debug_bounds("activity-view-handoff").is_some());
         let first_identity = view.read_with(cx, |view, _| {
             assert_eq!(view.activity_selected_row, Some(1));
             view.activity_run_key.clone().unwrap()
@@ -2680,6 +2726,22 @@ mod tests {
             assert_eq!(row.name.as_ref(), "second-0001.bin");
             assert_eq!(row.detail.map(AsRef::as_ref), Some("Second run evidence"));
         });
+
+        // A previous saved run cannot supply actions for this queue.
+        view.update(cx, |view, cx| {
+            view.batch_flow.last_run.as_mut().unwrap().folder = first_folder;
+            cx.notify();
+        });
+        frame(cx);
+        for action in [
+            "activity-resume-run",
+            "activity-retry-remaining",
+            "activity-retry-failed",
+            "activity-prepare-remaining-sources",
+            "activity-view-handoff",
+        ] {
+            assert!(cx.debug_bounds(action).is_none(), "{action}");
+        }
     }
 
     #[gpui::test]
@@ -2786,6 +2848,10 @@ mod tests {
             ),
         ] {
             click(tab, cx);
+            assert!(cx.debug_bounds("activity-resume-run").is_some());
+            assert!(cx.debug_bounds("activity-retry-failed").is_some());
+            assert!(cx.debug_bounds("activity-retry-remaining").is_none());
+            assert!(cx.debug_bounds("activity-view-handoff").is_some());
             click(entry, cx);
             cx.run_until_parked();
             frame(cx);
@@ -2868,6 +2934,20 @@ mod tests {
             view.set_activity_queue_filter(QueueFilter::Failed, cx);
             view.select_activity_row(Some(3));
             view.refresh_activity_page(cx);
+            cx.notify();
+        });
+        frame(cx);
+        assert!(cx.debug_bounds("activity-review-partial").is_some());
+        // The folder alone cannot identify which saved run owns the partial.
+        let saved_fingerprint = view.update(cx, |view, cx| {
+            cx.notify();
+            std::mem::take(&mut view.batch_flow.last_run.as_mut().unwrap().fingerprint)
+        });
+        frame(cx);
+        assert!(cx.debug_bounds("activity-review-partial").is_none());
+        assert!(cx.debug_bounds("activity-retry-failed").is_none());
+        view.update(cx, |view, cx| {
+            view.batch_flow.last_run.as_mut().unwrap().fingerprint = saved_fingerprint;
             cx.notify();
         });
         frame(cx);
