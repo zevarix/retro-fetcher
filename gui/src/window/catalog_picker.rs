@@ -1283,7 +1283,7 @@ mod tests {
         let inspected = context.discovery_status(Some(unchecked));
         assert!(inspected.starts_with("Owned 2 · Search finished"));
         assert!(inspected.contains("0 ready"));
-        assert!(inspected.contains("4544 unchecked"));
+        assert!(inspected.contains("4,544 unchecked"));
         assert!(inspected.contains("28 need review"));
         assert!(inspected.contains("Continue discovery"));
         assert!(!inspected.contains("review ready"));
