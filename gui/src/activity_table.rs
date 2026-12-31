@@ -8,10 +8,9 @@ use std::sync::Arc;
 
 use crate::activity::{ActivityQueue, QueueFilter, QueuePhase, QueueRowView};
 use crate::review::display_text;
-use crate::table_controls::{TableSort, sort_header};
+use crate::table_controls::{TableSort, inline_sort_header};
 use gpui_base::StyledExt;
 use gpui_kit::component::table::{Column, TableDelegate, TableSelection, TableState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, button::ButtonVariants as _, h_flex, v_flex,
 };
@@ -228,11 +227,15 @@ impl TableDelegate for ActivityTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        sort_header(
+        inline_sort_header(
             ("activity-sort", column),
             self.column(column, cx).name,
             column,
             self.sort,
+        )
+        .when(
+            self.sort.is_some_and(|sort| sort.column == column),
+            |header| header.primary(),
         )
         .when(
             self.displayed_selection == TableSelection::Column(column),
@@ -311,7 +314,7 @@ impl TableDelegate for ActivityTable {
                 .child(div().line_height(px(16.)).child("Review in Plan")),
             1 => body.child(phase_badge(cell.phase, cx)),
             _ => {
-                let detail = cell.size_detail();
+                let body = body.w_full().text_right();
                 let Some((received, total)) = cell.bytes else {
                     return body.child("—");
                 };
@@ -330,9 +333,8 @@ impl TableDelegate for ActivityTable {
                 };
                 body.child(
                     v_flex()
-                        .id(("activity-component-bytes", cell.row))
+                        .w_full()
                         .line_height(px(16.))
-                        .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
                         .child(div().truncate().child(progress))
                         .child(
                             div()

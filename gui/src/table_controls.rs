@@ -49,6 +49,26 @@ pub(crate) fn sort_header(
     column: usize,
     sort: Option<TableSort>,
 ) -> Button {
+    make_sort_header(id, name, column, sort, true)
+}
+
+/// In dense Activity tables a tooltip would cover the filters or live rows.
+pub(crate) fn inline_sort_header(
+    id: impl Into<ElementId>,
+    name: SharedString,
+    column: usize,
+    sort: Option<TableSort>,
+) -> Button {
+    make_sort_header(id, name, column, sort, false)
+}
+
+fn make_sort_header(
+    id: impl Into<ElementId>,
+    name: SharedString,
+    column: usize,
+    sort: Option<TableSort>,
+    show_tooltip: bool,
+) -> Button {
     let active = sort.filter(|sort| sort.column == column);
     let (symbol, current, next) = match active {
         None => ("↕", "original order", "sort ascending"),
@@ -65,7 +85,9 @@ pub(crate) fn sort_header(
         .justify_start()
         .label(format!("{name} {symbol}"))
         .accessibility_label(format!("{name}, {current}. Activate to {next}"))
-        .tooltip(format!("{name}: {current}; {next}"))
+        .when(show_tooltip, |button| {
+            button.tooltip(format!("{name}: {current}; {next}"))
+        })
 }
 
 type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
