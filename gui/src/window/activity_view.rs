@@ -887,7 +887,7 @@ impl FetcherWindow {
                 })
             })
             .when(
-                !self.batch_flow.is_downloading() && self.batch_flow.activity.is_none() && counts.total > 0,
+                self.activity_saved_run().is_some() && self.batch_flow.activity.is_none() && counts.total > 0,
                 |view| {
                     view.child(
                     div()
@@ -1047,17 +1047,21 @@ impl FetcherWindow {
                         })
                 },
             ))
-            .when(filtered && queue.visible_len() > 0, |bar| {
-                bar.child(
-                    Button::new("activity-clear-filters")
-                        .debug_selector(|| "activity-clear-filters".into())
-                        .label("Clear")
-                        .accessibility_label("Clear all Activity filters")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.clear_activity_filters(window, cx)
-                        })),
-                )
-            })
+            // A filtered run with no matches has its own keyboard-reachable reset.
+            .when(
+                filtered && (queue.is_empty() || queue.visible_len() > 0),
+                |bar| {
+                    bar.child(
+                        Button::new("activity-clear-filters")
+                            .debug_selector(|| "activity-clear-filters".into())
+                            .label("Clear")
+                            .accessibility_label("Clear all Activity filters")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.clear_activity_filters(window, cx)
+                            })),
+                    )
+                },
+            )
     }
 
     fn render_activity_empty(&self, cx: &mut Context<Self>) -> Div {
@@ -1163,7 +1167,7 @@ impl FetcherWindow {
             .when_some(
                 self.activity_component(cx).filter(|row| {
                     self.batch_flow.recovery.is_none()
-                        && !self.batch_flow.is_downloading()
+                        && self.activity_saved_run().is_some()
                         && row.phase == QueuePhase::Failed
                         && row.failure_kind == Some(RecoveryFailure::RestartPartial)
                 }),
@@ -1759,6 +1763,12 @@ impl FetcherWindow {
                                 "Stop keeps this approved run and its verified output."
                             } else if !saved {
                                 "Reopen the download folder in Plan to review this run."
+                            } else if (unfinished || failed) && !self.preferences_ready() {
+                                if self.loading_preferences {
+                                    "Loading source settings before retry."
+                                } else {
+                                    "Choose Retry in Settings to reload preferences."
+                                }
                             } else if unfinished && failed {
                                 "Review all unfinished transfers or just the failures."
                             } else if unfinished {
@@ -1782,7 +1792,7 @@ impl FetcherWindow {
                                 .debug_selector(move || id.into())
                                 .label(label)
                                 .primary()
-                                .disabled(self.busy())
+                                .disabled(self.busy() || !self.preferences_ready())
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.resume_batch_download(cx)),
                                 ),
@@ -1794,7 +1804,7 @@ impl FetcherWindow {
                                 .debug_selector(|| "activity-retry-failed".into())
                                 .label("Retry failed…")
                                 .when(!unfinished, |button| button.primary())
-                                .disabled(self.busy())
+                                .disabled(self.busy() || !self.preferences_ready())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.begin_batch_recovery(BatchRecoveryKind::Failed, cx)
                                 })),
@@ -2260,6 +2270,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn activity_filters_can_be_cleared_before_opening_a_run(cx: &mut TestAppContext) {
+        let owned = tempfile::tempdir().unwrap();
+        let (view, ref mut cx) = offline_window(owned.path(), cx);
+        view.update(cx, |view, cx| {
+            view.section = Section::Activity;
+            view.set_activity_queue_filter(QueueFilter::Failed, cx);
+        });
+        frame(cx);
+        assert!(cx.debug_bounds("activity-empty-clear").is_none());
+        assert!(cx.debug_bounds("activity-clear-filters").is_some());
+        click("activity-clear-filters", cx);
+        assert!(cx.debug_bounds("activity-clear-filters").is_none());
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.batch_flow.queue.filter(), QueueFilter::All);
+        });
+    }
+
+    #[gpui::test]
     fn activity_tabs_retain_component_identity_and_detail_focus(cx: &mut TestAppContext) {
         let owned = tempfile::tempdir().unwrap();
         let (approval, folder) = approved_run(owned.path(), "component", 235);
@@ -2607,7 +2635,7 @@ mod tests {
     #[gpui::test]
     fn activity_run_change_invalidates_detail_and_keeps_session_sharing(cx: &mut TestAppContext) {
         let owned = tempfile::tempdir().unwrap();
-        let (first, first_folder) = approved_run(owned.path(), "first", 2);
+        let (first, first_folder) = approved_run(owned.path(), "first", 1);
         let (second, second_folder) = approved_run(owned.path(), "second", 3);
         let (view, ref mut cx) = offline_window(owned.path(), cx);
         let install = |view: &mut FetcherWindow,
@@ -2654,6 +2682,11 @@ mod tests {
             install(view, &first, &first_folder, "First run evidence", cx);
         });
         frame(cx);
+        // The only selected transfer failed. A broader retry would duplicate it.
+        assert!(cx.debug_bounds("activity-retry-failed").is_some());
+        assert!(cx.debug_bounds("activity-retry-remaining").is_none());
+        assert!(cx.debug_bounds("activity-resume-run").is_none());
+        assert!(cx.debug_bounds("activity-view-handoff").is_some());
         let first_identity = view.read_with(cx, |view, _| {
             assert_eq!(view.activity_selected_row, Some(1));
             view.activity_run_key.clone().unwrap()
@@ -2901,6 +2934,20 @@ mod tests {
             view.set_activity_queue_filter(QueueFilter::Failed, cx);
             view.select_activity_row(Some(3));
             view.refresh_activity_page(cx);
+            cx.notify();
+        });
+        frame(cx);
+        assert!(cx.debug_bounds("activity-review-partial").is_some());
+        // The folder alone cannot identify which saved run owns the partial.
+        let saved_fingerprint = view.update(cx, |view, cx| {
+            cx.notify();
+            std::mem::take(&mut view.batch_flow.last_run.as_mut().unwrap().fingerprint)
+        });
+        frame(cx);
+        assert!(cx.debug_bounds("activity-review-partial").is_none());
+        assert!(cx.debug_bounds("activity-retry-failed").is_none());
+        view.update(cx, |view, cx| {
+            view.batch_flow.last_run.as_mut().unwrap().fingerprint = saved_fingerprint;
             cx.notify();
         });
         frame(cx);
