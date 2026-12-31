@@ -13,6 +13,20 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+/// Format unsigned quantities for display. Keep identifiers and copy targets verbatim.
+pub(super) fn grouped(value: impl ToString) -> String {
+    let mut digits = value.to_string();
+    if digits.len() <= 3 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return digits;
+    }
+    let mut end = digits.len();
+    while end > 3 {
+        end -= 3;
+        digits.insert(end, ',');
+    }
+    digits
+}
+
 /// Keep the visible check and the toggle exposed to assistive technology in sync.
 pub(super) fn selected_filter(id: impl Into<ElementId>, selected: bool) -> Button {
     let button = Button::new(id).selected(selected).toggled(selected);

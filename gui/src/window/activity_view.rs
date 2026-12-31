@@ -35,7 +35,7 @@ use super::batch_recovery::{BatchRecoveryKind, BatchRecoveryReview, PartialResta
 use super::document::full_text_tooltip;
 use super::download_activity::{self, clock, format_bytes};
 use super::plan_overview::{plan_background, plan_card};
-use super::presentation::{compact_technical, selected_filter, technical};
+use super::presentation::{compact_technical, grouped, selected_filter, technical};
 use super::sharing::{SharingPayload, SharingState, SharingTorrent};
 use super::{
     FetcherWindow, Section, Work, has_more_below, sharing, sharing_payload, torrent_activity,
@@ -478,6 +478,7 @@ impl FetcherWindow {
                 }
                 let (finished, selected) = queue.counts().transfer_progress();
                 return (selected > 0).then(|| {
+                    let (finished, selected) = (grouped(finished), grouped(selected));
                     (
                         format!("{finished}/{selected}"),
                         format!("Activity, {finished} of {selected} selected files finished"),
@@ -501,6 +502,7 @@ impl FetcherWindow {
             _ => return None,
         };
         (total > 0).then(|| {
+            let (processed, total) = (grouped(processed), grouped(total));
             (
                 format!("{processed}/{total}"),
                 format!("Activity, {processed} of {total} rows processed"),
@@ -649,7 +651,7 @@ impl FetcherWindow {
         let content = v_flex().min_w_0().gap_3().p_3()
             .child(div().font_semibold().text_lg().child("Review partial restart"))
             .child(div().text_sm().whitespace_normal().child(format!(
-                "Discard {bytes} saved {unit} and the resume record, then retry component {number}. Verified files will be kept."
+                "Discard {} saved {unit} and the resume record, then retry component {number}. Verified files will be kept.", grouped(bytes)
             )))
             .child(div().text_sm().child("Sharing Off (HTTP partial restart)"))
             .when_some(row, |view, row| {
@@ -740,32 +742,47 @@ impl FetcherWindow {
                     .flex_shrink_0()
                     .min_w_0()
                     .gap_2()
-                    .when(self.batch_flow.is_downloading() && !local_progress, |view| view.child(
-                        crate::busy::spinner("activity-run-spinner", Some(cx.theme().primary))))
+                    .when(
+                        self.batch_flow.is_downloading() && !local_progress,
+                        |view| {
+                            view.child(crate::busy::spinner(
+                                "activity-run-spinner",
+                                Some(cx.theme().primary),
+                            ))
+                        },
+                    )
                     .child(
                         div()
                             .font_semibold()
                             .child(Text::new("activity-run-state".into(), status.into())),
                     )
                     .child(div().flex_1())
-                    .when(transfer_count > 0, |line| line.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "{transfer_finished} / {transfer_count} selected files finished · {} verified",
-                                counts.verified
-                            )),
-                    )),
+                    .when(transfer_count > 0, |line| {
+                        line.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "{} / {} selected files finished · {} verified",
+                                    grouped(transfer_finished),
+                                    grouped(transfer_count),
+                                    grouped(counts.verified)
+                                )),
+                        )
+                    }),
             )
-            .when(transfer_count > 0, |view| view.child(
-                Progress::new("activity-run-progress")
-                    .with_size(px(5.))
-                    .accessibility_label("Selected files with a recorded transfer outcome")
-                    .value(percent(transfer_finished as u64, transfer_count as u64)),
-            ))
+            .when(transfer_count > 0, |view| {
+                view.child(
+                    Progress::new("activity-run-progress")
+                        .with_size(px(5.))
+                        .accessibility_label("Selected files with a recorded transfer outcome")
+                        .value(percent(transfer_finished as u64, transfer_count as u64)),
+                )
+            })
             .when_some(self.batch_flow.activity.as_ref(), |view, activity| {
-                view.child(download_activity::render_compact(activity, local_progress, cx).flex_shrink_0())
+                view.child(
+                    download_activity::render_compact(activity, local_progress, cx).flex_shrink_0(),
+                )
             });
         let details = v_flex()
             .min_w_0()
@@ -874,7 +891,7 @@ impl FetcherWindow {
                                 .child(if counts.active + counts.verifying > 0 {
                                     format!(
                                         "Grouped downloads · {} · {} verifying",
-                                        count_label(counts.active, "active component", "active components"), counts.verifying
+                                        count_label(counts.active, "active component", "active components"), grouped(counts.verifying)
                                     )
                                 } else {
                                     "Preparing approved transfers".to_owned()
@@ -935,6 +952,7 @@ impl FetcherWindow {
         let queue = &self.batch_flow.queue;
         let selected_catalog = queue.catalog_filter();
         let selected_state = queue.filter();
+        let shown = grouped(queue.visible_len());
         let counts = queue.counts();
         let catalog_label = queue
             .catalogs()
@@ -953,7 +971,7 @@ impl FetcherWindow {
                     format!(
                         "{} · {} in run",
                         display_text(&catalog.name),
-                        catalog.components
+                        grouped(catalog.components)
                     ),
                 )
             })
@@ -1011,15 +1029,10 @@ impl FetcherWindow {
                     .when(selected_state != QueueFilter::All, |button| {
                         button.primary()
                     })
-                    .label(format!(
-                        "{} · {} shown",
-                        selected_state.label(),
-                        queue.visible_len()
-                    ))
+                    .label(format!("{} · {shown} shown", selected_state.label()))
                     .accessibility_label(format!(
-                        "Filter Activity by state, {} selected, {} shown",
-                        selected_state.label(),
-                        queue.visible_len()
+                        "Filter Activity by state, {} selected, {shown} shown",
+                        selected_state.label()
                     )),
                 move |menu, _, _| {
                     QueueFilter::ALL
@@ -1034,7 +1047,7 @@ impl FetcherWindow {
                                 }
                                 _ => filter.label(),
                             };
-                            let count = run_state_count(counts, filter);
+                            let count = grouped(run_state_count(counts, filter));
                             menu.item(
                                 PopupMenuItem::new(format!("{label} · {count} in run"))
                                     .checked(filter == selected_state)
@@ -1137,8 +1150,10 @@ impl FetcherWindow {
                 "No matching components".to_owned()
             } else {
                 format!(
-                    "{}–{end} of {visible}{}",
-                    start + 1,
+                    "{}–{} of {}{}",
+                    grouped(start + 1),
+                    grouped(end),
+                    grouped(visible),
                     if self.batch_flow.recovery.is_some() {
                         " to retry"
                     } else {
@@ -1465,7 +1480,7 @@ impl FetcherWindow {
                         .child("This receipt has no torrent snapshot. Select a component for its recorded source and result. Peer and traffic history is unavailable.")))
             }))
             .when(failure_groups > 12, |view| view.child(div()
-                .child(format!("{} more distinct failures. Filter State to Failed and select a component for details.", failure_groups - 12))))
+                .child(format!("{} more distinct failures. Filter State to Failed and select a component for details.", grouped(failure_groups - 12)))))
             .when_some(folder, |view, folder| {
                 view.child(match folder.to_str() {
                     Some(path) => technical("diagnostics-folder", "Download folder", path, cx),
@@ -1606,8 +1621,8 @@ impl FetcherWindow {
             )
             .child(div().child(format!(
                 "{} eligible · {} recorded verified",
-                review.runnable.len(),
-                review.verified,
+                grouped(review.runnable.len()),
+                grouped(review.verified),
             )))
             .when_some(review.sharing_choice(), |view, choice| {
                 let download_only = choice == BatchSharingChoice::DownloadOnly;
@@ -1697,7 +1712,7 @@ impl FetcherWindow {
         let (finished, selected) = counts.transfer_progress();
         let unfinished = saved && finished < selected;
         let failed = saved && counts.failed > 0;
-        let prepare = saved && self.can_prepare_remaining_sources();
+        let source_plan = self.source_plan_action().filter(|_| saved);
         h_flex()
             .flex_shrink_0()
             .min_w_0()
@@ -1715,8 +1730,8 @@ impl FetcherWindow {
                         |summary| {
                             summary.child(format!(
                                 "{} eligible · {} recorded verified · {}",
-                                review.runnable.len(),
-                                review.verified,
+                                grouped(review.runnable.len()),
+                                grouped(review.verified),
                                 review.sharing_label(),
                             ))
                         },
@@ -1775,8 +1790,8 @@ impl FetcherWindow {
                                 "Review unfinished transfers before continuing."
                             } else if failed {
                                 "Review failed transfers before retrying."
-                            } else if prepare {
-                                "Create a draft for components without a selected source."
+                            } else if let Some(action) = source_plan {
+                                action.guidance()
                             } else {
                                 "Check the current files in Handoff."
                             }),
@@ -1810,11 +1825,11 @@ impl FetcherWindow {
                                 })),
                         )
                     })
-                    .when(prepare, |bar| {
+                    .when_some(source_plan, |bar, action| {
                         bar.child(
                             Button::new("activity-prepare-remaining-sources")
                                 .debug_selector(|| "activity-prepare-remaining-sources".into())
-                                .label("Prepare remaining sources…")
+                                .label(action.label())
                                 .when(!unfinished && !failed, |button| button.primary())
                                 .disabled(self.busy())
                                 .on_click(
@@ -1829,7 +1844,7 @@ impl FetcherWindow {
                             Button::new("activity-view-handoff")
                                 .debug_selector(|| "activity-view-handoff".into())
                                 .label("View Handoff")
-                                .when(!unfinished && !failed && !prepare, |button| {
+                                .when(!unfinished && !failed && source_plan.is_none(), |button| {
                                     button.primary()
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1848,16 +1863,7 @@ fn component_size(bytes: u64) -> String {
     if bytes < 1024 {
         return compact;
     }
-    let digits = bytes.to_string();
-    let mut size = format!("{compact} (");
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            size.push(',');
-        }
-        size.push(digit);
-    }
-    size.push_str(" bytes)");
-    size
+    format!("{compact} ({} bytes)", grouped(bytes))
 }
 
 /// Match QueueFilter against the existing run counters, independently of
@@ -1922,7 +1928,7 @@ fn total(label: &'static str, count: usize, color: Hsla, icon: Option<IconName>,
         .child(
             div()
                 .when(count > 0, |number| number.font_semibold())
-                .child(count.to_string()),
+                .child(grouped(count)),
         )
         .child(label)
 }

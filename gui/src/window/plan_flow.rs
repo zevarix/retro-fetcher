@@ -23,6 +23,7 @@ use super::batch::{
 };
 use super::document::full_text_tooltip;
 use super::plan_overview::{self, plan_background, plan_card};
+use super::presentation::grouped;
 use super::{
     FetcherWindow, InputKind, Section, Work, has_more_below, input_path, sharing, torrent_review,
 };
@@ -637,9 +638,11 @@ impl FetcherWindow {
                 "No rows".to_owned()
             } else {
                 format!(
-                    "{} {}–{end} of {displayed}",
+                    "{} {}–{} of {}",
                     if archive { "Files" } else { "Rows" },
-                    start + 1
+                    grouped(start + 1),
+                    grouped(end),
+                    grouped(displayed)
                 )
             }))
             .child(
@@ -960,7 +963,7 @@ impl FetcherWindow {
                     .text_color(cx.theme().muted_foreground)
                     .child(format!(
                         "{} without a selected usable source · {} skipped or outside selected regions",
-                        estimate.unresolved, estimate.skipped
+                        grouped(estimate.unresolved), grouped(estimate.skipped)
                     )),
             )
             .child(div().text_sm().child(format!(

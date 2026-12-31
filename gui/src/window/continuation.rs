@@ -23,7 +23,32 @@ use super::batch_recovery::open_activity_run;
 use super::catalog_picker::CatalogContext;
 use super::plan_flow::PlanStage;
 use super::plan_overview::{self, plan_card};
+use super::presentation::grouped;
 use super::{FetcherWindow, Section, Work};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SourcePlanAction {
+    Prepare,
+    Return,
+}
+
+impl SourcePlanAction {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Prepare => "Prepare remaining sources…",
+            Self::Return => "Return to Plan",
+        }
+    }
+
+    pub(super) fn guidance(self) -> &'static str {
+        match self {
+            Self::Prepare => {
+                "Create a draft for components without a selected source. The saved run stays intact."
+            }
+            Self::Return => "Continue the draft for this run. Your source selections are kept.",
+        }
+    }
+}
 
 pub(super) struct SourceContinuation {
     origin: String,
@@ -41,12 +66,13 @@ pub(super) struct ContinuationConflict {
 /// Selected files that failed or stopped stay with the original run.
 pub(super) fn source_gap_summary(without_source: usize, searchable: usize) -> String {
     match without_source.checked_sub(searchable) {
-        Some(0) => format!("{searchable} to search"),
+        Some(0) => format!("{} to search", grouped(searchable)),
         Some(review) => format!(
-            "{searchable} to search · {}",
+            "{} to search · {}",
+            grouped(searchable),
             count_label(review, "needs review", "need review")
         ),
-        None => format!("{without_source} without a usable source"),
+        None => format!("{} without a usable source", grouped(without_source)),
     }
 }
 
@@ -208,13 +234,21 @@ impl FetcherWindow {
         )
     }
 
-    pub(super) fn can_prepare_remaining_sources(&self) -> bool {
-        !self.batch_flow.is_downloading()
-            && self
-                .batch_flow
-                .last_run
-                .as_ref()
-                .is_some_and(|run| run.review.remaining_sources > 0)
+    pub(super) fn source_plan_action(&self) -> Option<SourcePlanAction> {
+        let run = self.batch_flow.last_run.as_ref()?;
+        if self.batch_flow.is_downloading() || run.review.remaining_sources == 0 {
+            return None;
+        }
+        let current = self
+            .batch_flow
+            .continuation
+            .as_ref()
+            .is_some_and(|draft| draft.matches(&run.folder, &run.fingerprint));
+        Some(if current {
+            SourcePlanAction::Return
+        } else {
+            SourcePlanAction::Prepare
+        })
     }
 
     pub(super) fn prepare_remaining_sources(&mut self, cx: &mut Context<Self>) {
@@ -226,9 +260,12 @@ impl FetcherWindow {
         replace_current: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.busy() || !self.can_prepare_remaining_sources() {
+        if self.busy() {
             return;
         }
+        let Some(action) = self.source_plan_action() else {
+            return;
+        };
         let Some(last) = &self.batch_flow.last_run else {
             return;
         };
@@ -248,12 +285,7 @@ impl FetcherWindow {
             cx.notify();
             return;
         }
-        if self
-            .batch_flow
-            .continuation
-            .as_ref()
-            .is_some_and(|draft| draft.matches(&folder, &fingerprint))
-        {
+        if action == SourcePlanAction::Return {
             self.section = Section::Plan;
             self.plan_stage = PlanStage::Review;
             self.status =
@@ -263,7 +295,8 @@ impl FetcherWindow {
         }
         let without_source = last.review.estimate.unresolved;
         let origin = format!(
-            "Earlier run · {without_source} without a usable source · {}",
+            "Earlier run · {} without a usable source · {}",
+            grouped(without_source),
             source_gap_summary(without_source, last.review.remaining_sources)
         );
         let operation = match self
@@ -344,7 +377,7 @@ impl FetcherWindow {
                         this.section = Section::Plan;
                         this.plan_stage = PlanStage::Review;
                         this.refresh_page(cx);
-                        this.status = format!("Plan prepared · {components} to search. Review sources before choosing a download folder.");
+                        this.status = format!("Plan prepared · {} to search. Review sources before choosing a download folder.", grouped(components));
                     }
                     Ok(Preparation::DifferentDraft(reason)) => {
                         this.batch_flow.continuation_conflict = Some(ContinuationConflict {
@@ -370,7 +403,7 @@ impl FetcherWindow {
         Some(v_flex().p_3().gap_1().border_1().border_color(cx.theme().border)
             .rounded(cx.theme().radius).bg(plan_card(cx))
             .child(div().text_sm().font_semibold().child(continuation.origin_summary().to_owned()))
-            .child(div().text_xs().child("This plan skips earlier selections. Use Retry in Activity for failed or stopped files. Review flagged files separately."))
+            .child(div().text_xs().child("This plan skips earlier selections. In Activity, choose Resume for stopped transfers or Retry failed to review failures. Review flagged files separately."))
             .child(div().text_xs().child("Review the new source choices and choose a download folder. You can reuse the earlier folder when output paths do not conflict. The earlier approval, results and output are preserved.")))
     }
 
@@ -503,7 +536,7 @@ mod tests {
         // #167's two catalogs left six rows outside the next discovery pass.
         assert_eq!(
             source_gap_summary(2_105, 2_099),
-            "2099 to search · 6 need review"
+            "2,099 to search · 6 need review"
         );
     }
 
