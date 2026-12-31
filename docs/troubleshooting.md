@@ -42,9 +42,12 @@ stop any active operation before reviewing another attempt.
    the current plan in place.
 2. Open **Activity → Components**. Check the catalog, component, recorded outcome,
    and **Details** for the work you want to continue.
-3. Choose **Resume** or **Retry remaining…** for eligible unfinished work, or
-   **Retry failed…** for eligible failures. These actions open a review before
-   starting transfers.
+3. Choose **Resume** for stopped or pending transfers. For other unfinished
+   transfers, choose **Retry remaining…**. Either review includes eligible
+   failures. Choose **Retry failed…** to review just the failures. This is
+   the only bulk retry shown when all unfinished selected transfers failed.
+   Search and filters only change which rows you see. Each review covers
+   the saved run. Transfers start after confirmation.
 4. Confirm the download folder, eligible count, and recorded verified count.
    Read the exclusions: components without sources, blocked components, and
    partial transfers that require a restart do not enter this bulk retry.
@@ -72,9 +75,9 @@ catalog-local index may refer to a different component in a batch.
 ![Reopened stopped run on Windows showing 72 verified, 927 pending and one stopped component, with Resume, Retry remaining and View Handoff controls.](screenshots/activity-reopened-run.png)
 
 Windows, light theme, development build `2b44a78`: this reopened synthetic run
-retains 72 verified components, with 927 pending and one stopped. Use the offered
-Resume or Retry remaining review to inspect the work to continue. The fixture
-reuses existing bytes; this image does not show a fresh network transfer.
+retains 72 verified components, with 927 pending and one stopped. This older
+build shows two ways to open the same review. Current builds show **Resume**
+for this run. The fixture reuses existing bytes.
 [View full-size screenshot](screenshots/activity-reopened-run.png) ·
 [Capture provenance](screenshots/README.md#windows-reopened-run)
 
