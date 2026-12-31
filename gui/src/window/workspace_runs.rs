@@ -517,6 +517,54 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "requires FETCHER_INSPECTION_FOLDER with one saved run that has sources left to find"]
+    fn returning_to_a_prepared_plan_keeps_the_matching_draft(cx: &mut TestAppContext) {
+        use crate::window::continuation::SourcePlanAction;
+
+        let owned = tempfile::tempdir().unwrap();
+        let destination = PathBuf::from(
+            std::env::var_os("FETCHER_INSPECTION_FOLDER").expect("Missing saved run"),
+        );
+        let (view, ref mut cx) =
+            offline_settings_window(&owned.path().join("preferences.json"), cx);
+        show_picker(&view, destination, cx);
+        view.update(cx, |view, cx| {
+            assert_eq!(view.source_plan_action(), Some(SourcePlanAction::Prepare));
+            view.prepare_remaining_sources(cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert!(matches!(view.section, Section::Plan));
+            assert!(view.batch_flow.continuation_conflict.is_none());
+            assert_eq!(view.source_plan_action(), Some(SourcePlanAction::Return));
+            let saved = view.batch_flow.last_run.as_mut().unwrap();
+            let fingerprint = std::mem::take(&mut saved.fingerprint);
+            assert_eq!(view.source_plan_action(), Some(SourcePlanAction::Prepare));
+            view.batch_flow.last_run.as_mut().unwrap().fingerprint = fingerprint;
+            let folder = std::mem::take(&mut view.batch_flow.last_run.as_mut().unwrap().folder);
+            assert_eq!(view.source_plan_action(), Some(SourcePlanAction::Prepare));
+            view.batch_flow.last_run.as_mut().unwrap().folder = folder;
+
+            let selection = view.catalog_document.selection();
+            let before = view.catalog_document.batch().snapshot().unwrap();
+            let remaining = view.catalog_context.remaining_search_count();
+            assert!(remaining > 0);
+            for section in [Section::Activity, Section::Handoff] {
+                view.section = section;
+                assert_eq!(view.source_plan_action().unwrap().label(), "Return to Plan");
+                view.prepare_remaining_sources(cx);
+                assert!(matches!(view.section, Section::Plan));
+                assert!(view.work.is_none());
+                assert_eq!(view.catalog_document.selection(), selection);
+                assert_eq!(view.catalog_context.remaining_search_count(), remaining);
+                let after = view.catalog_document.batch().snapshot().unwrap();
+                assert_eq!(after.fingerprint(), before.fingerprint());
+            }
+        });
+        close_settings_window(&view, cx);
+    }
+
+    #[gpui::test]
     #[ignore = "requires FETCHER_INSPECTION_FOLDER with one partially verified saved run"]
     fn automatic_handoff_matches_the_explicit_check(cx: &mut TestAppContext) {
         let owned = tempfile::tempdir().unwrap();

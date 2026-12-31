@@ -20,7 +20,7 @@ use super::download_activity::format_bytes;
 use super::handoff::HandoffAction;
 use super::handoff_state::{BatchHandoffReview, BatchHandoffStatus};
 use super::plan_overview::{plan_background, plan_card};
-use super::presentation::Tone;
+use super::presentation::{Tone, grouped};
 use super::{FetcherWindow, Section};
 
 const CATALOG_PAGE_SIZE: usize = 40;
@@ -50,12 +50,12 @@ impl HandoffScope {
 
     fn detail(&self, region: Option<&str>) -> String {
         let scope = region.unwrap_or("scope");
-        let mut parts = vec![format!("{} remaining in {scope}", self.remaining)];
+        let mut parts = vec![format!("{} remaining in {scope}", grouped(self.remaining))];
         if self.skipped > 0 {
-            parts.push(format!("{} skipped by choice", self.skipped));
+            parts.push(format!("{} skipped by choice", grouped(self.skipped)));
         }
         if self.outside > 0 {
-            parts.push(format!("{} outside {scope}", self.outside));
+            parts.push(format!("{} outside {scope}", grouped(self.outside)));
         }
         parts.join(" · ")
     }
@@ -91,7 +91,7 @@ fn checked_run_scope(run: &BatchRunResult, result: &BatchVerifiedHandoff) -> Opt
     if result.verified_rows < selected {
         detail.push_str(&format!(
             " · {} selected but unverified",
-            selected - result.verified_rows
+            grouped(selected - result.verified_rows)
         ));
     }
     if without_source > 0 {
@@ -110,7 +110,7 @@ fn checked_run_scope(run: &BatchRunResult, result: &BatchVerifiedHandoff) -> Opt
 
 fn remaining_detail(scope: Option<RunScope>, full_remaining: usize) -> String {
     scope.map_or_else(
-        || format!("{full_remaining} remaining in the full catalog"),
+        || format!("{} remaining in the full catalog", grouped(full_remaining)),
         |scope| scope.detail,
     )
 }
@@ -128,7 +128,7 @@ pub(super) fn checked_status(
     let detail = remaining_detail(scope, result.remaining_rows);
     let message = format!(
         "Handoff checked: {} verified · {detail}",
-        result.verified_rows
+        grouped(result.verified_rows)
     );
     (tone, message)
 }
@@ -139,12 +139,19 @@ fn selected_detail(
     failed: Option<usize>,
     without_source: usize,
 ) -> String {
-    let mut parts = vec![format!("{verified} of {selected} selected verified")];
+    let mut parts = vec![format!(
+        "{} of {} selected verified",
+        grouped(verified),
+        grouped(selected)
+    )];
     if let Some(count) = failed.filter(|count| *count > 0) {
-        parts.push(format!("{count} failed in Activity"));
+        parts.push(format!("{} failed in Activity", grouped(count)));
     }
     if without_source > 0 {
-        parts.push(format!("{without_source} without a selected source"));
+        parts.push(format!(
+            "{} without a selected source",
+            grouped(without_source)
+        ));
     }
     parts.join(" · ")
 }
@@ -172,8 +179,10 @@ impl FetcherWindow {
         let selected = run.review.estimate.selected;
         let unverified = selected.checked_sub(result.verified_rows)?;
         Some(format!(
-            "Last folder check · {selected} selected · {} verified · {unverified} still unverified",
-            result.verified_rows
+            "Last folder check · {} selected · {} verified · {} still unverified",
+            grouped(selected),
+            grouped(result.verified_rows),
+            grouped(unverified)
         ))
     }
 
@@ -278,11 +287,11 @@ impl FetcherWindow {
                             .child(path)),
                 )
             })
-            .when(self.can_prepare_remaining_sources(), |view| view.child(
+            .when_some(self.source_plan_action(), |view, action| view.child(
                 h_flex().flex_shrink_0().gap_2().flex_wrap()
-                    .child(div().flex_1().min_w_0().text_xs().child("Components without selected sources need a new source review. The current download remains intact."))
+                    .child(div().flex_1().min_w_0().text_xs().child(action.guidance()))
                     .child(Button::new("handoff-prepare-remaining-sources").small()
-                        .label("Prepare remaining sources…").disabled(self.busy())
+                        .label(action.label()).disabled(self.busy())
                         .on_click(cx.listener(|this, _, _, cx| this.prepare_remaining_sources(cx))))))
             .map(|view| {
                 if let Some(review) = review
@@ -336,7 +345,7 @@ impl FetcherWindow {
                         let failed = run.status.is_ok().then(|| self.batch_flow.queue.counts().failed);
                         selected_detail(result.verified_rows, run.review.estimate.selected, failed, scope.without_source)
                     }
-                    _ => format!("{} verified", result.verified_rows),
+                    _ => format!("{} verified", grouped(result.verified_rows)),
                 };
                 let detail = remaining_detail(scope, result.remaining_rows);
                 let (title, badge, color) = if result.verified_rows == 0 {
@@ -536,7 +545,7 @@ impl FetcherWindow {
                                     .unwrap_or_else(|| {
                                         format!(
                                             "{} remaining in the full catalog",
-                                            catalog.remaining_rows
+                                            grouped(catalog.remaining_rows)
                                         )
                                     });
                                 let name = display_text(
@@ -587,7 +596,7 @@ impl FetcherWindow {
                                             )
                                             .child(div().flex_shrink_0().text_sm().child(format!(
                                                 "{} verified · {detail}",
-                                                catalog.verified_rows
+                                                grouped(catalog.verified_rows)
                                             ))),
                                     )
                                     .when_some(version, |row, version| {
@@ -627,9 +636,10 @@ impl FetcherWindow {
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .child(div().flex_1().text_xs().child(format!(
-                        "Catalogs {}–{end} of {} · {CATALOG_PAGE_SIZE} per page",
-                        start + usize::from(end > start),
-                        result.catalogs.len()
+                        "Catalogs {}–{} of {} · {CATALOG_PAGE_SIZE} per page",
+                        grouped(start + usize::from(end > start)),
+                        grouped(end),
+                        grouped(result.catalogs.len())
                     )))
                     .child(
                         Button::new("batch-handoff-previous")
@@ -681,9 +691,10 @@ pub(super) fn progress_files(progress: &HandoffProgress) -> Option<String> {
     if progress.total_files.is_none() && progress.completed_files == 0 && progress.bytes_read == 0 {
         return None;
     }
+    let completed = grouped(progress.completed_files);
     Some(progress.total_files.map_or_else(
-        || format!("{} files checked", progress.completed_files),
-        |total| format!("{} / {total} files checked", progress.completed_files),
+        || format!("{completed} files checked"),
+        |total| format!("{completed} / {} files checked", grouped(total)),
     ))
 }
 
@@ -803,6 +814,20 @@ mod tests {
         assert_eq!(
             selected_detail(473, 483, Some(0), 9),
             "473 of 483 selected verified · 9 without a selected source"
+        );
+    }
+
+    #[test]
+    fn saved_batch_groups_counts_and_keeps_review_separate_from_search() {
+        let scope = HandoffScope::checked(1_945, 2_105, 4_050, 0).unwrap();
+        assert_eq!(
+            selected_detail(1_945, 1_945, Some(0), scope.remaining),
+            "1,945 of 1,945 selected verified · 2,105 without a selected source"
+        );
+        assert_eq!(scope.detail(None), "2,105 remaining in scope");
+        assert_eq!(
+            super::source_gap_summary(scope.remaining, 2_099),
+            "2,099 to search · 6 need review"
         );
     }
 

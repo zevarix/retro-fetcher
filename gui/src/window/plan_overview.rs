@@ -13,7 +13,7 @@ use retro_fetcher::application::{
 
 use super::FetcherWindow;
 use super::batch::{count_label, estimated_bytes};
-use super::presentation::selected_filter;
+use super::presentation::{grouped, selected_filter};
 use crate::review::{CoverageFilter, ReviewCoverage, display_text};
 
 pub(super) struct PlanOverview {
@@ -256,12 +256,12 @@ impl PlanOverview {
             "{}. {}. Selected sources {}. Needs review {}. No match {}. Unchecked {}. Search deferred {}. Skipped {}.",
             self.name.as_deref().unwrap_or("Plan coverage"),
             count_label(count, "ROM", "ROMs"),
-            self.coverage.selected,
-            self.coverage.needs_review,
-            self.coverage.no_match,
-            self.coverage.unchecked,
-            self.coverage.deferred,
-            self.coverage.skipped,
+            grouped(self.coverage.selected),
+            grouped(self.coverage.needs_review),
+            grouped(self.coverage.no_match),
+            grouped(self.coverage.unchecked),
+            grouped(self.coverage.deferred),
+            grouped(self.coverage.skipped),
         );
         v_flex()
             .id("plan-coverage")
@@ -342,7 +342,7 @@ impl PlanOverview {
                     .children(segments.into_iter().map(|(status, count, _)| {
                         selected_filter(status.label(), filter == Some(status))
                             .small()
-                            .label(format!("{} {count}", status.label()))
+                            .label(format!("{} {}", status.label(), grouped(count)))
                             .disabled(count == 0 || retry_disabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let filter = (this.plan_filter != Some(status)).then_some(status);
@@ -386,7 +386,7 @@ impl PlanOverview {
             .map(|((label, _), count)| (label, count));
         let labels = data
             .clone()
-            .map(|(range, count)| format!("{range}, {count}"))
+            .map(|(range, count)| format!("{range}, {}", grouped(count)))
             .collect::<Vec<_>>()
             .join(". ");
         let accent = plan_accent(cx);
@@ -420,13 +420,13 @@ impl PlanOverview {
             )))
             .child(div().child(format!(
                 "SHA-256 expectations: {}/{}",
-                self.sha256_count,
+                grouped(self.sha256_count),
                 count_label(count, "ROM", "ROMs"),
             )))
             .when(self.coverage.warnings > 0, |view| {
                 view.child(div().child(format!(
                     "{} set notes appear alongside the ROM rows.",
-                    self.coverage.warnings
+                    grouped(self.coverage.warnings)
                 )))
             })
             .when(count > self.unknown_sizes, |view| {
@@ -442,7 +442,7 @@ impl PlanOverview {
                                     .band(|(range, _)| *range)
                                     .value(|(_, count)| *count as f64)
                                     .name("ROM count")
-                                    .label(|(_, count)| count.to_string())
+                                    .label(|(_, count)| grouped(count))
                                     .fill(move |_, _, _, _| accent)
                                     .appear(false),
                             ),
@@ -479,13 +479,13 @@ impl PlanOverview {
 pub(super) fn readiness_summary(readiness: SourceReadiness) -> String {
     format!(
         "{} ready with sources · {} source checks · {} unchecked · {} deferred · {} no match · {} need review · {} skipped",
-        readiness.ready,
-        readiness.source_review,
-        readiness.unchecked,
-        readiness.deferred,
-        readiness.no_match,
-        readiness.needs_review,
-        readiness.skipped,
+        grouped(readiness.ready),
+        grouped(readiness.source_review),
+        grouped(readiness.unchecked),
+        grouped(readiness.deferred),
+        grouped(readiness.no_match),
+        grouped(readiness.needs_review),
+        grouped(readiness.skipped),
     )
 }
 

@@ -82,11 +82,11 @@ Portable plans retain selected sources, skips, catalog identity and region scope
 
 After a partial run, open **Activity** or **Retro Distro handoff** and choose **Prepare remaining sources…**. This also works after reopening the original approved download folder.
 
-The app creates a new plan for entries that had no selected source in the original approval. Previously selected entries are skipped in this plan, preserving the original catalog order, row identities and regions. Failed or stopped transfers that already had sources remain available through the original run's **Retry** flow. This source-selection step makes no claim about whether an earlier file is still present; Handoff and Retry retain their current-file checks.
+The app creates a new plan for entries that had no selected source in the original approval. Previously selected entries are skipped in this plan, preserving the original catalog order, row identities and regions. For a stopped transfer, choose **Resume** in Activity. To review only failures, choose **Retry failed…**. This source-selection step makes no claim about whether an earlier file is still present; Handoff and Retry retain their current-file checks.
 
 Use **Find remaining sources**, inspect the resulting choices, then choose **Review selected download**. You can use the earlier download folder when the new output paths do not conflict. Each approval has separate recovery state, so the original plan, results and completed output stay intact. A changed source set cannot replace the original run's frozen approval.
 
-Preparing again from the same run keeps a continuation plan already in progress. If the current draft has unrelated scope changes, the app offers a choice to keep it or start a new plan. Export an edited draft when you want to retain a portable copy before replacing it.
+If you already prepared a plan for this run, Activity and Handoff show **Return to Plan**. Your current source selections stay in place. If the current draft has unrelated scope changes, the app offers a choice to keep it or start a new plan. Export an edited draft when you want to retain a portable copy before replacing it.
 
 Sharing a visible destination does not copy earlier completion claims into a new run. Review each run's verified subset through its ordinary Handoff workflow.
 

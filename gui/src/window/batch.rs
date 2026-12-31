@@ -429,7 +429,11 @@ impl FetcherWindow {
 }
 
 pub(super) fn count_label(count: usize, singular: &str, plural: &str) -> String {
-    format!("{count} {}", if count == 1 { singular } else { plural })
+    format!(
+        "{} {}",
+        super::presentation::grouped(count),
+        if count == 1 { singular } else { plural }
+    )
 }
 
 pub(super) fn estimated_bytes(known: u128, unknown: usize) -> String {
@@ -623,6 +627,10 @@ mod tests {
         assert_eq!(count_label(0, "catalog", "catalogs"), "0 catalogs");
         assert_eq!(count_label(1, "file", "files"), "1 file");
         assert_eq!(count_label(2, "file", "files"), "2 files");
+        assert_eq!(
+            count_label(4_050, "component", "components"),
+            "4,050 components"
+        );
     }
 
     #[test]

@@ -21,6 +21,7 @@ use super::batch::count_label;
 use super::handoff::HandoffReview;
 use super::plan_flow::{PlanReviewTab, PlanStage};
 use super::plan_overview::{PlanOverview, plan_card, readiness_summary};
+use super::presentation::grouped;
 use super::recovery::WorkspaceReview;
 use super::sharing::SharingPayload;
 use super::torrent_activity;
@@ -134,7 +135,7 @@ impl CatalogContext {
         if !self.catalogs.is_empty() && self.selection == BatchSelection::All {
             (
                 self.ready_sources(),
-                Some(format!("All catalogs · {}", self.catalogs.len()).into()),
+                Some(format!("All catalogs · {}", grouped(self.catalogs.len())).into()),
             )
         } else {
             (active_ready, active_title)
@@ -165,7 +166,7 @@ impl CatalogContext {
         match self.remaining_catalogs() {
             0 => "No catalogs have rows left to search".into(),
             1 => "1 catalog still has rows to search".into(),
-            count => format!("{count} catalogs still have rows to search"),
+            count => format!("{} catalogs still have rows to search", grouped(count)),
         }
     }
 
@@ -679,7 +680,7 @@ impl FetcherWindow {
                     .text_color(cx.theme().muted_foreground)
                     .child(format!(
                             "{} · {} of {} included files ready with sources · {} skipped",
-                            count_label(summary.catalogs, "catalog", "catalogs"), self.catalog_context.ready_sources(), summary.components.saturating_sub(summary.skipped), summary.skipped,
+                            count_label(summary.catalogs, "catalog", "catalogs"), grouped(self.catalog_context.ready_sources()), grouped(summary.components.saturating_sub(summary.skipped)), grouped(summary.skipped),
                     )),
             )
             .child(
@@ -1282,7 +1283,7 @@ mod tests {
         let inspected = context.discovery_status(Some(unchecked));
         assert!(inspected.starts_with("Owned 2 · Search finished"));
         assert!(inspected.contains("0 ready"));
-        assert!(inspected.contains("4544 unchecked"));
+        assert!(inspected.contains("4,544 unchecked"));
         assert!(inspected.contains("28 need review"));
         assert!(inspected.contains("Continue discovery"));
         assert!(!inspected.contains("review ready"));

@@ -2322,7 +2322,7 @@ impl FetcherWindow {
                     .map(|(section, id, label, icon)| {
                         let badge = match section {
                             Section::Plan if plan_ready > 0 => Some((
-                                plan_ready.to_string(),
+                                presentation::grouped(plan_ready),
                                 format!(
                                     "Plan, {} with selected sources",
                                     count_label(plan_ready, "row", "rows")
