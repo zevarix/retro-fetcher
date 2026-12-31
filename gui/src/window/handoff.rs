@@ -16,7 +16,7 @@ use crate::review::display_text;
 use super::handoff_state::{BatchHandoffReview, BatchHandoffStatus, HandoffKey};
 use super::handoff_view::checked_status;
 use super::presentation::Tone;
-use super::{FetcherWindow, Section, Work, input_path};
+use super::{FetcherWindow, Section, SectionNotice, Work, input_path};
 
 const HANDOFF_PAGE_SIZE: usize = 40;
 const RECEIVER_PREFERENCE: &str = "retro-distro-desktop-path";
@@ -90,11 +90,35 @@ impl FetcherWindow {
         if let Some(review) = self.current_batch_handoff()
             && let BatchHandoffStatus::Checked(result) = &review.state
         {
-            let (_, message) = checked_status(self.batch_flow.last_run.as_ref(), result);
-            self.status = message;
+            let (tone, message) = checked_status(self.batch_flow.last_run.as_ref(), result);
+            self.automatic_handoff_notice(tone, message);
         } else {
             self.qualify_batch_handoff(HandoffPurpose::AfterTransfer, cx);
         }
+    }
+
+    fn automatic_handoff_notice(&mut self, tone: Tone, message: String) {
+        // A successful preference save can finish during a download. It must not
+        // suppress the later check, but transfer and recovery errors take priority.
+        if self.error.is_some()
+            || self
+                .section_notice
+                .as_ref()
+                .is_some_and(|notice| !matches!(notice.tone, Tone::Success))
+        {
+            return;
+        }
+        // A local error (for example in Sources) can keep its footer while
+        // the completed result remains available on return to Handoff.
+        let also_visible_in = (self.section != Section::Handoff
+            && !matches!(self.idle_footer().0, Tone::Error))
+        .then_some(self.section);
+        self.section_notice = Some(SectionNotice {
+            section: Section::Handoff,
+            also_visible_in,
+            tone,
+            message,
+        });
     }
 
     pub(super) fn current_batch_handoff(&self) -> Option<&BatchHandoffReview> {
@@ -434,8 +458,7 @@ impl FetcherWindow {
                     (None, BatchHandoffStatus::Checking) => return,
                 };
                 if matches!(purpose, HandoffPurpose::AfterTransfer) {
-                    // An automatic refresh must not displace a transfer or recovery error.
-                    this.status = message;
+                    this.automatic_handoff_notice(tone, message);
                 } else {
                     this.show_section_notice(Section::Handoff, tone, message);
                 }
