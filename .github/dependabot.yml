@@ -8,6 +8,20 @@ updates:
       time: "08:00"
       timezone: America/Phoenix
     open-pull-requests-limit: 5
+    ignore:
+      # html5ever is pinned to =0.27.0; 0.40.x changes TokenSink::process_token
+      # from &mut self to &self and breaks src/minerva/directory.rs.
+      # Uses semver-* update-types (never versions:) so security updates remain enabled.
+      - dependency-name: "html5ever"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
+      # quick-xml 0.43.x changes mismatched-tag error formatting and breaks
+      # dat::tests::rejects_malformed_and_incomplete_input in src/dat.rs.
+      - dependency-name: "quick-xml"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
     groups:
       cargo-minor-and-patch:
         patterns:
